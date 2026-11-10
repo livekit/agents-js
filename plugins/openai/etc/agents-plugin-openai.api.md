@@ -13,6 +13,7 @@ import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
 import { FrameProcessor } from '@livekit/rtc-node';
+import type { IncomingMessage } from 'node:http';
 import { JsonObject } from '@bufbuild/protobuf';
 import type { JSONSchema7 } from 'json-schema';
 import { Logger } from 'pino';
@@ -32,7 +33,7 @@ import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
-import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
@@ -890,6 +891,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
     }): LLM;
     static withCerebras(opts?: Partial<{
         model: string | CerebrasChatModels;
@@ -897,6 +899,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withDeepSeek(opts?: Partial<{
@@ -905,6 +908,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withFireworks(opts?: Partial<LLMOptions>): LLM;
@@ -914,6 +918,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withMeta(opts?: Partial<{
@@ -922,6 +927,7 @@ export class LLM extends llm.LLM {
         client?: OpenAI;
         model?: string | MetaChatModels;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         user?: string;
     }>): LLM;
     static withModal(opts: {
@@ -937,6 +943,7 @@ export class LLM extends llm.LLM {
         safetyIdentifier?: string;
         promptCacheKey?: string;
         topP?: number;
+        modelOptions?: Record<string, unknown>;
     }): LLM;
     static withOcto(opts?: Partial<{
         model: string | OctoChatModels;
@@ -944,12 +951,14 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withOllama(opts?: Partial<{
         model: string;
         baseURL?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withOVHcloud(opts?: Partial<LLMOptions>): LLM;
@@ -959,6 +968,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withTelnyx(opts?: Partial<{
@@ -967,6 +977,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withTogether(opts?: Partial<{
@@ -975,6 +986,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
     static withXAI(opts?: Partial<{
@@ -983,6 +995,7 @@ export class LLM extends llm.LLM {
         baseURL?: string;
         user?: string;
         temperature?: number;
+        modelOptions?: Record<string, unknown>;
         client: OpenAI;
     }>): LLM;
 }
@@ -1029,6 +1042,7 @@ export interface LLMOptions {
     metadata?: Record<string, string>;
     // (undocumented)
     model: string | ChatModels;
+    modelOptions?: Record<string, unknown>;
     // (undocumented)
     parallelToolCalls?: boolean;
     // (undocumented)

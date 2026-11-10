@@ -38,6 +38,12 @@ export interface LLMOptions {
   safetyIdentifier?: string;
   promptCacheKey?: string;
   strictToolSchema?: boolean;
+  /**
+   * Additional Chat Completions request options, shallowly merged with per-call `extraKwargs`.
+   * Per-call values override these defaults; typed options are applied afterward.
+   * Nested objects are replaced. Persistent `stream` fields are ignored, including in `extra_body`.
+   */
+  modelOptions?: Record<string, unknown>;
 }
 
 const defaultLLMOptions: LLMOptions = {
@@ -71,7 +77,13 @@ export class LLM extends llm.LLM {
   ) {
     super();
 
-    this.#opts = { ...defaultLLMOptions, ...opts };
+    // Agent replies require a stream, even when reusing non-streaming request defaults.
+    const { stream: _stream, ...modelOptions } = opts.modelOptions ?? {};
+    if (modelOptions.extra_body && typeof modelOptions.extra_body === 'object') {
+      const { stream: _bodyStream, ...body } = modelOptions.extra_body as Record<string, unknown>;
+      modelOptions.extra_body = body;
+    }
+    this.#opts = { ...defaultLLMOptions, ...opts, modelOptions };
     this.#providerFmt = providerFmt;
     if (this.#opts.apiKey === undefined && !this.#opts.client) {
       throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
@@ -133,6 +145,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
     } = defaultAzureLLMOptions,
   ): LLM {
     opts = { ...defaultAzureLLMOptions, ...opts };
@@ -140,10 +153,12 @@ export class LLM extends llm.LLM {
       throw new Error('Azure API key is required, whether as an argument or as $AZURE_API_KEY');
     }
 
+    const { modelOptions, ...clientOptions } = opts;
     return new LLM({
+      modelOptions,
       temperature: opts.temperature,
       user: opts.user,
-      client: new AzureOpenAI({ ...opts, maxRetries: 0 }),
+      client: new AzureOpenAI({ ...clientOptions, maxRetries: 0 }),
     });
   }
 
@@ -161,6 +176,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -214,6 +230,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -243,6 +260,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -272,6 +290,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -303,6 +322,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -324,6 +344,7 @@ export class LLM extends llm.LLM {
       model: string;
       baseURL?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -349,6 +370,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -380,6 +402,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -411,6 +434,7 @@ export class LLM extends llm.LLM {
       baseURL?: string;
       user?: string;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       client: OpenAI;
     }> = {},
   ): LLM {
@@ -440,6 +464,7 @@ export class LLM extends llm.LLM {
       client?: OpenAI;
       model?: string | MetaChatModels;
       temperature?: number;
+      modelOptions?: Record<string, unknown>;
       user?: string;
     }> = {},
   ): LLM {
@@ -503,6 +528,7 @@ export class LLM extends llm.LLM {
     safetyIdentifier?: string;
     promptCacheKey?: string;
     topP?: number;
+    modelOptions?: Record<string, unknown>;
   }): LLM {
     let apiKey = opts.apiKey || process.env.MODAL_PROXY_TOKEN;
     if (!apiKey) {
@@ -551,7 +577,7 @@ export class LLM extends llm.LLM {
     extraKwargs?: Record<string, unknown>;
   }): LLMStream {
     const toolCtx = llm.toToolContext(toolCtxInput);
-    const { model: override, ...extras } = extraKwargs ?? {};
+    const { model: override, ...extras } = { ...this.#opts.modelOptions, ...extraKwargs };
     const extraBody = extras.extra_body as Record<string, unknown> | undefined;
     const requestedModel = typeof override === 'string' ? override : this.#opts.model;
     const model = typeof extraBody?.model === 'string' ? extraBody.model : requestedModel;
