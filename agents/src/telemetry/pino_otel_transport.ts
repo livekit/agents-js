@@ -11,10 +11,14 @@
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import { AccessToken } from 'livekit-server-sdk';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
+import { pino } from 'pino';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
 import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
+
+// Export failures must not be sent back into the exporter that just failed.
+const exporterLogger = pino({ serializers: { error: pino.stdSerializers.err } }, process.stderr);
 
 export interface PinoLogObject {
   level: number;
@@ -89,12 +93,12 @@ function convertValue(value: unknown): unknown {
 
 function redactSerializedException(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return value;
+    return REDACTED_EXCEPTION_MESSAGE;
   }
 
   const exception = value as Record<string, unknown>;
-  if (typeof exception.type !== 'string' || typeof exception.message !== 'string') {
-    return value;
+  if (typeof exception.type !== 'string') {
+    return REDACTED_EXCEPTION_MESSAGE;
   }
 
   return {
@@ -221,7 +225,7 @@ export class PinoCloudExporter {
         await this.sendLogs(logs);
       } catch (error) {
         this.pendingLogs = [...logs, ...this.pendingLogs];
-        console.error('[PinoCloudExporter] Failed to flush logs:', error);
+        exporterLogger.error({ error }, '[PinoCloudExporter] Failed to flush logs');
         return;
       }
     }
