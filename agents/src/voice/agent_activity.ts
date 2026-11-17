@@ -6285,7 +6285,16 @@ export class AgentActivity implements RecognitionHooks {
 
       return detector;
     } catch (error: unknown) {
-      this.logger.warn({ error }, 'could not instantiate AdaptiveInterruptionDetector');
+      // This constructor's TypeError/RangeError messages are fixed SDK validation text.
+      this.logger.warn(
+        {
+          error,
+          ...(error instanceof TypeError || error instanceof RangeError
+            ? { error_message: error.message }
+            : {}),
+        },
+        'could not instantiate AdaptiveInterruptionDetector',
+      );
     }
     return undefined;
   }

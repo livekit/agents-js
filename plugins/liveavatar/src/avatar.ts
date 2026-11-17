@@ -484,7 +484,7 @@ export class AvatarSession extends voice.AvatarSession {
               wsRef.send(JSON.stringify(value));
               resetKeepAlive();
             } catch (e) {
-              this.#logger.warn({ error: String(e) }, 'failed to send LiveAvatar event');
+              this.#logger.warn({ error: e }, 'failed to send LiveAvatar event');
               break;
             }
           }
@@ -595,7 +595,7 @@ export class AvatarSession extends voice.AvatarSession {
 
       await Promise.race([forwardAudio(), sendTask(), recvTask(), keepAliveTask()]);
     } catch (e) {
-      this.#logger.warn({ error: String(e) }, 'LiveAvatar main task error');
+      this.#logger.warn({ error: e }, 'LiveAvatar main task error');
     } finally {
       this.closing = true;
       closingResolver.resolve();
@@ -609,7 +609,7 @@ export class AvatarSession extends voice.AvatarSession {
           }
         }
       } catch (e) {
-        this.#logger.warn({ error: String(e) }, 'Failed to stop LiveAvatar session');
+        this.#logger.warn({ error: e }, 'Failed to stop LiveAvatar session');
       }
 
       if (this.audioBuffer) {
