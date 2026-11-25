@@ -1,0 +1,687 @@
+plugins/elevenlabs/src/tts.test.ts
+  s_4dc110b916ccc5::t_35eadf7cd8be9c 373,383,387,394,410-415,421,427,429,433,444-449,456,458,465,469-472,474,610-611,615,619,626,628,648-649,680-681,684,688,691,700-701,705,710,718,721,918,932-968,970-975,981,996,999,1001-1004,1009-1014,1017,1019,1032-1037,1044-1049,1052,1054,1057,1060-1065
+  s_4dc110b916ccc5::t_253fde67376bcf 473
+  s_4dc110b916ccc5::t_eea5238203375e 408,442,671,993,1023-1029
+  s_4dc110b916ccc5::t_0b7442a3b8460a 10,139-140,334,338-340,353-372,374-382,384-386,388-393,395-407,409,416-420,422-426,428,430-432,434-441,443,450-455,457,459-464,466-468,475-476,502,519,532,536,559,585,603-609,612-614,616-618,620-625,627,629-647,650-670,672-679,682-683,685-687,689-690,692-699,702-704,706-709,711-717,719-720,722,887-917,919-931,969,976-980,982-992,994-995,997-998,1000,1005-1008,1015-1016,1018,1020-1022,1030-1031,1038-1043,1050-1051,1053,1055-1056,1058-1059,1066
+agents/src/tts/tts.ts
+  s_4dc110b916ccc5::t_253fde67376bcf 371-374,850-851
+  s_4dc110b916ccc5::t_d4bb6553a025b4 550
+  s_4dc110b916ccc5::t_086be7cea6b377 552
+  s_4dc110b916ccc5::t_d7f60d8b810599 452
+  s_4dc110b916ccc5::t_caa46bfd3af0ba 139-157,161,369-370,381-395,518-519,532,579,814,824-841,847-849,852,854,858-862
+plugins/rime/src/websocket.test.ts
+  s_4dc110b916ccc5::t_35eadf7cd8be9c 287-322
+  s_4dc110b916ccc5::t_79a3bfa52b1c9c 285-286,323-335
+plugins/resemble/src/tts.ts
+  s_4dc110b916ccc5::t_be28c1bd8713da 14,355
+  s_4dc110b916ccc5::t_d7f60d8b810599 221,236-237,244,260-261,307,322,328-332,339-341,353,357-358,360-362,364-365,371
+  s_4dc110b916ccc5::t_a96930200c8843 6-7
+plugins/elevenlabs/src/tts.ts
+  s_4dc110b916ccc5::t_253fde67376bcf 514,517,575-576,579
+  s_4dc110b916ccc5::t_086be7cea6b377 1260-1261
+  s_4dc110b916ccc5::t_d7f60d8b810599 1276-1279
+  s_4dc110b916ccc5::t_29c96fe430798b 25-30,38-42,50,229-245,469-474,478,480-484,513,515-516,518-519,523,537,577-578,580,959,962-971,1050-1052,1117,1131,1280-1282,1287,1362,1376,1444-1446
+plugins/nvidia/src/tts.test.ts
+  s_4dc110b916ccc5::t_35eadf7cd8be9c 106,110,126-146,150-155,160-161,164
+  s_4dc110b916ccc5::t_eb8a7ddb539ed7 6,9,147-149,156-159,162-163,165-171
+plugins/nvidia/src/tts.ts
+  s_4dc110b916ccc5::t_35eadf7cd8be9c 216-217
+  s_4dc110b916ccc5::t_298127cf07bb45 158-159,163,165
+plugins/sarvam/src/tts.ts
+  s_4dc110b916ccc5::t_d4bb6553a025b4 640-648
+plugins/resemble/src/stream.test.ts
+  s_4dc110b916ccc5::t_be28c1bd8713da 36-120,124,126,133,143,145,152,158,160,171
+  s_4dc110b916ccc5::t_914e77faf1222f 1-35,121-123,125,127-132,134-142,144,146-151,153-157,159,161-170,172
+.changeset/adaptive-interruption-probability.md
+  s_4dc110b916ccc5::t_d63e0055a8d381 5
+.changeset/assemblyai-default-stt-3-7.md
+  s_4dc110b916ccc5::t_4706d54d37b654 2,5
+.changeset/curly-pumas-decide.md
+  s_4dc110b916ccc5::t_4ed9b6cd603016 5
+.changeset/hosted-logs-handoff.md
+  s_4dc110b916ccc5::t_298fbd3f824100 5
+.changeset/interrupted-say-playout.md
+  s_4dc110b916ccc5::t_ba998b18d569dd 5
+.changeset/interruption-ws-error-guard.md
+  s_4dc110b916ccc5::t_3da500bf3aa53f 5
+.changeset/multi-turn-amd.md
+  s_4dc110b916ccc5::t_64b06be3d04aae 2,4-5,8,10-16
+.changeset/quiet-gemini-turns.md
+  s_4dc110b916ccc5::t_508a2ed90d45ee 1-5
+.changeset/quiet-vad-input.md
+  s_4dc110b916ccc5::t_a4c89521c34e79 1-5
+.changeset/silly-cats-listen.md
+  s_4dc110b916ccc5::t_cf98263e013260 2,5-9
+.changeset/soniox-agent-text-input.md
+  s_4dc110b916ccc5::t_71e1984ecf7cb1 2,5
+.changeset/stt-drain-handoff.md
+  s_4dc110b916ccc5::t_2068c8acf27faa 1-5
+.changeset/tavus-end-conversation.md
+  s_4dc110b916ccc5::t_ade3c7b7ff3845 2,5
+.changeset/tavus-stock-pal-face.md
+  s_4dc110b916ccc5::t_ae483922cd845a 2,5
+.changeset/tts-text-reader-cleanup.md
+  s_4dc110b916ccc5::t_1e96831e5f63a1 5
+.gitignore
+  s_4dc110b916ccc5::t_9f1fac6c0b11a6 201
+.oss-scanner/Dockerfile
+  s_4dc110b916ccc5::t_7501efaeedf39e 1-78
+.oss-scanner/threat_model.md
+  s_4dc110b916ccc5::t_3c146744bd2dff 1-212
+agents/CHANGELOG.md
+  s_4dc110b916ccc5::t_8597afa5f958a9 3-99
+agents/package.json
+  s_4dc110b916ccc5::t_980fb3064030f4 3,70
+agents/src/beta/tools/send_dtmf.test.ts
+  s_4dc110b916ccc5::t_4c85fc67f6dcd5 6,101-104,118-120,123,142-144
+agents/src/beta/tools/send_dtmf.ts
+  s_4dc110b916ccc5::t_d31fd42876e46b 7,50,58,69,71-75,79-81
+agents/src/console.test.ts
+  s_4dc110b916ccc5::t_828a4b3ec1816a 1-48
+agents/src/console.ts
+  s_4dc110b916ccc5::t_899ff35b9ddbc3 22,141
+agents/src/index.ts
+  s_4dc110b916ccc5::t_438d2553cb6aa5 12-13
+agents/src/inference/api_protos.test.ts
+  s_4dc110b916ccc5::t_ddd052c8b14b97 48-149
+agents/src/inference/api_protos.ts
+  s_4dc110b916ccc5::t_0de2dbd84bb894 59-72,111,121,148
+agents/src/inference/decision_model.test.ts
+  s_4dc110b916ccc5::t_d29c228ac1933b 1-423
+agents/src/inference/decision_model.ts
+  s_4dc110b916ccc5::t_7dd1feed03f1ce 1-288
+agents/src/inference/duplex.test.ts
+  s_4dc110b916ccc5::t_3d5437cc5e510b 8-9,11-16,18,42-48,53-54,58,62,73-78,203-282,289-304
+agents/src/inference/duplex.ts
+  s_4dc110b916ccc5::t_569250c63551e0 7-8,24-26,46-48,55-56,62-65,71-72,126,138-139
+agents/src/inference/eot/base.test.ts
+  s_4dc110b916ccc5::t_15e3dbef642dce 17,19,32,44,46-47,49-53,56,83,114,117-122,130-134,151-152,197-198,220-245
+agents/src/inference/eot/base.ts
+  s_4dc110b916ccc5::t_bf98fc030f84d3 16,64-87,92-105,115,117-123,226-228,299,310-314,375-389,552-557
+agents/src/inference/eot/detector.test.ts
+  s_4dc110b916ccc5::t_44bdf8314370bd 28,48-54,67,72,90,96-99,105,111-113,220-222,225-228,232,369,385-388,521,524-551,852-885,952,958,1006,1019,1030,1036
+agents/src/inference/eot/detector.ts
+  s_4dc110b916ccc5::t_f1b596d746333f 35
+agents/src/inference/eot/languages.ts
+  s_4dc110b916ccc5::t_f568d845f56493 10,14,22-51
+agents/src/inference/eot/runner.test.ts
+  s_4dc110b916ccc5::t_abef4c681573ae 33,35,53,77
+agents/src/inference/eot/runner.ts
+  s_4dc110b916ccc5::t_52ec0cbeeef479 7,22,25,49,64
+agents/src/inference/eot/transports.test.ts
+  s_4dc110b916ccc5::t_5f132f4012900e 19,21-22,28,31,140-150,238,242-243,248-259,272-274,276-279,290-298,303-532
+agents/src/inference/eot/transports.ts
+  s_4dc110b916ccc5::t_f89b4795766b6c 9,18,23,39,90,101,103-108,111-112,143,145,159,168,175,177,182-186,216,233-246,253,293,340-362,365-376,383,398-408,410
+agents/src/inference/index.ts
+  s_4dc110b916ccc5::t_7e0bb0dcd3c966 12-14,71-73,100
+agents/src/inference/interruption/defaults.ts
+  s_4dc110b916ccc5::t_b7f61caf8ab11d 7
+agents/src/inference/interruption/utils.ts
+  s_4dc110b916ccc5::t_972d97d6eb6946 118-122
+agents/src/inference/interruption/ws_transport.test.ts
+  s_4dc110b916ccc5::t_3bc45ab3075446 1-285
+agents/src/inference/interruption/ws_transport.ts
+  s_4dc110b916ccc5::t_f992a1bd2a477c 91-112,118,127-129,131,144-145,154-155,158-167,171-172,250-260,275,470-473
+agents/src/inference/llm.ts
+  s_4dc110b916ccc5::t_43adc2cbf44cdd 55-56,101,344-347,349-352
+agents/src/inference/realtime.test.ts
+  s_4dc110b916ccc5::t_55ecc5531518ec 6,264-284,564-787
+agents/src/inference/realtime.ts
+  s_4dc110b916ccc5::t_08f22c3e6967d2 4,17,71-73,143,178-182,195,205,377-480,489-491
+agents/src/inference/stt.test.ts
+  s_4dc110b916ccc5::t_9d76bad6a08d13 4,8-9,14,17-18,68,478-484,486-505,575-578,742-813,815-1695,2711-2870
+agents/src/inference/stt.ts
+  s_4dc110b916ccc5::t_e3733202d620b9 6-7,31-37,40-44,65-66,285,357,515-532,774-779,783,785-789,795,817-823,826-829,833-834,838,840-841,847-850,853-854,857,859,866,868-869,873,878-884,904,906,908-970,978,983,985-990,1005-1011,1013,1015,1019-1031,1033-1055,1068-1070,1082-1091,1094,1106-1116,1122-1140,1142-1143,1182-1189,1199-1220,1223-1228,1230-1234,1236,1238,1240-1256,1260-1261,1284-1306,1317,1322-1327,1330,1338-1414,1427-1600,1682-1689,1691-1698,1701-1708,1716,1724,1791-1792,1800-1802
+agents/src/inference/tts.test.ts
+  s_4dc110b916ccc5::t_78c4acc586a9fc 7-8,16,40-114,150-311,470-475,810-990
+agents/src/inference/tts.type.test.ts
+  s_4dc110b916ccc5::t_4bfc4163ea8d06 1-33
+agents/src/inference/utils.ts
+  s_4dc110b916ccc5::t_a738b667963e86 26-30
+agents/src/ipc/job_proc_executor.ts
+  s_4dc110b916ccc5::t_40f0b61309f4f0 10,79-83
+agents/src/ipc/job_proc_lazy_main.test.ts
+  s_4dc110b916ccc5::t_6a3590e6e4e5b7 1-159
+agents/src/ipc/job_proc_lazy_main.ts
+  s_4dc110b916ccc5::t_4f8edf1e0db79f 4,6,30,69,135-147,153,181-187,193-200,204,206-226,256-258,282-284,306-309,312-314,324-330,422,478
+agents/src/ipc/job_proc_lazy_main_test_agent.ts
+  s_4dc110b916ccc5::t_ce5b344ca85ee3 1-70
+agents/src/job.test.ts
+  s_4dc110b916ccc5::t_80174f3bf533bc 309-321,323,325-341,353-387,389-391,393-418,553-640
+agents/src/job.ts
+  s_4dc110b916ccc5::t_72e3812928bcd3 230-239,297,443-450,771-773,775-776,779-781
+agents/src/job_lifecycle.test.ts
+  s_4dc110b916ccc5::t_4bde7e6e39a705 18-20,44,100,118-140,147,168
+agents/src/job_lifecycle.ts
+  s_4dc110b916ccc5::t_8b18045516722e 19,102-113
+agents/src/llm/chat_context.ts
+  s_4dc110b916ccc5::t_16aef1a0f5c813 564-569
+agents/src/llm/decision_fallback_adapter.ts
+  s_4dc110b916ccc5::t_d8a2d24e06f168 1-278
+agents/src/llm/decision_fallback_adapter.type.test.ts
+  s_4dc110b916ccc5::t_275d0eb8c52ee7 1-24
+agents/src/llm/decisions.test.ts
+  s_4dc110b916ccc5::t_744278fddc921c 4-7,10,21,69-71,156,176,541-912
+agents/src/llm/decisions.ts
+  s_4dc110b916ccc5::t_c5248af0dd2ed4 220-223,229-230,358-361,368-370,495
+agents/src/llm/duplex_adapter.ts
+  s_4dc110b916ccc5::t_61e2081011b4f3 529,536-539
+agents/src/llm/index.ts
+  s_4dc110b916ccc5::t_471a6dd2433abd 18,111-117,129
+agents/src/llm/llm.test.ts
+  s_4dc110b916ccc5::t_80c72c6c52d889 4-11,14,81-98,100-130,163-293
+agents/src/llm/llm.ts
+  s_4dc110b916ccc5::t_dffabd6a48c4fd 200,288,306-307,357-361,413,469-481
+agents/src/llm/openai_realtime/gpt_live_model.ts
+  s_4dc110b916ccc5::t_1f109b11284cc5 22,31,34-35,75-91,116,120-123,156-162,166,168-173,223-224,233,287-295,359-360,423-431,594-595,674-676,1018-1032,1052,1054,1056
+agents/src/llm/openai_realtime/gpt_live_types.ts
+  s_4dc110b916ccc5::t_6e6451476cc2fb 8,29-55,66,87,138
+agents/src/llm/openai_realtime/realtime_model.test.ts
+  s_4dc110b916ccc5::t_dd6e336a98d487 144-194,1217-1272
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_4dc110b916ccc5::t_7e5fe4135f5ee1 20-29,354,508,521-528,532,534-543,846,873-878,971,984-985,1353,1391,1396,1402-1408,1410-1426,1429-1432,1580-1582,1585-1588,1604,1612,1620,1622-1627,1638-1639,1830-1837,1839-1840,1845-1846,1849,1851,1854,1857,2390-2391,2396-2397,2423-2424
+agents/src/llm/realtime.ts
+  s_4dc110b916ccc5::t_0b47671f73ef25 108-132,155,195-197,202
+agents/src/llm/tool_context.ts
+  s_4dc110b916ccc5::t_c7b581792b1939 19,94-123,149,932-936
+agents/src/llm/utils.test.ts
+  s_4dc110b916ccc5::t_d9734439f7d06c 16,565-590
+agents/src/llm/utils.ts
+  s_4dc110b916ccc5::t_4cdc961c08cacc 22,617-619,622,624
+agents/src/stt/stt.ts
+  s_4dc110b916ccc5::t_0adf287472a987 39-40
+agents/src/telemetry/hosted_logs.test.ts
+  s_4dc110b916ccc5::t_df4bf774088e21 1-351
+agents/src/telemetry/hosted_logs.ts
+  s_4dc110b916ccc5::t_78cee2abe0dfab 1-352
+agents/src/telemetry/hosted_logs_startup.ts
+  s_4dc110b916ccc5::t_a4b8fddf93923e 1-6
+agents/src/telemetry/input_delta.ts
+  s_4dc110b916ccc5::t_7f9dc503e9a537 190-191
+agents/src/telemetry/pii.test.ts
+  s_4dc110b916ccc5::t_f9c973c5b41e52 12,37-38,41-46,58,120-148,226-240
+agents/src/telemetry/startup_spans.test.ts
+  s_4dc110b916ccc5::t_cbe07487d7a050 21-27,31,62,65,96-111
+agents/src/telemetry/trace_types.test.ts
+  s_4dc110b916ccc5::t_4ca56a6a206641 136-137,253
+agents/src/telemetry/trace_types.ts
+  s_4dc110b916ccc5::t_3b87b80f376a9d 177-178,246
+agents/src/telemetry/traces.ts
+  s_4dc110b916ccc5::t_3a9f8deb8a5590 56,852
+agents/src/telemetry/utils.test.ts
+  s_4dc110b916ccc5::t_46e4b4bfdbb7c5 83,86-88,93-106
+agents/src/telemetry/utils.ts
+  s_4dc110b916ccc5::t_ac4d1ad60cd48d 19-21
+agents/src/tts/fallback_adapter.test.ts
+  s_4dc110b916ccc5::t_e1870dec6425aa 21-27,30-37,238-277,484-536,877,880,887,1186
+agents/src/tts/index.ts
+  s_4dc110b916ccc5::t_4ab1b1adfc3e72 6
+agents/src/tts/stream_adapter.ts
+  s_4dc110b916ccc5::t_2a2b1b5913388c 11,29-32,44,89
+agents/src/vad.test.ts
+  s_4dc110b916ccc5::t_00e4ca5bbaa5c4 1-74
+agents/src/vad.ts
+  s_4dc110b916ccc5::t_a515796030c985 261-264
+agents/src/voice/agent.ts
+  s_4dc110b916ccc5::t_e288a862b41bd9 337-353
+agents/src/voice/agent_activity.test.ts
+  s_4dc110b916ccc5::t_f51af5d7d87262 48-52,1051-1116,1522-1523,1527-1545,1628,1643
+agents/src/voice/agent_activity.ts
+  s_4dc110b916ccc5::t_5508395ce7e73d 185,958-959,969-970,973-975,1870-1883,1885,1891,1893,2248,2583-2585,2671-2727,2851,2854,2891-2895,2908,2911-2914,3071,3229-3230,3246,3285-3311,3339,3357,3483-3487,3489,3495-3499,3530,3626-3661,3665,3700,3728,3735-3736,3979-3984,3987-3992,3994,3997,4015,4021,4728-4731,4739,4846-4847,4861-4862,4879-4880,4889-4892,4944,5419-5422,5430,5517-5525,5557-5558,5639-5640,5688-5691,5702,5710,5741,5757-5767,5769-5770,5773-5775,5780-5785,5787-5790,5798-5801,5817-5819,5823-5824,5831
+agents/src/voice/agent_activity_handoff.test.ts
+  s_4dc110b916ccc5::t_52be6cf3b162b4 317
+agents/src/voice/agent_activity_interrupted_commit.test.ts
+  s_4dc110b916ccc5::t_6bebcb50691092 12,14,89,109-115,254-423
+agents/src/voice/agent_activity_say_stream.test.ts
+  s_4dc110b916ccc5::t_55cd22c712f9ef 8,233,243,246
+agents/src/voice/agent_session.ts
+  s_4dc110b916ccc5::t_e762fe8740b026 95,149,165-168,659,662-664,1134-1137,1141,1184-1186,1258-1276,1334,1344-1348,1369-1371,1373-1374,1450-1455,1463-1474,1608-1610,1833,1845-1862,2034,2052,2255-2260
+agents/src/voice/agent_session_text_only.test.ts
+  s_4dc110b916ccc5::t_390d919bd9ee21 175-224
+agents/src/voice/amd/amd_test_utils.ts
+  s_4dc110b916ccc5::t_b79710b8039171 1-735
+agents/src/voice/amd/audio.test.ts
+  s_4dc110b916ccc5::t_d4485083dcdcae 1-171
+agents/src/voice/amd/chat_context.ts
+  s_4dc110b916ccc5::t_5b179288803538 1-177
+agents/src/voice/amd/corrections.test.ts
+  s_4dc110b916ccc5::t_ea87a6bf014909 1-169
+agents/src/voice/amd/detector.ts
+  s_4dc110b916ccc5::t_5b71e4a2ca7fa0 4-5,7,9-18,20-21,23,27-87,89-90,92-111,115-121,123,125-129,133-134,136,138-139,141,143-144,146,148-149,151-202,204-205,207-209,212-220,222-226,228-236,238-241,243-246,248-250,252-254,256-258,260-273,275-284,289,291-294,296-304,306-315,318-358,361-395,397-413,415-438,444-445,447-451,453-455,459-489,492-497,499-502,504-506,509-533,535-547,550-562,565-566,568-605,607-610,613-622,624-666,668,671-678,681-683,686-690,693-695,698-707,709-727,729-737,739,741-747,749,751-789,791-809,811-812,814-826,830-832,834-842,845-867,869-873,875-928,930-949,951-984,987-1004,1007-1014,1016-1034,1038-1091,1094-1096,1098-1099,1101-1123,1126-1133,1136-1172,1176-1196,1198-1207,1210-1217,1219-1240,1242-1245,1247-1252,1254-1261,1264-1267,1269,1271,1275-1285,1287-1322,1325-1341,1343-1361,1365-1367,1369-1370,1373-1375,1378-1387,1390-1399,1402-1409,1412-1418,1420-1429,1431,1433,1435-1437,1440-1445,1448-1469,1472-1473,1475,1477-1489,1491-1503,1505-1507,1509-1515,1517,1519-1520,1523-1531,1533-1537,1539-1541,1544-1550,1552-1558,1560,1562,1564-1569,1571,1574-1580,1584-1588,1591-1629,1632-1644,1647-1670,1673,1675,1677-1692,1694-1728,1730-1749,1751,1753,1755-1756,1758,1760,1762-1775,1777-1789,1791,1793-1794,1797,1799,1801,1803-1820,1823-1838,1841-1844,1846-1849,1852-1853,1855-1856
+agents/src/voice/amd/detector_context.test.ts
+  s_4dc110b916ccc5::t_79da73a1f6c54c 5-76,79-87,89-94,96-101,103-111,114-116,118-122,124-125,128-134,137-139,141-143,145-152,154-155,157-167,169,171-177,179,181-208,210-211,213-227,229-265,267-316,318-328,331-341,343-364,366-381,383-430,433-452,454-465,467-517,519-525,527-531,534-538,540-548,550,553-578,581-652,655-682,687-725,729-748,751-759,761-800,802-818,821-824,826-833,836-851,853-860,862-869,872-878,880-906,909-913,915-919,921,925-942,944-948,950-972,974-1047,1049-1052,1055-1060,1062-1070,1072-1074,1076-1084,1086-1105,1107-1108,1110-1113,1116-1131,1134-1165,1167-1222,1224-1252,1254-1262,1264-1280,1283-1328,1330-1377,1380-1390,1392-1393,1395-1447,1450-1479
+agents/src/voice/amd/detector_events.test.ts
+  s_4dc110b916ccc5::t_a9edda86c35657 1-116
+agents/src/voice/amd/detector_lifecycle.test.ts
+  s_4dc110b916ccc5::t_6b02b4b2a62d9e 1-1787
+agents/src/voice/amd/detector_turns.test.ts
+  s_4dc110b916ccc5::t_b9a2a5bc8aadda 1-926
+agents/src/voice/amd/events.ts
+  s_4dc110b916ccc5::t_de9cc646db1e16 1-197
+agents/src/voice/amd/fsm.test.ts
+  s_4dc110b916ccc5::t_6572da7f4cdd74 1-130
+agents/src/voice/amd/fsm.ts
+  s_4dc110b916ccc5::t_25f9be6553dd3d 1-95
+agents/src/voice/amd/index.ts
+  s_4dc110b916ccc5::t_a4af57fdfe08a9 1-16
+agents/src/voice/amd/inference.test.ts
+  s_4dc110b916ccc5::t_3f7a8788d038c5 1-308
+agents/src/voice/amd/inference.ts
+  s_4dc110b916ccc5::t_b9007e584e1b0b 1-360
+agents/src/voice/amd/models.test.ts
+  s_4dc110b916ccc5::t_ea1de9d5d9dfb8 1-854
+agents/src/voice/amd/realtime.test.ts
+  s_4dc110b916ccc5::t_1108540eb06826 1-1096
+agents/src/voice/amd/silence.test.ts
+  s_4dc110b916ccc5::t_569e70e404946e 1-1264
+agents/src/voice/amd/stt.test.ts
+  s_4dc110b916ccc5::t_cd3576535d925c 1-310
+agents/src/voice/amd/stt.ts
+  s_4dc110b916ccc5::t_6d70c352034b91 1-233
+agents/src/voice/audio_recognition.ts
+  s_4dc110b916ccc5::t_1e92fa94af7d50 168,623-624,1244-1249,1268-1273,1562,1565-1580,1605-1607,1751-1754,1844,1949,2314-2316,2322-2323,2328,2330,2336,2371,2608-2609
+agents/src/voice/audio_recognition_push_audio.test.ts
+  s_4dc110b916ccc5::t_99adcee092bd2b 127,134,177
+agents/src/voice/audio_recognition_turn_detection.test.ts
+  s_4dc110b916ccc5::t_ab06710b5652ae 35,38,62,84,137-140,150,345,584,589-591,598-599,606-637,774-775,778-780,794-800
+agents/src/voice/avatar/datastream_io.test.ts
+  s_4dc110b916ccc5::t_f020a6014f7236 12,35,42,49,60,65-106
+agents/src/voice/avatar/datastream_io.ts
+  s_4dc110b916ccc5::t_4307882cfde0e9 163-167
+agents/src/voice/eou_wait_span.test.ts
+  s_4dc110b916ccc5::t_4e0afa16e161a1 39,766-767,769-784
+agents/src/voice/events.ts
+  s_4dc110b916ccc5::t_815d48b77bb5f9 59-64,69-71,79,84,230-231,237-240,252-253,259-264,268-270,274-276
+agents/src/voice/generate_reply_tools.test.ts
+  s_4dc110b916ccc5::t_3e055b2a8617e7 1-337
+agents/src/voice/generation.ts
+  s_4dc110b916ccc5::t_6a42c3af373b0f 28,227-231,349-354,381,485-491,520,730-742,847-860,883-894,953,956,999
+agents/src/voice/generation_reader_abort.test.ts
+  s_4dc110b916ccc5::t_8823ebd5ae52ad 7,52-104,112-136
+agents/src/voice/generation_telemetry.test.ts
+  s_4dc110b916ccc5::t_8811dd8f6fde92 5,8,13,18,30,33,45-56,123,127-128,229-303
+agents/src/voice/generation_tools.test.ts
+  s_4dc110b916ccc5::t_ced3f1d97d7f50 7,138-208
+agents/src/voice/index.ts
+  s_4dc110b916ccc5::t_20f7dfb12ec32d 18
+agents/src/voice/io.ts
+  s_4dc110b916ccc5::t_235b64764524d7 173-177
+agents/src/voice/realtime_error_logging.test.ts
+  s_4dc110b916ccc5::t_3e98d93f90f3f1 4-19,22,24,26-27,29-34,36,38-51,53-74,76,78-86,88-113,115-116,118-120,122-129,131-135,137-141,143-152,154-156,158-160,162-173,175-189,191-199,202,204-259
+agents/src/voice/realtime_message_metrics.test.ts
+  s_4dc110b916ccc5::t_4eed40b35f383f 137
+agents/src/voice/realtime_overlapping_speech.test.ts
+  s_4dc110b916ccc5::t_62ba4d288db13a 250,368
+agents/src/voice/realtime_tool_output_commit.test.ts
+  s_4dc110b916ccc5::t_ff1549905b4e3a 13,15,25,396-495,601-638
+agents/src/voice/remote_session.test.ts
+  s_4dc110b916ccc5::t_55e3850374cd29 20-28,288-446
+agents/src/voice/remote_session.ts
+  s_4dc110b916ccc5::t_b8bebfb164e086 36,78,95,589,593,596-609,976,1004-1005,1134-1141,1143-1144,1147-1149,1598-1600
+agents/src/voice/report.ts
+  s_4dc110b916ccc5::t_0c2107ecdda085 184,187-189
+agents/src/voice/room_io/room_io.ts
+  s_4dc110b916ccc5::t_6d9ff013c91f45 511-515
+agents/src/voice/session_host_lifecycle.test.ts
+  s_4dc110b916ccc5::t_3eea42f905bdc4 332
+agents/src/voice/speech_handle.ts
+  s_4dc110b916ccc5::t_37bb8dd2e13c21 165-167
+agents/src/voice/tool_executor.test.ts
+  s_4dc110b916ccc5::t_7901a027fef8ce 7,103-127,212-281
+agents/src/voice/tool_executor.ts
+  s_4dc110b916ccc5::t_3497b919a15516 20,558-562,565,631-636
+agents/src/voice/tool_output_per_call.test.ts
+  s_4dc110b916ccc5::t_12d1bc0cb3be94 13,21-25,28,103-213
+agents/src/voice/transcription/synchronizer.test.ts
+  s_4dc110b916ccc5::t_d67d0e4a64642e 7,245-283
+agents/src/voice/transcription/synchronizer.ts
+  s_4dc110b916ccc5::t_04cda0cf452a5f 161,401-403,415-416
+agents/src/voice/turn_hooks.ts
+  s_4dc110b916ccc5::t_532d970d4572ca 1-52
+agents/src/worker.test.ts
+  s_4dc110b916ccc5::t_404cefee2d6521 14,21,25,53-82,234-309,409-412,444,452,469,482-483,503,505
+agents/src/worker.ts
+  s_4dc110b916ccc5::t_fce8aa82d2460f 52-54,71-72,74,463,467,543,568,757-774,836,857-860,890-896,997-999
+agents/src/workflows/twilio_connector_warm_transfer_lifecycle.test.ts
+  s_4dc110b916ccc5::t_0159bc73fa4a5c 55
+examples/src/connectors/README.md
+  s_4dc110b916ccc5::t_90e0b7b51fb447 120
+examples/src/gpt_live/gpt_live_decisions.ts
+  s_4dc110b916ccc5::t_e84ddd3af46375 15,17-27,29,36-56,59
+examples/src/telephony/README.md
+  s_4dc110b916ccc5::t_e76ea9ecb91553 1-474
+examples/src/telephony/amd.test.ts
+  s_4dc110b916ccc5::t_c71b65438b28c5 1-424
+examples/src/telephony/amd.ts
+  s_4dc110b916ccc5::t_0a77eb91026a30 1-146
+examples/src/telephony/amd_twilio_connector.test.ts
+  s_4dc110b916ccc5::t_f1c82fb251163d 1-174
+examples/src/telephony/amd_twilio_connector.ts
+  s_4dc110b916ccc5::t_a6811f53d2f4f6 1-213
+package.json
+  s_4dc110b916ccc5::t_89ac2e96099b30 48
+plugins/anam/CHANGELOG.md
+  s_4dc110b916ccc5::t_0bfe1cb4c0b262 3-16
+plugins/anam/etc/agents-plugin-anam.api.md
+  s_4dc110b916ccc5::t_bcaf19399666fe 10,13,28
+plugins/anam/package.json
+  s_4dc110b916ccc5::t_48f710fd48c99b 3
+plugins/anthropic/CHANGELOG.md
+  s_4dc110b916ccc5::t_4956abf68e326a 3-16
+plugins/anthropic/etc/agents-plugin-anthropic.api.md
+  s_4dc110b916ccc5::t_24fb847742b033 11,14,26,97
+plugins/anthropic/package.json
+  s_4dc110b916ccc5::t_e58c05a60f62f6 3
+plugins/assemblyai/CHANGELOG.md
+  s_4dc110b916ccc5::t_7ca59d9f4bdb5d 3-18
+plugins/assemblyai/README.md
+  s_4dc110b916ccc5::t_4f581a4bdbf3de 34-37,52
+plugins/assemblyai/etc/agents-plugin-assemblyai.api.md
+  s_4dc110b916ccc5::t_b306f44e6c712f 83
+plugins/assemblyai/package.json
+  s_4dc110b916ccc5::t_49015d9185c36e 3
+plugins/assemblyai/src/models.ts
+  s_4dc110b916ccc5::t_76c1c5067cd173 12
+plugins/assemblyai/src/stt-options.test.ts
+  s_4dc110b916ccc5::t_fb56018575998b 239,313
+plugins/assemblyai/src/stt.test.ts
+  s_4dc110b916ccc5::t_b2180bfca25ed5 4,9,127-243,250,273
+plugins/assemblyai/src/stt.ts
+  s_4dc110b916ccc5::t_99b7a97a97a0ed 33,110-112,260,306-307
+plugins/azure/CHANGELOG.md
+  s_4dc110b916ccc5::t_2a0034821e4fee 3-16
+plugins/azure/package.json
+  s_4dc110b916ccc5::t_7ac83c89394d10 3
+plugins/baseten/CHANGELOG.md
+  s_4dc110b916ccc5::t_8e922b064a9903 3-16
+plugins/baseten/package.json
+  s_4dc110b916ccc5::t_cf2b62f28eb8d4 3
+plugins/bey/CHANGELOG.md
+  s_4dc110b916ccc5::t_becc7acb91acb3 3-16
+plugins/bey/etc/agents-plugin-bey.api.md
+  s_4dc110b916ccc5::t_944e8b4ae737d7 10,13,28
+plugins/bey/package.json
+  s_4dc110b916ccc5::t_aa6ba26c280294 3
+plugins/cartesia/CHANGELOG.md
+  s_4dc110b916ccc5::t_4df2271fac6a27 3-16
+plugins/cartesia/package.json
+  s_4dc110b916ccc5::t_3998c4f4d03ab4 3
+plugins/cerebras/CHANGELOG.md
+  s_4dc110b916ccc5::t_20c3d7010473d3 3-18
+plugins/cerebras/etc/agents-plugin-cerebras.api.md
+  s_4dc110b916ccc5::t_8b5874cda381b6 10,13,27
+plugins/cerebras/package.json
+  s_4dc110b916ccc5::t_b7c9e272d1c7e4 3
+plugins/deepgram/CHANGELOG.md
+  s_4dc110b916ccc5::t_ba6ac51a6d5eef 3-16
+plugins/deepgram/package.json
+  s_4dc110b916ccc5::t_ab547dae73067b 3
+plugins/did/CHANGELOG.md
+  s_4dc110b916ccc5::t_7127bc6b120552 3-16
+plugins/did/etc/agents-plugin-did.api.md
+  s_4dc110b916ccc5::t_6fbd544c88bda9 10,13,28
+plugins/did/package.json
+  s_4dc110b916ccc5::t_480a77e643714a 3
+plugins/elevenlabs/CHANGELOG.md
+  s_4dc110b916ccc5::t_4ba74e97b9eaa8 3-20
+plugins/elevenlabs/README.md
+  s_4dc110b916ccc5::t_07cfa6b85f3595 19-67
+plugins/elevenlabs/etc/agents-plugin-elevenlabs.api.md
+  s_4dc110b916ccc5::t_2c50e419b201d4 32-36,40,72,107,137,163-164,184-188,339-340
+plugins/elevenlabs/package.json
+  s_4dc110b916ccc5::t_0742c7520128f0 3
+plugins/elevenlabs/src/_turn_detection.ts
+  s_4dc110b916ccc5::t_26cedd9ab768f7 1-338
+plugins/elevenlabs/src/models.ts
+  s_4dc110b916ccc5::t_d069da49d13118 25-31
+plugins/elevenlabs/src/stt.test.ts
+  s_4dc110b916ccc5::t_7c7f3c50e64b09 4-13,19-21,91-137,281-353,370-440,444-2137,2189,2270-2297
+plugins/elevenlabs/src/stt.ts
+  s_4dc110b916ccc5::t_cc5ced8c155871 15,29,43-62,82,86-93,108-109,114,131,169,263,267-284,288,324-326,329,334,341,347-348,355,364-379,381-382,592,597-603,611-618,626,630,649,675,678-679,696-704,713,718-721,769,771,774-775,777,807-814,832,851,864,878-886,888-892,915-920,926-931,934-937,953-954,956-962,969,1108-1114,1116-1120,1122,1142-1145,1161-1167,1178-1190
+plugins/fishaudio/CHANGELOG.md
+  s_4dc110b916ccc5::t_66589f87580501 3-16
+plugins/fishaudio/package.json
+  s_4dc110b916ccc5::t_d83f991c7ed4f8 3
+plugins/google/CHANGELOG.md
+  s_4dc110b916ccc5::t_49eb020245569d 3-32
+plugins/google/package.json
+  s_4dc110b916ccc5::t_d1cc5df95611cd 3
+plugins/google/src/llm.ts
+  s_4dc110b916ccc5::t_25b5bcd79bd445 28-31,41-48,61-85,141-143,284-285,471,491,496-500,583-585
+plugins/google/src/llm_long_decode.test.ts
+  s_4dc110b916ccc5::t_a3d6e202c27cac 86,90-96,98,151-153,254-351
+plugins/google/src/models.ts
+  s_4dc110b916ccc5::t_0abb6d9485cac7 103-105
+plugins/google/src/realtime/realtime_api.ts
+  s_4dc110b916ccc5::t_474a1921a22d50 250,520-534,557-558,561-563,620,623-637,672-673,991,993-995,1120,1150-1152
+plugins/google/src/realtime/realtime_session_options.test.ts
+  s_4dc110b916ccc5::t_fe6c4ce6e881ef 1-132
+plugins/hume/CHANGELOG.md
+  s_4dc110b916ccc5::t_a023862bd40fde 3-16
+plugins/hume/etc/agents-plugin-hume.api.md
+  s_4dc110b916ccc5::t_b3bf4a0f163903 10
+plugins/hume/package.json
+  s_4dc110b916ccc5::t_1d8718476ed185 3
+plugins/inworld/CHANGELOG.md
+  s_4dc110b916ccc5::t_1bfe324be52aa1 3-20
+plugins/inworld/etc/agents-plugin-inworld.api.md
+  s_4dc110b916ccc5::t_1aa0d972b411fe 12
+plugins/inworld/package.json
+  s_4dc110b916ccc5::t_d71ff7820e1e80 3
+plugins/krisp/CHANGELOG.md
+  s_4dc110b916ccc5::t_be44499a174b03 3-18
+plugins/krisp/package.json
+  s_4dc110b916ccc5::t_109adfe8e15287 3
+plugins/lemonslice/CHANGELOG.md
+  s_4dc110b916ccc5::t_b64d11f0a0fd33 3-18
+plugins/lemonslice/package.json
+  s_4dc110b916ccc5::t_231b457beeb56d 3
+plugins/liveavatar/CHANGELOG.md
+  s_4dc110b916ccc5::t_8c5d981efac25b 3-16
+plugins/liveavatar/etc/agents-plugin-liveavatar.api.md
+  s_4dc110b916ccc5::t_6ed3975fe0a317 10,13,28
+plugins/liveavatar/package.json
+  s_4dc110b916ccc5::t_971e7a2e597f41 3
+plugins/livekit/CHANGELOG.md
+  s_4dc110b916ccc5::t_a0ed5838ed3818 3-16
+plugins/livekit/etc/agents-plugin-livekit.api.md
+  s_4dc110b916ccc5::t_13377528b5cec7 10,13,26
+plugins/livekit/package.json
+  s_4dc110b916ccc5::t_011f292dda14a0 3
+plugins/meta/CHANGELOG.md
+  s_4dc110b916ccc5::t_334bcff3861c99 3-16
+plugins/meta/package.json
+  s_4dc110b916ccc5::t_5d7b77c02f5156 3
+plugins/minimax/CHANGELOG.md
+  s_4dc110b916ccc5::t_26f8cd050da104 3-16
+plugins/minimax/package.json
+  s_4dc110b916ccc5::t_b73f5f824b57ca 3
+plugins/mistral/CHANGELOG.md
+  s_4dc110b916ccc5::t_b802a881dd0371 3-18
+plugins/mistral/package.json
+  s_4dc110b916ccc5::t_6d2fc204ad7d28 3
+plugins/mistralai/CHANGELOG.md
+  s_4dc110b916ccc5::t_64a2f49abe8e73 3-24
+plugins/mistralai/package.json
+  s_4dc110b916ccc5::t_28c03b24f53c77 3
+plugins/neuphonic/CHANGELOG.md
+  s_4dc110b916ccc5::t_5c525f5f2d4715 3-16
+plugins/neuphonic/etc/agents-plugin-neuphonic.api.md
+  s_4dc110b916ccc5::t_1673a5a85eb1f2 10
+plugins/neuphonic/package.json
+  s_4dc110b916ccc5::t_2ad19e94ed3781 3
+plugins/nvidia/CHANGELOG.md
+  s_4dc110b916ccc5::t_282303008f4817 1-17
+plugins/nvidia/package.json
+  s_4dc110b916ccc5::t_773502a17179d0 3
+plugins/openai/CHANGELOG.md
+  s_4dc110b916ccc5::t_6e5c6f3fed63ef 3-20
+plugins/openai/package.json
+  s_4dc110b916ccc5::t_68ab9b0829307a 3
+plugins/openai/src/realtime/gpt_live_model.test.ts
+  s_4dc110b916ccc5::t_65ecd7cfef1740 456,511-658
+plugins/openai/src/realtime/gpt_live_model.ts
+  s_4dc110b916ccc5::t_0659f0afe7ece8 10-12
+plugins/perplexity/CHANGELOG.md
+  s_4dc110b916ccc5::t_c47a5e41c18cef 3-18
+plugins/perplexity/package.json
+  s_4dc110b916ccc5::t_1c36457907ea89 3
+plugins/phonic/CHANGELOG.md
+  s_4dc110b916ccc5::t_fe07ea64996074 3-20
+plugins/phonic/etc/agents-plugin-phonic.api.md
+  s_4dc110b916ccc5::t_1e7e113842407a 10,13,26,46-47,111,137,172-173,244
+plugins/phonic/package.json
+  s_4dc110b916ccc5::t_bf022b4bddf3c2 3
+plugins/phonic/src/realtime/realtime_model.test.ts
+  s_4dc110b916ccc5::t_4b784ddbc728e8 1-100
+plugins/phonic/src/realtime/realtime_model.ts
+  s_4dc110b916ccc5::t_3f427f6290ae83 428-429,471-472,499,514-532,554,730,749,862,864-866,1004,1017
+plugins/protoface/CHANGELOG.md
+  s_4dc110b916ccc5::t_95999100e7ba7e 3-16
+plugins/protoface/etc/agents-plugin-protoface.api.md
+  s_4dc110b916ccc5::t_580cdcabd2f87f 10,13,28
+plugins/protoface/package.json
+  s_4dc110b916ccc5::t_eba3acf0818fde 3
+plugins/resemble/CHANGELOG.md
+  s_4dc110b916ccc5::t_921ae3d3f1be4c 3-16
+plugins/resemble/etc/agents-plugin-resemble.api.md
+  s_4dc110b916ccc5::t_621267357d0c5b 10
+plugins/resemble/package.json
+  s_4dc110b916ccc5::t_4695b446cf9d35 3
+plugins/rime/CHANGELOG.md
+  s_4dc110b916ccc5::t_b8109046cb3f7e 3-16
+plugins/rime/package.json
+  s_4dc110b916ccc5::t_ab024da3d3ea6b 3
+plugins/runway/CHANGELOG.md
+  s_4dc110b916ccc5::t_12061f6bea0f55 3-16
+plugins/runway/etc/agents-plugin-runway.api.md
+  s_4dc110b916ccc5::t_29996312eb43a7 10,13,28
+plugins/runway/package.json
+  s_4dc110b916ccc5::t_653f3781320871 3
+plugins/sarvam/CHANGELOG.md
+  s_4dc110b916ccc5::t_db4983943d5a6f 3-16
+plugins/sarvam/etc/agents-plugin-sarvam.api.md
+  s_4dc110b916ccc5::t_c807b2a511340f 12
+plugins/sarvam/package.json
+  s_4dc110b916ccc5::t_63d73b2590376b 3
+plugins/silero/CHANGELOG.md
+  s_4dc110b916ccc5::t_b61b02e8a85f7f 3-16
+plugins/silero/package.json
+  s_4dc110b916ccc5::t_d0c5c9cb820e75 3,38
+plugins/soniox/CHANGELOG.md
+  s_4dc110b916ccc5::t_865b3f388f180f 3-20
+plugins/soniox/package.json
+  s_4dc110b916ccc5::t_991a25096e1b83 3
+plugins/soniox/src/stt.test.ts
+  s_4dc110b916ccc5::t_f2d76984665992 48-57,800-987
+plugins/soniox/src/stt.ts
+  s_4dc110b916ccc5::t_6cba2ba89e31d0 11,80-90,126-131,164-170,182,192,197-218,269-270,335-336,356,362,364,366-372
+plugins/soniox/src/tts.test.ts
+  s_4dc110b916ccc5::t_6a3bc6f33bc53b 384-463
+plugins/speechify/CHANGELOG.md
+  s_4dc110b916ccc5::t_74777cfde6f4ed 3-16
+plugins/speechify/package.json
+  s_4dc110b916ccc5::t_18b0a6928f00aa 3
+plugins/synthesia/CHANGELOG.md
+  s_4dc110b916ccc5::t_afab8c9602ebc6 3-16
+plugins/synthesia/etc/agents-plugin-synthesia.api.md
+  s_4dc110b916ccc5::t_122ef2313b580b 10,28
+plugins/synthesia/package.json
+  s_4dc110b916ccc5::t_f1b7ffcdde109c 3
+plugins/tavus/CHANGELOG.md
+  s_4dc110b916ccc5::t_a21451db4ce439 3-16
+plugins/tavus/etc/agents-plugin-tavus.api.md
+  s_4dc110b916ccc5::t_0cb476e2ab4223 10,13,28,45,123
+plugins/tavus/package.json
+  s_4dc110b916ccc5::t_01e4968342718a 3
+plugins/tavus/src/api.test.ts
+  s_4dc110b916ccc5::t_448614ba45b913 104,110,123,133-152
+plugins/tavus/src/api.ts
+  s_4dc110b916ccc5::t_c36b5a7e2cab48 17-18,123,128-129,132-133,139,144,191-200,234-237
+plugins/tavus/src/avatar.test.ts
+  s_4dc110b916ccc5::t_1280b89e6cdb7c 60-104
+plugins/tavus/src/avatar.ts
+  s_4dc110b916ccc5::t_3be72f2db36d39 197-216
+plugins/test/CHANGELOG.md
+  s_4dc110b916ccc5::t_83a53f522ae10e 3-16
+plugins/test/package.json
+  s_4dc110b916ccc5::t_6811cfcc5f3038 3
+plugins/trugen/CHANGELOG.md
+  s_4dc110b916ccc5::t_967d13855c87f3 3-16
+plugins/trugen/etc/agents-plugin-trugen.api.md
+  s_4dc110b916ccc5::t_c8a2b814864756 10,13,28
+plugins/trugen/package.json
+  s_4dc110b916ccc5::t_71203dc0933935 3
+plugins/xai/CHANGELOG.md
+  s_4dc110b916ccc5::t_b8d448d4e7f5eb 3-24
+plugins/xai/package.json
+  s_4dc110b916ccc5::t_c22df0a1954aac 3
+plugins/xai/src/realtime/realtime_model.test.ts
+  s_4dc110b916ccc5::t_4f7ce7910cc558 32-39
+plugins/xai/src/realtime/realtime_model.ts
+  s_4dc110b916ccc5::t_5b56744a6fe8af 95,98-99
+pnpm-lock.yaml
+  s_4dc110b916ccc5::t_3b51dda3ac1e59 10-11,109-111,140-141,247,376,450,478,509,534,568,596,633,667,701,726,760,794,840,867,895,913,926,957,988,1044,1072,1097,1115,1125,1156,1184,1218,1249,1271,1293,1324,1367,1392,1426,1453-1454,1457,1485,1512,1534,1559,1590,1615,1652,2487-2488,2492-2493,2497-2498,2502-2503,2507-2508,2512-2513,2599-2604,2611-2616,2624-2630,2638-2644,2651-2656,2661-2664,2669-2670,4340-4342,5347-5349,5358-5361,5455-5457,5606-5608,5706-5708,5803-5806,6952,6955,6958,6961,6964,6967,6971-6975,7011,7014,7050-7052,7056-7058,7062-7064,7068-7070,7074-7076,7087-7096,7106,7110,7113,7208,7216,8977-8978,9986-9989,10023-10038,10138-10142,10355-10356,10540-10543,10639-10640
+pnpm-workspace.yaml
+  s_4dc110b916ccc5::t_4b8f45bfa42cac 37
+turbo.json
+  s_4dc110b916ccc5::t_5475351f027ea3 114
+.changeset/tts-stream-retry-input.md
+  s_d8632ac7dd62a4::t_d65ecac918372e 3-12,15
+agents/etc/agents.api.md
+  s_d8632ac7dd62a4::t_6b31afdd8f34f0 135-136,157-158,476-481,519,524-525,545-546,550-551,594-599,643-646,822-826,828-841,843-845,847-849,851-860,866-867,877-878,882-917,919-923,928-937,939,941-944,950-951,953-955,959-960,964-980,1057,1274-1276,1286-1288,1322-1324,1857-1858,2271,2637,2652,2663-2664,2891,2931-2932,2963-2970,2976-2985,3001,3004,3032-3047,3053-3112,3142-3159,3304-3306,3920-3929,4324,4326-4327,4468,4528-4530,4574-4576,4597,4701,4985-4987,4991-4993,5018-5027,5051-5062,5100-5104,5260,5334-5337,5348,5574,5597,5601,5607,5613-5614,5714-5716,6123-6124,6126,6543,6562,6650-6651,6691-6693,6705,6724-6733,6838,6847,6955-6956,7200,7376-7377,7742-7743,7947,8211,8229,8364,8381,8421,8925-8935,9091-9092,9124,9268,9318,9361,9394,9644,9649,9888-9890,9892-9894,9896-9899,10242,10263,10265-10266,10269,10271-10276
+agents/src/inference/tts.ts
+  s_d8632ac7dd62a4::t_0fb10e35abf72b 7,30,37-38,287-311,324-328,355-359,380,428,553,563,565,570-572,585-621,805-813,815-816,818-828,845-847,849,855-856,897-906,990-991,1019,1043-1045,1052-1053
+agents/src/tts/fallback_adapter.ts
+  s_d8632ac7dd62a4::t_d89e2bddd8adc2 15-21,30-31,150,179-180,182-189,192-193,348,351-352,466,569,663,847
+agents/src/tts/tts.test.ts
+  s_d8632ac7dd62a4::t_557a465af58648 293-374,376-475
+plugins/baseten/etc/agents-plugin-baseten.api.md
+  s_d8632ac7dd62a4::t_e1ce8584f91c18 12,26
+plugins/google/etc/agents-plugin-google.api.md
+  s_d8632ac7dd62a4::t_0af509fa55ed8d 140,315-317,409-410,412,585
+plugins/minimax/etc/agents-plugin-minimax.api.md
+  s_d8632ac7dd62a4::t_a64d9f70a852a8 10
+plugins/openai/etc/agents-plugin-openai.api.md
+  s_d8632ac7dd62a4::t_258edf559bd84d 167,371-424,441-443,447,564-567,599,604,615,630,1289-1291,1382,1409,1421-1422,1440-1441,1953,2006-2007
+plugins/perplexity/etc/agents-plugin-perplexity.api.md
+  s_d8632ac7dd62a4::t_9a6482364385f7 11-12,15,26,29
+plugins/rime/etc/agents-plugin-rime.api.md
+  s_d8632ac7dd62a4::t_6ed4405cc1c7b1 46-47
+plugins/rime/src/stream.ts
+  s_d8632ac7dd62a4::t_97b38a4bdf0d20 35-36
+plugins/soniox/etc/agents-plugin-soniox.api.md
+  s_d8632ac7dd62a4::t_b2df0f345e0648 120-121
+plugins/soniox/src/tts.ts
+  s_d8632ac7dd62a4::t_c57e54c9c50221 325-326,332-339,415,425-428,431-436,438-445,447,449-466
+plugins/speechify/etc/agents-plugin-speechify.api.md
+  s_d8632ac7dd62a4::t_68a6630913182d 32-33
+plugins/speechify/src/tts.ts
+  s_d8632ac7dd62a4::t_24e032e0630c08 226-227
+plugins/xai/etc/agents-plugin-xai.api.md
+  s_d8632ac7dd62a4::t_f5343dfd74000e 83-84,86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7e2bb32e58d45b97503a18a3c6d3159fb28cfc4d",
+  "prompts": {},
+  "sessions": {
+    "s_4dc110b916ccc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2137c-bd0f-7553-bc58-3b3071c2e2fb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    },
+    "s_d8632ac7dd62a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_d8632ac7dd62a4",
+        "model": "unknown"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
