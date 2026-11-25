@@ -1,0 +1,25 @@
+plugins/elevenlabs/src/tts.test.ts
+  s_4dc110b916ccc5::t_54e2b33a44f980 1059-1062,1088-1089
+agents/etc/agents.api.md
+  s_4dc110b916ccc5::t_473f716cbd10c8 8349-8350
+agents/src/tts/tts.ts
+  s_4dc110b916ccc5::t_ce5ab1daa4c9ce 41-42,768-771
+plugins/elevenlabs/src/tts.ts
+  s_4dc110b916ccc5::t_33f9fe55368bd0 1401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05328496654f111e6c050fddbe01a974f5309ac3",
+  "prompts": {},
+  "sessions": {
+    "s_4dc110b916ccc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2137c-bd0f-7553-bc58-3b3071c2e2fb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
