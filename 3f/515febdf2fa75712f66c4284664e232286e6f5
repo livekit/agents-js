@@ -1,0 +1,66 @@
+.changeset/hosted-logs-default-export.md
+  s_4dc110b916ccc5::t_f0a80dad831f6b 1-5
+agents/src/ipc/job_proc_lazy_main.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 137,183
+plugins/sarvam/src/tts.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 8,575-577,579-584,586-593,595-600,602-610,612-615,617-620,624-625,627-628,630-640,643-654,659,671
+  s_4dc110b916ccc5::t_0fc6fdacfa2778 658
+plugins/elevenlabs/src/tts.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 1225,1263-1265,1270-1271,1306,1313,1369,1379,1381,1453,1466
+agents/etc/agents.api.md
+  s_4dc110b916ccc5::t_f0a80dad831f6b 5072-5073,10273-10277
+agents/src/job.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 580-585,638,643
+agents/src/voice/realtime_message_metrics.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 139
+agents/src/voice/agent_session_text_only.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 154,172,178,190,206
+.changeset/elevenlabs-interrupted-context.md
+  s_4dc110b916ccc5::t_f0a80dad831f6b 1-5
+agents/src/voice/input_delta_session.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 90
+agents/src/tts/tts.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 371,373,839-840,848-852
+plugins/resemble/src/tts.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 72-73,203-204
+agents/src/job.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 445-446,765-775,779,785,789
+plugins/elevenlabs/src/tts.test.ts
+  s_4dc110b916ccc5::t_d5ae14b2ed12b9 1058-1059,1064-1068
+  s_4dc110b916ccc5::t_2380d0dc1ca9bf 4-5,8,971,980-1010,1013-1019,1023-1028,1036,1039
+plugins/soniox/src/tts.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 354,392-398,410,426-432,435-437
+.changeset/tts-stream-retry-input.md
+  s_4dc110b916ccc5::t_2dadcb03b05c11 15-17
+agents/src/voice/agent_session.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 234-248,1130-1133,1156
+agents/src/workflows/twilio_connector_warm_transfer_lifecycle.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 55
+plugins/sarvam/src/tts.test.ts
+  s_4dc110b916ccc5::t_43e10420e17bf3 10,44-46
+  s_4dc110b916ccc5::t_d5ae14b2ed12b9 4,7-8,26-43,47-75
+plugins/resemble/src/stream.test.ts
+  s_4dc110b916ccc5::t_d5ae14b2ed12b9 4,69-70,111-125
+  s_4dc110b916ccc5::t_15e2e386da9f48 126-127
+agents/src/voice/agent_session.test.ts
+  s_4dc110b916ccc5::t_f0a80dad831f6b 10,211-220
+  s_4dc110b916ccc5::t_90fa3bed81a5e4 221-223
+plugins/resemble/etc/agents-plugin-resemble.api.md
+  s_4dc110b916ccc5::t_206b98f4552540 45,62-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f515febdf2fa75712f66c4284664e232286e6f5",
+  "prompts": {},
+  "sessions": {
+    "s_4dc110b916ccc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2137c-bd0f-7553-bc58-3b3071c2e2fb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
