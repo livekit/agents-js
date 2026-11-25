@@ -1,0 +1,26 @@
+plugins/elevenlabs/package.json
+  s_4dc110b916ccc5::t_f12ce1bd2ed83b 42
+plugins/elevenlabs/src/tts.test.ts
+  s_4dc110b916ccc5::t_f12ce1bd2ed83b 13-17,1071-1076,1105-1111,1114-1115
+  s_4dc110b916ccc5::t_c5c0d8dbf477bc 4-11,1102-1104
+agents/src/tts/tts.ts
+  s_4dc110b916ccc5::t_0ed0a8c43f29ee 373-374,378-379,771-773
+pnpm-lock.yaml
+  s_4dc110b916ccc5::t_4009517a543301 764-766
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18098a9087762d88821717915dd4f1710b6e3d24",
+  "prompts": {},
+  "sessions": {
+    "s_4dc110b916ccc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2137c-bd0f-7553-bc58-3b3071c2e2fb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
