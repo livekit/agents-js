@@ -1,0 +1,19 @@
+plugins/sarvam/src/tts.ts
+  s_4dc110b916ccc5::t_04b2e44e769342 578,583,588,633,646-654,664-671,689
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bbcffec718be04f498d2e8950b8c9c9d50e09502",
+  "prompts": {},
+  "sessions": {
+    "s_4dc110b916ccc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2137c-bd0f-7553-bc58-3b3071c2e2fb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
