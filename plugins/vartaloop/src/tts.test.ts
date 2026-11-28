@@ -314,6 +314,37 @@ describe('Vartaloop streaming pool', () => {
     }
   });
 
+  it('rejects with a retryable APIStatusError when rate limited (429)', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    serveVartaloop(wss, {
+      onUtterance: (ws, utterance) => {
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            request_id: utterance.request_id,
+            error: 'too many requests',
+            status: 429,
+          }),
+        );
+        return false;
+      },
+    });
+
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    const errorEvent = once(vartaloop, 'error') as Promise<Parameters<tts.TTSCallbacks['error']>>;
+    try {
+      expect(await synthesizeTurn(vartaloop, ['busy turn.'])).toHaveLength(0);
+
+      const [{ error }] = await errorEvent;
+      expect(error).toBeInstanceOf(APIStatusError);
+      expect((error as APIStatusError).statusCode).toBe(429);
+      expect((error as APIStatusError).retryable).toBe(true);
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
   it('applies updateOptions to the next utterance without reconnecting', async () => {
     const { wss, baseURL } = await startWebSocketServer();
     const server = serveVartaloop(wss);

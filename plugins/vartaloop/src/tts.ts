@@ -1003,8 +1003,9 @@ const toBuffer = (data: RawData): Buffer => {
 };
 
 /**
- * An API error with the server's status. 503 (every worker busy, retry after `Retry-After`) and
- * 5xx are retryable; 4xx (bad text, voice, key, credits) are not.
+ * An API error with the server's status. `APIStatusError` decides what is retryable: 5xx (503 is
+ * every worker busy, retry after `Retry-After`), 408 and 429 are; the other 4xx (bad text, voice,
+ * key, credits) are not.
  */
 const statusError = (
   status: number,
@@ -1027,7 +1028,7 @@ const statusError = (
   }
   return new APIStatusError({
     message: `Vartaloop returned error: ${message}`,
-    options: { statusCode: status, requestId, body, retryable: status >= 500 },
+    options: { statusCode: status, requestId, body },
   });
 };
 
