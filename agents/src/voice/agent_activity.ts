@@ -5433,15 +5433,16 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (functionToolsExecutedEvent.functionCallOutputs.length > 0) {
-      // wait all speeches played before updating the tool output and generating the response
-      // most realtime models dont support generating multiple responses at the same time
-      while (this.currentSpeech || this.speechQueue.size() > 0) {
+      // most realtime models run one response at a time, so a reply waits for the floor;
+      // an interrupted speech asks for none and sends its outputs at once, as the pipeline
+      while (!speechHandle.interrupted && (this.currentSpeech || this.speechQueue.size() > 0)) {
         if (
           this.currentSpeech &&
           !this.currentSpeech.done() &&
           this.currentSpeech !== speechHandle
         ) {
-          await this.currentSpeech.waitForPlayout();
+          // an interrupt during the wait also ends it
+          await speechHandle.waitIfNotInterrupted([this.currentSpeech.waitForPlayout()]);
         } else {
           // Don't block the event loop
           await new ThrowsPromise<void, never>((resolve) => setImmediate(resolve));
@@ -5514,7 +5515,11 @@ export class AgentActivity implements RecognitionHooks {
       }
     }
 
-    if (!functionToolsExecutedEvent.hasToolReply) {
+    // a model that replies to tool output itself does so even for an interrupted speech
+    const autoReply = realtimeModel.capabilities.autoToolReplyGeneration;
+    const toolReplyExpected =
+      functionToolsExecutedEvent.hasToolReply && (autoReply || !speechHandle.interrupted);
+    if (!toolReplyExpected) {
       // no reply follows, so nothing else clears the "thinking" the tool asserted
       const noPendingSpeech =
         !this.speechQueue.peek() && (!this._currentSpeech || this._currentSpeech.done());
@@ -5525,7 +5530,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     // the model generates the reply itself: its next generation continues this turn
-    if (realtimeModel.capabilities.autoToolReplyGeneration) {
+    if (autoReply) {
       this.autoToolReplyTurn.hold(speechHandle);
       return;
     }
