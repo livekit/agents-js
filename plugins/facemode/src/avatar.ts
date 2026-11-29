@@ -10,6 +10,7 @@ import {
 } from '@livekit/agents';
 import type { AudioFrame, Room } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
+import { performance } from 'node:perf_hooks';
 import { AccessToken } from 'livekit-server-sdk';
 import { WebSocket } from 'ws';
 import { FaceModeAPI, FaceModeApiError, FaceModeError, FaceModeProtocolError } from './api.js';
@@ -23,6 +24,7 @@ const WS_HANDSHAKE_TIMEOUT_MS = 240000;
 const INGESTION_INITIAL_RETRY_MS = 250;
 const INGESTION_MAX_RETRY_MS = 2000;
 const APPLICATION_KEEPALIVE_MS = 15000;
+const APPLICATION_PONG_TIMEOUT_MS = 2 * APPLICATION_KEEPALIVE_MS;
 const END_ACK_TIMEOUT_MS = 3000;
 const PROTOCOL_RESPONSE_TIMEOUT_MS = 15000;
 const RECONNECT_MAX_ATTEMPTS = 2;
@@ -218,6 +220,7 @@ export class AvatarSession extends voice.AvatarSession {
   private protocolStartedAck = false;
   private protocolError: Error | null = null;
   private keepaliveTimer: NodeJS.Timeout | null = null;
+  private lastPongAt: number | null = null;
   private inputFormat: InputFormat | null = null;
   private outputSlot: AudioOutputSlot | null = null;
   private audioOutput: FaceModeAudioOutput | null = null;
@@ -591,6 +594,7 @@ export class AvatarSession extends voice.AvatarSession {
     const inputFormat = this.inputFormat;
     if (!session || !inputFormat) return;
     this.protocolStartedAck = false;
+    this.lastPongAt = null;
     let lastError: Error | null = null;
     for (let attempt = 1; attempt <= RECONNECT_MAX_ATTEMPTS; attempt += 1) {
       if (this.stopped || this.sessionTerminated || this.protocolError) return;
@@ -884,6 +888,7 @@ export class AvatarSession extends voice.AvatarSession {
         return;
       }
       this.protocolStartedAck = true;
+      this.lastPongAt = performance.now();
       this.protocolStarted?.resolve();
       this.#logger.info({ session: this.sessionLogMarker }, 'FaceMode protocol started');
     } else if (message.type === 'error') {
@@ -897,6 +902,8 @@ export class AvatarSession extends voice.AvatarSession {
           `FaceMode session is ending: ${String(message.reason ?? 'unknown')}`,
         ),
       );
+    } else if (message.type === 'pong') {
+      this.lastPongAt = performance.now();
     } else if (message.type === 'utterance_ended') {
       this.resolvePendingPlayback(message);
     } else if (message.type === 'ended') {
@@ -919,9 +926,21 @@ export class AvatarSession extends voice.AvatarSession {
   private startApplicationKeepalive(): void {
     this.stopApplicationKeepalive();
     this.keepaliveTimer = setInterval(() => {
-      if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) return;
+      const socket = this.websocket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      if (
+        this.lastPongAt !== null &&
+        performance.now() - this.lastPongAt > APPLICATION_PONG_TIMEOUT_MS
+      ) {
+        this.#logger.warn(
+          { session: this.sessionLogMarker, timeoutMs: APPLICATION_PONG_TIMEOUT_MS },
+          'FaceMode keepalive timed out without pong; terminating WebSocket',
+        );
+        socket.terminate();
+        return;
+      }
       try {
-        this.websocket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        socket.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
       } catch (error) {
         this.setProtocolError(error instanceof Error ? error : new Error(String(error)));
       }
@@ -1002,6 +1021,7 @@ export class AvatarSession extends voice.AvatarSession {
     this.inputFormat = null;
     this.sessionLogMarker = null;
     this.sessionTerminated = false;
+    this.lastPongAt = null;
     this.pendingPlayback.clear();
   }
 }

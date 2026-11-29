@@ -66,6 +66,7 @@ vi.mock('ws', async () => {
 
     terminate(): void {
       this.readyState = MockWebSocket.CLOSED;
+      queueMicrotask(() => this.emit('close', 1006));
     }
   }
 
@@ -346,6 +347,25 @@ describe('FaceMode AvatarSession', () => {
     expect(socket.sent[3]).toBe('{"type":"cancel_utterance","seq":1}');
 
     now.mockRestore();
+    await avatar.aclose();
+  });
+
+  it('terminates a silent socket when application pongs time out', async () => {
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    await avatar.start(fakeAgentSession(), fakeRoom(), LIVEKIT);
+    const socket = websocketState.instances[0];
+    if (!socket) throw new Error('FaceMode WebSocket was not created');
+
+    vi.useFakeTimers();
+    try {
+      (avatar as unknown as { startApplicationKeepalive(): void }).startApplicationKeepalive();
+      (avatar as unknown as { lastPongAt: number }).lastPongAt = -1000000;
+      vi.advanceTimersByTime(15001);
+      expect(socket.readyState).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+
     await avatar.aclose();
   });
 
