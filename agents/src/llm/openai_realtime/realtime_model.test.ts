@@ -1848,6 +1848,30 @@ describe('RealtimeModel Azure Entra token provider', () => {
     }
   });
 
+  it('wraps provider failures in a retryable APIConnectionError', async () => {
+    stubTaskRuntime();
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider: async () => {
+        throw new Error('token endpoint unavailable');
+      },
+      baseURL: 'https://example.openai.azure.com/openai',
+    });
+    const session = model.session();
+
+    try {
+      const error = await (session as unknown as WsConnInternals)
+        .createWsConn()
+        .then(() => undefined)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(APIError);
+      expect((error as APIError).retryable).toBe(true);
+      expect((error as APIError).message).toContain('token endpoint unavailable');
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  });
+
   it('counts a provider as Azure credentials', () => {
     vi.stubEnv('AZURE_OPENAI_API_KEY', '');
     expect(() =>

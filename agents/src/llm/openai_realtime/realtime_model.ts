@@ -1175,6 +1175,20 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.responseCreatedFutures = {};
   }
 
+  // Surface provider failures as retryable connection errors so a transient outage of the token
+  // service goes through the reconnect retry loop instead of ending the session.
+  private async resolveEntraToken(provider: EntraTokenProvider): Promise<string> {
+    try {
+      return await provider();
+    } catch (error) {
+      throw new APIConnectionError({
+        message: `Failed to get Azure Entra token from entraTokenProvider: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    }
+  }
+
   protected async createWsConn(): Promise<WebSocket> {
     const headers: Record<string, string> = {
       'User-Agent': 'LiveKit-Agents-JS',
@@ -1186,7 +1200,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       // 2. API key set as `api_key` header (also accepts query string)
       // The provider is resolved on every (re)connect so a token that expired mid-session is replaced.
       const entraToken = this._options.entraTokenProvider
-        ? await this._options.entraTokenProvider()
+        ? await this.resolveEntraToken(this._options.entraTokenProvider)
         : this._options.entraToken;
       if (entraToken) {
         headers.Authorization = `Bearer ${entraToken}`;
