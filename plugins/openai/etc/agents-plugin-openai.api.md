@@ -457,6 +457,9 @@ class DiscardedGeneration {
 export type EmbeddingModels = 'text-embedding-ada-002' | 'text-embedding-3-small' | 'text-embedding-3-large';
 
 // @public
+type EntraTokenProvider = () => string | Promise<string>;
+
+// @public
 interface ErrorBody {
     // (undocumented)
     client_event_id?: string | null;
@@ -1280,6 +1283,7 @@ declare namespace realtime {
         isFatalError,
         processBaseURL,
         livekitItemToOpenAIItem,
+        EntraTokenProvider,
         MessageGeneration_2 as MessageGeneration,
         ResponseGeneration,
         DiscardedGeneration,
@@ -1353,6 +1357,7 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
         azureDeployment?: string;
         apiKey?: string;
         entraToken?: string;
+        entraTokenProvider?: EntraTokenProvider;
         apiVersion?: string;
         maxSessionDuration?: number | null;
         connOptions?: APIConnectOptions;
@@ -1385,6 +1390,7 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
         apiVersion?: string;
         apiKey?: string;
         entraToken?: string;
+        entraTokenProvider?: EntraTokenProvider;
         baseURL?: string;
         voice?: string;
         temperature?: number;
