@@ -1766,3 +1766,109 @@ it('retries a failed WebSocket handshake', async () => {
     });
   }
 });
+
+describe('RealtimeModel Azure Entra token provider', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type WsConnInternals = { createWsConn(): Promise<WebSocket> };
+
+  async function startAuthServer(): Promise<{
+    server: WebSocketServer;
+    baseURL: string;
+    authHeaders: (string | undefined)[];
+  }> {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (typeof address === 'string' || address === null) {
+      throw new Error('expected websocket server to listen on a TCP port');
+    }
+    const authHeaders: (string | undefined)[] = [];
+    server.on('connection', (_socket, request) => {
+      authHeaders.push(request.headers.authorization);
+    });
+    return { server, baseURL: `http://127.0.0.1:${address.port}/openai`, authHeaders };
+  }
+
+  async function stopServer(server: WebSocketServer): Promise<void> {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+
+  it('resolves a fresh token from the provider on every connect', async () => {
+    stubTaskRuntime();
+    const { server, baseURL, authHeaders } = await startAuthServer();
+    const tokens = ['token-1', 'token-2'];
+    const entraTokenProvider = vi.fn(async () => tokens.shift()!);
+
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider,
+      baseURL,
+    });
+    const session = model.session();
+    const internals = session as unknown as WsConnInternals;
+
+    try {
+      const first = await internals.createWsConn();
+      first.close();
+      const second = await internals.createWsConn();
+      second.close();
+
+      expect(entraTokenProvider).toHaveBeenCalledTimes(2);
+      expect(authHeaders.slice(-2)).toEqual(['Bearer token-1', 'Bearer token-2']);
+    } finally {
+      await session.close().catch(() => undefined);
+      await stopServer(server);
+    }
+  });
+
+  it('accepts a synchronous provider', async () => {
+    stubTaskRuntime();
+    const { server, baseURL, authHeaders } = await startAuthServer();
+
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider: () => 'sync-token',
+      baseURL,
+    });
+    const session = model.session();
+
+    try {
+      const ws = await (session as unknown as WsConnInternals).createWsConn();
+      ws.close();
+      expect(authHeaders.at(-1)).toBe('Bearer sync-token');
+    } finally {
+      await session.close().catch(() => undefined);
+      await stopServer(server);
+    }
+  });
+
+  it('counts a provider as Azure credentials', () => {
+    vi.stubEnv('AZURE_OPENAI_API_KEY', '');
+    expect(() =>
+      RealtimeModel.withAzure({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider: () => 'token',
+        baseURL: 'https://example.openai.azure.com/openai',
+      }),
+    ).not.toThrow();
+    vi.unstubAllEnvs();
+  });
+
+  it('rejects entraToken and entraTokenProvider together', () => {
+    expect(
+      () =>
+        new RealtimeModel({
+          azureDeployment: 'my-deployment',
+          entraToken: 'static-token',
+          entraTokenProvider: () => 'token',
+          baseURL: 'https://example.openai.azure.com/openai',
+        }),
+    ).toThrow('`entraToken` and `entraTokenProvider` are mutually exclusive.');
+  });
+});

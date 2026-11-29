@@ -41,6 +41,15 @@ const BASE_URL = 'https://api.openai.com/v1';
 
 const MOCK_AUDIO_ID_PREFIX = 'lk_mock_audio_item_';
 
+/**
+ * Returns a currently valid Azure Entra token. Called before every websocket (re)connect so long
+ * sessions keep working after the first token expires. Implementations should cache and return the
+ * same token until it nears expiry (as `@azure/identity` credentials already do).
+ *
+ * @public
+ */
+export type EntraTokenProvider = () => string | Promise<string>;
+
 interface RealtimeOptions {
   model: api_proto.Model;
   voice: api_proto.Voice;
@@ -57,6 +66,7 @@ interface RealtimeOptions {
   isAzure: boolean;
   azureDeployment?: string;
   entraToken?: string;
+  entraTokenProvider?: EntraTokenProvider;
   apiVersion?: string;
   maxSessionDuration: number | null;
   // reset the connection after this many seconds if provided
@@ -207,6 +217,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       azureDeployment?: string;
       apiKey?: string;
       entraToken?: string;
+      entraTokenProvider?: EntraTokenProvider;
       apiVersion?: string;
       maxSessionDuration?: number | null;
       connOptions?: APIConnectOptions;
@@ -229,7 +240,16 @@ export class RealtimeModel extends llm.RealtimeModel {
       perResponseToolChoice: true,
     });
 
-    const isAzure = !!(options.apiVersion || options.entraToken || options.azureDeployment);
+    if (options.entraToken && options.entraTokenProvider) {
+      throw new Error('`entraToken` and `entraTokenProvider` are mutually exclusive.');
+    }
+
+    const isAzure = !!(
+      options.apiVersion ||
+      options.entraToken ||
+      options.entraTokenProvider ||
+      options.azureDeployment
+    );
 
     if (options.apiKey === '' && !isAzure) {
       throw new Error(
@@ -275,6 +295,10 @@ export class RealtimeModel extends llm.RealtimeModel {
    * @param apiVersion - **Deprecated.** API version for legacy Azure OpenAI preview models. Will be removed on April 30, 2026. Omit for GA models.
    * @param apiKey - Azure OpenAI API key. If undefined, will attempt to read from the environment variable AZURE_OPENAI_API_KEY.
    * @param entraToken - Azure Entra authentication token. Required if not using API key authentication.
+   *   A static token is used for every reconnect, so sessions that outlive the token's lifetime fail
+   *   to reconnect. Prefer `entraTokenProvider` for long-running sessions.
+   * @param entraTokenProvider - Function that returns a valid Azure Entra token. Called before every
+   *   websocket (re)connect. Mutually exclusive with `entraToken`.
    * @param baseURL - Base URL for the API endpoint. If undefined, constructed from the azure_endpoint.
    * @param voice - Voice setting for audio outputs. Defaults to "marin".
    * @param inputAudioTranscription - Options for transcribing input audio. Defaults to @see DEFAULT_INPUT_AUDIO_TRANSCRIPTION.
@@ -293,6 +317,7 @@ export class RealtimeModel extends llm.RealtimeModel {
     apiVersion,
     apiKey,
     entraToken,
+    entraTokenProvider,
     baseURL,
     voice = 'marin',
     temperature, // eslint-disable-line @typescript-eslint/no-unused-vars
@@ -307,6 +332,7 @@ export class RealtimeModel extends llm.RealtimeModel {
     apiVersion?: string;
     apiKey?: string;
     entraToken?: string;
+    entraTokenProvider?: EntraTokenProvider;
     baseURL?: string;
     voice?: string;
     /** @deprecated Unused in GA API (v1). Temperature is no longer supported. */
@@ -318,9 +344,9 @@ export class RealtimeModel extends llm.RealtimeModel {
     tracing?: api_proto.TracingConfig;
   }) {
     apiKey = apiKey || process.env.AZURE_OPENAI_API_KEY;
-    if (!apiKey && !entraToken) {
+    if (!apiKey && !entraToken && !entraTokenProvider) {
       throw new Error(
-        'Missing credentials. Please pass one of `apiKey`, `entraToken`, or the `AZURE_OPENAI_API_KEY` environment variable.',
+        'Missing credentials. Please pass one of `apiKey`, `entraToken`, `entraTokenProvider`, or the `AZURE_OPENAI_API_KEY` environment variable.',
       );
     }
 
@@ -356,6 +382,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       azureDeployment,
       apiVersion,
       entraToken,
+      entraTokenProvider,
       baseURL,
     });
   }
@@ -1157,12 +1184,16 @@ export class RealtimeSession extends llm.RealtimeSession {
       // Microsoft API has two ways of authentication
       // 1. Entra token set as `Bearer` token
       // 2. API key set as `api_key` header (also accepts query string)
-      if (this._options.entraToken) {
-        headers.Authorization = `Bearer ${this._options.entraToken}`;
+      // The provider is resolved on every (re)connect so a token that expired mid-session is replaced.
+      const entraToken = this._options.entraTokenProvider
+        ? await this._options.entraTokenProvider()
+        : this._options.entraToken;
+      if (entraToken) {
+        headers.Authorization = `Bearer ${entraToken}`;
       } else if (this._options.apiKey) {
         headers['api-key'] = this._options.apiKey;
       } else {
-        throw new Error('Microsoft API key or entraToken is required');
+        throw new Error('Microsoft API key, entraToken, or entraTokenProvider is required');
       }
     } else {
       if (!this._options.apiKey) {
