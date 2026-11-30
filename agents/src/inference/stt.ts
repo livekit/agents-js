@@ -955,6 +955,9 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
   private lastInputWasFlush = false;
   private finalFlush?: number;
   private retryHandoffOpts?: InferenceSTTOptions<TModel>;
+  // Feeds written AssemblyAI audio to the external VAD of the current attempt. Audio buffered
+  // during a handoff can replay on a retry, so its callback looks this up when the write lands.
+  private feedExternalVAD?: (frame: AudioFrame) => void;
 
   // Queued updates must follow the audio ahead of them after reconnecting.
   private consumedOptions(): InferenceSTTOptions<TModel> | undefined {
@@ -1220,7 +1223,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               this.connectionPadding.push([this.connectionProviderDurationInS, paddingInS]);
               this.connectionProviderDurationInS += paddingInS;
             }
-            if (assemblyAIExternal) pushVADFrame(frame);
+            if (assemblyAIExternal) this.feedExternalVAD?.(frame);
           },
         };
       };
@@ -1823,6 +1826,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         this.updateUncertain = false;
         vadStream = vad?.stream() ?? null;
         vadInputOpen = vadStream !== null;
+        this.feedExternalVAD = pushVADFrame;
         if (this.retryHandoffOpts) {
           this.releaseHandoffWrites(ws);
           this.retryHandoffOpts = undefined;
@@ -1855,7 +1859,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           connController.abort();
           this.abortController.signal.removeEventListener('abort', onStreamAbort);
           this.activeWs = undefined;
-          // Replay callbacks kept for a retry belong to this attempt's closed detector.
+          // Audio retained for a retry replays into the next attempt's detector, not this one.
           vadInputOpen = false;
           vadStream?.close();
           const tasks = [sendTask, wsListenerTask, recvTask];

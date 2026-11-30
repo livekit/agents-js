@@ -1907,6 +1907,132 @@ describe('Inference STT connection lifecycle', () => {
     }
   });
 
+  it("finalizes replayed AssemblyAI audio with the retry attempt's VAD", async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address() as AddressInfo;
+    const originalSend = WebSocket.prototype.send;
+    const candidates = new WeakSet<WebSocket>();
+    let failed = false;
+    const sendSpy = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      ...args: Parameters<WebSocket['send']>
+    ) {
+      const data = args[0];
+      if (typeof data === 'string') {
+        const event = JSON.parse(data) as { type?: string; handoff_probe?: unknown };
+        if (event.type === 'session.create' && event.handoff_probe) candidates.add(this);
+        if (event.type === 'input_audio' && candidates.has(this) && !failed) {
+          failed = true;
+          throw new Error('simulated replacement write failure');
+        }
+      }
+      return originalSend.apply(this, args);
+    });
+
+    // Only the retry attempt's detector reports end of speech, so a finalize on the retry
+    // socket can come only from audio replayed into that detector.
+    const samplesByDetector: number[][] = [];
+    class RetryOnlyEndStream extends VADStream {
+      constructor(
+        vad: VAD,
+        private readonly samples: number[],
+      ) {
+        super(vad);
+      }
+      override pushFrame(frame: AudioFrame): void {
+        this.samples.push(frame.samplesPerChannel);
+        super.pushFrame(frame);
+        if (samplesByDetector.indexOf(this.samples) === 0) return;
+        this.sendVADEvent({
+          type: VADEventType.END_OF_SPEECH,
+          samplesIndex: frame.samplesPerChannel,
+          timestamp: 0,
+          speechDuration: frame.duration,
+          silenceDuration: 0,
+          frames: [],
+          probability: 0,
+          inferenceDuration: 0,
+          speaking: false,
+          rawAccumulatedSilence: 0,
+          rawAccumulatedSpeech: frame.duration,
+        });
+      }
+    }
+    class RetryOnlyEndVAD extends VAD {
+      label = 'retry-only-end';
+      constructor() {
+        super({ updateInterval: 1 });
+      }
+      stream(): VADStream {
+        const samples: number[] = [];
+        samplesByDetector.push(samples);
+        return new RetryOnlyEndStream(this, samples);
+      }
+    }
+
+    let connections = 0;
+    let oldSocket: WebSocket | undefined;
+    let pause!: () => void;
+    let complete!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      pause = resolve;
+    });
+    const completed = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    const retryWire: string[] = [];
+    server.on('connection', (socket) => {
+      const connection = ++connections;
+      socket.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as { type: string; handoff_id?: string };
+        if (connection === 3) retryWire.push(event.type);
+        if (event.type === 'session.create') {
+          socket.send(JSON.stringify({ type: 'session.created' }));
+          if (connection === 2)
+            socket.send(JSON.stringify({ type: 'session.handoff.ready', handoff_id: 'h1' }));
+        } else if (event.type === 'input_audio' && connection === 1) {
+          oldSocket = socket;
+          socket.send(JSON.stringify({ type: 'session.handoff.request', handoff_id: 'h1' }));
+        } else if (event.type === 'session.handoff.pause') pause();
+        else if (event.type === 'session.handoff.prepared')
+          socket.send(
+            JSON.stringify({ type: 'session.handoff.drained', handoff_id: event.handoff_id }),
+          );
+        else if (event.type === 'session.handoff.complete') complete();
+      });
+    });
+    const stt = makeStt({
+      model: 'assemblyai/universal-3-6-pro',
+      vad: new RetryOnlyEndVAD(),
+      externalEndpointing: true,
+      sampleRate: 16000,
+      baseURL: `http://127.0.0.1:${address.port}`,
+      connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    stt.on('error', () => {});
+    const stream = stt.stream();
+    const frame = new AudioFrame(new Int16Array(800), 16000, 1, 800);
+    try {
+      stream.pushFrame(frame);
+      await paused;
+      stream.pushFrame(frame);
+      await completed;
+      oldSocket!.send(JSON.stringify({ type: 'session.handoff.accepted', handoff_id: 'h1' }));
+      await vi.waitFor(
+        () => expect(retryWire).toEqual(['session.create', 'input_audio', 'session.finalize']),
+        { timeout: 2000 },
+      );
+      expect(failed).toBe(true);
+      expect(samplesByDetector).toEqual([[800], [800]]);
+    } finally {
+      stream.close();
+      sendSpy.mockRestore();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('flushes partial audio before an update queued before the first dial', async () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
