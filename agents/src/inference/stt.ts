@@ -1143,6 +1143,11 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       let sessionCloseSent = false;
       let finalizationTimeout: ReturnType<typeof setTimeout> | undefined;
       let vadStream: VADStream | null = null;
+      // Open until the final finalize is sent: audio buffered during a handoff reaches the
+      // detector only when it replays.
+      let vadInputOpen = false;
+      // A detector may keep its output open after input EOF, so the reader stops on its own signal.
+      const vadReader = new AbortController();
       let replacementWs: WebSocket | undefined;
       let replacementPreparation: AbortController | undefined;
       let replacementMessageMonitor: (() => void) | undefined;
@@ -1180,6 +1185,18 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         candidate?.close();
       };
 
+      const pushVADFrame = (frame: AudioFrame) => {
+        if (vadInputOpen) vadStream?.pushFrame(frame);
+      };
+
+      // Once input has ended no turn can be finalized, so the detector has nothing left to do.
+      const endVAD = () => {
+        vadReader.abort();
+        if (!vadInputOpen) return;
+        vadInputOpen = false;
+        vadStream?.endInput();
+      };
+
       const prepareAudioFrame = (frame: AudioFrame) => {
         const durationInS = frame.samplesPerChannel / frame.sampleRate;
         const minimumBytes = Math.floor(this.opts.sampleRate / 20) * 2;
@@ -1203,7 +1220,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               this.connectionPadding.push([this.connectionProviderDurationInS, paddingInS]);
               this.connectionProviderDurationInS += paddingInS;
             }
-            if (assemblyAIExternal) vadStream?.pushFrame(frame);
+            if (assemblyAIExternal) pushVADFrame(frame);
           },
         };
       };
@@ -1229,6 +1246,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         }
         if (finalizationTimeout) clearTimeout(finalizationTimeout);
         if (handoffTimer) clearTimeout(handoffTimer);
+        vadReader.abort();
         closeReplacement();
         void eventChannel.close().catch((error) => {
           this.#logger.debug({ error }, 'Failed to close STT event channel');
@@ -1398,7 +1416,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
             frames = audioStream.flush();
           } else {
             const frame = ev as AudioFrame;
-            if (!assemblyAIExternal) vadStream?.pushFrame(frame);
+            if (!assemblyAIExternal) pushVADFrame(frame);
             frames = audioStream.write(new Int16Array(frame.data).buffer);
           }
 
@@ -1415,12 +1433,13 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           }
         }
 
-        vadStream?.endInput();
         for (const frame of audioStream.flush()) sendAudioFrame(frame);
         // A close in response to the final write is normal once it reaches the active socket.
         if (this.handoffId === undefined) inputEnded = true;
         sendSessionFinalize(() => {
           inputEnded = true;
+          // Runs after every audio callback ahead of it, including a handoff replay.
+          endVAD();
           scheduleFinalizationTimeout();
         });
       };
@@ -1803,6 +1822,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         this.pendingUpdates = [];
         this.updateUncertain = false;
         vadStream = vad?.stream() ?? null;
+        vadInputOpen = vadStream !== null;
         if (this.retryHandoffOpts) {
           this.releaseHandoffWrites(ws);
           this.retryHandoffOpts = undefined;
@@ -1812,6 +1832,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         const connController = new AbortController();
         const onStreamAbort = () => connController.abort();
         this.abortController.signal.addEventListener('abort', onStreamAbort);
+        connController.signal.addEventListener('abort', () => vadReader.abort(), { once: true });
 
         const sendTask = Task.from(({ signal }) => send(signal), connController);
         const wsListenerTask = Task.from(
@@ -1821,7 +1842,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         const recvTask = Task.from(({ signal }) => recv(signal), connController);
         const activeVADStream = vadStream;
         const vadTask = activeVADStream
-          ? Task.from(({ signal }) => processVAD(activeVADStream, signal), connController)
+          ? Task.from(({ signal }) => processVAD(activeVADStream, signal), vadReader)
           : undefined;
 
         try {
@@ -1834,6 +1855,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           connController.abort();
           this.abortController.signal.removeEventListener('abort', onStreamAbort);
           this.activeWs = undefined;
+          // Replay callbacks kept for a retry belong to this attempt's closed detector.
+          vadInputOpen = false;
           vadStream?.close();
           const tasks = [sendTask, wsListenerTask, recvTask];
           if (vadTask) tasks.push(vadTask);

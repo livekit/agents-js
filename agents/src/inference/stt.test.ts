@@ -1022,6 +1022,104 @@ describe('AssemblyAI external endpointing', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  describe('with an external VAD at end of input', () => {
+    // Without an inference loop the output stays open after input EOF, as Silero's does.
+    class OpenOutputStream extends VADStream {
+      constructor(
+        vad: VAD,
+        private readonly samplesSeen: number[],
+      ) {
+        super(vad);
+      }
+      override pushFrame(frame: AudioFrame): void {
+        this.samplesSeen.push(frame.samplesPerChannel);
+        super.pushFrame(frame);
+      }
+    }
+    class OpenOutputVAD extends VAD {
+      label = 'open-output';
+      readonly samplesSeen: number[] = [];
+      constructor() {
+        super({ updateInterval: 1 });
+      }
+      stream(): VADStream {
+        return new OpenOutputStream(this, this.samplesSeen);
+      }
+    }
+
+    async function withGateway(
+      run: (stream: InferenceSpeechStream<STTModels>, wire: string[]) => Promise<void>,
+      vad: VAD,
+    ) {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const wire: string[] = [];
+      server.on('connection', (socket) => {
+        socket.on('message', (raw) => {
+          const event = JSON.parse(raw.toString()) as { type: string };
+          wire.push(event.type);
+          if (event.type !== 'session.finalize') return;
+          socket.send(
+            JSON.stringify({
+              type: 'final_transcript',
+              transcript: 'hello',
+              language: 'en',
+              start: 0,
+              duration: 0.05,
+              confidence: 1,
+              words: [],
+            }),
+          );
+          socket.send(JSON.stringify({ type: 'session.closed' }));
+        });
+      });
+      const stream = makeStt({
+        model: 'assemblyai/universal-3-6-pro',
+        vad,
+        externalEndpointing: true,
+        sampleRate: 16_000,
+        baseURL: `http://127.0.0.1:${port}`,
+        connOptions: noRetry,
+      }).stream();
+      try {
+        await run(stream, wire);
+      } finally {
+        stream.close();
+        for (const client of server.clients) client.terminate();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+
+    it('sends the buffered tail through the VAD before the final finalize', async () => {
+      const vad = new OpenOutputVAD();
+      await withGateway(async (stream, wire) => {
+        for (let i = 0; i < 3; i++) {
+          stream.pushFrame(new AudioFrame(new Int16Array(320), 16_000, 1, 320));
+        }
+        stream.endInput();
+        expect((await nextFinal(stream)).alternatives?.[0]?.text).toBe('hello');
+        expect(wire).toEqual(['session.create', 'input_audio', 'input_audio', 'session.finalize']);
+        expect(vad.samplesSeen).toEqual([800, 160]);
+      }, vad);
+    });
+
+    it('ends the transcript stream even though the VAD output stays open', async () => {
+      await withGateway(async (stream) => {
+        stream.pushFrame(new AudioFrame(new Int16Array(800), 16_000, 1, 800));
+        stream.endInput();
+        const types: SpeechEventType[] = [];
+        const drained = (async () => {
+          for await (const event of stream) types.push(event.type);
+          return 'ended';
+        })();
+        const stalled = new Promise<string>((resolve) => setTimeout(resolve, 1_000, 'open'));
+        await expect(Promise.race([drained, stalled])).resolves.toBe('ended');
+        expect(types).toContain(SpeechEventType.FINAL_TRANSCRIPT);
+      }, new OpenOutputVAD());
+    });
+  });
 });
 
 describe('Inference STT handoff replay', () => {
