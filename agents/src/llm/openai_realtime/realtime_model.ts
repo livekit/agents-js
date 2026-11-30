@@ -44,7 +44,8 @@ const MOCK_AUDIO_ID_PREFIX = 'lk_mock_audio_item_';
 /**
  * Returns a currently valid Azure Entra token. Called before every websocket (re)connect so long
  * sessions keep working after the first token expires. Implementations should cache and return the
- * same token until it nears expiry (as `@azure/identity` credentials already do).
+ * same token until it nears expiry (as `@azure/identity` credentials already do). A provider that
+ * does not settle within `connOptions.timeoutMs` fails that connect attempt, which is then retried.
  *
  * @public
  */
@@ -1176,20 +1177,53 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   // Surface provider failures as retryable connection errors so a transient outage of the token
-  // service goes through the reconnect retry loop instead of ending the session.
-  private async resolveEntraToken(provider: EntraTokenProvider): Promise<string> {
+  // service goes through the reconnect retry loop instead of ending the session. The provider is
+  // bounded by the connect timeout and the session abort signal because a provider that never
+  // settles would otherwise block both the retry loop and close().
+  private async resolveEntraToken(
+    provider: EntraTokenProvider,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const timeoutMs = this._options.connOptions.timeoutMs;
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+
+    const guard = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new APITimeoutError({
+              message: `Timed out after ${timeoutMs}ms waiting for entraTokenProvider`,
+            }),
+          ),
+        timeoutMs,
+      );
+      onAbort = () =>
+        reject(new APIConnectionError({ message: 'Realtime session closed while getting token' }));
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
     try {
-      return await provider();
+      // A token that settles after the guard wins is dropped: the rejection stays handled below.
+      const token = Promise.resolve().then(provider);
+      token.catch(() => undefined);
+      return await Promise.race([token, guard]);
     } catch (error) {
+      if (error instanceof APIError) throw error;
       throw new APIConnectionError({
         message: `Failed to get Azure Entra token from entraTokenProvider: ${
           error instanceof Error ? error.message : String(error)
         }`,
       });
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      guard.catch(() => undefined);
     }
   }
 
-  protected async createWsConn(): Promise<WebSocket> {
+  protected async createWsConn(signal?: AbortSignal): Promise<WebSocket> {
     const headers: Record<string, string> = {
       'User-Agent': 'LiveKit-Agents-JS',
     };
@@ -1200,7 +1234,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       // 2. API key set as `api_key` header (also accepts query string)
       // The provider is resolved on every (re)connect so a token that expired mid-session is replaced.
       const entraToken = this._options.entraTokenProvider
-        ? await this.resolveEntraToken(this._options.entraTokenProvider)
+        ? await this.resolveEntraToken(this._options.entraTokenProvider, signal)
         : this._options.entraToken;
       if (entraToken) {
         headers.Authorization = `Bearer ${entraToken}`;
@@ -1228,6 +1262,10 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     if (lkOaiDebug) {
       this.#logger.debug({ url }, 'connecting to OpenAI Realtime API');
+    }
+
+    if (signal?.aborted) {
+      throw new APIConnectionError({ message: 'Realtime session closed before connecting' });
     }
 
     return new Promise((resolve, reject) => {
@@ -1393,7 +1431,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       while (!this.#closed && !signal.aborted) {
         try {
           this.#logger.debug('creating WebSocket connection to OpenAI Realtime API');
-          wsConn = await this.createWsConn();
+          wsConn = await this.createWsConn(signal);
           if (signal.aborted) break;
 
           if (reconnecting) {
@@ -1407,6 +1445,7 @@ export class RealtimeSession extends llm.RealtimeSession {
           await this.runWs(wsConn, signal);
           if (signal.aborted) break;
         } catch (error) {
+          if (signal.aborted) break;
           if (!isAPIError(error)) {
             this.emitError({ error: error as Error, recoverable: false });
             throw error;

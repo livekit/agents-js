@@ -1451,7 +1451,7 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected createToolsUpdateEvent(_tools: llm_2.ToolContext): api_proto.SessionUpdateEvent;
     // (undocumented)
-    protected createWsConn(): Promise<WebSocket_2>;
+    protected createWsConn(signal?: AbortSignal): Promise<WebSocket_2>;
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "ResponseGeneration" which is marked as @internal
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "DiscardedGeneration" which is marked as @internal
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "ResponseGeneration" which is marked as @internal
