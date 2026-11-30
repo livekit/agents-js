@@ -10,6 +10,8 @@ import { ConnectionPool } from '../connection_pool.js';
 import { type LanguageCode, normalizeLanguage } from '../language.js';
 import { log } from '../log.js';
 import { createStreamChannel } from '../stream/stream_channel.js';
+import type { SentenceStream, WordStream } from '../tokenize/index.js';
+import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
 import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
@@ -289,6 +291,21 @@ const DEFAULT_ENCODING: TTSEncoding = 'pcm_s16le';
 const DEFAULT_SAMPLE_RATE = 16000;
 const NUM_CHANNELS = 1;
 const DEFAULT_LANGUAGE = 'en';
+
+// A no-break space joins the parts of one word, as in the amount "1\u202F234,56\u00A0€".
+const PLAIN_WORD_RE = /\S+(?:[\u00A0\u2007\u202F]+\S+)*/g;
+
+/**
+ * Split text into words at breaking whitespace, keeping punctuation and any no-break
+ * spaces inside a word exactly as written.
+ */
+function splitPlainWords(text: string): [string, number, number][] {
+  return Array.from(text.matchAll(PLAIN_WORD_RE), (match): [string, number, number] => [
+    match[0],
+    match.index!,
+    match.index! + match[0].length,
+  ]);
+}
 
 interface TtsSocketState {
   inUse: boolean;
@@ -696,11 +713,11 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     // Python side.
     let pendingTimedTranscripts: TimedString[] = [];
 
-    // chunking defaults (cap + expressive batch size) live in provider_format
     const provider = (this.opts.model ?? '').split('/')[0] ?? '';
-    const sendTokenizerStream = sentenceTokenizer(provider, {
-      expressive: this.expressive,
-    }).stream();
+    const textStream: WordStream | SentenceStream =
+      provider === 'gradium' && !this.expressive
+        ? new BufferedWordStream(splitPlainWords, 1, 1)
+        : sentenceTokenizer(provider, { expressive: this.expressive }).stream();
     const eventChannel = createStreamChannel<TtsServerEvent>();
     const requestId = shortuuid('tts_request_');
     const inputSentEvent = new Event();
@@ -711,7 +728,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     const resourceCleanup = async () => {
       if (closing) return;
       closing = true;
-      sendTokenizerStream.close();
+      textStream.close();
       // close() returns a promise; don't leak it
       await eventChannel.close();
     };
@@ -747,21 +764,21 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
       for await (const data of this.input) {
         if (signal.aborted || closing) break;
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          sendTokenizerStream.flush();
+          textStream.flush();
           continue;
         }
         // only expressive turns can carry markup; without it the text is a plain
         // utterance and must reach the provider byte-for-byte
-        sendTokenizerStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
+        textStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
       }
       // Only call endInput if the stream hasn't been closed by cleanup
       if (!closing) {
-        sendTokenizerStream.endInput();
+        textStream.endInput();
       }
     };
 
-    const createSentenceStreamTask = async (ws: WebSocket, signal: AbortSignal) => {
-      for await (const ev of sendTokenizerStream) {
+    const createSendTextTask = async (ws: WebSocket, signal: AbortSignal) => {
+      for await (const ev of textStream) {
         if (signal.aborted || closing) break;
 
         // Carry per-utterance generation config so mid-stream voice/model/language
@@ -772,8 +789,8 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         if (this.opts.model) generationConfig.model = this.opts.model;
         if (this.opts.language) generationConfig.language = this.opts.language;
 
-        // re-normalize at sentence level: tags split across input chunks aren't caught by
-        // the per-chunk normalize in the input task
+        // Re-normalize the emitted text: tags split across input chunks aren't caught by
+        // the per-chunk normalize in the input task.
         const converted = this.expressive
           ? this.tts.markup.convert(this.tts.markup.normalize(ev.token))
           : ev.token;
@@ -1005,7 +1022,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               Task.from(
                 async (controller) => {
                   const combined = combineSignals(runController.signal, controller.signal);
-                  await createSentenceStreamTask(ws, combined);
+                  await createSendTextTask(ws, combined);
                 },
                 undefined,
                 'inference-tts-sentence',

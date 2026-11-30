@@ -147,6 +147,102 @@ describe('Inference TTS connection', () => {
   });
 });
 
+type GatewayPacket = { type: string; transcript?: string };
+
+/** Feed text to a TTS stream backed by an in-process gateway and return the input transcripts. */
+async function captureInputTranscripts(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+): Promise<Array<string | undefined>> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const packets: GatewayPacket[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as GatewayPacket;
+      packets.push(event);
+      if (event.type === 'session.create') {
+        socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+      } else if (event.type === 'session.flush') {
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      }
+    });
+  });
+  const tts = makeTts({
+    model,
+    baseURL: `http://127.0.0.1:${port}`,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1_000 },
+  });
+  tts._setExpressive(expressive);
+  const stream = tts.stream();
+  let input!: ReadableStreamDefaultController<string>;
+  stream.updateInputStream(
+    new ReadableStream<string>({
+      start(controller) {
+        input = controller;
+      },
+    }),
+  );
+
+  try {
+    await feed(input, packets);
+    input.close();
+    for await (const _event of stream) {
+      // Drain the stream to completion.
+    }
+    return packets
+      .filter(({ type }) => type === 'input_transcript')
+      .map(({ transcript }) => transcript);
+  } finally {
+    await stream.close();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+describe('Inference TTS input streaming', () => {
+  it.each([
+    ['gradium/default', false, true],
+    ['gradium/gradium-tts-beta', false, true],
+    ['gradium/default', true, false],
+    ['xai/tts-1', false, false],
+  ] as const)(
+    'streams words for plain Gradium speech: %s expressive=%s',
+    async (model, expressive, streamWords) => {
+      const transcripts = await captureInputTranscripts(
+        model,
+        expressive,
+        async (input, packets) => {
+          input.enqueue('Hel');
+          input.enqueue('lo, how are ');
+          if (streamWords) {
+            await vi.waitFor(() =>
+              expect(packets.some(({ type }) => type === 'input_transcript')).toBe(true),
+            );
+          }
+          input.enqueue('you?');
+        },
+      );
+      expect(transcripts).toEqual(
+        streamWords ? ['Hello, ', 'how ', 'are ', 'you? '] : ['Hello, how are you? '],
+      );
+    },
+  );
+
+  it('keeps no-break spaces inside a streamed Gradium word', async () => {
+    // "1 234,56 €" groups the digits with U+202F and keeps the currency attached with U+00A0;
+    // the input chunk ends right after a no-break space
+    const transcripts = await captureInputTranscripts('gradium/default', false, async (input) => {
+      input.enqueue('Votre solde est de 1\u202F');
+      input.enqueue('234,56\u00A0€.');
+    });
+    expect(transcripts).toEqual(['Votre ', 'solde ', 'est ', 'de ', '1\u202F234,56\u00A0€. ']);
+  });
+});
+
 describe('Inference TTS session.create fallback', () => {
   const basePayload = {
     type: 'session.create',
