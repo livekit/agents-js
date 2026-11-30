@@ -157,10 +157,10 @@ class FaceModeAudioOutput extends voice.AudioOutput {
   }
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
+    const captureEpoch = this.interruptionEpoch;
     const segmentsBefore = this.capturedPlayoutSegments;
     await super.captureFrame(frame);
     if (this.capturedPlayoutSegments !== segmentsBefore) this.captureFinishReported = false;
-    const captureEpoch = this.interruptionEpoch;
     const settleInterruptedCapture = (): void => {
       const position = this.utteranceStarted ? this.interruptedPosition() : 0;
       const cancelSequence = this.callbacks.nextSequence();

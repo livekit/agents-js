@@ -651,6 +651,33 @@ describe('FaceMode AvatarSession', () => {
     await avatar.aclose();
   });
 
+  it('does not send audio when clearBuffer wins the first capture await', async () => {
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const agentSession = fakeAgentSession();
+    await avatar.start(agentSession, fakeRoom(), LIVEKIT);
+    const audioOutput = agentSession.output.audio;
+    if (!audioOutput) throw new Error('FaceMode audio output was not installed');
+    const socket = websocketState.instances[0];
+    if (!socket) throw new Error('FaceMode WebSocket was not created');
+    const events = playbackFinishedEvents(audioOutput);
+
+    const capture = audioOutput.captureFrame(oneSecondFrame());
+    audioOutput.clearBuffer();
+    await capture;
+    await settleWrites();
+
+    expect(
+      socket.sent.some(
+        (message) => typeof message === 'string' && message.includes('"type":"start_utterance"'),
+      ),
+    ).toBe(false);
+    expect(socket.sent.some((message) => typeof message !== 'string')).toBe(false);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ interrupted: true, playbackPosition: 0 });
+
+    await avatar.aclose();
+  });
+
   it('closes the framework segment when clearBuffer interrupts capture', async () => {
     const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
     const agentSession = fakeAgentSession();
