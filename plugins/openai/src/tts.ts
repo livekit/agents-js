@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, AudioByteStream, shortuuid, tts } from '@livekit/agents';
+import {
+  type APIConnectOptions,
+  APIConnectionError,
+  APIStatusError,
+  APITimeoutError,
+  AudioByteStream,
+  shortuuid,
+  tts,
+} from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { OpenAI } from 'openai';
 import type { TTSModels, TTSVoices } from './models.js';
@@ -93,20 +101,18 @@ export class TTS extends tts.TTS {
     const signal = abortSignal
       ? AbortSignal.any([abortSignal, this.abortController.signal])
       : this.abortController.signal;
+    const options = {
+      input: text,
+      model: this.#opts.model,
+      voice: this.#opts.voice,
+      instructions: this.#opts.instructions,
+      response_format: 'pcm' as const,
+      speed: this.#opts.speed,
+    };
     return new ChunkedStream(
       this,
       text,
-      this.#client.audio.speech.create(
-        {
-          input: text,
-          model: this.#opts.model,
-          voice: this.#opts.voice,
-          instructions: this.#opts.instructions,
-          response_format: 'pcm',
-          speed: this.#opts.speed,
-        },
-        { signal },
-      ),
+      (attemptSignal) => this.#client.audio.speech.create(options, { signal: attemptSignal }),
       connOptions,
       signal,
     );
@@ -123,25 +129,29 @@ export class TTS extends tts.TTS {
 
 export class ChunkedStream extends tts.ChunkedStream {
   label = 'openai.ChunkedStream';
-  private stream: Promise<any>;
   private sampleRate: number;
 
-  // set Promise<T> to any because OpenAI returns an annoying Response type
   constructor(
     tts: TTS,
     text: string,
-    stream: Promise<any>,
+    private stream:
+      | Promise<Pick<Response, 'arrayBuffer'>>
+      | ((signal: AbortSignal) => Promise<Response>),
     connOptions?: APIConnectOptions,
     abortSignal?: AbortSignal,
   ) {
     super(text, tts, connOptions, abortSignal);
-    this.stream = stream;
     this.sampleRate = tts.sampleRate;
+    if (abortSignal?.aborted) this.abortController.abort();
   }
 
   protected async run() {
     try {
-      const buffer = await this.stream.then((r) => r.arrayBuffer());
+      if (typeof this.stream === 'function' && this.abortSignal.aborted) return;
+      const response =
+        typeof this.stream === 'function' ? await this.stream(this.abortSignal) : await this.stream;
+      const buffer = await response.arrayBuffer();
+      if (this.abortSignal.aborted) return;
       const requestId = shortuuid();
       const audioByteStream = new AudioByteStream(this.sampleRate, OPENAI_TTS_CHANNELS);
       const frames = [...audioByteStream.write(buffer), ...audioByteStream.flush()];
@@ -159,15 +169,34 @@ export class ChunkedStream extends tts.ChunkedStream {
         lastFrame = frame;
       }
       sendLastFrame(requestId, true);
-
-      this.queue.close();
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      if (
+        this.abortSignal.aborted ||
+        error instanceof OpenAI.APIUserAbortError ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
         return;
+      }
+
+      // Only a request factory can replay the call. Keep errors from the
+      // legacy one-shot promise as they were.
+      if (typeof this.stream === 'function') {
+        if (error instanceof OpenAI.APIConnectionTimeoutError) {
+          throw new APITimeoutError({ message: error.message });
+        }
+        if (error instanceof OpenAI.APIConnectionError) {
+          throw new APIConnectionError({ message: error.message });
+        }
+        if (error instanceof OpenAI.APIError) {
+          throw new APIStatusError({
+            message: error.message,
+            options: { statusCode: error.status, requestId: error.requestID, body: error.error },
+          });
+        }
       }
       throw error;
     } finally {
-      this.queue.close();
+      if (!this.queue.closed) this.queue.close();
     }
   }
 }
