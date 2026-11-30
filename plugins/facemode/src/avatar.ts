@@ -111,7 +111,7 @@ type FaceModeAudioCallbacks = {
   ) => Promise<number | null>;
   getSocketGeneration: () => number;
   nextSequence: () => number;
-  registerPendingPlayback: (sequence: number, position: number) => void;
+  registerPendingPlayback: (sequence: number, position: number, startedAt?: number | null) => void;
   hasPendingPlayback: () => boolean;
   dropPendingPlayback: (sequence: number) => void;
   settleUnconfirmedPlayback: () => void;
@@ -197,7 +197,7 @@ class FaceModeAudioOutput extends voice.AudioOutput {
     }
     this.utteranceGeneration = null;
     const sequence = this.callbacks.nextSequence();
-    this.callbacks.registerPendingPlayback(sequence, this.segmentDuration);
+    this.callbacks.registerPendingPlayback(sequence, this.segmentDuration, this.segmentStartedAt);
     this.endPromise = this.callbacks
       .sendEndUtterance(sequence)
       .then((sent) => {
@@ -263,7 +263,7 @@ export class AvatarSession extends voice.AvatarSession {
   private socketGeneration = 0;
   private startupAbortController: AbortController | null = null;
   private reconnectAttempt: ReconnectAttempt | null = null;
-  private pendingPlayback = new Map<number, { position: number }>();
+  private pendingPlayback = new Map<number, { position: number; startedAt: number | null }>();
 
   #logger = log();
 
@@ -397,8 +397,8 @@ export class AvatarSession extends voice.AvatarSession {
           this.sendControl(type, sequence, expectedGeneration),
         getSocketGeneration: () => this.socketGeneration,
         nextSequence: () => this.nextSequence(),
-        registerPendingPlayback: (sequence, position) =>
-          this.registerPendingPlayback(sequence, position),
+        registerPendingPlayback: (sequence, position, startedAt) =>
+          this.registerPendingPlayback(sequence, position, startedAt),
         hasPendingPlayback: () => this.hasPendingPlayback(),
         dropPendingPlayback: (sequence) => this.dropPendingPlayback(sequence),
         settleUnconfirmedPlayback: () => this.settleUnconfirmedPlayback(),
@@ -595,16 +595,28 @@ export class AvatarSession extends voice.AvatarSession {
     return true;
   }
 
-  private registerPendingPlayback(sequence: number, position: number): void {
-    this.pendingPlayback.set(sequence, { position });
+  private registerPendingPlayback(
+    sequence: number,
+    position: number,
+    startedAt: number | null = null,
+  ): void {
+    this.pendingPlayback.set(sequence, { position, startedAt });
   }
 
   private hasPendingPlayback(): boolean {
     return this.pendingPlayback.size > 0;
   }
 
-  private reportPlaybackFinished(entry: { position: number }, interrupted: boolean): void {
-    this.audioOutput?.onPlaybackFinished({ playbackPosition: entry.position, interrupted });
+  private reportPlaybackFinished(
+    entry: { position: number; startedAt: number | null },
+    interrupted: boolean,
+  ): void {
+    const elapsed =
+      entry.startedAt === null ? entry.position : (Date.now() - entry.startedAt) / 1000;
+    const playbackPosition = interrupted
+      ? Math.max(0, Math.min(entry.position, elapsed))
+      : entry.position;
+    this.audioOutput?.onPlaybackFinished({ playbackPosition, interrupted });
   }
 
   private dropPendingPlayback(sequence: number): void {

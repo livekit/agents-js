@@ -392,7 +392,9 @@ describe('FaceMode AvatarSession', () => {
     audioOutput.clearBuffer();
     await settleWrites();
 
-    expect(events).toEqual([{ playbackPosition: 1, interrupted: true }]);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.interrupted).toBe(true);
+    expect(events[0]?.playbackPosition).toBeLessThan(0.2);
     const controlTypes = socket.sent
       .filter((message): message is string => typeof message === 'string')
       .map((message) => (JSON.parse(message) as { type?: string }).type);
@@ -506,7 +508,9 @@ describe('FaceMode AvatarSession', () => {
 
     const secondSocket = websocketState.instances[1];
     if (!secondSocket) throw new Error('FaceMode reconnect WebSocket was not created');
-    expect(events).toEqual([{ playbackPosition: 1, interrupted: true }]);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.interrupted).toBe(true);
+    expect(events[0]?.playbackPosition).toBeLessThan(0.2);
 
     await audioOutput.captureFrame(oneSecondFrame());
     await settleWrites();
