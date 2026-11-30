@@ -74,13 +74,17 @@ function dropSocket({ socket, close }: { socket: FakeSocket; close: Close }): vo
   socket.callbacks.onclose?.(close as CloseEvent);
 }
 
-function openSession(maxRetry = 2): {
+function openSession(
+  maxRetry = 2,
+  useParametersJsonSchema?: boolean,
+): {
   session: RealtimeSession;
   errors: llm.RealtimeModelError[];
 } {
   const model = new RealtimeModel({
     model: 'gemini-3.8-live',
     apiKey: 'fake-key',
+    useParametersJsonSchema,
     connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry, retryIntervalMs: 10 },
   });
   const session = model.session();
@@ -341,7 +345,7 @@ describe('Google Realtime dropped connections', () => {
 
   it('ends the session at once when the connect config cannot be built', async () => {
     const { sockets, connect } = fakeServer(['live', 'live']);
-    const opened = openSession();
+    const opened = openSession(2, false);
     session = opened.session;
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
     const bad = llm.tool({
