@@ -176,7 +176,7 @@ export class ProcPool {
           });
           proc = created;
           this.executors.push(proc);
-          const initialization = (async () => {
+          const initialization = (async (): Promise<Throws<void, Error>> => {
             await proc!.start();
             await proc!.initialize({ sessionEndTimeout: this.sessionEndTimeout });
           })();

@@ -272,7 +272,7 @@ describe('ProcPool job updates', () => {
 });
 
 describe('ProcPool job launch handles', () => {
-  it('cancels a launch before its task starts', async () => {
+  it('cancels a launch before its task starts', async (): Promise<Throws<void, Error>> => {
     const pool = createPool(1);
     const executor = createMockExecutor();
     const unlock = vi.fn();
@@ -295,7 +295,9 @@ describe('ProcPool job launch handles', () => {
     expect(handle.cancel()).toBe(false);
   });
 
-  it('rejects after all on-demand process initialization attempts fail', async () => {
+  it('rejects after all on-demand process initialization attempts fail', async (): Promise<
+    Throws<void, Error>
+  > => {
     const pool = createPool(0);
     const executor = createMockExecutor();
     executor.initialize = vi.fn(async () => {
@@ -325,7 +327,9 @@ describe('ProcPool job launch handles', () => {
     }
   });
 
-  it('cancels while waiting for a replacement after a failed launch', async () => {
+  it('cancels while waiting for a replacement after a failed launch', async (): Promise<
+    Throws<void, Error>
+  > => {
     const pool = createPool(1);
     const failed = createMockExecutor();
     failed.launchJob = vi.fn(async () => {
@@ -352,7 +356,9 @@ describe('ProcPool job launch handles', () => {
     expect(ready.launchJob).not.toHaveBeenCalled();
   });
 
-  it('cancels while a failed executor is closing before retry', async () => {
+  it('cancels while a failed executor is closing before retry', async (): Promise<
+    Throws<void, Error>
+  > => {
     const pool = createPool(1);
     const failed = createMockExecutor();
     let finishClose = () => {};
@@ -384,7 +390,9 @@ describe('ProcPool job launch handles', () => {
     expect(failed.launchJob).toHaveBeenCalledOnce();
   });
 
-  it('closes an on-demand executor cancelled during initialization', async () => {
+  it('closes an on-demand executor cancelled during initialization', async (): Promise<
+    Throws<void, Error>
+  > => {
     const pool = createPool(0);
     const proc = createMockExecutor();
     let finishInitialize = () => {};
@@ -421,7 +429,9 @@ describe('ProcPool job launch handles', () => {
     }
   });
 
-  it('cancels launches waiting on the queue when the pool closes', async () => {
+  it('cancels launches waiting on the queue when the pool closes', async (): Promise<
+    Throws<void, Error>
+  > => {
     const pool = createPool(1);
     pool.started = true;
     const info = {
@@ -442,7 +452,7 @@ describe('ProcPool job launch handles', () => {
 
   it.each([false, true])(
     'handles cancellation racing a ready executor that exited=%s',
-    async (exited) => {
+    async (exited): Promise<Throws<void, Error>> => {
       const pool = createPool(1);
       const proc = createMockExecutor();
       const unlock = vi.fn();
