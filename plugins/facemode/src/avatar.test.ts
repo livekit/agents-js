@@ -274,6 +274,48 @@ describe('FaceMode AvatarSession', () => {
     expect(websocketState.instances).toHaveLength(0);
   });
 
+  it('does not memoize shutdown before the first start', async () => {
+    const deleteSession = vi.spyOn(FaceModeAPI.prototype, 'deleteSession').mockResolvedValue({});
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    await avatar.stop();
+
+    await avatar.start(fakeAgentSession(), fakeRoom(), LIVEKIT);
+    if (!websocketState.instances[0]) throw new Error('FaceMode WebSocket was not created');
+    await avatar.aclose();
+
+    expect(deleteSession).toHaveBeenCalledWith('facemode-session-1');
+  });
+
+  it('cancels startup after session creation without orphaning the session', async () => {
+    let resolveCreate!: (session: SessionDetails) => void;
+    vi.mocked(FaceModeAPI.prototype.startSession).mockImplementationOnce(
+      (options) =>
+        new Promise<SessionDetails>((resolve) => {
+          resolveCreate = resolve;
+          void options;
+        }),
+    );
+    const deleteSession = vi.spyOn(FaceModeAPI.prototype, 'deleteSession').mockResolvedValue({});
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const startPromise = avatar.start(fakeAgentSession(), fakeRoom(), LIVEKIT);
+    await vi.waitFor(() => {
+      expect(FaceModeAPI.prototype.startSession).toHaveBeenCalled();
+    });
+
+    await avatar.stop();
+    resolveCreate(
+      sessionDetails({
+        avatarId: 'avatar-1',
+        room: { type: 'livekit', url: LIVEKIT.livekitUrl, token: 'token', name: 'test-room' },
+        roomName: 'test-room',
+      }),
+    );
+
+    await expect(startPromise).rejects.toThrow('FaceMode avatar startup was cancelled');
+    expect(deleteSession).toHaveBeenCalledWith('facemode-session-1');
+    expect(websocketState.instances).toHaveLength(0);
+  });
+
   it('sends the canonical utterance lifecycle and audio messages', async () => {
     const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
     const agentSession = fakeAgentSession();

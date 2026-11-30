@@ -149,17 +149,35 @@ class FaceModeAudioOutput extends voice.AudioOutput {
   private segmentDuration = 0;
   private segmentStartedAt: number | null = null;
   private endPromise: Promise<void> | null = null;
+  private interruptionEpoch = 0;
+  private captureFinishReported = false;
 
   constructor(private readonly callbacks: FaceModeAudioCallbacks) {
     super(undefined, undefined, { pause: false });
   }
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
+    const segmentsBefore = this.capturedPlayoutSegments;
     await super.captureFrame(frame);
+    if (this.capturedPlayoutSegments !== segmentsBefore) this.captureFinishReported = false;
+    const captureEpoch = this.interruptionEpoch;
+    const settleInterruptedCapture = (): void => {
+      const position = this.utteranceStarted ? this.interruptedPosition() : 0;
+      const cancelSequence = this.callbacks.nextSequence();
+      this.utteranceStarted = false;
+      this.utteranceGeneration = null;
+      this.endPromise = null;
+      this.finishInterruptedCapture(position);
+      void this.callbacks.sendCancelUtterance(cancelSequence).catch(() => undefined);
+    };
     try {
       let durationAccounted = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         await this.callbacks.ensureProtocolStarted(frame.sampleRate, frame.channels);
+        if (this.interruptionEpoch !== captureEpoch) {
+          settleInterruptedCapture();
+          return;
+        }
         const generation = this.callbacks.getSocketGeneration();
         if (!this.utteranceStarted || this.utteranceGeneration !== generation) {
           if (!this.utteranceStarted && this.endPromise) {
@@ -181,6 +199,10 @@ class FaceModeAudioOutput extends voice.AudioOutput {
           this.utteranceStarted = true;
           this.utteranceGeneration = startGeneration;
         }
+        if (this.interruptionEpoch !== captureEpoch) {
+          settleInterruptedCapture();
+          return;
+        }
         if (!durationAccounted) {
           this.segmentDuration += frameDurationSeconds(frame);
           durationAccounted = true;
@@ -200,8 +222,7 @@ class FaceModeAudioOutput extends voice.AudioOutput {
       this.utteranceStarted = false;
       this.utteranceGeneration = null;
       this.endPromise = null;
-      this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
-      this.abandonOpenSegment();
+      this.finishInterruptedCapture(position);
       if (typeof cancelSequence === 'number') {
         void this.callbacks.sendCancelUtterance(cancelSequence).catch(() => undefined);
       }
@@ -215,7 +236,7 @@ class FaceModeAudioOutput extends voice.AudioOutput {
     this.utteranceStarted = false;
     if (this.utteranceGeneration !== this.callbacks.getSocketGeneration()) {
       this.utteranceGeneration = null;
-      this.onPlaybackFinished({ playbackPosition: this.interruptedPosition(), interrupted: true });
+      this.finishInterruptedCapture(this.interruptedPosition());
       return;
     }
     const endGeneration = this.utteranceGeneration;
@@ -234,16 +255,18 @@ class FaceModeAudioOutput extends voice.AudioOutput {
 
   interruptOpenSegment(): void {
     super.flush();
+    this.interruptionEpoch += 1;
     if (!this.utteranceStarted) return;
     const position = this.interruptedPosition();
     this.utteranceStarted = false;
     this.utteranceGeneration = null;
     this.endPromise = null;
-    this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
+    this.finishInterruptedCapture(position);
   }
 
   override clearBuffer(): void {
     super.flush();
+    this.interruptionEpoch += 1;
     const streaming = this.utteranceStarted;
     const hasUnconfirmedEnd = this.callbacks.hasPendingPlayback();
     const position = this.interruptedPosition();
@@ -257,10 +280,18 @@ class FaceModeAudioOutput extends voice.AudioOutput {
       if (endPromise) await endPromise.catch(() => undefined);
       this.callbacks.settleUnconfirmedPlayback();
       if (streaming) {
-        this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
+        this.finishInterruptedCapture(position);
       }
       await this.callbacks.sendCancelUtterance(sequence);
     })().catch(() => undefined);
+  }
+
+  private finishInterruptedCapture(position: number): void {
+    if (!this.captureFinishReported) {
+      this.captureFinishReported = true;
+      this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
+    }
+    this.abandonOpenSegment();
   }
 
   private interruptedPosition(): number {
@@ -386,15 +417,12 @@ export class AvatarSession extends voice.AvatarSession {
         token: workerToken,
         name: roomName,
       };
-      this.session = await this.api.startSession(
-        {
-          avatarId: this.avatarId,
-          room: livekitRoom,
-          roomName,
-          ...(this.inputProvider ? { inputProvider: this.inputProvider } : {}),
-        },
-        startupSignal,
-      );
+      this.session = await this.api.startSession({
+        avatarId: this.avatarId,
+        room: livekitRoom,
+        roomName,
+        ...(this.inputProvider ? { inputProvider: this.inputProvider } : {}),
+      });
       startupSessionId = this.session.sessionId;
       this.throwIfStartupCancelled(startupSignal);
       this.session = await this.waitForIngestion(this.session, startupSignal);
@@ -457,6 +485,7 @@ export class AvatarSession extends voice.AvatarSession {
   }
 
   async stop(): Promise<void> {
+    if (!this.startedOnce) return;
     if (!this.stopPromise) this.stopPromise = this.performStop();
     return this.stopPromise;
   }
@@ -889,11 +918,7 @@ export class AvatarSession extends voice.AvatarSession {
     await Promise.resolve();
     const pending = this.reconnectPromise;
     if (pending && !this.stopped && !this.sessionTerminated) {
-      await waitWithTimeout(
-        pending,
-        this.protocolResponseTimeoutMs ?? PROTOCOL_RESPONSE_TIMEOUT_MS,
-        'Timed out waiting for FaceMode WebSocket reconnect',
-      );
+      await pending;
     }
     if (this.protocolError) throw this.protocolError;
     const current = this.websocket;
@@ -901,11 +926,7 @@ export class AvatarSession extends voice.AvatarSession {
     if (this.stopped || this.sessionTerminated || !this.session || !this.inputFormat) {
       return null;
     }
-    await waitWithTimeout(
-      this.reconnect(),
-      this.protocolResponseTimeoutMs ?? PROTOCOL_RESPONSE_TIMEOUT_MS,
-      'Timed out waiting for FaceMode WebSocket reconnect',
-    );
+    await this.reconnect();
     if (this.protocolError) throw this.protocolError;
     const next = this.websocket;
     return next && next.readyState === WebSocket.OPEN ? next : null;
@@ -1008,6 +1029,7 @@ export class AvatarSession extends voice.AvatarSession {
       };
       const onAbort = (): void => {
         cleanup();
+        socket.on('error', () => undefined);
         socket.terminate();
         reject(new FaceModeProtocolError('FaceMode avatar startup was cancelled'));
       };
