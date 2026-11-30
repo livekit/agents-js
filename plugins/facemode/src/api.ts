@@ -103,7 +103,9 @@ export class FaceModeAPI {
       livekit_room_id: options.roomName,
       ...(options.inputProvider ? { inputProvider: options.inputProvider } : {}),
     };
-    const payload = await this.json('POST', '/sessions', request, signal);
+    // Session creation is not idempotent. A lost or ambiguous response must not
+    // be replayed automatically because that can create a second billable worker.
+    const payload = await this.json('POST', '/sessions', request, signal, 0);
     return parseSession(payload, 'session creation');
   }
 
@@ -143,11 +145,13 @@ export class FaceModeAPI {
     path: string,
     body?: object,
     signal?: AbortSignal,
+    maxRetry = this.connOptions.maxRetry,
   ): Promise<Record<string, unknown>> {
     const url = `${this.apiUrl}${path}`;
     let lastError: unknown;
 
-    for (let attempt = 0; attempt <= this.connOptions.maxRetry; attempt += 1) {
+    for (let attempt = 0; attempt <= maxRetry; attempt += 1) {
+      const requestSignal = createRequestSignal(this.connOptions.timeoutMs, signal);
       try {
         const response = await fetch(url, {
           method,
@@ -158,9 +162,7 @@ export class FaceModeAPI {
             'user-agent': USER_AGENT,
           },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: signal
-            ? AbortSignal.any([AbortSignal.timeout(this.connOptions.timeoutMs), signal])
-            : AbortSignal.timeout(this.connOptions.timeoutMs),
+          signal: requestSignal.signal,
         });
         const payload = await readPayload(response);
         if (response.ok) {
@@ -190,9 +192,11 @@ export class FaceModeAPI {
           throw error;
         }
         lastError = normalizeConnectionError(error);
+      } finally {
+        requestSignal.cleanup();
       }
 
-      if (attempt < this.connOptions.maxRetry) {
+      if (attempt < maxRetry) {
         this.#logger.warn(
           { attempt: attempt + 1, method, path },
           'facemode api request failed, retrying',
@@ -233,6 +237,28 @@ async function readPayload(response: Response): Promise<unknown> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function createRequestSignal(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    const error = new Error('FaceMode API request timed out');
+    error.name = 'TimeoutError';
+    controller.abort(error);
+  }, timeoutMs);
+  const onParentAbort = (): void => controller.abort();
+  if (parentSignal?.aborted) onParentAbort();
+  else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timeout);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
 }
 
 function normalizeConnectionError(error: unknown): unknown {

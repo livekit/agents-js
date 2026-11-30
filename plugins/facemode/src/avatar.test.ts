@@ -4,6 +4,7 @@
 import { runWithJobContextAsync, voice } from '@livekit/agents';
 import { AudioFrame, type Room } from '@livekit/rtc-node';
 import type { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FaceModeAPI, type StartSessionOptions } from './api.js';
 import { AvatarSession } from './avatar.js';
@@ -138,6 +139,7 @@ describe('FaceMode AvatarSession', () => {
     vi.spyOn(FaceModeAPI.prototype, 'startSession').mockImplementation(async (options) =>
       sessionDetails(options),
     );
+    vi.spyOn(FaceModeAPI.prototype, 'deleteSession').mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -423,16 +425,21 @@ describe('FaceMode AvatarSession', () => {
     const socket = websocketState.instances[0];
     if (!socket) throw new Error('FaceMode WebSocket was not created');
 
-    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
-    await audioOutput.captureFrame(oneSecondFrame());
-    now.mockReturnValue(1250);
-    audioOutput.clearBuffer();
-    await settleWrites();
+    const wallClock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      await audioOutput.captureFrame(oneSecondFrame());
+      wallClock.mockReturnValue(1250);
+      monotonic.mockReturnValue(1250);
+      audioOutput.clearBuffer();
+      await settleWrites();
 
-    expect(events).toEqual([{ playbackPosition: 0.25, interrupted: true }]);
-    expect(socket.sent[3]).toBe('{"type":"cancel_utterance","seq":1}');
-
-    now.mockRestore();
+      expect(events).toEqual([{ playbackPosition: 0.25, interrupted: true }]);
+      expect(socket.sent[3]).toBe('{"type":"cancel_utterance","seq":1}');
+    } finally {
+      wallClock.mockRestore();
+      monotonic.mockRestore();
+    }
     await avatar.aclose();
   });
 
@@ -459,8 +466,16 @@ describe('FaceMode AvatarSession', () => {
     await avatar.aclose();
   });
 
-  it('settles negotiation timeout for later speech attempts', async () => {
+  it('treats negotiation timeout as transport failure and settles later speech', async () => {
     websocketState.autoStart = false;
+    vi.spyOn(FaceModeAPI.prototype, 'reconnectSession').mockImplementation(
+      async (_sessionId, room, fallback) =>
+        sessionDetails({
+          avatarId: 'avatar-1',
+          room,
+          roomName: fallback?.roomName ?? 'test-room',
+        }),
+    );
     const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
     await avatar.start(fakeAgentSession(), fakeRoom(), LIVEKIT);
     (avatar as unknown as { protocolResponseTimeoutMs: number }).protocolResponseTimeoutMs = 20;
@@ -469,11 +484,12 @@ describe('FaceMode AvatarSession', () => {
       ensureProtocolStarted(sampleRate: number, channels: number): Promise<void>;
     };
     await expect(ensure.ensureProtocolStarted(16000, 1)).rejects.toThrow(
-      'FaceMode protocol negotiation timed out',
+      'FaceMode reconnect failed after 2 attempts',
     );
     await expect(ensure.ensureProtocolStarted(16000, 1)).rejects.toThrow(
-      'FaceMode protocol negotiation timed out',
+      'FaceMode reconnect failed after 2 attempts',
     );
+    expect(websocketState.instances).toHaveLength(3);
 
     await avatar.aclose();
   });
@@ -514,9 +530,116 @@ describe('FaceMode AvatarSession', () => {
 
     await audioOutput.captureFrame(oneSecondFrame());
     await settleWrites();
-    expect(secondSocket.sent[1]).toBe('{"type":"start_utterance","seq":3}');
-    expect(Buffer.isBuffer(secondSocket.sent[2])).toBe(true);
+    expect(secondSocket.sent[1]).toBe('{"type":"cancel_utterance","seq":3}');
+    expect(secondSocket.sent[2]).toBe('{"type":"start_utterance","seq":4}');
+    expect(Buffer.isBuffer(secondSocket.sent[3])).toBe(true);
 
     await avatar.aclose();
+  });
+
+  it('deletes the session when stopping before protocol negotiation', async () => {
+    websocketState.autoStart = false;
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    await avatar.start(fakeAgentSession(), fakeRoom(), LIVEKIT);
+
+    await avatar.aclose();
+
+    expect(FaceModeAPI.prototype.deleteSession).toHaveBeenCalledWith('facemode-session-1');
+  });
+
+  it('does not delete the session after a confirmed graceful end', async () => {
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const agentSession = fakeAgentSession();
+    await avatar.start(agentSession, fakeRoom(), LIVEKIT);
+    const audioOutput = agentSession.output.audio;
+    if (!audioOutput) throw new Error('FaceMode audio output was not installed');
+    await audioOutput.captureFrame(oneSecondFrame());
+
+    await avatar.aclose();
+
+    expect(FaceModeAPI.prototype.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it('replays interruption cancel after reconnect before new speech', async () => {
+    vi.spyOn(FaceModeAPI.prototype, 'reconnectSession').mockImplementation(
+      async (_sessionId, room, fallback) =>
+        sessionDetails({
+          avatarId: 'avatar-1',
+          room,
+          roomName: fallback?.roomName ?? 'test-room',
+        }),
+    );
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const agentSession = fakeAgentSession();
+    await avatar.start(agentSession, fakeRoom(), LIVEKIT);
+    const audioOutput = agentSession.output.audio;
+    if (!audioOutput) throw new Error('FaceMode audio output was not installed');
+    const firstSocket = websocketState.instances[0];
+    if (!firstSocket) throw new Error('FaceMode WebSocket was not created');
+
+    await audioOutput.captureFrame(oneSecondFrame());
+    audioOutput.flush();
+    await settleWrites();
+    websocketState.autoStart = false;
+    firstSocket.readyState = 3;
+    firstSocket.emit('close', 1006);
+    audioOutput.clearBuffer();
+    await settleWrites();
+
+    const secondSocket = websocketState.instances[1];
+    if (!secondSocket) throw new Error('FaceMode reconnect WebSocket was not created');
+    secondSocket.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          type: 'started',
+          session_id: 'facemode-session-1',
+          server_sample_rate: 48000,
+          server_channels: 1,
+        }),
+      ),
+    );
+    await settleWrites();
+    expect(secondSocket.sent[1]).toBe('{"type":"cancel_utterance","seq":2}');
+
+    await audioOutput.captureFrame(oneSecondFrame());
+    await settleWrites();
+    expect(secondSocket.sent[2]).toBe('{"type":"start_utterance","seq":3}');
+
+    await avatar.aclose();
+  });
+
+  it('closes the framework segment when clearBuffer interrupts capture', async () => {
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const agentSession = fakeAgentSession();
+    await avatar.start(agentSession, fakeRoom(), LIVEKIT);
+    const audioOutput = agentSession.output.audio;
+    if (!audioOutput) throw new Error('FaceMode audio output was not installed');
+
+    await audioOutput.captureFrame(oneSecondFrame());
+    audioOutput.clearBuffer();
+    await audioOutput.captureFrame(oneSecondFrame());
+
+    expect(
+      (audioOutput as unknown as { capturedPlayoutSegments: number }).capturedPlayoutSegments,
+    ).toBe(2);
+
+    await avatar.aclose();
+  });
+
+  it('settles an open capture segment during stop', async () => {
+    const avatar = new AvatarSession({ apiKey: 'facemode-key', avatarId: 'avatar-1' });
+    const agentSession = fakeAgentSession();
+    await avatar.start(agentSession, fakeRoom(), LIVEKIT);
+    const audioOutput = agentSession.output.audio;
+    if (!audioOutput) throw new Error('FaceMode audio output was not installed');
+    const events = playbackFinishedEvents(audioOutput);
+
+    await audioOutput.captureFrame(oneSecondFrame());
+    expect(events).toHaveLength(0);
+    await avatar.aclose();
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ interrupted: true });
   });
 });

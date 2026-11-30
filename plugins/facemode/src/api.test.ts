@@ -119,4 +119,18 @@ describe('FaceModeAPI', () => {
     await expect(api.getSession('session-1')).rejects.toBeInstanceOf(APIConnectionError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('does not retry session creation after an ambiguous failure', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{"error":"busy"}', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = new FaceModeAPI({
+      apiKey: 'facemode-key',
+      connOptions: { maxRetry: 3, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+
+    await expect(
+      api.startSession({ avatarId: 'avatar-1', room, roomName: 'test-room' }),
+    ).rejects.toBeInstanceOf(APIConnectionError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
