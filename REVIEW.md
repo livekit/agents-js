@@ -61,7 +61,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ```ts
 // Correct: a numeric status is ordinary diagnostic metadata.
-logger.warn({ statusCode }, 'provider request failed');
+logger.warn({ status_code: statusCode }, 'provider request failed');
 
 // Wrong: this event contains transcript and tool content in the message body.
 logger.debug(`received provider event: ${event}`);
@@ -71,4 +71,85 @@ logger.debug({ event }, 'received provider event');
 
 // Correct: the redactor can remove the sensitive attribute.
 logger.debug({ 'lk.pii.event': event }, 'received provider event');
+```
+
+## Log lines
+
+Log calls in `agents/` and `plugins/` are customer-visible: hosted agents send them to the
+developer's LiveKit Cloud dashboard. Write each line for a developer who reads it there without
+our code open.
+
+The rule IDs below come from the LiveKit log standard. Cite the ID in each finding, for example
+"M1: keep the message constant".
+
+### Scope
+
+- Review only log calls that the PR adds or changes. Do not report a call that the PR does not
+  touch.
+- Do not review tests, examples, or scripts.
+- Read the code around the call before you report it. The correct level and the consequence to
+  state depend on what the code does after the call. When a rule does not fit the case, do not
+  report it.
+- Report a must-fix rule as a bug. Report a should-fix rule as informational.
+
+### The shape of a good line
+
+`<what happened>[; <what happens next>]`. Values and the error go in the merge object, the first
+argument. The message is the second argument.
+
+```ts
+logger.warn(
+  { error, attempt, max_attempts: maxAttempts },
+  'failed to connect to Deepgram; retrying',
+);
+```
+
+### Must fix
+
+| ID | Rule |
+|---|---|
+| M1 | The message is a constant string. Do not use template literals, `%s` arguments, or `+` in it. Put the values in the merge object. A constant message can be grouped, counted, alerted on, and found with grep. |
+| F4 | Pass the error object as `{ error }`, so the serializer keeps its type and stack. Do not put `${error}`, `String(error)`, or `error.message` in the message. |
+| E1 | Log an error or throw it, not both. Log-and-rethrow writes one failure several times, and each line looks like a different problem. The code that handles the error logs it. |
+| E2 | Do not swallow an error silently. A `catch` block that drops the error logs it at least at `debug`, with `{ error }`. An expected abort during cleanup is not a finding. |
+| L1 | Expected conditions are not errors. A user who hangs up, a connection that closes during shutdown, and an abort are `info` or `debug`. Customers alert on `error`. |
+| V1 | Do not log above `debug` in a per-frame, per-chunk, or per-token path, such as an audio loop or a stream event handler. Count the events and log one summary, or log once. |
+| C1 | A `warn` or `error` tells the developer what to do (E3) or what they will notice. For example: "STT stream failed; this turn is not transcribed". |
+| C2 | Do not put hostnames, internal service names, or file paths in a `warn` or `error`. Log them at `debug`. |
+| S1, S2, S3 | Credentials, conversation content, and provider error text follow the PII section above. |
+
+### Should fix
+
+| ID | Rule |
+|---|---|
+| M2 | Use plain words. Start in lowercase, except for names such as `Deepgram` or `STT`. Do not end with a period or `!`. Do not start with a level such as `Error:`. Use the past tense for events ("participant disconnected") and `failed to <verb> <object>` for failures. |
+| M3 | When it is not obvious, say what happens next: `; retrying`, `; falling back to VAD`, `; closing the session`. |
+| M4 | Use names the developer knows: `AgentSession`, option names, and plugin names. Do not use private class names, method names, or tags such as `[GEN]`. |
+| M5 | One call is one line. Do not put newlines, tables, or multi-line dumps in the message. |
+| F1 | Use one `snake_case` key for one concept: `{ room_name: roomName }`, not `{ roomName }`. Use the `ATTR_*` constant from `agents/src/telemetry/trace_types.ts` when one exists. |
+| F3 | Put the unit in the key and log numbers as numbers: `{ duration_ms: 1200 }`, not `{ duration: '1.2s' }`. |
+| F5 | Above `debug`, log the fields that matter, not a whole event, request, or response. |
+| F6 | When a check fails, log the expected value and the actual value. |
+| E3 | When the developer can fix the cause (configuration, API key, quota, or an unsupported option), add a `hint` field that tells them the fix. A deprecation names the replacement. |
+| L2 | A warning that fires in every session is noise. Fix the cause or log it at `info`. |
+| L3 | Log a deprecation or a configuration warning once, in the constructor or behind a flag, not on each call. |
+| L4 | Log with the logger from `log()`, not `console.*`. |
+| C3 | Customer-visible messages are API, because developers search for them and alert on them. When the PR changes or removes an existing message, the PR description lists the old and the new message. Report a PR that does not. |
+
+```ts
+// Wrong: dynamic message, error text in the message, no consequence (M1, F4, M3).
+logger.error(`Error processing frame: ${error}`);
+
+// Correct
+logger.error({ error }, 'failed to process frame; dropping it');
+
+// Wrong: logs per call, no replacement named (L3, E3).
+pushFrame(frame: AudioFrame) {
+  if (this.#opts.legacyMode) logger.warn('legacyMode is deprecated');
+}
+
+// Correct
+constructor(opts: Options) {
+  if (opts.legacyMode) logger.warn("'legacyMode' is deprecated; use 'mode' instead");
+}
 ```
