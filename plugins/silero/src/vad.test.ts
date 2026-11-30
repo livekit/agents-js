@@ -176,6 +176,29 @@ describe('Silero VADStream input completion', () => {
       stream.close();
     }
   });
+
+  it('discards unread inference events on explicit close after input drains', async () => {
+    const vad = await VAD.load({ forceCPU: true });
+    const stream = vad.stream();
+    try {
+      for (let i = 0; i < 2; i++) {
+        stream.pushFrame(
+          new AudioFrame(new Int16Array(WINDOW_SAMPLES), TARGET_SAMPLE_RATE, 1, WINDOW_SAMPLES),
+        );
+      }
+      stream.endInput();
+      await stream['outputWriter'].closed;
+
+      const first = await stream.next();
+      expect(first.value?.type).toBe(VADEventType.INFERENCE_DONE);
+      expect(first.value?.samplesIndex).toBe(WINDOW_SAMPLES);
+
+      stream.close();
+      await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
+    } finally {
+      stream.close();
+    }
+  });
 });
 
 describe('Silero VADStream inference errors', () => {

@@ -445,7 +445,11 @@ export class VADStream extends baseStream {
   }
 
   override close(): void {
-    if (!this.closed) super.close();
+    if (this.closed) {
+      void this.outputReader.cancel();
+      return;
+    }
+    super.close();
   }
 
   /**

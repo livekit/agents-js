@@ -931,8 +931,8 @@ export class SpeechStream extends stt.SpeechStream {
           }
         }, sessionController);
 
-        // VADStream.endInput() does not close its output iterator. Keep consuming VAD events for
-        // forced-commit classification, but do not make clean connection completion wait on it.
+        // Keep consuming VAD events for forced-commit classification without waiting for VAD
+        // output to close, because some implementations leave it open after input ends.
         tasks.push(keepaliveTask, sendTask, recvTask);
         void this.#turnDetection.runVad();
         const runResult = await Promise.race([
