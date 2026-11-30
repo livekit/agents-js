@@ -259,6 +259,7 @@ export class AvatarSession extends voice.AvatarSession {
   private stopped = false;
   private sessionTerminated = false;
   private reconnectPromise: Promise<void> | null = null;
+  private preNegotiationTimer: NodeJS.Timeout | null = null;
   private socketGeneration = 0;
   private startupAbortController: AbortController | null = null;
   private reconnectAttempt: ReconnectAttempt | null = null;
@@ -381,6 +382,7 @@ export class AvatarSession extends voice.AvatarSession {
       }
       this.websocket = await this.connectWebSocket(url, wsToken, headers, startupSignal);
       this.throwIfStartupCancelled(startupSignal);
+      this.schedulePreNegotiationExpiry(this.websocket);
       this.bindWebSocketEvents(this.websocket);
       await this.negotiateConfiguredTts(agentSession);
       this.throwIfStartupCancelled(startupSignal);
@@ -502,10 +504,6 @@ export class AvatarSession extends voice.AvatarSession {
       await pendingReconnect;
     }
     if (this.protocolError) throw this.protocolError;
-    const socket = this.websocket;
-    if (!socket || socket.readyState !== WebSocket.OPEN || !this.session || !this.protocolStarted) {
-      throw new FaceModeProtocolError('FaceMode WebSocket is not connected');
-    }
 
     const inputFormat = validateInputFormat(sampleRate, channels);
     if (
@@ -518,6 +516,17 @@ export class AvatarSession extends voice.AvatarSession {
       );
     }
     this.inputFormat ??= inputFormat;
+
+    let socket = this.websocket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      await this.reconnect();
+      if (this.protocolError) throw this.protocolError;
+      if (this.protocolStartedAck) return;
+      socket = this.websocket;
+    }
+    if (!socket || socket.readyState !== WebSocket.OPEN || !this.session || !this.protocolStarted) {
+      throw new FaceModeProtocolError('FaceMode WebSocket is not connected');
+    }
 
     const pending = this.protocolStarted;
     if (pending.sent) {
@@ -938,6 +947,10 @@ export class AvatarSession extends voice.AvatarSession {
     this.stopApplicationKeepalive();
     if (this.stopped || this.sessionTerminated || this.protocolError) return;
     if (!this.protocolStartedAck) {
+      this.clearPreNegotiationExpiry();
+      // An idle pre-negotiation socket has no protocol state to preserve. First
+      // speech supplies the format and performs the bounded reconnect.
+      if (!this.inputFormat) return;
       if (!this.reconnectPromise) {
         this.setProtocolError(
           new FaceModeProtocolError(`FaceMode WebSocket closed unexpectedly (code=${code})`),
@@ -976,6 +989,7 @@ export class AvatarSession extends voice.AvatarSession {
         return;
       }
       this.protocolStartedAck = true;
+      this.clearPreNegotiationExpiry();
       this.lastPongAt = performance.now();
       this.startApplicationKeepalive();
       this.protocolStarted?.resolve();
@@ -1036,6 +1050,27 @@ export class AvatarSession extends voice.AvatarSession {
         this.setProtocolError(error instanceof Error ? error : new Error(String(error)));
       }
     }, APPLICATION_KEEPALIVE_MS);
+  }
+
+  private schedulePreNegotiationExpiry(socket: WebSocket): void {
+    this.clearPreNegotiationExpiry();
+    this.preNegotiationTimer = setTimeout(() => {
+      if (
+        this.websocket === socket &&
+        !this.protocolStartedAck &&
+        !this.inputFormat &&
+        !this.stopped &&
+        !this.sessionTerminated
+      ) {
+        socket.terminate();
+      }
+    }, APPLICATION_PONG_TIMEOUT_MS);
+  }
+
+  private clearPreNegotiationExpiry(): void {
+    if (!this.preNegotiationTimer) return;
+    clearTimeout(this.preNegotiationTimer);
+    this.preNegotiationTimer = null;
   }
 
   private stopApplicationKeepalive(): void {
@@ -1101,6 +1136,7 @@ export class AvatarSession extends voice.AvatarSession {
 
   private resetRuntimeState(): void {
     this.stopApplicationKeepalive();
+    this.clearPreNegotiationExpiry();
     if (this.outputSlot?.audio === this.audioOutput) this.outputSlot.audio = null;
     this.outputSlot = null;
     this.audioOutput = null;
