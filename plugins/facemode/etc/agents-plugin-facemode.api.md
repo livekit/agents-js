@@ -38,8 +38,9 @@ import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } fro
 import { z } from 'zod';
 
 // Warning: (ae-forgotten-export) The symbol "voice" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "AvatarSession" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
-// @public
+// @public (undocumented)
 export class AvatarSession extends voice.AvatarSession {
     constructor(options?: AvatarSessionOptions);
     // (undocumented)
@@ -76,11 +77,11 @@ export class FaceModeAPI {
     // (undocumented)
     deleteSession(sessionId: string): Promise<Record<string, unknown>>;
     // (undocumented)
-    getSession(sessionId: string, fallback?: Pick<SessionDetails, 'room' | 'roomName' | 'sessionId'>): Promise<SessionDetails>;
+    getSession(sessionId: string, fallback?: Pick<SessionDetails, 'room' | 'roomName' | 'sessionId'>, signal?: AbortSignal): Promise<SessionDetails>;
     // (undocumented)
     reconnectSession(sessionId: string, room: LiveKitRoom, fallback?: Pick<SessionDetails, 'room' | 'roomName' | 'sessionId'>): Promise<SessionDetails>;
     // (undocumented)
-    startSession(options: StartSessionOptions): Promise<SessionDetails>;
+    startSession(options: StartSessionOptions, signal?: AbortSignal): Promise<SessionDetails>;
 }
 
 // @public

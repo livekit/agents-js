@@ -47,12 +47,14 @@ describe('FaceModeAPI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const api = new FaceModeAPI();
-    await api.startSession({
+    const session = await api.startSession({
       avatarId: 'avatar-1',
       room,
       roomName: 'test-room',
       inputProvider: 'deepgram',
     });
+
+    expect(session.roomName).toBe('test-room');
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.example.test/sessions',

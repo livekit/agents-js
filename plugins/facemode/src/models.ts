@@ -107,10 +107,11 @@ export function parseSessionDetails(
     session.avatar_participant_identity,
   );
 
+  const room = parseRoom(root.room ?? session.room, fallback?.room);
   return {
     sessionId,
-    roomName: firstText(root.roomName, session.roomName, fallback?.roomName),
-    room: parseRoom(root.room ?? session.room, fallback?.room),
+    roomName: firstText(root.roomName, session.roomName, room.name, fallback?.roomName),
+    room,
     ingestion: {
       ready,
       ...(typeof ingestion.authority === 'string' ? { authority: ingestion.authority } : {}),

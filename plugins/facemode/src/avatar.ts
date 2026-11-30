@@ -10,8 +10,8 @@ import {
 } from '@livekit/agents';
 import type { AudioFrame, Room } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
-import { performance } from 'node:perf_hooks';
 import { AccessToken } from 'livekit-server-sdk';
+import { performance } from 'node:perf_hooks';
 import { WebSocket } from 'ws';
 import { FaceModeAPI, FaceModeApiError, FaceModeError, FaceModeProtocolError } from './api.js';
 import { log } from './log.js';
@@ -103,8 +103,13 @@ type AudioOutputSlot = {
 
 type FaceModeAudioCallbacks = {
   ensureProtocolStarted: (sampleRate: number, channels: number) => Promise<void>;
-  sendAudioFrame: (frame: AudioFrame) => Promise<void>;
-  sendControl: (type: string, sequence: number) => Promise<void>;
+  sendAudioFrame: (frame: AudioFrame, expectedGeneration?: number) => Promise<number | null>;
+  sendControl: (
+    type: string,
+    sequence: number,
+    expectedGeneration?: number,
+  ) => Promise<number | null>;
+  getSocketGeneration: () => number;
   nextSequence: () => number;
   registerPendingPlayback: (sequence: number, position: number) => void;
   hasPendingPlayback: () => boolean;
@@ -127,6 +132,7 @@ function deferred(): ProtocolStarted {
 
 class FaceModeAudioOutput extends voice.AudioOutput {
   utteranceStarted = false;
+  private utteranceGeneration: number | null = null;
   private segmentDuration = 0;
   private segmentStartedAt: number | null = null;
   private endPromise: Promise<void> | null = null;
@@ -137,27 +143,61 @@ class FaceModeAudioOutput extends voice.AudioOutput {
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
     await super.captureFrame(frame);
-    if (!this.utteranceStarted) {
-      await this.callbacks.ensureProtocolStarted(frame.sampleRate, frame.channels);
-      await this.callbacks.sendControl('start_utterance', this.callbacks.nextSequence());
-      this.utteranceStarted = true;
-      this.segmentDuration = 0;
-      this.segmentStartedAt = Date.now();
-      this.onPlaybackStarted(Date.now());
+    try {
+      let durationAccounted = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await this.callbacks.ensureProtocolStarted(frame.sampleRate, frame.channels);
+        const generation = this.callbacks.getSocketGeneration();
+        if (!this.utteranceStarted || this.utteranceGeneration !== generation) {
+          const startGeneration = await this.callbacks.sendControl(
+            'start_utterance',
+            this.callbacks.nextSequence(),
+            generation,
+          );
+          if (startGeneration === null) continue;
+          if (!this.utteranceStarted) {
+            this.segmentDuration = 0;
+            this.segmentStartedAt = Date.now();
+            this.onPlaybackStarted(Date.now());
+          }
+          this.utteranceStarted = true;
+          this.utteranceGeneration = startGeneration;
+        }
+        if (!durationAccounted) {
+          this.segmentDuration += frameDurationSeconds(frame);
+          durationAccounted = true;
+        }
+        const audioGeneration = await this.callbacks.sendAudioFrame(
+          frame,
+          this.utteranceGeneration ?? undefined,
+        );
+        if (audioGeneration === null) continue;
+        if (audioGeneration === this.utteranceGeneration) return;
+      }
+      throw new FaceModeProtocolError('FaceMode audio could not be sent on a stable WebSocket');
+    } catch (error) {
+      const position = this.utteranceStarted ? this.interruptedPosition() : 0;
+      this.utteranceStarted = false;
+      this.utteranceGeneration = null;
+      this.endPromise = null;
+      this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
+      this.abandonOpenSegment();
+      throw error;
     }
-    this.segmentDuration += frameDurationSeconds(frame);
-    await this.callbacks.sendAudioFrame(frame);
   }
 
   override flush(): void {
     super.flush();
     if (!this.utteranceStarted) return;
     this.utteranceStarted = false;
+    if (this.utteranceGeneration !== this.callbacks.getSocketGeneration()) {
+      this.utteranceGeneration = null;
+      this.onPlaybackFinished({ playbackPosition: this.interruptedPosition(), interrupted: true });
+      return;
+    }
+    this.utteranceGeneration = null;
     const sequence = this.callbacks.nextSequence();
     this.callbacks.registerPendingPlayback(sequence, this.segmentDuration);
-    // Playback is reported only when the server confirms the drain through
-    // utterance_ended: audio is forwarded faster than realtime, so the speech
-    // handle must stay interruptible while the server-side queue plays out.
     this.endPromise = this.callbacks
       .sendEndUtterance(sequence)
       .then((sent) => {
@@ -169,24 +209,17 @@ class FaceModeAudioOutput extends voice.AudioOutput {
   }
 
   override clearBuffer(): void {
-    // The framework flushes before clearing, so an interrupted utterance
-    // usually already sent end_utterance. The server-side queue is still
-    // draining at that point and must be told to discard it; the cancel is
-    // chained after the end send so the wire order stays end-then-cancel.
     const streaming = this.utteranceStarted;
     const hasUnconfirmedEnd = this.callbacks.hasPendingPlayback();
     const position = this.interruptedPosition();
     const endPromise = this.endPromise;
     this.utteranceStarted = false;
+    this.utteranceGeneration = null;
     this.endPromise = null;
     if (!streaming && !hasUnconfirmedEnd) return;
     const sequence = this.callbacks.nextSequence();
     void (async () => {
       if (endPromise) await endPromise.catch(() => undefined);
-      // A server-side cancel wipes every queued speech/end marker, so each
-      // unconfirmed end settles here as interrupted; its own utterance_ended
-      // can never arrive. The cancel control frame itself is not a captured
-      // segment and gets no ledger entry - its confirmation is ignored.
       this.callbacks.settleUnconfirmedPlayback();
       if (streaming) {
         this.onPlaybackFinished({ playbackPosition: position, interrupted: true });
@@ -202,11 +235,6 @@ class FaceModeAudioOutput extends voice.AudioOutput {
   }
 }
 
-/**
- * A FaceMode avatar session for LiveKit Agents.
- *
- * @public
- */
 export class AvatarSession extends voice.AvatarSession {
   private readonly avatarId: string;
   private readonly inputProvider: SessionInputProvider | undefined;
@@ -220,6 +248,7 @@ export class AvatarSession extends voice.AvatarSession {
   private protocolStartedAck = false;
   private protocolError: Error | null = null;
   private keepaliveTimer: NodeJS.Timeout | null = null;
+  private protocolResponseTimeoutMs = PROTOCOL_RESPONSE_TIMEOUT_MS;
   private lastPongAt: number | null = null;
   private inputFormat: InputFormat | null = null;
   private outputSlot: AudioOutputSlot | null = null;
@@ -230,6 +259,8 @@ export class AvatarSession extends voice.AvatarSession {
   private stopped = false;
   private sessionTerminated = false;
   private reconnectPromise: Promise<void> | null = null;
+  private socketGeneration = 0;
+  private startupAbortController: AbortController | null = null;
   private reconnectAttempt: ReconnectAttempt | null = null;
   private pendingPlayback = new Map<number, { position: number }>();
 
@@ -278,6 +309,10 @@ export class AvatarSession extends voice.AvatarSession {
       throw new Error('AvatarSession.start() called twice; create a new AvatarSession.');
     }
     this.startedOnce = true;
+    const startupAbortController = new AbortController();
+    this.startupAbortController = startupAbortController;
+    const startupSignal = startupAbortController.signal;
+    let startupSessionId: string | null = null;
 
     await super.start(agentSession, room);
 
@@ -290,7 +325,8 @@ export class AvatarSession extends voice.AvatarSession {
           'livekitUrl, livekitApiKey, and livekitApiSecret must be set by arguments or environment variables',
         );
       }
-      const roomName = room.name;
+      const jobCtx = getJobContext(false);
+      const roomName = room.name || jobCtx?.job.room?.name;
       if (!roomName) {
         throw new FaceModeApiError('the exact LiveKit room name is required');
       }
@@ -314,13 +350,19 @@ export class AvatarSession extends voice.AvatarSession {
         token: workerToken,
         name: roomName,
       };
-      this.session = await this.api.startSession({
-        avatarId: this.avatarId,
-        room: livekitRoom,
-        roomName,
-        ...(this.inputProvider ? { inputProvider: this.inputProvider } : {}),
-      });
-      this.session = await this.waitForIngestion(this.session);
+      this.session = await this.api.startSession(
+        {
+          avatarId: this.avatarId,
+          room: livekitRoom,
+          roomName,
+          ...(this.inputProvider ? { inputProvider: this.inputProvider } : {}),
+        },
+        startupSignal,
+      );
+      startupSessionId = this.session.sessionId;
+      this.throwIfStartupCancelled(startupSignal);
+      this.session = await this.waitForIngestion(this.session, startupSignal);
+      this.throwIfStartupCancelled(startupSignal);
       this.sessionLogMarker = sanitizeSessionMarker(this.session.sessionId);
       if (
         this.avatarParticipantIdentity === DEFAULT_AVATAR_IDENTITY &&
@@ -337,17 +379,21 @@ export class AvatarSession extends voice.AvatarSession {
           'FaceMode ingestion assignment is missing WebSocket credentials',
         );
       }
-      this.websocket = await this.connectWebSocket(url, wsToken, headers);
+      this.websocket = await this.connectWebSocket(url, wsToken, headers, startupSignal);
+      this.throwIfStartupCancelled(startupSignal);
       this.bindWebSocketEvents(this.websocket);
-      this.startApplicationKeepalive();
       await this.negotiateConfiguredTts(agentSession);
+      this.throwIfStartupCancelled(startupSignal);
 
       this.outputSlot = agentSession.output;
       this.audioOutput = new FaceModeAudioOutput({
         ensureProtocolStarted: (sampleRate, channels) =>
           this.ensureProtocolStarted(sampleRate, channels),
-        sendAudioFrame: (frame) => this.sendAudioFrame(frame),
-        sendControl: (type, sequence) => this.sendControl(type, sequence),
+        sendAudioFrame: (frame, expectedGeneration) =>
+          this.sendAudioFrame(frame, expectedGeneration),
+        sendControl: (type, sequence, expectedGeneration) =>
+          this.sendControl(type, sequence, expectedGeneration),
+        getSocketGeneration: () => this.socketGeneration,
         nextSequence: () => this.nextSequence(),
         registerPendingPlayback: (sequence, position) =>
           this.registerPendingPlayback(sequence, position),
@@ -358,9 +404,15 @@ export class AvatarSession extends voice.AvatarSession {
         sendCancelUtterance: (sequence) => this.sendCancelUtterance(sequence),
       });
       this.outputSlot.audio = this.audioOutput;
+      if (this.startupAbortController === startupAbortController)
+        this.startupAbortController = null;
       this.#logger.info({ session: this.sessionLogMarker }, 'FaceMode avatar session started');
     } catch (error) {
-      await this.rollbackStart();
+      if (this.startupAbortController === startupAbortController)
+        this.startupAbortController = null;
+      await this.rollbackStart(startupSessionId);
+      if (startupSignal.aborted)
+        throw new FaceModeProtocolError('FaceMode avatar startup was cancelled');
       throw error;
     }
   }
@@ -368,6 +420,7 @@ export class AvatarSession extends voice.AvatarSession {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.startupAbortController?.abort();
     this.settleUnconfirmedPlayback();
     this.stopApplicationKeepalive();
 
@@ -418,17 +471,12 @@ export class AvatarSession extends voice.AvatarSession {
     livekitApiKey: string;
     livekitApiSecret: string;
   }): Promise<string> {
-    let localParticipantIdentity = '';
-    try {
-      const jobCtx = getJobContext();
-      localParticipantIdentity = jobCtx.agent?.identity || '';
-    } catch {
-      // Fall back to the connected room below when no job context is available.
-    }
-
-    if (!localParticipantIdentity && room.isConnected && room.localParticipant) {
-      localParticipantIdentity = room.localParticipant.identity;
-    }
+    const jobCtx = getJobContext(false);
+    let localParticipantIdentity =
+      jobCtx?.agent?.identity ??
+      (room.isConnected ? room.localParticipant?.identity : undefined) ??
+      jobCtx?.info.acceptArguments.identity ??
+      '';
     if (!localParticipantIdentity) {
       throw new FaceModeError('failed to get local participant identity');
     }
@@ -480,18 +528,30 @@ export class AvatarSession extends voice.AvatarSession {
 
     pending.sent = true;
     socket.send(this.buildStartMessage());
-    await waitWithTimeout(
-      pending.promise,
-      PROTOCOL_RESPONSE_TIMEOUT_MS,
-      'FaceMode protocol negotiation timed out',
-    );
+    try {
+      await waitWithTimeout(
+        pending.promise,
+        this.protocolResponseTimeoutMs ?? PROTOCOL_RESPONSE_TIMEOUT_MS,
+        'FaceMode protocol negotiation timed out',
+      );
+    } catch (error) {
+      if (!this.protocolError) {
+        this.setProtocolError(
+          error instanceof Error ? error : new FaceModeProtocolError(String(error)),
+        );
+      }
+      throw this.protocolError;
+    }
     if (this.protocolError) throw this.protocolError;
     if (!this.protocolStartedAck) {
       throw new FaceModeProtocolError('FaceMode protocol negotiation did not start');
     }
   }
 
-  private async sendAudioFrame(frame: AudioFrame): Promise<void> {
+  private async sendAudioFrame(
+    frame: AudioFrame,
+    expectedGeneration?: number,
+  ): Promise<number | null> {
     if (!this.inputFormat) {
       throw new FaceModeProtocolError('FaceMode audio was sent before protocol negotiation');
     }
@@ -511,7 +571,7 @@ export class AvatarSession extends voice.AvatarSession {
         `LiveKit PCM frame is not aligned to ${this.inputFormat.channels} channel 16-bit samples`,
       );
     }
-    await this.deliverPayload(buffer);
+    return await this.deliverPayload(buffer, expectedGeneration);
   }
 
   private async sendEndUtterance(sequence: number): Promise<boolean> {
@@ -562,8 +622,12 @@ export class AvatarSession extends voice.AvatarSession {
     this.reportPlaybackFinished(entry, false);
   }
 
-  private async sendControl(type: string, sequence: number): Promise<void> {
-    await this.deliverPayload(JSON.stringify({ type, seq: sequence }));
+  private async sendControl(
+    type: string,
+    sequence: number,
+    expectedGeneration?: number,
+  ): Promise<number | null> {
+    return await this.deliverPayload(JSON.stringify({ type, seq: sequence }), expectedGeneration);
   }
 
   private nextSequence(): number {
@@ -665,13 +729,7 @@ export class AvatarSession extends voice.AvatarSession {
         socket.readyState === WebSocket.OPEN &&
         this.websocket === socket
       ) {
-        this.startApplicationKeepalive();
-        if (this.audioOutput) {
-          // The fresh socket has no utterance state. Clearing the flag makes
-          // the next captured frame re-declare start_utterance through the
-          // normal path, keeping the wire order correct.
-          this.audioOutput.utteranceStarted = false;
-        }
+        this.socketGeneration += 1;
         this.#logger.info({ session: this.sessionLogMarker }, 'FaceMode WebSocket reconnected');
         return;
       }
@@ -732,24 +790,32 @@ export class AvatarSession extends voice.AvatarSession {
     return next && next.readyState === WebSocket.OPEN ? next : null;
   }
 
-  private async deliverPayload(payload: string | Buffer): Promise<void> {
+  private async deliverPayload(
+    payload: string | Buffer,
+    expectedGeneration?: number,
+  ): Promise<number | null> {
     for (;;) {
       const socket = await this.writableSocket();
       if (!socket) {
-        if (this.stopped || this.sessionTerminated) return;
+        if (this.stopped || this.sessionTerminated) return null;
         throw (
           this.protocolError ?? new FaceModeProtocolError('FaceMode WebSocket is not connected')
         );
       }
+      if (expectedGeneration !== undefined && this.socketGeneration !== expectedGeneration) {
+        return null;
+      }
+      const sentGeneration = this.socketGeneration;
       try {
         socket.send(payload);
       } catch (error) {
-        if (this.stopped) return;
+        if (this.stopped) return null;
         if (socket.readyState === WebSocket.OPEN) {
           throw error instanceof Error
             ? error
             : new FaceModeProtocolError('FaceMode WebSocket send failed');
         }
+        if (expectedGeneration !== undefined) return null;
         await this.reconnect();
         continue;
       }
@@ -757,22 +823,29 @@ export class AvatarSession extends voice.AvatarSession {
       // turn to reach the peer; send() returning does not mean delivery.
       await nextCheckPhase();
       await nextCheckPhase();
-      return;
+      return sentGeneration;
     }
   }
 
-  private async waitForIngestion(initialSession: SessionDetails): Promise<SessionDetails> {
+  private async waitForIngestion(
+    initialSession: SessionDetails,
+    startupSignal?: AbortSignal,
+  ): Promise<SessionDetails> {
     let session = initialSession;
     let delay = INGESTION_INITIAL_RETRY_MS;
     const deadline = Date.now() + INGESTION_READY_TIMEOUT_MS;
     raiseTerminalWorkerState(session);
     while (!session.ingestion.ready) {
+      if (startupSignal?.aborted)
+        throw new FaceModeProtocolError('FaceMode avatar startup was cancelled');
       if (Date.now() >= deadline) {
         throw new FaceModeApiError('Timed out waiting for FaceMode ingestion assignment');
       }
       await sleep(delay);
+      if (startupSignal?.aborted)
+        throw new FaceModeProtocolError('FaceMode avatar startup was cancelled');
       delay = Math.min(Math.ceil(delay * 1.5), INGESTION_MAX_RETRY_MS);
-      session = await this.api.getSession(session.sessionId, session);
+      session = await this.api.getSession(session.sessionId, session, startupSignal);
       raiseTerminalWorkerState(session);
     }
     if (!session.ingestion.url || !session.ingestion.wsToken) {
@@ -785,6 +858,7 @@ export class AvatarSession extends voice.AvatarSession {
     url: string,
     token: string,
     headers?: Readonly<Record<string, string>>,
+    startupSignal?: AbortSignal,
   ): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url, [`facemode.${token}`], {
@@ -792,25 +866,39 @@ export class AvatarSession extends voice.AvatarSession {
         perMessageDeflate: false,
         ...(headers ? { headers: { ...headers } } : {}),
       });
-      const onOpen = (): void => {
+      const cleanup = (): void => {
+        socket.off('open', onOpen);
         socket.off('error', onError);
         socket.off('close', onClose);
+        startupSignal?.removeEventListener('abort', onAbort);
+      };
+      const onOpen = (): void => {
+        cleanup();
         resolve(socket);
       };
       const onError = (error: Error): void => {
-        socket.off('open', onOpen);
-        socket.off('close', onClose);
+        cleanup();
         reject(error);
       };
       const onClose = (): void => {
-        socket.off('open', onOpen);
-        socket.off('error', onError);
+        cleanup();
         reject(new FaceModeProtocolError('FaceMode WebSocket closed before connecting'));
+      };
+      const onAbort = (): void => {
+        cleanup();
+        socket.terminate();
+        reject(new FaceModeProtocolError('FaceMode avatar startup was cancelled'));
       };
       socket.once('open', onOpen);
       socket.once('error', onError);
       socket.once('close', onClose);
+      if (startupSignal?.aborted) onAbort();
+      else startupSignal?.addEventListener('abort', onAbort, { once: true });
     });
+  }
+
+  private throwIfStartupCancelled(signal: AbortSignal): void {
+    if (signal.aborted) throw new FaceModeProtocolError('FaceMode avatar startup was cancelled');
   }
 
   private bindWebSocketEvents(socket: WebSocket): void {
@@ -889,6 +977,7 @@ export class AvatarSession extends voice.AvatarSession {
       }
       this.protocolStartedAck = true;
       this.lastPongAt = performance.now();
+      this.startApplicationKeepalive();
       this.protocolStarted?.resolve();
       this.#logger.info({ session: this.sessionLogMarker }, 'FaceMode protocol started');
     } else if (message.type === 'error') {
@@ -925,9 +1014,11 @@ export class AvatarSession extends voice.AvatarSession {
 
   private startApplicationKeepalive(): void {
     this.stopApplicationKeepalive();
+    this.lastPongAt ??= performance.now();
     this.keepaliveTimer = setInterval(() => {
       const socket = this.websocket;
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      if (!this.protocolStartedAck) return;
       if (
         this.lastPongAt !== null &&
         performance.now() - this.lastPongAt > APPLICATION_PONG_TIMEOUT_MS
@@ -983,8 +1074,8 @@ export class AvatarSession extends voice.AvatarSession {
     }
   }
 
-  private async rollbackStart(): Promise<void> {
-    const sessionId = this.session?.sessionId;
+  private async rollbackStart(rollbackSessionId?: string | null): Promise<void> {
+    const sessionId = rollbackSessionId ?? this.session?.sessionId;
     this.stopped = true;
     this.stopApplicationKeepalive();
     if (this.websocket) {

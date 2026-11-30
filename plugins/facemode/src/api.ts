@@ -96,22 +96,28 @@ export class FaceModeAPI {
     this.connOptions = options.connOptions ?? DEFAULT_API_CONNECT_OPTIONS;
   }
 
-  async startSession(options: StartSessionOptions): Promise<SessionDetails> {
+  async startSession(options: StartSessionOptions, signal?: AbortSignal): Promise<SessionDetails> {
     const request: SessionRequest = {
       avatarId: options.avatarId,
       room: options.room,
       livekit_room_id: options.roomName,
       ...(options.inputProvider ? { inputProvider: options.inputProvider } : {}),
     };
-    const payload = await this.json('POST', '/sessions', request);
+    const payload = await this.json('POST', '/sessions', request, signal);
     return parseSession(payload, 'session creation');
   }
 
   async getSession(
     sessionId: string,
     fallback?: Pick<SessionDetails, 'room' | 'roomName' | 'sessionId'>,
+    signal?: AbortSignal,
   ): Promise<SessionDetails> {
-    const payload = await this.json('GET', `/sessions/${encodeURIComponent(sessionId)}`);
+    const payload = await this.json(
+      'GET',
+      `/sessions/${encodeURIComponent(sessionId)}`,
+      undefined,
+      signal,
+    );
     return parseSession(payload, 'ingestion status', fallback);
   }
 
@@ -136,6 +142,7 @@ export class FaceModeAPI {
     method: string,
     path: string,
     body?: object,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const url = `${this.apiUrl}${path}`;
     let lastError: unknown;
@@ -151,7 +158,9 @@ export class FaceModeAPI {
             'user-agent': USER_AGENT,
           },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: AbortSignal.timeout(this.connOptions.timeoutMs),
+          signal: signal
+            ? AbortSignal.any([AbortSignal.timeout(this.connOptions.timeoutMs), signal])
+            : AbortSignal.timeout(this.connOptions.timeoutMs),
         });
         const payload = await readPayload(response);
         if (response.ok) {
@@ -176,6 +185,7 @@ export class FaceModeAPI {
           },
         });
       } catch (error) {
+        if (signal?.aborted) throw error;
         if (error instanceof APIStatusError && !error.retryable) {
           throw error;
         }
@@ -188,6 +198,7 @@ export class FaceModeAPI {
           'facemode api request failed, retrying',
         );
         await sleep(intervalForRetry(this.connOptions, attempt));
+        if (signal?.aborted) throw lastError;
       }
     }
 
