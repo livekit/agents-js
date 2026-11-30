@@ -487,6 +487,12 @@ class ChunkedStream extends tts.ChunkedStream {
     const segmentId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
     let audioEmitted = false;
+    const emitFrames = (frames: AudioFrame[]) => {
+      for (const frame of frames) {
+        this.queue.put({ requestId: segmentId, segmentId, frame, final: false });
+        audioEmitted = true;
+      }
+    };
 
     try {
       while (true) {
@@ -513,6 +519,9 @@ class ChunkedStream extends tts.ChunkedStream {
           }
 
           if (data?.error) {
+            // Complete the audio already offered to the caller; an attempt that
+            // has produced no frames can still be retried or fall back.
+            if (audioEmitted) emitFrames(bstream.flush());
             const { code, message } = data.error;
             throw new APIStatusError({
               message: `Inworld stream error: ${message}`,
@@ -533,10 +542,7 @@ class ChunkedStream extends tts.ChunkedStream {
                 ? audio.subarray(44)
                 : audio;
 
-            for (const frame of bstream.write(pcmData)) {
-              this.queue.put({ requestId: segmentId, segmentId, frame, final: false });
-              audioEmitted = true;
-            }
+            emitFrames(bstream.write(pcmData));
           }
         }
 
@@ -547,15 +553,7 @@ class ChunkedStream extends tts.ChunkedStream {
       reader.releaseLock();
     }
 
-    // Flush remaining frames
-    for (const frame of bstream.flush()) {
-      this.queue.put({
-        requestId: segmentId,
-        segmentId,
-        frame,
-        final: false,
-      });
-    }
+    emitFrames(bstream.flush());
   }
 }
 

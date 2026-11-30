@@ -9,7 +9,9 @@ import { TTS } from './tts.js';
 
 const SAMPLE_RATE = 24_000;
 const pcm = Buffer.alloc(2 * (SAMPLE_RATE / 10), 7);
-const audioRow = JSON.stringify({ result: { audioContent: pcm.toString('base64') } });
+const partialPcm = Buffer.alloc(pcm.length / 2, 11);
+const audioRow = (audio: Buffer) =>
+  JSON.stringify({ result: { audioContent: audio.toString('base64') } });
 const unavailableRow = JSON.stringify({ error: { code: 14, message: 'Service unavailable' } });
 
 let server: Server;
@@ -65,16 +67,23 @@ describe('Inworld REST TTS stream', () => {
   });
 
   it('preserves partial audio and reports an unterminated error row without replaying speech', async () => {
-    const { stream, frames } = await startSynthesis(`${audioRow}\n${unavailableRow}`, audioRow);
+    const { stream, frames } = await startSynthesis(
+      `${audioRow(Buffer.concat([pcm, partialPcm]))}\n${unavailableRow}`,
+      audioRow(pcm),
+    );
 
-    expect(frames).toHaveLength(1);
+    expect(frames).toHaveLength(2);
     expect(Buffer.from(frames[0]!.data.buffer)).toEqual(pcm);
+    expect(Buffer.from(frames[1]!.data.buffer)).toEqual(partialPcm);
     expect(stream.error).toMatchObject({ statusCode: 14, retryable: false });
     expect(requests).toBe(1);
   });
 
   it('retries a transient error before audio and reads a final audio row without a newline', async () => {
-    const { error, stream, frames } = await startSynthesis(unavailableRow + '\n', audioRow);
+    const { error, stream, frames } = await startSynthesis(
+      `${audioRow(partialPcm)}\n${unavailableRow}\n`,
+      audioRow(pcm),
+    );
 
     expect(requests).toBe(2);
     expect(frames).toHaveLength(1);
