@@ -69,7 +69,8 @@ export type FishAudioModels =
   | 'fishaudio'
   | 'fishaudio/s2.1-pro'
   | 'fishaudio/s2.1-pro-free'
-  | 'fishaudio/s2-pro';
+  | 'fishaudio/s2-pro'
+  | 'fishaudio/s3-pro';
 
 export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
 
