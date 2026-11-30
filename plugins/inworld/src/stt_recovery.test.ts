@@ -113,6 +113,52 @@ describe('inworld STT recovery', () => {
     await vi.waitFor(() => expect(received).toEqual([1, 2, 3, 4, 5, 6]));
   });
 
+  it.each([
+    { samples: 480, explicitFlush: false },
+    { samples: 2080, explicitFlush: false },
+    { samples: 480, explicitFlush: true },
+  ])(
+    'delivers all $samples samples before ending input (explicit flush: $explicitFlush)',
+    async ({ samples, explicitFlush }) => {
+      await startServer();
+      let configured = false;
+      const received: Array<Buffer | 'endTurn' | 'closeStream'> = [];
+      server.on('connection', (socket) => {
+        socket.on('message', (raw) => {
+          const message = JSON.parse(raw.toString());
+          if (message.transcribeConfig) configured = true;
+          if (message.audioChunk) {
+            received.push(Buffer.from(message.audioChunk.content, 'base64'));
+          }
+          if (message.endTurn) received.push('endTurn');
+          if (message.closeStream) {
+            received.push('closeStream');
+            socket.close();
+          }
+        });
+      });
+
+      const { stream } = startStream();
+      await vi.waitFor(() => expect(configured).toBe(true));
+      const audio = new Int16Array(samples).map((_, index) => index);
+      stream.pushFrame(new AudioFrame(audio, 16000, 1, samples));
+      if (explicitFlush) stream.flush();
+      stream.endInput();
+      await drain(stream);
+
+      const expectedLengths: number[] = [];
+      for (let offset = 0; offset < samples; offset += 1600) {
+        expectedLengths.push(Math.min(1600, samples - offset) * Int16Array.BYTES_PER_ELEMENT);
+      }
+      expect(
+        received.map((message) => (Buffer.isBuffer(message) ? message.length : message)),
+      ).toEqual([...expectedLengths, 'endTurn', 'closeStream']);
+      const receivedAudio = Buffer.concat(received.filter(Buffer.isBuffer));
+      expect(receivedAudio.equals(Buffer.from(audio.buffer))).toBe(true);
+      expect(stream.terminalError).toBeUndefined();
+    },
+  );
+
   it.each(['close', 'endInput'] as const)('shuts down quietly on %s', async (shutdown) => {
     await startServer();
     let ready = false;
