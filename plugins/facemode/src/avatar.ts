@@ -301,7 +301,7 @@ export class AvatarSession extends voice.AvatarSession {
   private livekitAuth: LiveKitAuthContext | null = null;
   private stopPromise: Promise<void> | null = null;
   private pendingCancelSequence: number | null = null;
-  private sessionCleanupRequested = false;
+  private sessionCleanupPromise: Promise<void> | null = null;
   private pendingPlayback = new Map<number, { position: number; startedAt: number | null }>();
 
   #logger = log();
@@ -1289,9 +1289,8 @@ export class AvatarSession extends voice.AvatarSession {
   }
 
   private async requestSessionCleanupOnce(sessionId: string): Promise<void> {
-    if (this.sessionCleanupRequested) return;
-    this.sessionCleanupRequested = true;
-    await this.requestSessionDeletion(sessionId);
+    this.sessionCleanupPromise ??= this.requestSessionDeletion(sessionId);
+    await this.sessionCleanupPromise;
   }
 
   private async requestSessionDeletion(sessionId: string): Promise<void> {
