@@ -196,6 +196,12 @@ export class VADStream extends baseStream {
       while (!this.closed) {
         const { done, value: frame } = await this.inputReader.read();
         if (done) {
+          if (!this.closed) {
+            // Close through the writer so queued events still reach the consumer.
+            this.closed = true;
+            await this.outputWriter.close();
+            this.outputWriter.releaseLock();
+          }
           break;
         }
 
@@ -436,6 +442,10 @@ export class VADStream extends baseStream {
         if (!this.closed) this.close();
       })
       .finally(() => resampler?.close());
+  }
+
+  override close(): void {
+    if (!this.closed) super.close();
   }
 
   /**
