@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
+import { APITimeoutError } from '../../_exceptions.js';
 import { APIError, Future, Task, llm, stream } from '../../index.js';
 import type * as api_proto from './api_proto.js';
 import {
@@ -1870,6 +1871,76 @@ describe('RealtimeModel Azure Entra token provider', () => {
     } finally {
       await session.close().catch(() => undefined);
     }
+  });
+
+  describe('provider that never settles', () => {
+    type AbortableInternals = { createWsConn(signal?: AbortSignal): Promise<WebSocket> };
+
+    function hangingModel(entraTokenProvider: () => Promise<string>, timeoutMs = 50) {
+      return new RealtimeModel({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider,
+        baseURL: 'https://example.openai.azure.com/openai',
+        connOptions: { maxRetry: 0, retryIntervalMs: 10, timeoutMs },
+      });
+    }
+
+    it('times out with a retryable APITimeoutError', async () => {
+      stubTaskRuntime();
+      const session = hangingModel(() => new Promise<string>(() => {})).session();
+      try {
+        const error = await (session as unknown as AbortableInternals)
+          .createWsConn()
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(APITimeoutError);
+        expect((error as APIError).retryable).toBe(true);
+      } finally {
+        await session.close().catch(() => undefined);
+      }
+    });
+
+    it('stops waiting as soon as the abort signal fires', async () => {
+      stubTaskRuntime();
+      const session = hangingModel(() => new Promise<string>(() => {}), 60_000).session();
+      const controller = new AbortController();
+      try {
+        const pending = (session as unknown as AbortableInternals)
+          .createWsConn(controller.signal)
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        controller.abort();
+        expect(await pending).toBeInstanceOf(APIError);
+      } finally {
+        await session.close().catch(() => undefined);
+      }
+    });
+
+    it('does not open a socket for a token that arrives after the timeout', async () => {
+      stubTaskRuntime();
+      const { server, baseURL, authHeaders } = await startAuthServer();
+      let release!: (token: string) => void;
+      const model = new RealtimeModel({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider: () => new Promise<string>((resolve) => (release = resolve)),
+        baseURL,
+        connOptions: { maxRetry: 0, retryIntervalMs: 10, timeoutMs: 50 },
+      });
+      const session = model.session();
+      try {
+        const error = await (session as unknown as AbortableInternals)
+          .createWsConn()
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(APITimeoutError);
+        release('late-token');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(authHeaders).toHaveLength(0);
+      } finally {
+        await session.close().catch(() => undefined);
+        await stopServer(server);
+      }
+    });
   });
 
   it('counts a provider as Azure credentials', () => {
