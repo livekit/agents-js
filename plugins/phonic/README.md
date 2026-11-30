@@ -131,7 +131,7 @@ Set the `PHONIC_API_KEY` environment variable, or pass `apiKey` directly to `Rea
 
 `externalStoragePolicy` is the snake_case name of an [external storage policy](https://docs.phonic.ai/api-reference/external-storage-policies/create) in the same project. Phonic delivers the conversation's transcript and audio to that policy's bucket. It requires `{ zero_data_retention: true }`. `null` turns delivery off.
 
-Both default to the Phonic agent's settings (`phonicAgent`), or to no retention limit and no external storage without one. Both are fixed for the conversation, so they can't be changed through `updateOptions`. A workspace without data retention enabled can only use the never-delete policy. See [Data Retention](https://docs.phonic.ai/docs/platform/retention).
+Both default to the Phonic agent's settings (`phonicAgent`), or to no retention limit and no external storage without one. Both are fixed for the conversation, so they can't be changed through `updateOptions`. Custom and zero data retention require Phonic's Enterprise plan; on other plans only the default never-delete policy is accepted. See [Data Retention](https://docs.phonic.ai/docs/platform/retention).
 
 ```typescript
 new phonic.realtime.RealtimeModel({

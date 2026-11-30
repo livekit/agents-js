@@ -376,6 +376,18 @@ export class RealtimeModel extends llm.RealtimeModel {
       throw new Error('Phonic API key is required. Provide apiKey or set PHONIC_API_KEY.');
     }
 
+    // Phonic rejects this combination at conversation start. A policy inherited from the Phonic
+    // agent is only known server-side, so this catches the case where both are passed here.
+    if (
+      options.externalStoragePolicy &&
+      options.dataRetentionPolicy &&
+      !options.dataRetentionPolicy.zero_data_retention
+    ) {
+      throw new Error(
+        'externalStoragePolicy requires dataRetentionPolicy with zero_data_retention: true',
+      );
+    }
+
     let defaultLanguage = options.defaultLanguage;
     let additionalLanguages = options.additionalLanguages;
     if (
