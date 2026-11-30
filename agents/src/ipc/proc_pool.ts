@@ -12,6 +12,8 @@ import type { JobExecutor } from './job_executor.js';
 import { JobProcExecutor } from './job_proc_executor.js';
 import { monotonicUs } from './job_trace.js';
 
+const MAX_LAUNCH_ATTEMPTS = 3;
+
 type ProcPoolOptions = {
   agent: string;
   numIdleProcesses: number;
@@ -26,6 +28,47 @@ type ProcPoolOptions = {
   /** Asks the server for a token for a running job (token mode). */
   createJobToken?: (jobId: string, claims: string) => Promise<JobToken>;
 };
+
+export class JobLaunchHandle {
+  readonly #controller = new AbortController();
+  readonly #launch: Promise<Throws<void, Error>>;
+  #waitingForExecutor = true;
+  #done = false;
+
+  constructor(
+    pool: ProcPool,
+    readonly jobId: string,
+    info: RunningJobInfo,
+  ) {
+    this.#launch = Promise.resolve()
+      .then(() => pool.launchJobTask(info, this))
+      .finally(() => {
+        this.#done = true;
+      });
+  }
+
+  cancel(): boolean {
+    if (this.#done || !this.#waitingForExecutor) return false;
+    this.#controller.abort();
+    return true;
+  }
+
+  get cancelled(): boolean {
+    return this.#controller.signal.aborted;
+  }
+
+  get signal(): AbortSignal {
+    return this.#controller.signal;
+  }
+
+  setWaitingForExecutor(waiting: boolean): void {
+    this.#waitingForExecutor = waiting;
+  }
+
+  async waitForLaunch(): Promise<Throws<void, Error>> {
+    await this.#launch;
+  }
+}
 
 export class ProcPool {
   agent: string;
@@ -46,6 +89,7 @@ export class ProcPool {
   memoryLimitMB: number;
   onJobUpdate?: (proc: JobExecutor, joinTiming?: JobJoinTiming) => void;
   createJobToken?: (jobId: string, claims: string) => Promise<JobToken>;
+  launchHandles = new Set<JobLaunchHandle>();
 
   constructor({
     agent,
@@ -81,41 +125,134 @@ export class ProcPool {
     return this.executors.find((x) => x.runningJob && x.runningJob.job.id === id) || null;
   }
 
-  async launchJob(info: RunningJobInfo): Promise<Throws<void, Error>> {
-    let proc: JobExecutor;
-    // get() takes an idle process before its first await, so no other job races this
-    let warm = false;
-    if (this.procMutex) {
-      warm = this.warmedProcQueue.items.length > 0;
-      const entry = await this.warmedProcQueue.get();
-      proc = entry.proc;
-      // Release exactly the slot that produced this warmed process.
-      entry.unlock();
-    } else {
-      proc = new JobProcExecutor({
-        agent: this.agent,
-        inferenceExecutor: this.inferenceExecutor,
-        initializeTimeout: this.initializeTimeout,
-        closeTimeout: this.closeTimeout,
-        memoryWarnMB: this.memoryWarnMB,
-        memoryLimitMB: this.memoryLimitMB,
-        pingInterval: 2500,
-        pingTimeout: 60000,
-        highPingThreshold: 500,
-        onJoinTiming: (timing) => this.onJobUpdate?.(proc, timing),
-        createJobToken: this.createJobToken,
-      });
-      this.executors.push(proc);
-      await proc.start();
-      await proc.initialize({ sessionEndTimeout: this.sessionEndTimeout });
+  trackTask(task: Promise<void>): void {
+    this.tasks.push(task);
+    const remove = () => {
+      const index = this.tasks.indexOf(task);
+      if (index !== -1) this.tasks.splice(index, 1);
+    };
+    void task.then(remove, remove);
+  }
+
+  launchJob(info: RunningJobInfo): JobLaunchHandle {
+    const handle = new JobLaunchHandle(this, info.job.id, info);
+    this.launchHandles.add(handle);
+    void handle.waitForLaunch().then(
+      () => this.launchHandles.delete(handle),
+      () => this.launchHandles.delete(handle),
+    );
+    return handle;
+  }
+
+  async launchJobTask(info: RunningJobInfo, handle: JobLaunchHandle): Promise<Throws<void, Error>> {
+    if (handle.cancelled) return;
+
+    let lastError: Error | undefined;
+    for (let attempt = 0; attempt < MAX_LAUNCH_ATTEMPTS; attempt++) {
+      if (handle.cancelled || this.closed) return;
+      let proc: JobExecutor | undefined;
+      let unlock: (() => void) | undefined;
+      let warm = false;
+      handle.setWaitingForExecutor(true);
+      try {
+        if (this.procMutex) {
+          warm = this.warmedProcQueue.items.length > 0;
+          const entry = await this.warmedProcQueue.get({ signal: handle.signal });
+          proc = entry.proc;
+          unlock = entry.unlock;
+        } else {
+          const created = new JobProcExecutor({
+            agent: this.agent,
+            inferenceExecutor: this.inferenceExecutor,
+            initializeTimeout: this.initializeTimeout,
+            closeTimeout: this.closeTimeout,
+            memoryWarnMB: this.memoryWarnMB,
+            memoryLimitMB: this.memoryLimitMB,
+            pingInterval: 2500,
+            pingTimeout: 60000,
+            highPingThreshold: 500,
+            onJoinTiming: (timing) => this.onJobUpdate?.(created, timing),
+            createJobToken: this.createJobToken,
+          });
+          proc = created;
+          this.executors.push(proc);
+          const initialization = (async () => {
+            await proc!.start();
+            await proc!.initialize({ sessionEndTimeout: this.sessionEndTimeout });
+          })();
+          const cancelled = new Promise<void>((resolve) => {
+            if (handle.cancelled) resolve();
+            else handle.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          await Promise.race([initialization, cancelled]);
+          if (handle.cancelled) {
+            const cleanup = initialization
+              .catch(() => undefined)
+              .then(() => proc!.close().catch(() => undefined))
+              .finally(() => {
+                const index = this.executors.indexOf(proc!);
+                if (index !== -1) this.executors.splice(index, 1);
+              });
+            this.trackTask(cleanup);
+            return;
+          }
+        }
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        if (proc && !this.procMutex) {
+          await proc.close().catch(() => undefined);
+          const index = this.executors.indexOf(proc);
+          if (index !== -1) this.executors.splice(index, 1);
+        }
+        if (handle.cancelled || this.closed) return;
+        continue;
+      } finally {
+        handle.setWaitingForExecutor(false);
+      }
+
+      if (handle.cancelled || this.closed) {
+        if (!this.closed && unlock && proc && this.executors.includes(proc)) {
+          await this.warmedProcQueue.put({ proc, unlock });
+        } else {
+          unlock?.();
+        }
+        if (!unlock && proc) {
+          await proc.close().catch(() => undefined);
+          const index = this.executors.indexOf(proc);
+          if (index !== -1) this.executors.splice(index, 1);
+        }
+        return;
+      }
+      if (!proc) continue;
+
+      unlock?.();
+      try {
+        info.launchedAt = Date.now();
+        info.launchedMonoUs = monotonicUs();
+        info.launchedWarm = warm;
+        await proc.launchJob(info);
+        this.onJobUpdate?.(proc);
+        void proc.join().then(() => this.onJobUpdate?.(proc));
+        return;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        // Termination must reach the replacement while this failed executor closes.
+        handle.setWaitingForExecutor(true);
+        const closeTask = proc
+          .close()
+          .catch(() => undefined)
+          .finally(() => {
+            if (!this.procMutex) {
+              const index = this.executors.indexOf(proc);
+              if (index !== -1) this.executors.splice(index, 1);
+            }
+          });
+        this.trackTask(closeTask);
+        if (handle.cancelled || this.closed) return;
+      }
     }
-    // dispatch timeline: a warm process is now handling this job
-    info.launchedAt = Date.now();
-    info.launchedMonoUs = monotonicUs();
-    info.launchedWarm = warm;
-    await proc.launchJob(info);
-    this.onJobUpdate?.(proc);
-    void proc.join().then(() => this.onJobUpdate?.(proc));
+
+    throw lastError ?? new Error(`failed to launch job ${info.job.id}`);
   }
 
   async procWatchTask(procUnlock: () => void) {
@@ -190,15 +327,7 @@ export class ProcPool {
       while (!signal.aborted) {
         const procUnlock = await this.procMutex.lock();
         const task = this.procWatchTask(procUnlock);
-        this.tasks.push(task);
-        task.finally(() => {
-          const taskIndex = this.tasks.indexOf(task);
-          if (taskIndex !== -1) {
-            this.tasks.splice(taskIndex, 1);
-          } else {
-            throw new Error(`task ${task} not found in tasks`);
-          }
-        });
+        this.trackTask(task);
       }
     }
   }
@@ -208,6 +337,8 @@ export class ProcPool {
       return;
     }
     this.closed = true;
+    const launches = [...this.launchHandles];
+    launches.forEach((handle) => handle.cancel());
     this.controller.abort();
     const executors = new Set(this.executors);
     this.warmedProcQueue.items.forEach((e) => {
@@ -215,6 +346,10 @@ export class ProcPool {
       executors.add(e.proc);
     });
     const closeTasks = [...executors].map((executor) => executor.close());
-    await ThrowsPromise.allSettled([...closeTasks, ...this.tasks]);
+    await ThrowsPromise.allSettled([
+      ...closeTasks,
+      ...this.tasks,
+      ...launches.map((handle) => handle.waitForLaunch()),
+    ]);
   }
 }

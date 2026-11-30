@@ -32,7 +32,7 @@ import { InferenceRunner } from './inference_runner.js';
 import { InferenceProcExecutor } from './ipc/inference_proc_executor.js';
 import { type JobExecutor, JobStatus } from './ipc/job_executor.js';
 import { monotonicUs } from './ipc/job_trace.js';
-import { ProcPool } from './ipc/proc_pool.js';
+import { type JobLaunchHandle, ProcPool } from './ipc/proc_pool.js';
 import type { JobAcceptArguments, JobProcess, RunningJobInfo } from './job.js';
 import { JobRequest } from './job.js';
 import { DEFAULT_SESSION_END_TIMEOUT, validateSessionEndTimeout } from './job_lifecycle.js';
@@ -394,11 +394,19 @@ export class ServerOptions {
 }
 
 class PendingAssignment {
-  promise = new ThrowsPromise<JobAssignment, never>((resolve) => {
-    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-  });
+  promise: ThrowsPromise<JobAssignment, never>;
+  resolved = false;
+  #resolve: (arg: JobAssignment) => void = () => {};
+
+  constructor() {
+    this.promise = new ThrowsPromise<JobAssignment, never>((resolve) => {
+      this.#resolve = resolve;
+    });
+  }
+
   resolve(arg: JobAssignment) {
-    arg; // useless call to counteract TypeScript E6133
+    this.resolved = true;
+    this.#resolve(arg);
   }
 }
 
@@ -422,6 +430,7 @@ export class AgentServer {
   #connecting = false;
   #tasks: Promise<void>[] = [];
   #pending: { [id: string]: PendingAssignment } = {};
+  #jobLaunchHandles = new Map<string, JobLaunchHandle>();
   #close = new Future();
 
   event = new EventEmitter();
@@ -958,8 +967,7 @@ export class AgentServer {
           const job = msg.message.value.job;
           if (job.id in this.#pending) {
             const task = this.#pending[job.id];
-            delete this.#pending[job.id];
-            task?.resolve(msg.message.value);
+            if (task && !task.resolved) task.resolve(msg.message.value);
           } else {
             this.#logger.child({ job }).warn('received assignment for unknown job ' + job.id);
           }
@@ -981,16 +989,7 @@ export class AgentServer {
           break;
         }
         case 'termination': {
-          const task = this.#termination(msg.message.value);
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          this.#termination(msg.message.value);
           break;
         }
       }
@@ -1117,6 +1116,8 @@ export class AgentServer {
       answered = true;
       const acceptedAt = Date.now();
       const acceptedMonoUs = monotonicUs();
+      const pending = new PendingAssignment();
+      this.#pending[req.id] = pending;
 
       this.event.emit(
         'worker_msg',
@@ -1141,39 +1142,56 @@ export class AgentServer {
         }),
       );
 
-      this.#pending[req.id] = new PendingAssignment();
-
-      const timer = setTimeout(() => {
+      let timer: NodeJS.Timeout | undefined;
+      let asgn: JobAssignment;
+      let assignmentStillPending = false;
+      try {
+        const timeout = new ThrowsPromise<never, Error>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('assignment timed out')), ASSIGNMENT_TIMEOUT);
+        });
+        asgn = await Promise.race([pending.promise, timeout]);
+      } catch {
         this.#logger.child({ req }).warn(`assignment for job ${req.id} timed out`);
         return;
-      }, ASSIGNMENT_TIMEOUT);
-      const asgn = await this.#pending[req.id]?.promise.then(async (asgn) => {
-        clearTimeout(timer);
-        return asgn;
-      });
+      } finally {
+        if (timer) clearTimeout(timer);
+        assignmentStillPending = this.#pending[req.id] === pending;
+        if (assignmentStillPending) delete this.#pending[req.id];
+      }
 
-      if (asgn) {
-        try {
-          await this.#procPool.launchJob({
-            acceptArguments: args,
-            job: msg.job!,
-            url: asgn.url || this.#opts.wsURL,
-            token: asgn.token,
-            workerId: this.id,
-            apiKey: this.#opts.apiKey,
-            apiSecret: this.#opts.apiSecret,
-            receivedAt,
-            acceptedAt,
-            assignedAt: Date.now(),
-            receivedMonoUs,
-            acceptedMonoUs,
-            assignedMonoUs: monotonicUs(),
-          });
-        } catch (e) {
-          this.#logger.child({ requestId: req.id }).error(e, 'error launching job');
-        }
-      } else {
-        this.#logger.child({ requestId: req.id }).warn('pending assignment not found');
+      if (!assignmentStillPending) {
+        // A termination can remove an assignment after it resolves but before launch.
+        return;
+      }
+
+      const info: RunningJobInfo = {
+        acceptArguments: args,
+        job: msg.job!,
+        url: asgn.url || this.#opts.wsURL,
+        token: asgn.token,
+        workerId: this.id,
+        apiKey: this.#opts.apiKey,
+        apiSecret: this.#opts.apiSecret,
+        receivedAt,
+        acceptedAt,
+        assignedAt: Date.now(),
+        receivedMonoUs,
+        acceptedMonoUs,
+        assignedMonoUs: monotonicUs(),
+      };
+      try {
+        await this.#launchJob(info);
+      } catch (e) {
+        this.event.emit(
+          'worker_msg',
+          new WorkerMessage({
+            message: {
+              case: 'updateJob',
+              value: new UpdateJobStatus({ jobId: req.id, status: ProtoJobStatus.JS_FAILED }),
+            },
+          }),
+        );
+        this.#logger.child({ requestId: req.id }).error(e, 'error launching job');
       }
     };
 
@@ -1229,13 +1247,37 @@ export class AgentServer {
     });
   }
 
-  async #termination(msg: JobTermination) {
-    const proc = this.#procPool.getByJobId(msg.jobId);
-    if (proc === null) {
-      // safe to ignore
+  async #launchJob(info: RunningJobInfo): Promise<Throws<void, Error>> {
+    const handle = this.#procPool.launchJob(info);
+    this.#jobLaunchHandles.set(info.job.id, handle);
+    try {
+      await handle.waitForLaunch();
+    } finally {
+      if (this.#jobLaunchHandles.get(info.job.id) === handle) {
+        this.#jobLaunchHandles.delete(info.job.id);
+      }
+    }
+  }
+
+  #termination(msg: JobTermination) {
+    const pending = this.#pending[msg.jobId];
+    if (pending?.resolved) {
+      delete this.#pending[msg.jobId];
       return;
     }
-    await proc.close().catch((e) => this.#logger.error(e, 'Error terminating job'));
+
+    const handle = this.#jobLaunchHandles.get(msg.jobId);
+    if (handle?.cancel()) return;
+
+    const proc = this.#procPool.getByJobId(msg.jobId);
+    if (proc === null) return;
+
+    const task = proc.close().catch((e) => this.#logger.error(e, 'Error terminating job'));
+    this.#tasks.push(task);
+    task.finally(() => {
+      const index = this.#tasks.indexOf(task);
+      if (index !== -1) this.#tasks.splice(index, 1);
+    });
   }
 
   async close() {

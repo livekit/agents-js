@@ -2,11 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import {
+  AvailabilityRequest,
   type CreateJobTokenRequest,
   CreateJobTokenResponse,
   Job,
+  JobAssignment,
   JobJoinTiming,
   JobState,
+  JobTermination,
   type MigrateJobRequest,
   JobStatus as ProtoJobStatus,
   RegisterWorkerResponse,
@@ -510,6 +513,190 @@ describe('AgentServer job status', () => {
     } finally {
       await server.close();
       await run;
+      start.mockRestore();
+      wss.close();
+    }
+  });
+});
+
+describe('AgentServer job launch termination', () => {
+  const executor = (): JobExecutor => ({
+    started: true,
+    userArguments: {},
+    runningJob: undefined,
+    status: JobStatus.RUNNING,
+    start: vi.fn(async () => {}),
+    initialize: vi.fn(async () => {}),
+    launchJob: vi.fn(async () => {}),
+    join: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+  ])(
+    'handles termination before assignment=%s without losing or launching the job',
+    async (beforeAssignment, shouldLaunch) => {
+      const wss = new WebSocketServer({ port: 0 });
+      await once(wss, 'listening');
+      const registered = new Future();
+      const availabilityAnswered = new Future();
+      let ws: WebSocket | undefined;
+      const job = new Job({ id: 'AJ_termination' });
+      wss.on('connection', (socket) => {
+        ws = socket;
+        socket.on('message', (data: Buffer) => {
+          const msg = WorkerMessage.fromBinary(new Uint8Array(data));
+          if (msg.message.case === 'register') {
+            socket.send(
+              new ServerMessage({
+                message: {
+                  case: 'register',
+                  value: new RegisterWorkerResponse({ workerId: 'AW_test' }),
+                },
+              }).toBinary(),
+            );
+            registered.resolve();
+          } else if (msg.message.case === 'availability' && msg.message.value.available) {
+            availabilityAnswered.resolve();
+          }
+        });
+      });
+      const start = vi.spyOn(ProcPool.prototype, 'start').mockImplementation(() => {});
+      const server = new AgentServer(
+        new ServerOptions({
+          agent: 'test-agent.js',
+          wsURL: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+          apiKey: 'devkey',
+          apiSecret: 'devsecret',
+          numIdleProcesses: 1,
+          simulation: true,
+        }),
+      );
+      const run = server.run().catch(() => undefined);
+
+      try {
+        await registered.await;
+        const pool = start.mock.contexts[0] as ProcPool;
+        const proc = executor();
+        pool.executors.push(proc);
+        ws!.send(
+          new ServerMessage({
+            message: { case: 'availability', value: new AvailabilityRequest({ job }) },
+          }).toBinary(),
+        );
+        await availabilityAnswered.await;
+
+        const assignment = new ServerMessage({
+          message: {
+            case: 'assignment',
+            value: new JobAssignment({ job, token: 'test-token' }),
+          },
+        }).toBinary();
+        const termination = new ServerMessage({
+          message: { case: 'termination', value: new JobTermination({ jobId: job.id }) },
+        }).toBinary();
+        if (beforeAssignment) {
+          ws!.send(termination);
+          await delay(20);
+          ws!.send(assignment);
+        } else {
+          ws!.send(assignment);
+          await delay(20);
+          ws!.send(termination);
+        }
+        await delay(20);
+        await pool.warmedProcQueue.put({ proc, unlock: vi.fn() });
+
+        if (shouldLaunch) {
+          await vi.waitFor(() => expect(proc.launchJob).toHaveBeenCalledOnce());
+        } else {
+          await delay(20);
+          expect(proc.launchJob).not.toHaveBeenCalled();
+          expect(pool.warmedProcQueue.items[0]?.proc).toBe(proc);
+        }
+      } finally {
+        await server.close();
+        await run;
+        start.mockRestore();
+        wss.close();
+      }
+    },
+  );
+
+  it.each([false, true])('reports terminal status when launch failure=%s', async (launchFailed) => {
+    const wss = new WebSocketServer({ port: 0 });
+    await once(wss, 'listening');
+    const registered = new Future();
+    const launched = new Future();
+    const updates: UpdateJobStatus[] = [];
+    const job = new Job({ id: 'AJ_launch' });
+    wss.on('connection', (socket) => {
+      socket.on('message', (data: Buffer) => {
+        const msg = WorkerMessage.fromBinary(new Uint8Array(data));
+        if (msg.message.case === 'register') {
+          socket.send(
+            new ServerMessage({
+              message: {
+                case: 'register',
+                value: new RegisterWorkerResponse({ workerId: 'AW_test' }),
+              },
+            }).toBinary(),
+          );
+          registered.resolve();
+          socket.send(
+            new ServerMessage({
+              message: { case: 'availability', value: new AvailabilityRequest({ job }) },
+            }).toBinary(),
+          );
+        } else if (msg.message.case === 'availability' && msg.message.value.available) {
+          socket.send(
+            new ServerMessage({
+              message: {
+                case: 'assignment',
+                value: new JobAssignment({ job, token: 'test-token' }),
+              },
+            }).toBinary(),
+          );
+        } else if (msg.message.case === 'updateJob') {
+          updates.push(msg.message.value);
+        }
+      });
+    });
+    const start = vi.spyOn(ProcPool.prototype, 'start').mockImplementation(() => {});
+    const launchJob = vi.spyOn(ProcPool.prototype, 'launchJob').mockReturnValue({
+      cancel: vi.fn(() => false),
+      waitForLaunch: vi.fn(async () => {
+        launched.resolve();
+        if (launchFailed) throw new Error('launch attempts exhausted');
+      }),
+    } as unknown as ReturnType<ProcPool['launchJob']>);
+    const server = new AgentServer(
+      new ServerOptions({
+        agent: 'test-agent.js',
+        wsURL: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+        apiKey: 'devkey',
+        apiSecret: 'devsecret',
+        simulation: true,
+      }),
+    );
+    const run = server.run().catch(() => undefined);
+
+    try {
+      await registered.await;
+      await launched.await;
+      if (launchFailed) {
+        await vi.waitFor(() => expect(updates).toHaveLength(1));
+        expect(updates[0]).toMatchObject({ jobId: job.id, status: ProtoJobStatus.JS_FAILED });
+      } else {
+        await delay(20);
+        expect(updates).toEqual([]);
+      }
+    } finally {
+      await server.close();
+      await run;
+      launchJob.mockRestore();
       start.mockRestore();
       wss.close();
     }

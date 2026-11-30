@@ -93,7 +93,7 @@ describe('ProcPool warmed process lock handling', () => {
 
     await pool.warmedProcQueue.put({ proc: executor, unlock });
     const before = Date.now();
-    await pool.launchJob(jobInfo);
+    await pool.launchJob(jobInfo).waitForLaunch();
 
     expect(unlock).toHaveBeenCalledTimes(1);
     expect(executor.launchJob).toHaveBeenCalledWith(jobInfo);
@@ -245,7 +245,7 @@ describe('ProcPool job updates', () => {
 
     const info = jobInfo();
     const before = monotonicUs();
-    await pool.launchJob(info);
+    await pool.launchJob(info).waitForLaunch();
 
     expect(info.launchedMonoUs).toBeGreaterThanOrEqual(before);
     expect(info.launchedWarm, 'an idle process took the job').toBe(true);
@@ -262,11 +262,220 @@ describe('ProcPool job updates', () => {
   > => {
     const pool = createPool(1);
     const info = jobInfo();
-    const launch = pool.launchJob(info);
+    const launch = pool.launchJob(info).waitForLaunch();
     await flushMicrotasks();
     await pool.warmedProcQueue.put({ proc: createMockExecutor(), unlock: vi.fn() });
     await launch;
 
     expect(info.launchedWarm).toBe(false);
   });
+});
+
+describe('ProcPool job launch handles', () => {
+  it('cancels a launch before its task starts', async () => {
+    const pool = createPool(1);
+    const executor = createMockExecutor();
+    const unlock = vi.fn();
+    await pool.warmedProcQueue.put({ proc: executor, unlock });
+    pool.executors.push(executor);
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    const handle = pool.launchJob(info);
+    expect(handle.cancel()).toBe(true);
+    await handle.waitForLaunch();
+
+    expect(executor.launchJob).not.toHaveBeenCalled();
+    expect(pool.warmedProcQueue.items).toEqual([{ proc: executor, unlock }]);
+    expect(handle.cancel()).toBe(false);
+  });
+
+  it('rejects after all on-demand process initialization attempts fail', async () => {
+    const pool = createPool(0);
+    const executor = createMockExecutor();
+    executor.initialize = vi.fn(async () => {
+      throw new Error('simulated initialization failure');
+    });
+    const constructor = vi
+      .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+      .mockImplementation(function MockJobProcExecutor(this: unknown) {
+        return executor as unknown as jobProcExecutorModule.JobProcExecutor;
+      } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    try {
+      await expect(pool.launchJob(info).waitForLaunch()).rejects.toThrow(
+        'simulated initialization failure',
+      );
+      expect(constructor).toHaveBeenCalledTimes(3);
+      expect(pool.executors).toEqual([]);
+    } finally {
+      constructor.mockRestore();
+    }
+  });
+
+  it('cancels while waiting for a replacement after a failed launch', async () => {
+    const pool = createPool(1);
+    const failed = createMockExecutor();
+    failed.launchJob = vi.fn(async () => {
+      throw new Error('IPC send failed');
+    });
+    const ready = createMockExecutor();
+    pool.executors.push(failed, ready);
+    await pool.warmedProcQueue.put({ proc: failed, unlock: vi.fn() });
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    const handle = pool.launchJob(info);
+    await vi.waitFor(() => expect(failed.close).toHaveBeenCalledOnce());
+    expect(handle.cancel()).toBe(true);
+    await handle.waitForLaunch();
+    await pool.warmedProcQueue.put({ proc: ready, unlock: vi.fn() });
+
+    expect(failed.launchJob).toHaveBeenCalledOnce();
+    expect(ready.launchJob).not.toHaveBeenCalled();
+  });
+
+  it('cancels while a failed executor is closing before retry', async () => {
+    const pool = createPool(1);
+    const failed = createMockExecutor();
+    let finishClose = () => {};
+    failed.launchJob = vi.fn(async () => {
+      throw new Error('IPC send failed');
+    });
+    failed.close = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishClose = resolve;
+        }),
+    );
+    pool.executors.push(failed);
+    await pool.warmedProcQueue.put({ proc: failed, unlock: vi.fn() });
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    const handle = pool.launchJob(info);
+    await vi.waitFor(() => expect(failed.close).toHaveBeenCalledOnce());
+    expect(handle.cancel()).toBe(true);
+    finishClose();
+    await handle.waitForLaunch();
+
+    expect(failed.launchJob).toHaveBeenCalledOnce();
+  });
+
+  it('closes an on-demand executor cancelled during initialization', async () => {
+    const pool = createPool(0);
+    const proc = createMockExecutor();
+    let finishInitialize = () => {};
+    proc.initialize = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInitialize = resolve;
+        }),
+    );
+    const constructor = vi
+      .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+      .mockImplementation(function MockJobProcExecutor(this: unknown) {
+        return proc as unknown as jobProcExecutorModule.JobProcExecutor;
+      } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    try {
+      const handle = pool.launchJob(info);
+      await vi.waitFor(() => expect(proc.initialize).toHaveBeenCalledOnce());
+      expect(handle.cancel()).toBe(true);
+      finishInitialize();
+      await handle.waitForLaunch();
+
+      expect(proc.close).toHaveBeenCalledOnce();
+      expect(pool.executors).toEqual([]);
+    } finally {
+      constructor.mockRestore();
+    }
+  });
+
+  it('cancels launches waiting on the queue when the pool closes', async () => {
+    const pool = createPool(1);
+    pool.started = true;
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+    const handle = pool.launchJob(info);
+    await flushMicrotasks();
+
+    await pool.close();
+    await handle.waitForLaunch();
+
+    expect(pool.launchHandles.size).toBe(0);
+  });
+
+  it.each([false, true])(
+    'handles cancellation racing a ready executor that exited=%s',
+    async (exited) => {
+      const pool = createPool(1);
+      const proc = createMockExecutor();
+      const unlock = vi.fn();
+      pool.executors.push(proc);
+      await pool.warmedProcQueue.put({ proc, unlock });
+      const get = pool.warmedProcQueue.get.bind(pool.warmedProcQueue);
+      const handleRef: { current?: ReturnType<ProcPool['launchJob']> } = {};
+      vi.spyOn(pool.warmedProcQueue, 'get').mockImplementation(async (options) => {
+        const entry = await get(options);
+        if (exited) pool.executors.splice(pool.executors.indexOf(proc), 1);
+        handleRef.current!.cancel();
+        return entry;
+      });
+      const info = {
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: { id: 'job-id' },
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'worker-id',
+      } as unknown as RunningJobInfo;
+
+      const handle = pool.launchJob(info);
+      handleRef.current = handle;
+      await handle.waitForLaunch();
+
+      expect(proc.launchJob).not.toHaveBeenCalled();
+      if (exited) {
+        expect(pool.warmedProcQueue.items).toEqual([]);
+        expect(unlock).toHaveBeenCalledOnce();
+      } else {
+        expect(pool.warmedProcQueue.items).toEqual([{ proc, unlock }]);
+        expect(unlock).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
