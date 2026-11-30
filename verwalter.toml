@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 LiveKit, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+#:schema https://raw.githubusercontent.com/livekit/verwalter/main/schemas/v1.json
+
+[workspace]
+members = ["agents", "plugins/*"]
+
+[versioning]
+files = ["package.json"]
+# The core and every plugin release at one shared version.
+fixed = [[
+  "@livekit/agents",
+  "@livekit/agents-plugin-anam",
+  "@livekit/agents-plugin-anthropic",
+  "@livekit/agents-plugin-assemblyai",
+  "@livekit/agents-plugin-azure",
+  "@livekit/agents-plugin-baseten",
+  "@livekit/agents-plugin-bey",
+  "@livekit/agents-plugin-cartesia",
+  "@livekit/agents-plugin-cerebras",
+  "@livekit/agents-plugin-deepgram",
+  "@livekit/agents-plugin-did",
+  "@livekit/agents-plugin-elevenlabs",
+  "@livekit/agents-plugin-fishaudio",
+  "@livekit/agents-plugin-google",
+  "@livekit/agents-plugin-hume",
+  "@livekit/agents-plugin-inworld",
+  "@livekit/agents-plugin-krisp",
+  "@livekit/agents-plugin-lemonslice",
+  "@livekit/agents-plugin-liveavatar",
+  "@livekit/agents-plugin-livekit",
+  "@livekit/agents-plugin-meta",
+  "@livekit/agents-plugin-minimax",
+  "@livekit/agents-plugin-mistral",
+  "@livekit/agents-plugin-mistralai",
+  "@livekit/agents-plugin-neuphonic",
+  "@livekit/agents-plugin-nvidia",
+  "@livekit/agents-plugin-openai",
+  "@livekit/agents-plugin-perplexity",
+  "@livekit/agents-plugin-phonic",
+  "@livekit/agents-plugin-protoface",
+  "@livekit/agents-plugin-resemble",
+  "@livekit/agents-plugin-rime",
+  "@livekit/agents-plugin-runway",
+  "@livekit/agents-plugin-sarvam",
+  "@livekit/agents-plugin-silero",
+  "@livekit/agents-plugin-soniox",
+  "@livekit/agents-plugin-speechify",
+  "@livekit/agents-plugin-synthesia",
+  "@livekit/agents-plugin-tavus",
+  "@livekit/agents-plugin-trugen",
+  "@livekit/agents-plugin-xai",
+]]
+
+[release]
+tag = "{package}@{version}"
+
+[publish]
+registry = "npm"
+
+[check]
+publish_dry_run = true
