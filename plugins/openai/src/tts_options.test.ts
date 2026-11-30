@@ -65,6 +65,31 @@ describe('OpenAI TTS retries', () => {
     }
   });
 
+  it('uses only the framework retry budget with an injected OpenAI client', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        { error: { message: 'try again' } },
+        { status: 503, headers: { 'retry-after-ms': '1' } },
+      ),
+    );
+    const client = new OpenAI({ apiKey: 'test-key', fetch, maxRetries: 1 });
+    const provider = new TTS({ client });
+    const errors = vi.fn();
+    provider.on('error', errors);
+    const stream = provider.synthesize('hello', retryOptions);
+    try {
+      expect(await collectAudio(stream)).toEqual([]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(client.maxRetries).toBe(1);
+      expect(stream.error).toMatchObject({ statusCode: 503, retryable: true });
+      expect(errors).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ error: stream.error, recoverable: false }),
+      );
+    } finally {
+      await provider.close();
+    }
+  });
+
   it('does not retry a non-retryable failure', async () => {
     const fetch = vi
       .fn()

@@ -112,7 +112,9 @@ export class TTS extends tts.TTS {
     return new ChunkedStream(
       this,
       text,
-      (attemptSignal) => this.#client.audio.speech.create(options, { signal: attemptSignal }),
+      // ChunkedStream owns the retry budget, including with injected clients.
+      (attemptSignal) =>
+        this.#client.audio.speech.create(options, { signal: attemptSignal, maxRetries: 0 }),
       connOptions,
       signal,
     );
