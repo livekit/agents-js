@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { AudioFrame } from '@livekit/rtc-node';
 import { trace } from '@opentelemetry/api';
 import { APIConnectionError, APIError } from '../_exceptions.js';
 import { log } from '../log.js';
@@ -74,6 +75,11 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     retryIntervalMs = 500,
   }: DecisionModelFallbackAdapterOptions) {
     if (models.length === 0) throw new Error('at least one decision model must be provided');
+    if (
+      models.some((model) => !(model.capabilities.inputModalities ?? ['text']).includes('text'))
+    ) {
+      throw new Error('every decision model must take text input');
+    }
 
     const kinds = models[0]!.capabilities.decisionKinds.filter((kind) =>
       models.slice(1).every((model) => model.capabilities.decisionKinds.includes(kind)),
@@ -113,11 +119,13 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
   override async evaluate({
     input,
     decisions,
+    audio,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
   }: {
-    input: string | ChatContext;
+    input?: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
+    audio?: AudioFrame | readonly AudioFrame[] | null;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
   }): Promise<DecisionResponse> {
@@ -126,6 +134,8 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
         try {
           const definitions = copyDecisions(decisions);
           validateDecisions(definitions, this.capabilities);
+          if (audio != null) throw new Error('decision model does not support audio input');
+          if (input === undefined) throw new Error('decision input is required without audio');
           if (Object.keys(definitions).length === 0) {
             return new DecisionResponse({
               results: {},

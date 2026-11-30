@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioFrame, combineAudioFrames } from '@livekit/rtc-node';
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
 import { APIError, APITimeoutError, isAPIError } from '../_exceptions.js';
@@ -48,6 +49,8 @@ export type Decision = Probability | Choice | Score;
 export interface DecisionCapabilities {
   /** Decision kinds the model can evaluate */
   decisionKinds: DecisionKind[];
+  /** Inputs accepted by the model. An audio-only model requires audio on every call. */
+  inputModalities?: Array<'text' | 'audio'>;
 }
 
 function validateProbability(value: number): void {
@@ -368,12 +371,15 @@ const DecisionModelEventEmitter = EventEmitter as new <
 export abstract class DecisionModel<
   Callbacks extends DecisionModelCallbacks = DecisionModelCallbacks,
 > extends DecisionModelEventEmitter<Callbacks> {
-  readonly capabilities: DecisionCapabilities;
+  readonly capabilities: DecisionCapabilities & { inputModalities: Array<'text' | 'audio'> };
   readonly #label: string;
 
   constructor({ capabilities }: { capabilities: DecisionCapabilities }) {
     super();
-    this.capabilities = capabilities;
+    this.capabilities = {
+      ...capabilities,
+      inputModalities: capabilities.inputModalities ?? ['text'],
+    };
     this.#label = `${this.constructor.name}`;
   }
 
@@ -396,26 +402,40 @@ export abstract class DecisionModel<
    * and malformed responses throw.
    *
    * @param input - Text to evaluate, sent as-is, or a conversation converted to a
-   *   transcript of user and assistant text.
+   *   transcript of user and assistant text. Required without audio; optional with it.
    * @param decisions - Decisions keyed by name. The provider receives copies that keep each
    *   decision's class and fields; JavaScript private (`#`) fields are not copied.
+   * @param audio - A recording for the model to hear, combined into one frame.
    * @param connOptions - Retry and per-attempt timeout settings.
    * @param abortSignal - Cancels the in-flight request and any pending retry.
    */
   async evaluate({
     input,
     decisions,
+    audio,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
   }: {
-    input: string | ChatContext;
+    input?: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
+    audio?: AudioFrame | readonly AudioFrame[] | null;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
   }): Promise<DecisionResponse> {
     return tracer.startActiveSpan(
       async (span) => {
         try {
+          const inputModalities = this.capabilities.inputModalities ?? ['text'];
+          if (audio == null) {
+            if (!inputModalities.includes('text')) {
+              throw new Error('decision model requires audio: pass evaluate({ audio: ... })');
+            }
+            if (input === undefined) {
+              throw new Error('decision input is required without audio');
+            }
+          } else if (!inputModalities.includes('audio')) {
+            throw new Error('decision model does not support audio input');
+          }
           genAI.setRequestAttributes(span, {
             operation: undefined,
             model: this.model,
@@ -424,7 +444,23 @@ export abstract class DecisionModel<
           span.setAttribute('lk.decision_count', Object.keys(decisions).length);
           const definitions = copyDecisions(decisions);
           validateDecisions(definitions, this.capabilities);
-          const text = typeof input === 'string' ? input : formatTranscript(input);
+          let frame: AudioFrame | undefined;
+          if (audio != null) {
+            if (audio instanceof AudioFrame) {
+              frame = audio;
+            } else {
+              if (audio.length === 0) throw new TypeError('buffer is empty');
+              frame = combineAudioFrames([...audio]);
+            }
+          }
+          if (frame !== undefined) {
+            span.setAttribute(
+              'lk.decision_audio_duration',
+              frame.samplesPerChannel / frame.sampleRate,
+            );
+          }
+          const text =
+            input === undefined ? '' : typeof input === 'string' ? input : formatTranscript(input);
           if (Object.keys(definitions).length === 0) {
             return new DecisionResponse({
               results: {},
@@ -448,6 +484,7 @@ export abstract class DecisionModel<
                 decisions: definitions,
                 connOptions,
                 abortSignal: signal,
+                ...(frame === undefined ? {} : { audio: frame }),
               });
               const outcome = await waitUntilTimeout(
                 waitUntilAborted(request, signal),
@@ -475,7 +512,7 @@ export abstract class DecisionModel<
                 }
                 throw error;
               }
-              await delay(intervalForRetry(connOptions, attempt), { signal: abortSignal });
+              await delay(this._retryDelay(error, attempt, connOptions), { signal: abortSignal });
             }
           }
           if (!response) throw new Error('unreachable');
@@ -519,12 +556,19 @@ export abstract class DecisionModel<
     decisions,
     connOptions,
     abortSignal,
+    audio,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    audio?: AudioFrame;
   }): Promise<DecisionResponse>;
+
+  /** Milliseconds to wait before retrying. Providers may honor server retry guidance. */
+  protected _retryDelay(_error: unknown, attempt: number, connOptions: APIConnectOptions): number {
+    return intervalForRetry(connOptions, attempt);
+  }
 
   /** Release resources owned by this model, if any. */
   async aclose(): Promise<void> {}

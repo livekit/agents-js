@@ -2976,6 +2976,7 @@ export interface DecisionAvailabilityChangedEvent {
 // @public (undocumented)
 export interface DecisionCapabilities {
     decisionKinds: DecisionKind[];
+    inputModalities?: Array<'text' | 'audio'>;
 }
 
 // @public
@@ -3012,10 +3013,13 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
     });
     aclose(): Promise<void>;
     // (undocumented)
-    readonly capabilities: DecisionCapabilities;
+    readonly capabilities: DecisionCapabilities & {
+        inputModalities: Array<'text' | 'audio'>;
+    };
     evaluate(input: {
-        input: string | ChatContext;
+        input?: string | ChatContext;
         decisions: Readonly<Record<string, Decision>>;
+        audio?: AudioFrame | readonly AudioFrame[] | null;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
     }): Promise<DecisionResponse>;
@@ -3025,6 +3029,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        audio?: AudioFrame;
     }): Promise<DecisionResponse>;
     // (undocumented)
     label(): string;
@@ -3032,6 +3037,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
     get model(): string;
     // (undocumented)
     get provider(): string;
+    protected _retryDelay(_error: unknown, attempt: number, connOptions: APIConnectOptions): number;
 }
 
 // @public
@@ -3064,8 +3070,9 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     readonly attemptTimeoutMs: number;
     // (undocumented)
     evaluate(input: {
-        input: string | ChatContext;
+        input?: string | ChatContext;
         decisions: Readonly<Record<string, Decision>>;
+        audio?: AudioFrame | readonly AudioFrame[] | null;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
     }): Promise<DecisionResponse>;
@@ -10306,7 +10313,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:354:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:371:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
