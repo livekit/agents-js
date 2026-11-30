@@ -34,6 +34,8 @@ export interface LLMOptions {
   serviceTier?: string;
   store?: boolean;
   reasoningEffort?: ReasoningEffort;
+  safetyIdentifier?: string;
+  promptCacheKey?: string;
   strictToolSchema?: boolean;
 }
 
@@ -476,6 +478,56 @@ export class LLM extends llm.LLM {
     });
   }
 
+  /**
+   * Create a new instance of a Modal LLM.
+   *
+   * @remarks
+   * `model` is the endpoint hostname, e.g. `my-endpoint.us-west.modal.direct`.
+   * `baseURL` defaults to the shared inference gateway in the hostname's region and can be set to
+   * a dedicated Endpoint or self-hosted server URL.
+   *
+   * `apiKey` must be set to your Modal proxy token, either using the argument or by setting the
+   * `MODAL_PROXY_TOKEN` environment variable (or the `MODAL_PROXY_TOKEN_ID` and
+   * `MODAL_PROXY_TOKEN_SECRET` pair).
+   */
+  static withModal(opts: {
+    model: string;
+    apiKey?: string;
+    baseURL?: string;
+    client?: OpenAI;
+    user?: string;
+    temperature?: number;
+    parallelToolCalls?: boolean;
+    toolChoice?: llm.ToolChoice;
+    reasoningEffort?: ReasoningEffort;
+    safetyIdentifier?: string;
+    promptCacheKey?: string;
+    topP?: number;
+  }): LLM {
+    opts.apiKey = opts.apiKey || process.env.MODAL_PROXY_TOKEN;
+    if (!opts.apiKey) {
+      const tokenId = process.env.MODAL_PROXY_TOKEN_ID;
+      const tokenSecret = process.env.MODAL_PROXY_TOKEN_SECRET;
+      if (tokenId && tokenSecret) {
+        opts.apiKey = `${tokenId}.${tokenSecret}`;
+      }
+    }
+
+    opts.apiKey ||= 'modal';
+    if (opts.baseURL === undefined) {
+      const region = opts.model.endsWith('.modal.direct')
+        ? opts.model.split('.').at(-3)
+        : 'us-west';
+      opts.baseURL = `https://inference.${region}.modal.direct/v1`;
+    }
+
+    return new LLM({
+      parallelToolCalls: undefined,
+      toolChoice: 'auto',
+      ...opts,
+    });
+  }
+
   chat({
     chatCtx,
     toolCtx: toolCtxInput,
@@ -524,6 +576,14 @@ export class LLM extends llm.LLM {
 
     if (this.#opts.reasoningEffort !== undefined) {
       extras.reasoning_effort = this.#opts.reasoningEffort;
+    }
+
+    if (this.#opts.safetyIdentifier !== undefined) {
+      extras.safety_identifier = this.#opts.safetyIdentifier;
+    }
+
+    if (this.#opts.promptCacheKey !== undefined) {
+      extras.prompt_cache_key = this.#opts.promptCacheKey;
     }
 
     parallelToolCalls =
