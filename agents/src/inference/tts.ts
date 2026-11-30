@@ -10,8 +10,8 @@ import { ConnectionPool } from '../connection_pool.js';
 import { type LanguageCode, normalizeLanguage } from '../language.js';
 import { log } from '../log.js';
 import { createStreamChannel } from '../stream/stream_channel.js';
-import { WordTokenizer } from '../tokenize/basic/index.js';
 import type { SentenceStream, WordStream } from '../tokenize/index.js';
+import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
 import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
@@ -285,6 +285,21 @@ const DEFAULT_ENCODING: TTSEncoding = 'pcm_s16le';
 const DEFAULT_SAMPLE_RATE = 16000;
 const NUM_CHANNELS = 1;
 const DEFAULT_LANGUAGE = 'en';
+
+// A no-break space joins the parts of one word, as in the amount "1\u202F234,56\u00A0€".
+const PLAIN_WORD_RE = /\S+(?:[\u00A0\u2007\u202F]+\S+)*/g;
+
+/**
+ * Split text into words at breaking whitespace, keeping punctuation and any no-break
+ * spaces inside a word exactly as written.
+ */
+function splitPlainWords(text: string): [string, number, number][] {
+  return Array.from(text.matchAll(PLAIN_WORD_RE), (match): [string, number, number] => [
+    match[0],
+    match.index!,
+    match.index! + match[0].length,
+  ]);
+}
 
 interface TtsSocketState {
   inUse: boolean;
@@ -703,7 +718,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     const provider = (this.opts.model ?? '').split('/')[0] ?? '';
     const textStream: WordStream | SentenceStream =
       provider === 'gradium' && !this.expressive
-        ? new WordTokenizer(false).stream()
+        ? new BufferedWordStream(splitPlainWords, 1, 1)
         : sentenceTokenizer(provider, { expressive: this.expressive }).stream();
     const eventChannel = createStreamChannel<TtsServerEvent>();
     const requestId = shortuuid('tts_request_');
