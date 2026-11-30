@@ -35,7 +35,7 @@ import {
   type ConversationItemAddedEvent,
   type UserInputTranscribedEvent,
 } from '../events.js';
-import type { AudioOutput, TextOutput } from '../io.js';
+import type { AudioOutput, TextOutput, TimedString } from '../io.js';
 import type { TextInputCallback } from '../remote_session.js';
 import {
   TranscriptionSynchronizer,
@@ -144,6 +144,39 @@ const DEFAULT_ROOM_OUTPUT_OPTIONS: RoomOutputOptions = {
   jsonFormat: false,
 };
 
+class ParticipantTranscriptionOutputs extends ParalellTextOutput {
+  private participantSet = new Future<void>();
+
+  constructor(sinks: TextOutput[], participant: Participant | string | null) {
+    super(sinks);
+    if (participant !== null) this.participantSet.resolve();
+  }
+
+  setParticipant(participant: Participant | string | null) {
+    for (const sink of this._sinks) {
+      if (
+        sink instanceof ParticipantLegacyTranscriptionOutput ||
+        sink instanceof ParticipantTranscriptionOutput
+      ) {
+        sink.setParticipant(participant);
+      }
+    }
+
+    if (participant !== null && !this.participantSet.done) this.participantSet.resolve();
+  }
+
+  override async captureText(text: string | TimedString): Promise<void>;
+  async captureText(text: string | TimedString, signal?: AbortSignal) {
+    if (signal) {
+      await Promise.race([this.participantSet.await, waitForAbort(signal)]);
+      if (signal.aborted) return;
+    } else {
+      await this.participantSet.await;
+    }
+    await super.captureText(text);
+  }
+}
+
 export class RoomIO {
   private agentSession: AgentSession;
   private room: Room;
@@ -153,8 +186,8 @@ export class RoomIO {
   private audioInput?: ParticipantAudioInputStream;
   private participantAudioOutput?: ParticipantAudioOutput;
   private externalAudioOutput?: AudioOutput;
-  private userTranscriptOutput?: ParalellTextOutput;
-  private agentTranscriptOutput?: ParalellTextOutput;
+  private userTranscriptOutput?: ParticipantTranscriptionOutputs;
+  private agentTranscriptOutput?: ParticipantTranscriptionOutputs;
   private transcriptionSynchronizer?: TranscriptionSynchronizer;
   private participantIdentity: string | null = null;
   private textStreamHandlerRegistered = false;
@@ -449,39 +482,35 @@ export class RoomIO {
     // markup only ever reaches these sinks once expressive has injected its guide; until
     // then they publish the agent's text verbatim
     const expressiveEnabled = () => this.agentSession._expressiveEverActive;
-    return new ParalellTextOutput([
-      new ParticipantLegacyTranscriptionOutput(
-        this.room,
-        options.isDeltaStream,
-        options.participant,
-        { expressiveEnabled },
-      ),
-      new ParticipantTranscriptionOutput(this.room, options.isDeltaStream, options.participant, {
-        jsonFormat: this.outputOptions.jsonFormat,
-        expressiveEnabled,
-      }),
-    ]);
+    return new ParticipantTranscriptionOutputs(
+      [
+        new ParticipantLegacyTranscriptionOutput(
+          this.room,
+          options.isDeltaStream,
+          options.participant,
+          { expressiveEnabled },
+        ),
+        new ParticipantTranscriptionOutput(this.room, options.isDeltaStream, options.participant, {
+          jsonFormat: this.outputOptions.jsonFormat,
+          expressiveEnabled,
+        }),
+      ],
+      options.participant,
+    );
   }
 
   private updateTranscriptionOutput({
     output,
     participant,
   }: {
-    output?: ParalellTextOutput;
+    output?: ParticipantTranscriptionOutputs;
     participant: string | null;
   }) {
     if (!output) {
       return;
     }
 
-    for (const sink of output._sinks) {
-      if (
-        sink instanceof ParticipantLegacyTranscriptionOutput ||
-        sink instanceof ParticipantTranscriptionOutput
-      ) {
-        sink.setParticipant(participant);
-      }
-    }
+    output.setParticipant(participant);
   }
 
   get audioOutput(): AudioOutput | undefined {

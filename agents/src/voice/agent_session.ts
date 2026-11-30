@@ -1969,7 +1969,9 @@ export class AgentSession<
           startTime: options?.startTime,
         });
 
-        const localParticipant = this._roomIO?.localParticipant;
+        const localParticipant = this._roomIO?.rtcRoom.isConnected
+          ? this._roomIO.localParticipant
+          : undefined;
         if (localParticipant) {
           setParticipantSpanAttributes(this.agentSpeakingSpan, localParticipant);
         }
