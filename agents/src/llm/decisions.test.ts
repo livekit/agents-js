@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioFrame } from '@livekit/rtc-node';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -123,6 +124,7 @@ async function evaluate(
   options: {
     input?: string | ChatContext;
     decisions?: Readonly<Record<string, Decision>>;
+    audio?: AudioFrame | readonly AudioFrame[] | null;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
   } = {},
@@ -130,12 +132,101 @@ async function evaluate(
   return model.evaluate({
     input: options.input ?? 'The caller asked for a table.',
     decisions: options.decisions ?? QUESTIONS,
+    audio: options.audio,
     connOptions: options.connOptions,
     abortSignal: options.abortSignal,
   });
 }
 
 describe('DecisionModel', () => {
+  class AudioModel extends StaticModel {
+    readonly audioRequests: Array<[string, AudioFrame]> = [];
+
+    constructor(...outcomes: Array<DecisionResponse | Error>) {
+      super(...outcomes);
+      this.capabilities.inputModalities = ['text', 'audio'];
+    }
+
+    protected override async _evaluateImpl(
+      options: Parameters<StaticModel['_evaluateImpl']>[0] & { audio?: AudioFrame },
+    ): Promise<DecisionResponse> {
+      if (options.audio !== undefined) this.audioRequests.push([options.input, options.audio]);
+      return super._evaluateImpl(options);
+    }
+  }
+
+  const audioFrames = (count: number): AudioFrame[] =>
+    Array.from({ length: count }, () => new AudioFrame(new Int16Array(1_600), 16_000, 1, 1_600));
+
+  it('defaults input modalities to text', () => {
+    const model = new StaticModel();
+    expect(model.capabilities.inputModalities).toEqual(['text']);
+  });
+
+  it('requires audio for an audio-only model', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    model.capabilities.inputModalities = ['audio'];
+    await expect(model.evaluate({ decisions: QUESTIONS })).rejects.toThrow('requires audio');
+    expect(model.requests).toEqual([]);
+  });
+
+  it('rejects audio before a provider request when unsupported', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    await expect(evaluate(model, { audio: audioFrames(1) })).rejects.toThrow(
+      'does not support audio',
+    );
+    expect(model.requests).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'combines audio and passes it to the provider (frozen %s)',
+    async (frozen) => {
+      const model = new AudioModel(new DecisionResponse({ results: validResults() }));
+      const frames = audioFrames(3);
+      await evaluate(model, {
+        input: 'A support call.',
+        audio: frozen ? Object.freeze(frames) : frames,
+      });
+      const [[input, audio]] = model.audioRequests;
+      expect(input).toBe('A support call.');
+      expect(audio.samplesPerChannel).toBe(4_800);
+    },
+  );
+
+  it('does not pass audio to an audio-capable model for a text request', async () => {
+    const model = new AudioModel(new DecisionResponse({ results: validResults() }));
+    await evaluate(model);
+    expect(model.audioRequests).toEqual([]);
+  });
+
+  it('keeps text-only overrides compatible', async () => {
+    class LegacyTextModel extends StaticModel {
+      protected override _evaluateImpl(options: {
+        input: string;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+      }): Promise<DecisionResponse> {
+        return super._evaluateImpl(options);
+      }
+    }
+    const response = await evaluate(
+      new LegacyTextModel(new DecisionResponse({ results: validResults() })),
+    );
+    expect(Object.keys(response.results)).toEqual(Object.keys(QUESTIONS));
+  });
+
+  it('rejects an empty audio list', async () => {
+    const model = new AudioModel();
+    await expect(evaluate(model, { audio: [] })).rejects.toThrow('buffer is empty');
+  });
+
+  it('requires input without audio', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    await expect(model.evaluate({ decisions: QUESTIONS })).rejects.toThrow('input is required');
+    expect(model.requests).toEqual([]);
+  });
+
   it('reports results, usage, and identity once', async () => {
     const model = new StaticModel(
       new DecisionResponse({
@@ -908,5 +999,14 @@ describe('DecisionModelFallbackAdapter', () => {
           ],
         }),
     ).toThrow('share no decision kind');
+
+    const audioOnly = new SwitchModel('audio', undefined, ['choice']);
+    audioOnly.capabilities.inputModalities = ['audio'];
+    expect(
+      () =>
+        new DecisionModelFallbackAdapter({
+          models: [new SwitchModel('text', undefined, ['choice']), audioOnly],
+        }),
+    ).toThrow('take text input');
   });
 });

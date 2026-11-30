@@ -71,8 +71,11 @@ class ChoiceModel extends DecisionModel {
   readonly requests = new AsyncQueue<[string, Readonly<Record<string, Decision>>]>();
   readonly answers = new AsyncQueue<string | null>();
 
-  constructor(...kinds: DecisionKind[]) {
-    super({ capabilities: { decisionKinds: kinds.length > 0 ? kinds : ['choice'] } });
+  constructor(
+    kinds: DecisionKind[] = ['choice'],
+    inputModalities: Array<'text' | 'audio'> = ['text'],
+  ) {
+    super({ capabilities: { decisionKinds: kinds, inputModalities } });
   }
 
   protected async _evaluateImpl({
@@ -455,8 +458,22 @@ describe('AMD model selection', () => {
     await session.start({ agent: new Agent({ instructions: INSTRUCTIONS }) });
     try {
       await expect(
-        new AMD(session, { llm: new ChoiceModel('probability'), stt: null }).start(),
+        new AMD(session, { llm: new ChoiceModel(['probability']), stt: null }).start(),
       ).rejects.toThrow('choice decisions');
+      expect(session.amd).toBeNull();
+      expect(session._turnHooks).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('audio-only decision model is rejected', async () => {
+    const session = new AgentSession({ turnHandling: { turnDetection: 'manual' } });
+    await session.start({ agent: new Agent({ instructions: INSTRUCTIONS }) });
+    try {
+      await expect(
+        new AMD(session, { llm: new ChoiceModel(['choice'], ['audio']), stt: null }).start(),
+      ).rejects.toThrow('takes text input');
       expect(session.amd).toBeNull();
       expect(session._turnHooks).toBeUndefined();
     } finally {

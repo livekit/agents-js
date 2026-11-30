@@ -308,9 +308,6 @@ importers:
       '@livekit/agents-plugin-google':
         specifier: workspace:*
         version: link:../plugins/google
-      '@livekit/agents-plugin-hume':
-        specifier: workspace:*
-        version: link:../plugins/hume
       '@livekit/agents-plugin-inworld':
         specifier: workspace:*
         version: link:../plugins/inworld
@@ -859,12 +856,6 @@ importers:
       '@livekit/agents':
         specifier: workspace:*
         version: link:../../agents
-      '@livekit/agents-plugin-openai':
-        specifier: workspace:*
-        version: link:../openai
-      '@livekit/agents-plugins-test':
-        specifier: workspace:*
-        version: link:../test
       '@livekit/rtc-node':
         specifier: 'catalog:'
         version: 1.2.2
