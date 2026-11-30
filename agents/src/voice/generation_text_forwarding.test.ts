@@ -24,7 +24,7 @@ class GatedOutput extends Output {
 
   override async captureText(text: string | TimedString, signal?: AbortSignal) {
     if (signal) {
-      await Promise.race([this.open.await, waitForAbort(signal)]);
+      await Promise.race([this.open.await, waitForAbort(signal)]).catch(() => undefined);
       if (signal.aborted) return;
     } else {
       await this.open.await;
