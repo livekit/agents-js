@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { llm } from '@livekit/agents';
+import { type JobContext, llm, runWithJobContextAsync } from '@livekit/agents';
 import { llmStrict, llm as testLLM } from '@livekit/agents-plugins-test';
 import OpenAI from 'openai';
 import { describe, expect, it, vi } from 'vitest';
@@ -85,6 +85,47 @@ describe('OpenAI LLM with Modal', () => {
       expect(model.provider).toBe('inference.us-east.modal.direct');
     } finally {
       await model.aclose();
+    }
+  });
+
+  it('uses the Modal proxy token for a hosted job request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const jobCtx = {
+      job: { id: 'test-job' },
+      room: { isConnected: false },
+      inferenceHeaders: {},
+    } as unknown as JobContext;
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('LIVEKIT_WORKER_TOKEN', 'worker-test-token');
+    vi.stubEnv('MODAL_PROXY_TOKEN', 'modal-test-token');
+
+    try {
+      const model = LLM.withModal({ model: 'test-endpoint.us-east.modal.direct' });
+      try {
+        await runWithJobContextAsync(jobCtx, async () => {
+          const chatCtx = new llm.ChatContext();
+          chatCtx.addMessage({ role: 'user', content: 'hi' });
+          for await (const chunk of model.chat({ chatCtx })) {
+            void chunk;
+          }
+        });
+      } finally {
+        await model.aclose();
+      }
+
+      expect(fetch).toHaveBeenCalledOnce();
+      const [url, options] = fetch.mock.calls[0]!;
+      expect(String(url)).toBe('https://inference.us-east.modal.direct/v1/chat/completions');
+      const headers = new Headers(options?.headers);
+      expect(headers.get('Authorization')).toBe('Bearer modal-test-token');
+      expect(headers.has('X-LiveKit-Worker-Token')).toBe(false);
+      expect(headers.get('X-LiveKit-Job-Id')).toBe('test-job');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
     }
   });
 

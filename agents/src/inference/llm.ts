@@ -500,7 +500,10 @@ export class LLMStream extends llm.LLMStream {
       }
       // Job metadata is merged last so a job's own assertions (e.g. a text
       // simulation forcing low priority) outrank the model's configured class.
-      Object.assign(extraHeaders, buildMetadataHeaders());
+      Object.assign(
+        extraHeaders,
+        buildMetadataHeaders(undefined, { includeWorkerToken: Boolean(this.gatewayOptions) }),
+      );
       delete requestOptions.extra_headers;
       delete requestOptions.extra_body;
       delete requestOptions.extra_query;
