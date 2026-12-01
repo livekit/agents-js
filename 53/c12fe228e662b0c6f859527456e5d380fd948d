@@ -1,0 +1,21 @@
+agents/src/worker.test.ts
+  s_2f5b489ba4f7de::t_4a0b8190fa93ff 535-541,716,719,744,805,808,835,905,908,928,988,991,1019
+agents/src/worker.ts
+  s_2f5b489ba4f7de::t_acdbfce5d888e2 1262-1266
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53c12fe228e662b0c6f859527456e5d380fd948d",
+  "prompts": {},
+  "sessions": {
+    "s_2f5b489ba4f7de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a079538-924c-485b-971f-916ce8270c42",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
