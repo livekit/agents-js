@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { llm } from '@livekit/agents';
+import { type JobContext, llm, runWithJobContextAsync } from '@livekit/agents';
 import { llmStrict, llm as testLLM } from '@livekit/agents-plugins-test';
 import OpenAI from 'openai';
 import { describe, expect, it, vi } from 'vitest';
@@ -74,6 +74,115 @@ it('does not crash the stream when usage token counts are null', async () => {
   expect(usageChunks[0]?.completionTokens).toBe(0);
   expect(usageChunks[0]?.promptTokens).toBe(7);
   expect(usageChunks[0]?.totalTokens).toBe(0);
+});
+
+describe('OpenAI LLM with Modal', () => {
+  it('resolves the gateway without modifying the options', async () => {
+    const opts = Object.freeze({ model: 'test-endpoint.us-east.modal.direct', apiKey: 'test-key' });
+    const model = LLM.withModal(opts);
+
+    try {
+      expect(model.provider).toBe('inference.us-east.modal.direct');
+    } finally {
+      await model.aclose();
+    }
+  });
+
+  it('uses the Modal proxy token for a hosted job request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const jobCtx = {
+      job: { id: 'test-job' },
+      room: { isConnected: false },
+      inferenceHeaders: {},
+    } as unknown as JobContext;
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('LIVEKIT_WORKER_TOKEN', 'worker-test-token');
+    vi.stubEnv('MODAL_PROXY_TOKEN', 'modal-test-token');
+
+    try {
+      const model = LLM.withModal({ model: 'test-endpoint.us-east.modal.direct' });
+      try {
+        await runWithJobContextAsync(jobCtx, async () => {
+          const chatCtx = new llm.ChatContext();
+          chatCtx.addMessage({ role: 'user', content: 'hi' });
+          for await (const chunk of model.chat({ chatCtx })) {
+            void chunk;
+          }
+        });
+      } finally {
+        await model.aclose();
+      }
+
+      expect(fetch).toHaveBeenCalledOnce();
+      const [url, options] = fetch.mock.calls[0]!;
+      expect(String(url)).toBe('https://inference.us-east.modal.direct/v1/chat/completions');
+      const headers = new Headers(options?.headers);
+      expect(headers.get('Authorization')).toBe('Bearer modal-test-token');
+      expect(headers.has('X-LiveKit-Worker-Token')).toBe(false);
+      expect(headers.get('X-LiveKit-Job-Id')).toBe('test-job');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['no tools', 'a tool context', 'raw tools', 'a raw tool choice'] as const)(
+    'builds a completion request with %s',
+    async (toolSource) => {
+      const withTools = toolSource === 'a tool context' || toolSource === 'raw tools';
+      const fetch = vi.fn<typeof globalThis.fetch>(
+        async () =>
+          new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+      const client = new OpenAI({ apiKey: 'test-key', fetch });
+      const model = LLM.withModal({
+        model: 'test-endpoint.us-west.modal.direct',
+        client,
+        temperature: withTools ? undefined : 0,
+        reasoningEffort: 'xhigh',
+      });
+      const chatCtx = new llm.ChatContext();
+      chatCtx.addMessage({ role: 'user', content: 'hi' });
+      const toolCtx =
+        toolSource === 'a tool context'
+          ? { echo: llm.tool({ description: 'Echo a message', execute: async () => 'ok' }) }
+          : llm.ToolContext.empty();
+      const stream = model.chat({
+        chatCtx,
+        toolCtx,
+        toolChoice: toolSource === 'raw tools' ? 'required' : undefined,
+        extraKwargs:
+          toolSource === 'raw tools'
+            ? { tools: [{ type: 'function', function: { name: 'echo' } }] }
+            : toolSource === 'a raw tool choice'
+              ? { extra_body: { tool_choice: 'required' } }
+              : undefined,
+      });
+
+      try {
+        for await (const _chunk of stream) {
+          // Consume the reply so the request runs.
+        }
+      } finally {
+        await model.aclose();
+      }
+
+      const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+      expect(body.reasoning_effort).toBe('xhigh');
+      if (withTools) {
+        expect(body.tools).toHaveLength(1);
+        expect(body.tool_choice).toBe(toolSource === 'raw tools' ? 'required' : 'auto');
+        expect(body).not.toHaveProperty('temperature');
+      } else {
+        expect(body).not.toHaveProperty('tools');
+        expect(body).not.toHaveProperty('tool_choice');
+        expect(body.temperature).toBe(0);
+      }
+    },
+  );
 });
 
 const hasOpenAIApiKey = Boolean(process.env.OPENAI_API_KEY);
