@@ -1,0 +1,14 @@
+examples/src/drive-thru/database.ts
+  h_a827ab16c3c189 21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "79ba2e9cef0b5ced5f8a4a0ad3a704e66cb51dd8",
+  "prompts": {},
+  "humans": {
+    "h_a827ab16c3c189": {
+      "author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
