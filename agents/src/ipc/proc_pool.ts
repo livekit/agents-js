@@ -339,7 +339,8 @@ export class ProcPool {
           .finally(() => this.#removeExecutor(proc)),
       );
     } else if (!this.closed && this.executors.includes(proc)) {
-      // The queue getter can take an executor before termination wakes the waiter.
+      // A cancel() can land between the queue handing over this executor and the dispatch
+      // check. Put the executor back for the next launch.
       await this.warmedProcQueue.put({ proc, unlock });
     } else {
       // The executor exited in the meantime, or close() already closes every executor.

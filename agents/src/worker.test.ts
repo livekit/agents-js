@@ -830,6 +830,185 @@ describe('AgentServer job launch termination', () => {
     }
   });
 
+  it.each(['close', 'drain'] as const)(
+    'waits in %s for a job that a slow requestFunc accepts after it starts',
+    async (stop) => {
+      const wss = new WebSocketServer({ port: 0 });
+      await once(wss, 'listening');
+      const registered = new Future();
+      const requestStarted = new Future();
+      const acceptGate = new Future();
+      const job = new Job({ id: 'AJ_slow_accept' });
+      wss.on('connection', (socket) => {
+        socket.on('message', (data: Buffer) => {
+          const msg = WorkerMessage.fromBinary(new Uint8Array(data));
+          if (msg.message.case === 'register') {
+            socket.send(
+              new ServerMessage({
+                message: {
+                  case: 'register',
+                  value: new RegisterWorkerResponse({ workerId: 'AW_test' }),
+                },
+              }).toBinary(),
+            );
+            registered.resolve();
+            socket.send(
+              new ServerMessage({
+                message: { case: 'availability', value: new AvailabilityRequest({ job }) },
+              }).toBinary(),
+            );
+          } else if (msg.message.case === 'availability' && msg.message.value.available) {
+            socket.send(
+              new ServerMessage({
+                message: {
+                  case: 'assignment',
+                  value: new JobAssignment({ job, token: 'test-token' }),
+                },
+              }).toBinary(),
+            );
+          }
+        });
+      });
+      const start = vi.spyOn(ProcPool.prototype, 'start').mockImplementation(function (
+        this: ProcPool,
+      ) {
+        this.started = true;
+      });
+      const server = new AgentServer(
+        new ServerOptions({
+          agent: 'test-agent.js',
+          wsURL: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+          apiKey: 'devkey',
+          apiSecret: 'devsecret',
+          numIdleProcesses: 1,
+          simulation: true,
+          requestFunc: async (req) => {
+            requestStarted.resolve();
+            await acceptGate.await;
+            await req.accept();
+          },
+        }),
+      );
+      const run = server.run().catch(() => undefined);
+
+      try {
+        await registered.await;
+        const pool = start.mock.contexts[0] as ProcPool;
+        await requestStarted.await;
+
+        let stopped = false;
+        const stopping = (stop === 'close' ? server.close() : server.drain()).then(() => {
+          stopped = true;
+        });
+        acceptGate.resolve();
+        await delay(20);
+        expect(stopped).toBe(false);
+        expect(pool.closed).toBe(false);
+
+        const proc = executor();
+        pool.executors.push(proc);
+        await pool.warmedProcQueue.put({ proc, unlock: vi.fn() });
+        await stopping;
+
+        expect(proc.launchJob).toHaveBeenCalledOnce();
+        expect(pool.closed).toBe(stop === 'close');
+      } finally {
+        acceptGate.resolve();
+        await server.close();
+        await run;
+        start.mockRestore();
+        wss.close();
+      }
+    },
+  );
+
+  it('routes a termination to the executor that took the job after a failed send', async () => {
+    const wss = new WebSocketServer({ port: 0 });
+    await once(wss, 'listening');
+    const registered = new Future();
+    let ws: WebSocket | undefined;
+    const job = new Job({ id: 'AJ_retry' });
+    wss.on('connection', (socket) => {
+      ws = socket;
+      socket.on('message', (data: Buffer) => {
+        const msg = WorkerMessage.fromBinary(new Uint8Array(data));
+        if (msg.message.case === 'register') {
+          socket.send(
+            new ServerMessage({
+              message: {
+                case: 'register',
+                value: new RegisterWorkerResponse({ workerId: 'AW_test' }),
+              },
+            }).toBinary(),
+          );
+          registered.resolve();
+          socket.send(
+            new ServerMessage({
+              message: { case: 'availability', value: new AvailabilityRequest({ job }) },
+            }).toBinary(),
+          );
+        } else if (msg.message.case === 'availability' && msg.message.value.available) {
+          socket.send(
+            new ServerMessage({
+              message: {
+                case: 'assignment',
+                value: new JobAssignment({ job, token: 'test-token' }),
+              },
+            }).toBinary(),
+          );
+        }
+      });
+    });
+    const start = vi.spyOn(ProcPool.prototype, 'start').mockImplementation(() => {});
+    const server = new AgentServer(
+      new ServerOptions({
+        agent: 'test-agent.js',
+        wsURL: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+        apiKey: 'devkey',
+        apiSecret: 'devsecret',
+        numIdleProcesses: 1,
+        simulation: true,
+      }),
+    );
+    const run = server.run().catch(() => undefined);
+
+    try {
+      await registered.await;
+      const pool = start.mock.contexts[0] as ProcPool;
+      const poolLaunch = vi.spyOn(pool, 'launchJob');
+      await vi.waitFor(() => expect(poolLaunch).toHaveBeenCalledOnce());
+
+      // The failed executor rolls back its job, as JobProcExecutor does when the send fails.
+      const failed = executor();
+      failed.launchJob = vi.fn(async () => {
+        throw new Error('IPC send failed');
+      });
+      const replacement = executor();
+      replacement.launchJob = vi.fn(async (info) => {
+        (replacement as { runningJob?: unknown }).runningJob = info;
+      });
+      pool.executors.push(failed, replacement);
+      await pool.warmedProcQueue.put({ proc: failed, unlock: vi.fn() });
+      await pool.warmedProcQueue.put({ proc: replacement, unlock: vi.fn() });
+      await vi.waitFor(() => expect(replacement.launchJob).toHaveBeenCalledOnce());
+      expect(failed.close).toHaveBeenCalledOnce();
+      expect(replacement.close).not.toHaveBeenCalled();
+
+      ws!.send(
+        new ServerMessage({
+          message: { case: 'termination', value: new JobTermination({ jobId: job.id }) },
+        }).toBinary(),
+      );
+      await vi.waitFor(() => expect(replacement.close).toHaveBeenCalledOnce());
+      expect(failed.close).toHaveBeenCalledOnce();
+    } finally {
+      await server.close();
+      await run;
+      start.mockRestore();
+      wss.close();
+    }
+  });
+
   it.each([false, true])('reports terminal status when launch failure=%s', async (launchFailed) => {
     const wss = new WebSocketServer({ port: 0 });
     await once(wss, 'listening');

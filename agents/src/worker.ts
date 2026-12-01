@@ -938,16 +938,7 @@ export class AgentServer {
         case 'availability': {
           if (!msg.message.value.job) return;
           // receipt is now, not when the handler gets to run: that delay is dispatch latency
-          const task = this.#availability(msg.message.value, Date.now(), monotonicUs());
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          this.#trackTask(this.#availability(msg.message.value, Date.now(), monotonicUs()));
           break;
         }
         case 'assignment': {
@@ -1183,8 +1174,13 @@ export class AgentServer {
       }
     };
 
-    // JobRequest.accept() does not await the launch, so track it here: close() waits for it.
-    const req = new JobRequest(msg.job!, onReject, (args) => this.#trackTask(onAccept(args)));
+    // JobRequest.accept() does not await the launch. The request task waits for it instead, as
+    // Python's does, so close() and drain() cover a launch that a slow requestFunc accepts late.
+    let acceptTask: Promise<void> | undefined;
+    const req = new JobRequest(msg.job!, onReject, (args) => {
+      acceptTask = this.#trackTask(onAccept(args));
+      return acceptTask;
+    });
     this.#logger
       .child({
         jobId: msg.job?.id,
@@ -1216,6 +1212,8 @@ export class AgentServer {
           .info('jobRequestFunc failed');
         await onReject();
       }
+      // #trackTask observes a rejection; this only waits for the launch.
+      await acceptTask?.catch(() => undefined);
 
       if (!answered) {
         this.#logger
@@ -1224,16 +1222,7 @@ export class AgentServer {
       }
     };
 
-    const task = jobRequestTask();
-    this.#tasks.push(task);
-    task.finally(() => {
-      const taskIndex = this.#tasks.indexOf(task);
-      if (taskIndex !== -1) {
-        this.#tasks.splice(taskIndex, 1);
-      } else {
-        throw new Error(`task ${task} not found in tasks`);
-      }
-    });
+    this.#trackTask(jobRequestTask());
   }
 
   async #launchJob(info: RunningJobInfo): Promise<Throws<void, Error>> {
