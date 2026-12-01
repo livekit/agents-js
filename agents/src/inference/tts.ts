@@ -847,7 +847,11 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         const extra = (this.opts.modelOptions as Record<string, unknown>) ?? {};
         const packets =
           this.tts.markup.providerKey === 'gemini'
-            ? geminiPackets(converted, extra)
+            ? this.expressive
+              ? geminiPackets(converted, extra)
+              : ([[converted, { ...extra, style: String(extra.style || '') }]] as Array<
+                  [string, Record<string, unknown>]
+                >)
             : ([[converted, extra]] as Array<[string, Record<string, unknown>]>);
 
         for (const [transcript, packetExtra] of packets) {

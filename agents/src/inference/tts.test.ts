@@ -397,6 +397,20 @@ describe('Inference Gemini TTS', () => {
       ['Hello. ', { style: base }],
     ]);
   });
+
+  it('leaves literal <expr> tags unchanged when expressive mode is off', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      false,
+      async (input) => {
+        input.enqueue('The tag is <expr type="expression" label="sad"/> here.');
+      },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['The tag is <expr type="expression" label="sad"/> here. ', { style: '' }],
+    ]);
+  });
 });
 
 describe('Inference TTS gateway notices', () => {
