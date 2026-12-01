@@ -730,18 +730,23 @@ export class AgentServer {
       }),
     );
 
-    const joinJobs = async (): Promise<Throws<void[], Error>> => {
-      return ThrowsPromise.all(
-        this.#procPool.processes.map((proc): Promise<Throws<void, Error>> => {
-          if (!proc.runningJob) {
-            proc.close();
-          }
-          return proc.join();
-        }),
-      );
+    const joinJobs = async (): Promise<Throws<void, Error>> => {
+      // Let in-flight job requests finish launching their jobs: they accepted before draining.
+      await ThrowsPromise.allSettled(this.#tasks);
+      // Then wait for the launched jobs to complete, including jobs that launched meanwhile.
+      // Track joined executors: an on-demand executor stays listed after its job ends.
+      const joined = new Set<JobExecutor>();
+      for (;;) {
+        const running = this.#procPool.processes.filter(
+          (proc) => proc.runningJob && !joined.has(proc),
+        );
+        if (running.length === 0) return;
+        running.forEach((proc) => joined.add(proc));
+        await ThrowsPromise.all(running.map((proc) => proc.join()));
+      }
     };
 
-    const promises = [joinJobs()];
+    const promises: Promise<Throws<void, Error>>[] = [joinJobs()];
 
     const timeoutMs = timeout ?? this.#opts.drainTimeout;
 
