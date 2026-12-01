@@ -125,7 +125,9 @@ With Twilio's [immutable call forwarding](https://www.twilio.com/en-us/changelog
 (public beta), Elastic SIP Trunking adds an `X-Twilio-CallToken` header to each inbound
 trunk call. Sending that header back unchanged on the outbound call, with the
 customer's number as the caller, lets Twilio show the customer's number to the
-supervisor. The existing `sipNumber` and `sipHeaders` options are enough:
+supervisor. The existing `sipNumber` and `sipHeaders` options are enough. The snippet
+assumes one SIP caller per room, as in an inbound phone call; if your rooms can hold
+more than one SIP participant, pass in the participant your session is linked to:
 
 ```ts
 import { getJobContext } from '@livekit/agents';
@@ -159,30 +161,26 @@ async function twilioCallerId(): Promise<CallerId> {
 }
 ```
 
-Then, in the `transfer_to_human` tool of `../warm_transfer.ts`, spread those options in
-place of `sipNumber`:
+Then, in the `WarmTransferTask` options of `../warm_transfer.ts`, replace
+`sipNumber: SIP_NUMBER,` and keep the other options as they are:
 
 ```ts
-const result = await new workflows.WarmTransferTask({
-  sipCallTo: SUPERVISOR_PHONE_NUMBER,
-  sipTrunkId: SIP_TRUNK_ID,
-  ...(await twilioCallerId()),
-  chatCtx: ctx.session.history,
-  instructions: { extra: SUMMARY_INSTRUCTIONS },
-}).run();
+...(await twilioCallerId()),
 ```
 
 Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Twilio Elastic
-SIP Trunking, and enroll your Twilio account in the CallToken beta; without it, Twilio
-sends no token. No inbound trunk changes are needed: `lk.sip.GetRemoteHeaders` reads the
-header from the caller's SIP leg, so the token never goes into participant attributes.
+SIP Trunking and `LIVEKIT_SIP_NUMBER` to your business number, and enroll your Twilio
+account in the CallToken beta; without it, Twilio sends no token. No inbound header
+mapping is needed: `lk.sip.GetRemoteHeaders` reads the header from the caller's SIP
+leg. Do not map `X-Twilio-CallToken` into participant attributes.
 
-- The snippet takes the room's SIP participant as the caller. If your rooms can hold
-  more than one SIP participant, pass the participant your session is linked to.
 - If the caller has no SIP number or token, the supervisor sees `LIVEKIT_SIP_NUMBER`.
   The token is valid only with the customer's number from the same inbound call.
 - If Twilio rejects the forwarded call, the task fails and the customer conversation
   resumes; there is no automatic retry from the business number.
+- Twilio tokens can exceed 1 KB. LiveKit accepts SIP header values up to 4 KB;
+  self-hosted SIP servers built on older `livekit/protocol` releases reject values over
+  1,024 bytes before dialing.
 - Keep the token out of prompts, chat history, and logs. RPC responses are recorded in
   traces as PII (`lk.pii.rpc.response`), so keep PII redaction on if you export traces.
 
