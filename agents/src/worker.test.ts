@@ -532,6 +532,13 @@ describe('AgentServer job launch termination', () => {
     close: vi.fn(async () => {}),
   });
 
+  /** Ends a launch that still waits, so a failed assertion cannot leave server.close() waiting. */
+  const releaseWaitingLaunches = async (pool: ProcPool | undefined) => {
+    if (!pool || pool.closed) return;
+    pool.started = true;
+    await pool.close();
+  };
+
   it.each([
     ['before the assignment', true],
     ['after the assignment', false],
@@ -706,9 +713,10 @@ describe('AgentServer job launch termination', () => {
     );
     const run = server.run().catch(() => undefined);
 
+    let pool: ProcPool | undefined;
     try {
       await registered.await;
-      const pool = start.mock.contexts[0] as ProcPool;
+      pool = start.mock.contexts[0] as ProcPool;
       const poolLaunch = vi.spyOn(pool, 'launchJob');
       await vi.waitFor(() => expect(poolLaunch).toHaveBeenCalledOnce());
 
@@ -733,6 +741,7 @@ describe('AgentServer job launch termination', () => {
       expect(pool.closed).toBe(true);
       expect(proc.close).toHaveBeenCalled();
     } finally {
+      await releaseWaitingLaunches(pool);
       await server.close();
       await run;
       start.mockRestore();
@@ -793,9 +802,10 @@ describe('AgentServer job launch termination', () => {
     const run = server.run().catch(() => undefined);
     const jobEnded = new Future();
 
+    let pool: ProcPool | undefined;
     try {
       await registered.await;
-      const pool = start.mock.contexts[0] as ProcPool;
+      pool = start.mock.contexts[0] as ProcPool;
       const poolLaunch = vi.spyOn(pool, 'launchJob');
       await vi.waitFor(() => expect(poolLaunch).toHaveBeenCalledOnce());
       const idle = executor();
@@ -822,6 +832,7 @@ describe('AgentServer job launch termination', () => {
       await drain;
       expect(idle.close).not.toHaveBeenCalled();
     } finally {
+      await releaseWaitingLaunches(pool);
       jobEnded.resolve();
       await server.close();
       await run;
@@ -891,9 +902,10 @@ describe('AgentServer job launch termination', () => {
       );
       const run = server.run().catch(() => undefined);
 
+      let pool: ProcPool | undefined;
       try {
         await registered.await;
-        const pool = start.mock.contexts[0] as ProcPool;
+        pool = start.mock.contexts[0] as ProcPool;
         await requestStarted.await;
 
         let stopped = false;
@@ -913,6 +925,7 @@ describe('AgentServer job launch termination', () => {
         expect(proc.launchJob).toHaveBeenCalledOnce();
         expect(pool.closed).toBe(stop === 'close');
       } finally {
+        await releaseWaitingLaunches(pool);
         acceptGate.resolve();
         await server.close();
         await run;
@@ -972,9 +985,10 @@ describe('AgentServer job launch termination', () => {
     );
     const run = server.run().catch(() => undefined);
 
+    let pool: ProcPool | undefined;
     try {
       await registered.await;
-      const pool = start.mock.contexts[0] as ProcPool;
+      pool = start.mock.contexts[0] as ProcPool;
       const poolLaunch = vi.spyOn(pool, 'launchJob');
       await vi.waitFor(() => expect(poolLaunch).toHaveBeenCalledOnce());
 
@@ -1002,6 +1016,7 @@ describe('AgentServer job launch termination', () => {
       await vi.waitFor(() => expect(replacement.close).toHaveBeenCalledOnce());
       expect(failed.close).toHaveBeenCalledOnce();
     } finally {
+      await releaseWaitingLaunches(pool);
       await server.close();
       await run;
       start.mockRestore();

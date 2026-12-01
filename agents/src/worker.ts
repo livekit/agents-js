@@ -1259,7 +1259,11 @@ export class AgentServer {
       const index = this.#tasks.indexOf(task);
       if (index !== -1) this.#tasks.splice(index, 1);
     };
-    void task.then(remove, remove);
+    void task.then(remove, (error) => {
+      remove();
+      // No caller reports these rejections: log them here.
+      this.#logger.error(error, 'worker task failed');
+    });
     return task;
   }
 
