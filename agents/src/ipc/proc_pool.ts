@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { MultiMutex, Mutex } from '@livekit/mutex';
+import { MultiMutex } from '@livekit/mutex';
 import type { JobJoinTiming } from '@livekit/protocol';
 import { type Throws, ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { getCpuMonitor } from '../cpu.js';
 import type { RunningJobInfo } from '../job.js';
 import type { JobToken } from '../job_token.js';
 import { log } from '../log.js';
@@ -15,10 +16,13 @@ import { monotonicUs } from './job_trace.js';
 
 const MAX_LAUNCH_ATTEMPTS = 3;
 const MAX_ACQUIRE_ATTEMPTS = 3;
+const MAX_CONCURRENT_INITIALIZATIONS = 4;
 
 const POOL_CLOSED_ERROR = 'process pool closed before the job launched';
 
 type WarmedProc = { proc: JobExecutor; unlock: () => void };
+/** What happened to a warmed process that was initializing. */
+type InitEvent = 'start' | 'ready' | 'fail';
 /** An executor taken for one launch. Warmed executors carry their pool slot until dispatch. */
 type AcquiredProc = { proc: JobExecutor; unlock?: () => void };
 
@@ -98,7 +102,9 @@ export class ProcPool {
   started = false;
   closed = false;
   controller = new AbortController();
-  initMutex = new Mutex();
+  initMutex = new MultiMutex(
+    Math.max(1, Math.min(Math.ceil(getCpuMonitor().cpuCount()), MAX_CONCURRENT_INITIALIZATIONS)),
+  );
   procMutex?: MultiMutex;
   // Keep each lock token paired with its warmed process so MultiMutex slots are always released correctly.
   warmedProcQueue = new Queue<WarmedProc>();
@@ -108,7 +114,9 @@ export class ProcPool {
   onJobUpdate?: (proc: JobExecutor, joinTiming?: JobJoinTiming) => void;
   createJobToken?: (jobId: string, claims: string) => Promise<JobToken>;
   launchHandles = new Set<JobLaunchHandle>();
-  #initFailureListeners = new Set<() => void>();
+  #initListeners = new Set<(event: InitEvent, proc: JobExecutor) => void>();
+  /** Warmed processes that are initializing. */
+  #initializing = new Set<JobExecutor>();
 
   constructor({
     agent,
@@ -245,26 +253,49 @@ export class ProcPool {
   /** Take a warmed process, or return undefined if cancellation or pool close ends the wait. */
   async #takeWarmedProc(handle: JobLaunchHandle): Promise<Throws<AcquiredProc | undefined, Error>> {
     const exhausted = new AbortController();
-    let failures = 0;
-    const onInitFailure = () => {
-      failures++;
-      if (failures < MAX_ACQUIRE_ATTEMPTS) {
-        log().warn(
-          { jobId: handle.jobId, attempt: failures },
-          'process failed to initialize, waiting for the next one',
+    let attempts = 0;
+    // An attempt fails when every initialization in the current round fails, as in Python's
+    // _acquire_proc. A round is the set in flight when it begins, or the next ones to start if
+    // none is. Replacements that start later join the next round, so a crash loop cannot keep a
+    // round open forever. Unlike Python, a round with a ready process never counts, even if
+    // another launch takes that process.
+    let round = new Set(this.#initializing);
+    let collecting = round.size === 0;
+    const onInit = (event: InitEvent, proc: JobExecutor) => {
+      if (exhausted.signal.aborted) return;
+      if (event === 'start') {
+        if (collecting) round.add(proc);
+        return;
+      }
+      if (!round.delete(proc)) return;
+      collecting = false;
+      if (event === 'ready') {
+        // The next round is the processes that start next: the ones in flight belonged to this one.
+        round = new Set();
+        collecting = true;
+        return;
+      }
+      if (round.size > 0) return;
+      attempts++;
+      if (attempts >= MAX_ACQUIRE_ATTEMPTS) {
+        log().error(
+          { jobId: handle.jobId },
+          `failed to acquire process for job after ${MAX_ACQUIRE_ATTEMPTS} attempts`,
+        );
+        exhausted.abort(
+          new Error(`no process became available after ${MAX_ACQUIRE_ATTEMPTS} attempts`),
         );
         return;
       }
-      log().error(
-        { jobId: handle.jobId },
-        `failed to acquire process for job after ${MAX_ACQUIRE_ATTEMPTS} attempts`,
+      log().warn(
+        { jobId: handle.jobId, attempt: attempts },
+        'all in-flight spawns failed to initialize, retrying',
       );
-      exhausted.abort(
-        new Error(`no process became available after ${MAX_ACQUIRE_ATTEMPTS} attempts`),
-      );
+      round = new Set(this.#initializing);
+      collecting = round.size === 0;
     };
 
-    this.#initFailureListeners.add(onInitFailure);
+    this.#initListeners.add(onInit);
     try {
       return await this.warmedProcQueue.get({
         signal: AbortSignal.any([handle.signal, this.controller.signal, exhausted.signal]),
@@ -273,7 +304,7 @@ export class ProcPool {
       if (handle.cancelled || this.closed) return undefined;
       throw exhausted.signal.aborted ? (exhausted.signal.reason as Error) : error;
     } finally {
-      this.#initFailureListeners.delete(onInitFailure);
+      this.#initListeners.delete(onInit);
     }
   }
 
@@ -379,19 +410,26 @@ export class ProcPool {
           return;
         }
 
+        this.#initializing.add(proc);
+        this.#initListeners.forEach((listener) => listener('start', proc));
+        let initializing = true;
         try {
           await proc.start();
           await proc.initialize({ sessionEndTimeout: this.sessionEndTimeout });
+          this.#initializing.delete(proc);
+          initializing = false;
+          this.#initListeners.forEach((listener) => listener('ready', proc));
           await this.warmedProcQueue.put({ proc, unlock: procUnlock });
           procUnlockTransferred = true;
-          // Release initMutex after enqueue — holding it through join() serialises
-          // the pool to concurrency 1 since child procs are one-shot.
+          // Release the init slot after enqueue: child processes are one-shot, so holding it
+          // through join() would keep the slot for the whole job.
           unlock();
           initReleased = true;
         } catch {
-          // Initialization failed before enqueue, so release the acquired slot immediately.
-          // Launches waiting for a warmed process count the failure toward their limit.
-          if (!this.closed) this.#initFailureListeners.forEach((listener) => listener());
+          if (initializing) {
+            this.#initializing.delete(proc);
+            if (!this.closed) this.#initListeners.forEach((listener) => listener('fail', proc));
+          }
         }
 
         await proc.join();
