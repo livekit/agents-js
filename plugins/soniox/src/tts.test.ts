@@ -303,10 +303,12 @@ describe('Soniox TTS reduce silence options', () => {
   });
 
   it('rejects reduce silence on unsupported models without changing options', () => {
-    expect(() => createTTS({ reduceSilence: true })).toThrow(/reduceSilence/);
+    expect(() => createTTS({ model: 'tts-rt-v1-preview', reduceSilence: true })).toThrow(
+      /reduceSilence/,
+    );
     expect(() => createTTS({ model: 'tts-rt-v1', reduceSilence: true })).toThrow(/reduceSilence/);
 
-    const synthesizer = createTTS();
+    const synthesizer = createTTS({ model: 'tts-rt-v1-preview' });
     expect(() => synthesizer.updateOptions({ reduceSilence: true })).toThrow(/reduceSilence/);
     synthesizer.updateOptions({ model: 'tts-rt-v2' });
     expect(() => synthesizer.updateOptions({ model: 'tts-rt-v1' })).not.toThrow();

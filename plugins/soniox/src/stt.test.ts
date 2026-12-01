@@ -21,6 +21,7 @@ import {
   mergeLangSegments,
   newProcessMessageState,
   processMessage,
+  splitUtf8,
 } from './_internal.js';
 import { STT } from './stt.js';
 
@@ -205,6 +206,18 @@ describe('mergeLangSegments', () => {
     mergeLangSegments(a, b);
     expect(a).toEqual([['en', 'Hello']]);
     expect(b).toEqual([['en', ' world']]);
+  });
+});
+
+describe('splitUtf8', () => {
+  it('never splits inside a character', () => {
+    const pieces = splitUtf8('a' + '😀'.repeat(3), 6); // 1 + 3 x 4 bytes
+    expect(pieces).toEqual(['a😀', '😀', '😀']);
+  });
+
+  it('returns short text as one piece', () => {
+    expect(splitUtf8('hello', 1000)).toEqual(['hello']);
+    expect(splitUtf8('', 1000)).toEqual(['']);
   });
 });
 
@@ -435,6 +448,26 @@ describe('processMessage', () => {
     expect(events[0]?.recognitionUsage?.audioDuration).toBeCloseTo(3);
   });
 
+  it('ends speech at an endpoint after every token was retracted', () => {
+    const events = runProcess([
+      { tokens: [nonfinalToken('uh', 'en')] },
+      { tokens: [END_TOKEN_FINAL] },
+      { tokens: [finalToken('Hello.', 'en'), END_TOKEN_FINAL] },
+    ]);
+    const types = events
+      .map((event) => event.type)
+      .filter((type) => type !== stt.SpeechEventType.RECOGNITION_USAGE);
+
+    expect(types).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+  });
+
   it('reports recognition usage without an endpoint token after transcript events', () => {
     const events = runProcess([
       { tokens: [nonfinalToken('hola', 'es')], total_audio_proc_ms: 2500 },
@@ -594,7 +627,7 @@ describe('SpeechStream config', () => {
       const { authorization, config } = await requestPromise;
       expect(authorization).toBe('Bearer test-key');
       expect(config).not.toHaveProperty('api_key');
-      expect(config.model).toBe('stt-rt-v4');
+      expect(config.model).toBe('stt-rt-v6');
 
       stream.close();
       await drain.catch(() => {});
@@ -747,16 +780,17 @@ describe('SpeechStream graceful close', () => {
     let sawEndOfAudioFrame = false;
 
     // The server withholds the final transcript until it receives the empty
-    // end-of-audio frame — so a passing assertion proves the stream waited for
-    // that response rather than closing as soon as the input drained.
+    // end-of-audio text frame — so a passing assertion proves the stream waited for
+    // that response rather than closing as soon as the input drained. Soniox ignores
+    // an empty binary frame, so the mock does too.
     wss.on('connection', (ws) => {
       let configured = false;
-      ws.on('message', (data: Buffer) => {
+      ws.on('message', (data: Buffer, isBinary: boolean) => {
         if (!configured) {
           configured = true; // first message is the JSON config
           return;
         }
-        if (data.length === 0) {
+        if (!isBinary && data.length === 0) {
           sawEndOfAudioFrame = true;
           ws.send(
             JSON.stringify({
@@ -898,6 +932,46 @@ describe('SpeechStream agent text input', () => {
         { type: 'agent_text', text: 'four?' },
         { type: 'agent_text', text: '', end_of_segment: true },
       ]);
+
+      stream.close();
+      await drain.catch(() => {});
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('splits agent text over 1000 bytes, ending the segment only on the last piece', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const received: Record<string, unknown>[] = [];
+    const connected = new Promise<void>((resolve) => {
+      wss.on('connection', (ws) => {
+        ws.on('message', (data, isBinary) => {
+          if (isBinary) return;
+          const message = JSON.parse(data.toString()) as Record<string, unknown>;
+          if (message.type === 'agent_text') {
+            received.push(message);
+          } else if (message.model) {
+            resolve();
+          }
+        });
+      });
+    });
+
+    try {
+      const soniox = new STT({ apiKey: 'test-key', baseUrl, enableAgentTextInput: true });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+      await connected;
+
+      const text = 'é'.repeat(800); // 1600 UTF-8 bytes
+      stream.pushAgentText(text, { endOfSegment: true });
+
+      await expect.poll(() => received.length).toBe(2);
+      expect(received.map((m) => Buffer.byteLength(m.text as string))).toEqual([1000, 600]);
+      expect(received.map((m) => m.text).join('')).toBe(text);
+      expect(received.map((m) => m.end_of_segment)).toEqual([undefined, true]);
 
       stream.close();
       await drain.catch(() => {});
