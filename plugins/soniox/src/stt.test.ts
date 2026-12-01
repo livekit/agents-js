@@ -968,13 +968,15 @@ describe('SpeechStream agent text input', () => {
       const text = 'é'.repeat(800); // 1600 UTF-8 bytes
       stream.pushAgentText(text, { endOfSegment: true });
 
-      await expect.poll(() => received.length).toBe(2);
-      expect(received.map((m) => Buffer.byteLength(m.text as string))).toEqual([1000, 600]);
-      expect(received.map((m) => m.text).join('')).toBe(text);
-      expect(received.map((m) => m.end_of_segment)).toEqual([undefined, true]);
-
-      stream.close();
-      await drain.catch(() => {});
+      try {
+        await expect.poll(() => received.length).toBe(2);
+        expect(received.map((m) => Buffer.byteLength(m.text as string))).toEqual([1000, 600]);
+        expect(received.map((m) => m.text).join('')).toBe(text);
+        expect(received.map((m) => m.end_of_segment)).toEqual([undefined, true]);
+      } finally {
+        stream.close();
+        await drain.catch(() => {});
+      }
     } finally {
       await closeWebSocketServer(wss);
     }
