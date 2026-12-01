@@ -1,0 +1,26 @@
+.changeset/ungated-amd-detection.md
+  h_a827ab16c3c189 2
+agents/etc/agents.api.md
+  h_a827ab16c3c189 486-487,10321-10324
+agents/src/voice/agent_session.ts
+  h_a827ab16c3c189 722-726
+agents/src/voice/amd/detector.ts
+  h_a827ab16c3c189 144-157,195-199,565-567
+agents/src/voice/amd/detector_lifecycle.test.ts
+  h_a827ab16c3c189 683-687,716-744
+agents/src/voice/amd/realtime.test.ts
+  h_a827ab16c3c189 595-603,681-721,817-818,821-822,1181,1185,1200-1205,1215-1216
+agents/src/voice/amd/stt.ts
+  h_a827ab16c3c189 84-87,94-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e5bb035778b35c724303af6d6c012f3a66b1c958",
+  "prompts": {},
+  "humans": {
+    "h_a827ab16c3c189": {
+      "author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
