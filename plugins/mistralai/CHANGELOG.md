@@ -1,5 +1,13 @@
 # @livekit/agents-plugin-mistralai
 
+## 1.12.0
+
+### Patch Changes
+
+- Updated dependencies [[`fe1cc4d`](https://github.com/livekit/agents-js/commit/fe1cc4d56b4ebdf0d5edf49e7ceab29413938255), [`b6be090`](https://github.com/livekit/agents-js/commit/b6be090d36b754954845c11cf4e5da845a618f5c), [`4346fd1`](https://github.com/livekit/agents-js/commit/4346fd1b3c14cc5a76e77a62744d80b421b008b3), [`479b83e`](https://github.com/livekit/agents-js/commit/479b83ed0ffa1ab144184f26a47494f4fcfdfb2e), [`8daf9d1`](https://github.com/livekit/agents-js/commit/8daf9d160150c877af3bc5fd8fd8f57ff7bc76f1), [`de50051`](https://github.com/livekit/agents-js/commit/de500510ec836fd081da2fc48e5d97c8b42cdf29), [`b6698de`](https://github.com/livekit/agents-js/commit/b6698de37bb1dcdf00d5635acf1067de693e7551), [`c646f9f`](https://github.com/livekit/agents-js/commit/c646f9f6803120280ac3fec2e12c2cf7a6ef82f3), [`d510466`](https://github.com/livekit/agents-js/commit/d510466c341398903e1dc5a34433b8cf0996b9e6), [`b6be090`](https://github.com/livekit/agents-js/commit/b6be090d36b754954845c11cf4e5da845a618f5c)]:
+  - @livekit/agents@1.12.0
+  - @livekit/agents-plugin-silero@1.12.0
+
 ## 1.11.0
 
 ### Patch Changes
