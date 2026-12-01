@@ -1,0 +1,21 @@
+agents/src/ipc/proc_pool.test.ts
+  s_2f5b489ba4f7de::t_9c7e9f3ce71dbe 7,45-51,89-107,109-131,187-188,642-769
+agents/src/ipc/proc_pool.ts
+  s_2f5b489ba4f7de::t_051cd8a312852a 7,24-25,105-107,117-119,256-282,284-285,288-289,292,301,407-409,413-415,418-419,423-426
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e7b44b9d89c9a05efc5b44c1e5871ed5502c83d7",
+  "prompts": {},
+  "sessions": {
+    "s_2f5b489ba4f7de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a079538-924c-485b-971f-916ce8270c42",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
