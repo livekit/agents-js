@@ -42,7 +42,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
       - id: verwalter
-        uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0
+        uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
           command: gate
 
@@ -88,7 +88,7 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
           fetch-depth: 0
       - id: verwalter
-        uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0
+        uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
           command: release
           args: ${{ inputs.package && format('--package {0}', inputs.package) || '' }}
@@ -125,7 +125,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
-      - uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0
+      - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         env:
           GH_TOKEN: ${{ github.token }}
         with:
@@ -144,7 +144,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
           fetch-depth: 0
-      - uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0
+      - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
           command: status
           args: --check

@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # the tags number the rc
-      - uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0
+      - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
           command: pre-release
           args: --target ${{ github.ref_name }}
