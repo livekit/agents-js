@@ -680,7 +680,11 @@ describe('AMD lifecycle', () => {
       await session.start({ agent: new ClosingAgent({ instructions: 'Test' }) });
       const closing = close === 'close' ? session.close() : (session.shutdown(), session.close());
       try {
-        await waitFor(exiting.wait());
+        if (close === 'close') {
+          // the close has passed its AMD cleanup, so it would not stop an AMD that enters now
+          await waitFor(exiting.wait());
+        }
+        // after shutdown(), the close has only started
         const detector = new AMD(session, { llm: null, stt: null });
         await expect(detector.start()).rejects.toThrow('AgentSession is closing');
         expect(session.amd).toBeNull();
@@ -705,6 +709,35 @@ describe('AMD lifecycle', () => {
       expect(session.amd).toBe(detector);
       await detector.aclose();
     } finally {
+      await session.close();
+    }
+  });
+
+  it('amd cannot enter a session that restarts while its close still runs', async () => {
+    const session = new AgentSession({ llm: new FakeLLM() });
+    await session.start({ agent: new Agent({ instructions: 'Test' }) });
+    // room I/O closes after the Close event, so it holds the close open there
+    const releaseClose = new Event();
+    session._roomIO = {
+      isParticipantAvailable: true,
+      close: () => releaseClose.wait(),
+    } as unknown as NonNullable<AgentSession['_roomIO']>;
+    let restarted: Promise<void> | undefined;
+    session.once(AgentSessionEventTypes.Close, () => {
+      restarted = session.start({ agent: new Agent({ instructions: 'Test' }) });
+    });
+    const closing = session.close();
+    try {
+      await eventually(() => restarted !== undefined);
+      await waitFor(restarted!);
+      // start() resets the closing flag, but the close before it has not ended
+      const detector = new AMD(session, { llm: null, stt: null });
+      await expect(detector.start()).rejects.toThrow('AgentSession is closing');
+      expect(session.amd).toBeNull();
+      expect(detector.lifecycle).toBe(AMDLifecycle.INITIALIZED);
+    } finally {
+      releaseClose.set();
+      await closing;
       await session.close();
     }
   });

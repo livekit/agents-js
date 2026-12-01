@@ -141,9 +141,20 @@ export interface AMDOptions {
    */
   waitUntilAnswered?: boolean;
   /**
-   * Whether AMD holds each reply until its turn has a prediction, then allows, denies, or
-   * directs it. Set to `false` to only listen and classify while the session replies normally.
-   * Ungated AMD completes at the first human or machine prediction. Defaults to `true`.
+   * When `true` (the default), AMD holds each reply until its turn has a prediction, then
+   * allows, denies, or directs it. When `false`, AMD only listens and classifies. The agent
+   * replies as it does without AMD, before the prediction arrives. AMD completes at the
+   * first human or machine prediction. Then you interrupt the agent, hang up, or continue.
+   *
+   * When the session detects the turns, AMD takes its turns and transcripts as it does with
+   * the gate, but the session keeps its `minWords` filter, and AMD gets no turn that the
+   * filter drops. With a realtime model that detects turns itself, AMD classifies each final
+   * transcript when it arrives: the AMD STT's, or the session's when AMD has no STT. A final
+   * can hold only a part of what the participant says, and each `uncertain` prediction for a
+   * final counts toward `maxUncertainTurns`.
+   *
+   * Ungated AMD ignores the stage instructions, `humanInstructions`, and
+   * `machineSilenceThreshold`. `say()`, `generateReply()`, and agent handoffs stay available.
    */
   gateReplies?: boolean;
   /**
@@ -181,9 +192,11 @@ export interface AMDOptions {
   openingText?: string | null;
   /**
    * Instructions for a reply that the agent generates and says first, when AMD starts
-   * listening. The reply cannot call tools unless a realtime model takes no tool choice for
-   * one reply. Set at most one of `openingText` and `openingInstructions`. The opening follows
-   * the same rules as `openingText`.
+   * listening. The reply cannot call tools. For a realtime model that takes no tool choice
+   * for one reply, the session sets the tool choice of the whole realtime session to `none`
+   * while the opening generates, so a reply that the model starts by itself in that time
+   * cannot call tools either. Set at most one of `openingText` and `openingInstructions`.
+   * The opening follows the same rules as `openingText`.
    */
   openingInstructions?: string | null;
   /** Silent, inactive time before AMD completes outside voicemail, in ms. Defaults to 10 s. */
@@ -549,7 +562,9 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (activity === undefined) {
       throw new Error('start AgentSession before entering AMD');
     }
-    if (session._closing) {
+    // a restart resets `_closing` while the close before it can still run
+    if (session._closing || session._closePending) {
+      // the close has already stopped the AMD it knows of, so nothing would stop this one
       throw new Error('AgentSession is closing');
     }
     if (activity._newTurnsBlocked || session._nextActivity !== undefined) {
@@ -1498,9 +1513,6 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
 
   /** @internal */
   _onReplyGeneration(tools: ToolContext): ToolContext {
-    if (!this.gateReplies) {
-      return tools;
-    }
     if (this.lifecycle === AMDLifecycle.ACTIVE && this._state === AMDCategory.MACHINE_IVR) {
       if (!tools.hasTool(this.dtmfTool!.id)) {
         return new ToolContext([...tools.tools, this.dtmfTool!]);

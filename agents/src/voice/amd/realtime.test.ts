@@ -592,9 +592,15 @@ function modelTranscript(rt: FakeRealtimeSession, transcript: string): void {
   });
 }
 
-function serverReply(session: AgentSession, rt: FakeRealtimeSession): Promise<SpeechHandle> {
-  const created = new Promise<SpeechHandle>((resolve) =>
-    session.once(AgentSessionEventTypes.SpeechCreated, (event) => resolve(event.speechHandle)),
+/** Start a reply of the model itself. The handle is wrapped in an object, as in `reply()`. */
+function serverReply(
+  session: AgentSession,
+  rt: FakeRealtimeSession,
+): Promise<{ handle: SpeechHandle }> {
+  const created = new Promise<{ handle: SpeechHandle }>((resolve) =>
+    session.once(AgentSessionEventTypes.SpeechCreated, (event) =>
+      resolve({ handle: event.speechHandle }),
+    ),
   );
   rt.emit('generation_created', generation({}, false));
   return created;
@@ -672,39 +678,47 @@ describe('AMD with realtime models', () => {
     await done(handles[0]!);
   });
 
-  it.each(['server_turn_detection', 'auto_tool_reply', 'session_tools_only'] as const)(
-    'only ungated AMD enters without reply control (%s)',
-    async (configuration) => {
-      const model = new FakeRealtimeModel(
-        fakeCapabilities({
-          canDisableTurnDetection: configuration !== 'server_turn_detection',
-          autoToolReplyGeneration: configuration === 'auto_tool_reply',
-          perResponseToolChoice: configuration !== 'session_tools_only',
-        }),
-      );
-      const session = new AgentSession({
-        llm: model,
-        stt: new FakeSTT(),
-        vad: null,
-        turnHandling: { turnDetection: 'manual' },
-      });
-      onTestFinished(() => session.close());
-      await session.start({ agent: new Agent({ instructions: 'Call about an appointment.' }) });
-      const detector = new AMD(session, {
-        llm: new ClassifierLLM(),
-        stt: null,
-        gateReplies: false,
-        screeningInstructions: null,
-        voicemailInstructions: null,
-        ivrInstructions: null,
-      });
-      await detector.start();
-      expect(session.amd).toBe(detector);
-      expect(session._turnHooks?.gatesReplies).toBe(false);
-      expect(activityOf(session)._authorizationPaused).toBe(false);
-      await detector.aclose();
-    },
-  );
+  describe.each([false, true])('gateReplies %s', (gateReplies) => {
+    it.each(['server_turn_detection', 'auto_tool_reply', 'session_tools_only'] as const)(
+      'only ungated AMD enters without reply control (%s)',
+      async (configuration) => {
+        const model = new FakeRealtimeModel(
+          fakeCapabilities({
+            canDisableTurnDetection: configuration !== 'server_turn_detection',
+            autoToolReplyGeneration: configuration === 'auto_tool_reply',
+            perResponseToolChoice: configuration !== 'session_tools_only',
+          }),
+        );
+        const session = new AgentSession({
+          llm: model,
+          stt: new FakeSTT(),
+          vad: null,
+          turnHandling: { turnDetection: 'manual' },
+        });
+        onTestFinished(() => session.close());
+        await session.start({ agent: new Agent({ instructions: 'Call about an appointment.' }) });
+        // stages without instructions still hold each reply, so they do not lift the limits
+        const detector = new AMD(session, {
+          llm: new ClassifierLLM(),
+          stt: null,
+          gateReplies,
+          screeningInstructions: null,
+          voicemailInstructions: null,
+          ivrInstructions: null,
+        });
+        if (gateReplies) {
+          await expect(detector.start()).rejects.toThrow('set gateReplies=false to only detect');
+          expect(session.amd).toBeNull();
+          return;
+        }
+        await detector.start();
+        expect(session.amd).toBe(detector);
+        expect(session._turnHooks?.gatesReplies).toBe(false);
+        expect(activityOf(session)._authorizationPaused).toBe(false);
+        await detector.aclose();
+      },
+    );
+  });
 
   it.each(['client', 'server'] as const)(
     'ungated AMD needs a transcript with a realtime model (%s)',
@@ -800,10 +814,12 @@ describe('AMD with realtime models', () => {
         request = await classifier.request();
       }
 
-      const handle = await serverReply(session, rt);
+      // the reply of the model plays before AMD has a prediction
+      const { handle } = await serverReply(session, rt);
       await done(handle);
       expect(handle.interrupted).toBe(false);
-      expect(rt.generateReplyCalls).toBe(0);
+      expect(session.output.audio!.capturedPlayoutSegments).toBe(1);
+      expect(rt.generateReplyCalls).toBe(0); // AMD starts no reply of its own
 
       modelTranscript(rt, greeting);
       request ??= await classifier.request();
@@ -1162,10 +1178,11 @@ describe('AMD with realtime models', () => {
         session.input.audio = audioInput;
         session.output.audio = new FakeAudioOutput();
         await session.start({ agent: new Agent({ instructions: 'Call about an appointment.' }) });
+        const classifier = new ClassifierLLM();
         let detector: AMD | undefined;
         if (amdStt !== undefined) {
           detector = new AMD(session, {
-            llm: new ClassifierLLM(),
+            llm: classifier,
             stt: amdStt,
             gateReplies: false,
           });
@@ -1180,6 +1197,12 @@ describe('AMD with realtime models', () => {
         if (sessionStt) {
           await activityOf(session).audioRecognition.onSTTEvent(sttFinal('Hello.'));
         }
+        if (detector !== undefined && amdStt !== undefined) {
+          await eventually(() => amdStt.streams.length > 0);
+          amdStt.streams[0]!.sendFinal('Hello?');
+          await delay(100);
+          expect(internals(detector)._turnId).toBe(0); // a final ends no turn: the commit does
+        }
 
         session.commitUserTurn();
         await eventually(() => rt.generateReplyCalls === 1);
@@ -1189,6 +1212,8 @@ describe('AMD with realtime models', () => {
         expect(rt.generateReplyCalls).toBe(1);
         expect(rt.commitAudioCalls).toBe(1);
         if (detector !== undefined) {
+          const request = await classifier.request();
+          expect(request.currentTurn.textContent).toContain('Hello?');
           expect(internals(detector)._turnId).toBe(1);
         }
         await session.close();

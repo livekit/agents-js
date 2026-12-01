@@ -81,17 +81,20 @@ export class LateAMDFinal {
   }
 }
 
+type AMDTranscriberCallbacks = {
+  user_input_transcribed: (event: UserInputTranscribedEvent) => void;
+};
+
 /**
  * Collect each turn's session transcript and, with an AMD STT, its own transcript too.
  *
  * Neither source wins: the classifier sees both, so a late or missing transcript from
  * one STT does not empty the turn. Without session STT, AMD uses its own transcript
  * alone. If the AMD stream fails, turns fall back to the session transcript alone.
+ *
+ * Emits `user_input_transcribed` for each AMD STT final, except a late final that goes to
+ * a turn that already ended.
  */
-type AMDTranscriberCallbacks = {
-  user_input_transcribed: (event: UserInputTranscribedEvent) => void;
-};
-
 export class AMDTranscriber extends (EventEmitter as new () => TypedEmitter<AMDTranscriberCallbacks>) {
   private sessionEnabled: boolean;
   private amdEnabled: boolean;
