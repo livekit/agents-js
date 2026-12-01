@@ -1,0 +1,47 @@
+.changeset/fishaudio-s3-pro-inference.md
+  s_ee4a689a1b5913::t_702597da83f940 1-5
+.changeset/modal-llm-convenience.md
+  s_ee4a689a1b5913::t_05c64021b6d7a7 2,7
+.changeset/phonic-buffer-early-audio.md
+  s_ee4a689a1b5913::t_ee6e05f3dc5019 1-5
+.changeset/phonic-data-retention.md
+  s_ee4a689a1b5913::t_578c02f5032ce7 1-5
+.github/workflows/evals.yml
+  s_ee4a689a1b5913::t_c420762966ea54 35
+README.md
+  s_ee4a689a1b5913::t_d2ff986fe46cc6 383
+agents/etc/agents.api.md
+  s_ee4a689a1b5913::t_a5f42fee5fbfa4 4106,10309
+agents/src/inference/llm.ts
+  s_ee4a689a1b5913::t_2a4a2b1513e908 508-526
+agents/src/inference/tts.ts
+  s_ee4a689a1b5913::t_6934aee8f54690 72-73
+plugins/openai/etc/agents-plugin-openai.api.md
+  s_ee4a689a1b5913::t_49c7c98ea299f0 904,1005
+plugins/openai/src/llm.test.ts
+  s_ee4a689a1b5913::t_2fea861de8a0bd 79-146
+plugins/openai/src/llm.ts
+  s_ee4a689a1b5913::t_e2c9c32658fd0f 36,489-491,502,507-508,512,516-517,521,527-529,563
+plugins/phonic/README.md
+  s_ee4a689a1b5913::t_bfae8ade0292c5 118-119,123-142
+plugins/phonic/etc/agents-plugin-phonic.api.md
+  s_ee4a689a1b5913::t_37d621252f93ee 40,117-118,168-169,179-180,250
+plugins/phonic/src/realtime/realtime_model.ts
+  s_ee4a689a1b5913::t_d3753c6dd0d26c 75-76,88-90,95-102,327-338,379-390,443-444,521-523,879,891-892,999,1062-1065,1379-1380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4668b6af91ad8168f42906279876de82188a5aa1",
+  "prompts": {},
+  "sessions": {
+    "s_ee4a689a1b5913": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23144-5a3d-70a0-b632-0b08a5e3612d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
