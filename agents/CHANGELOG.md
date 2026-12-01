@@ -1,5 +1,234 @@
 # @livekit/agents
 
+## 1.11.0
+
+### Minor Changes
+
+- Replace the one-shot answering-machine detection (AMD) with multi-turn AMD, ported from livekit/agents#6202. - [#3008](https://github.com/livekit/agents-js/pull/3008) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+  AMD now classifies each committed user turn through call screening, voicemail, and IVR stages until it completes. `execute()` returns an `AMDCompletedEvent` (`category`, `reason`, `voicemailMessagePlayed`, `lastPrediction`) instead of the first prediction. Start AMD with `await amd.start()` and close it with `await amd.aclose()`. The `amd_prediction` event fires for each turn, and the new `amd_completed` and `amd_menu_observed` events report completion and observed IVR menus. AMD holds machine replies until the participant is silent, adds stage instructions to replies, gives IVR replies the DTMF tool, and tracks voicemail playout. Set `screeningInstructions`, `voicemailInstructions`, or `ivrInstructions` to `null` to complete AMD without a reply when the call enters that stage, for example to hang up at the first voicemail prediction. `humanInstructions: null` keeps the Agent's own instructions. The `llm` option also accepts a `DecisionModel` that supports `choice` decisions; it classifies each turn with one choice, and AMD then skips IVR menu extraction.
+
+  Remote sessions get screening and wait as their own AMD categories, each prediction's turn ID, stage, and inference duration, and a new `amd_completed` event with the run's result. This requires `@livekit/protocol` 1.53.3 or later.
+
+  `AgentSession` gains internal turn hooks that AMD uses to observe committed turns and control their replies. `UserStateChangedEvent` gains `speechTimestamp`, and `FunctionToolsExecutedEvent` gains `hasAgentHandoff` and `cancelAgentHandoff()`. Agent handoffs, `session.say()`, and `session.generateReply()` throw while AMD runs, and entering AMD while an `AgentTask` is the current agent throws. While AMD runs, a tool's deferred update reply is dropped (its updates stay in the chat context), and the user turn limit does not call `onUserTurnExceeded`. Without `participantIdentity`, AMD listens to the participant that room I/O links. `sendDtmfEvents` returns a `ToolResult` that requests no follow-up reply and throws a `ToolError` without provider text when a publish fails. A realtime reply's tool follow-up keeps its instructions and tools, and the agent returns to `listening` when no tool reply follows. A closed `LLMStream` no longer retries.
+
+  AMD's own LiveKit Inference requests include `X-LiveKit-Client-Feature: AMD`. `inference.STT.stream()` accepts `extraHeaders`, which persist across reconnects, and Inference STT connections include SDK metadata headers.
+
+### Patch Changes
+
+- Clarify how the adaptive interruption probability is estimated from frame scores. - [#3056](https://github.com/livekit/agents-js/pull/3056) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Add gateway and cross-provider fallback support for decision models. - [#3041](https://github.com/livekit/agents-js/pull/3041) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Export a hosted job's log file unless the agent's code turns logs off. LiveKit Cloud applies the project setting when it receives the logs. - [#3065](https://github.com/livekit/agents-js/pull/3065) ([@andrewnitu](https://github.com/andrewnitu))
+
+- On LiveKit Cloud, hand log collection to LiveKit Cloud when `LIVEKIT_HOSTED_LOGS=true`, `LIVEKIT_HOSTED_LOGS_HANDOFF_FILE` and `LIVEKIT_HOSTED_LOGS_JOBS_DIR` are set. Each job process writes its output to its own file, and the session's `record` logs and redaction options decide whether that file is collected. Log records are held until that decision and redacted when the project or the session requires it. Pino log lines are no longer exported over OTLP; session reports, transcripts, and traces are unchanged. - [#2844](https://github.com/livekit/agents-js/pull/2844) ([@andrewnitu](https://github.com/andrewnitu))
+
+- Avoid committing `say()` text when speech is interrupted before audio playback starts. - [#3051](https://github.com/livekit/agents-js/pull/3051) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Keep an error listener on every adaptive interruption WebSocket so a failed, abandoned or replaced socket no longer throws an uncaught `WebSocket was closed before the connection was established` error, and stop opening a gateway session when the transport closes during the handshake. - [#3074](https://github.com/livekit/agents-js/pull/3074) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+- Keep Gemini Live's server turn detection enabled when using LiveKit Inference. - [#3003](https://github.com/livekit/agents-js/pull/3003) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Fix `VADStream.endInput()` so it closes input after buffered frames instead of leaving a rejected promise. - [#3029](https://github.com/livekit/agents-js/pull/3029) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Coordinate LiveKit Inference STT, TTS, and realtime handoffs when the gateway drains. - [#2973](https://github.com/livekit/agents-js/pull/2973) ([@shawnfeldman](https://github.com/shawnfeldman))
+
+- Avoid cancelling a released TTS text reader during synthesis cleanup. - [#3032](https://github.com/livekit/agents-js/pull/3032) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+## 1.10.1
+
+### Patch Changes
+
+- Add AssemblyAI STT 3.7 Realtime Agent to LiveKit Inference STT models. - [#3005](https://github.com/livekit/agents-js/pull/3005) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Include the turn detector model and provider in EOU detection traces and prediction logs. - [#3002](https://github.com/livekit/agents-js/pull/3002) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Downmix multichannel audio before buffering it for local turn detection. - [#3000](https://github.com/livekit/agents-js/pull/3000) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Expose TTS system-default fallback opt-out and fallback activation events. - [#2468](https://github.com/livekit/agents-js/pull/2468) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+
+- Add Gemini 4 Neon to the LiveKit Inference Google models. - [#3024](https://github.com/livekit/agents-js/pull/3024) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Preserve user message extra data when reusing a preemptive voice reply. - [#3022](https://github.com/livekit/agents-js/pull/3022) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Preserve simulation content unless session redaction is explicitly enabled. - [#3021](https://github.com/livekit/agents-js/pull/3021) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Skip building LLM trace payloads that OpenTelemetry would discard. - [#2463](https://github.com/livekit/agents-js/pull/2463) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+## 1.10.0
+
+### Minor Changes
+
+- Add agent context and user turn length inputs to audio end-of-turn detection, and update the local mini model to its 2-second window. - [#2982](https://github.com/livekit/agents-js/pull/2982) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Add GPT-Live Decisions delegation, transcript triggers, manual evaluations, and decision events. - [#2939](https://github.com/livekit/agents-js/pull/2939) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+### Patch Changes
+
+- Report job status to the server, as the Python SDK does: running when a process takes the job, running with the join instants once the agent connects, and success or failure when the process exits. Before, the server learned that a job ended only when the agent left the room or the worker disconnected. The join instants are readings of the host's monotonic clock at each step from the job offer to the room connection. - [#2912](https://github.com/livekit/agents-js/pull/2912) ([@boks1971](https://github.com/boks1971))
+
+- Drain accepted session responses and ordered events before shutdown, cancel expired remote runs, and surface transport send failures. Add `RemoteSession.waitForReady()` to retry startup pings. - [#2259](https://github.com/livekit/agents-js/pull/2259) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+  Cancel pending transcription reads and join reply cleanup while preserving interrupted text. Release Room stream writers after cancelled sends and close TCP connections on oversized frames.
+
+  Release unused speech text branches and join synthesis input cleanup so streaming `say()` finishes on interruption or output failure.
+
+  Keep transcription input available during deferred hook setup. Drain independent pipeline text after early TTS completion and always release segment queues when writer closure fails.
+
+  Release pending SDK input readers before joining public async-generator transcription hooks, so cooperative session close and remote-run cancellation join their history updates.
+
+  Cancel activity-owned transcription inputs while public hook setup is pending, including setup that reads input before returning its output.
+
+  Bound remote-host cancellation cleanup to a shared three-second grace after the response drain, so a stalled custom speech hook cannot keep the transport open indefinitely.
+
+  Keep cancelled runs busy through reentrant callbacks until speech cleanup settles. Release transcription abort listeners between segments and close outputs interrupted during setup handoff.
+
+  Join generated and realtime speech children, including pending audio captures, before admitting another run. Cancel pending realtime input reads and preserve interrupted text after child cleanup.
+
+  Stop Room intake before reader cleanup and close readers delivered after shutdown starts. Enforce readiness deadlines during blocked sends and discard obsolete send errors after retrying.
+
+  Dispose native RTC resources after console cleanup so the CLI can exit normally.
+
+- Add Voxtral 3 transcription, server-side turn detection, diarization, and voice-pipeline flushing for manually endpointed STT streams. - [#2901](https://github.com/livekit/agents-js/pull/2901) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Close temporary speech stream adapters when their owning pipeline or fallback lifecycle ends. - [#2449](https://github.com/livekit/agents-js/pull/2449) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+  Keep TTS cancellation from marking providers unavailable, and propagate synthesis failures to TTS node consumers while closing audio and timed-text outputs.
+
+- Register the local turn detector's inference runner in console mode, so `turn-detector-v1-mini` predicts instead of failing with "no inference runners registered". - [#2982](https://github.com/livekit/agents-js/pull/2982) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Warn when the agent applies noise cancellation to a participant track that already has client-side enhanced noise cancellation enabled. - [#2745](https://github.com/livekit/agents-js/pull/2745) ([@lukasIO](https://github.com/lukasIO))
+
+- A job process whose worker is gone now exits at once, without leaving the room, so the server dispatches the job again. Before, it shut down gracefully after 15s, and the server took the job as done. - [#2867](https://github.com/livekit/agents-js/pull/2867) ([@davidzhao](https://github.com/davidzhao))
+
+- Report jobs whose entrypoints throw before shutdown as failed after their normal cleanup completes, and disconnect them with the AGENT_ERROR reason. - [#2959](https://github.com/livekit/agents-js/pull/2959) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+  Also report failures during job setup before the entrypoint starts, and clean up per-job telemetry before exiting.
+
+  Require @livekit/rtc-node 1.2.2 or later for disconnect reason support.
+
+- Report worker status every 1.5s and keep reporting it while draining. The default load is now a moving average of CPU samples over 2.5s, as in the Python SDK. - [#2867](https://github.com/livekit/agents-js/pull/2867) ([@davidzhao](https://github.com/davidzhao))
+
+- Add session-scoped tool mocks for concurrent agent simulations. - [#2905](https://github.com/livekit/agents-js/pull/2905) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Add Google Gemini 4 Hydrogen to the Inference LLM models. - [#2990](https://github.com/livekit/agents-js/pull/2990) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- `RealtimeModel.session()` now accepts the initial instructions, chat context, and tools, and the agent passes them when it creates a session. A Gemini Live session with tools or instructions now connects once at startup instead of twice (#2324). The OpenAI, LiveKit Inference, xAI, and Phonic realtime sessions also apply these options, so a session you create directly starts configured. - [#2325](https://github.com/livekit/agents-js/pull/2325) ([@davidzhao](https://github.com/davidzhao))
+
+  Each Gemini Live session now keeps its own copy of the model options, so one session's instructions no longer change another session's. `RealtimeModel.updateOptions()` on the Google plugin now applies to open sessions, as in the Python plugin. Each Phonic session also keeps its own instructions, so a session no longer starts or resets with another session's instructions.
+
+- Add xai/stt-2 to the Inference STT models, with word-aligned transcripts. - [#2948](https://github.com/livekit/agents-js/pull/2948) ([@u9g](https://github.com/u9g))
+
+- Close agent sessions with the job shutdown reason when their job shuts down. - [#2962](https://github.com/livekit/agents-js/pull/2962) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Resolve a failed local turn-detector prediction to 1.0, and skip the executor when the native binding is missing, so turns commit after `minDelay` instead of waiting for the maximum delay. - [#2875](https://github.com/livekit/agents-js/pull/2875) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+- Keep TTS fallback providers available when synthesis is cancelled or the input is empty or whitespace-only. Close active provider streams on cancellation, preserve the serving provider's trace attribution after partial audio, and preserve prompt failover when a provider fails while text is still arriving. - [#2906](https://github.com/livekit/agents-js/pull/2906) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Settle answering machine detection as `uncertain` with reason `participant_disconnected` when the callee hangs up while AMD is listening. Before this change, the hangup settled through session close, either with reason `session_closed` or with a held verdict for a callee who was gone. A held `machine-unavailable` verdict is still returned. - [`33ad19e`](https://github.com/livekit/agents-js/commit/33ad19ec3fdc384c73b701b69391520aee0fb0b7) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot%5Bbot%5D))
+
+- Keep the session host up for the whole job, so a simulation's `onSimulationEnd` verdict is no longer dropped when the agent ends the call before the simulator finalizes. - [#2793](https://github.com/livekit/agents-js/pull/2793) ([@u9g](https://github.com/u9g))
+
+- Stream channels: tolerate the consumer cancelling the readable side. Fire-and-forget write() and close() on a downstream-cancelled channel no longer surface as unhandled promise rejections (`Error: undefined`), the `closed` getter now reflects downstream cancellation, and the audio forwarder cancels its reader with a real reason. - [#2362](https://github.com/livekit/agents-js/pull/2362) ([@anzemur](https://github.com/anzemur))
+
+- While the worker reconnects, its messages to the server wait in a queue, as in the Python SDK, and go out once the new connection registers. Before, the worker dropped them. Load updates and pings are not kept. - [#2913](https://github.com/livekit/agents-js/pull/2913) ([@boks1971](https://github.com/boks1971))
+
+## 1.9.5
+
+### Patch Changes
+
+- Type AssemblyAI TTS models and provider options for LiveKit Inference. - [#2894](https://github.com/livekit/agents-js/pull/2894) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Add DecisionModel for provider-neutral batched probability, choice, and score evaluation. - [#2735](https://github.com/livekit/agents-js/pull/2735) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Preserve job context on prewarmed loggers and explicit source locations on child loggers. Report the log caller when OpenTelemetry Pino instrumentation is enabled. - [#2882](https://github.com/livekit/agents-js/pull/2882) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+  Reuse each supervisor's logger and bind its job context once at launch.
+
+- Type `language_hint` on the inference `DeepgramOptions`, so a `deepgram/nova-3` caller can set `modelOptions: { language_hint: ['en', 'es'] }` without a type error, and widen `DeepgramFluxOptions.language_hint` to `string | string[]` for parity with the other providers. No wire change from the typing: the plugin already spreads `modelOptions` into the session's `extra`. - [#2826](https://github.com/livekit/agents-js/pull/2826) ([@adrian-cowham](https://github.com/adrian-cowham))
+
+  The plugin now also leaves off the wire a `language_hint` Deepgram cannot apply, instead of sending one the gateway silently ignores; the key is gated for Deepgram models only, so a hint another provider is given still reaches that provider. Deepgram applies the hint only in Nova-3 multi language mode, so on a non-Flux Deepgram model with any other language (or no language at all) the key is gated on the outgoing frame — both when the session opens and in a mid-session `session.update` — and a warning names the option, the model and the language, once per session. Only the frame is gated: `modelOptions` is never modified, so a later `language: 'multi'`, in the same update that supplies the hint or in one of its own, sends the hint again. `deepgram/flux-*` models keep the hint under any language, since the Flux provider forwards it, and the hint still reaches Deepgram only while the gateway's `deepgram_stt_language_hint` flag is open.
+
+- Report running jobs to the server after reconnecting, so it keeps tracking them - [#2865](https://github.com/livekit/agents-js/pull/2865) ([@davidzhao](https://github.com/davidzhao))
+
+- Include source code locations and agent names in structured job logs. - [#2842](https://github.com/livekit/agents-js/pull/2842) ([@andrewnitu](https://github.com/andrewnitu))
+
+- Send a session summary and the session duration in the recording upload header. The summary is the session report JSON without chat history and events. `sessionReportToJSON` now also emits `agent_name`, `duration_ms`, `user_turns`, `errors` and `close_reason` (a `livekit.agent.CloseReason` name), with `null` for unknown values, and takes options to omit the chat history and events. `SessionReport` gains `agentName`. - [#2824](https://github.com/livekit/agents-js/pull/2824) ([@jmcclanahan](https://github.com/jmcclanahan))
+
+- Claim aligned transcripts for AssemblyAI TTS inference unless word timestamps are disabled. - [#2843](https://github.com/livekit/agents-js/pull/2843) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+## 1.9.4
+
+### Patch Changes
+
+- Watch an async tool's deferred reply as a `Task`, so `session.run()` settles after the reply instead of hanging on `handle.addDoneCallback is not a function`. - [#2781](https://github.com/livekit/agents-js/pull/2781) ([@longcw](https://github.com/longcw))
+
+- Record final completion when an async tool returns null or undefined after reporting progress without requesting a follow-up reply. Cancel pending replies during shutdown so foreground work cannot leave the run waiting after close. - [#2492](https://github.com/livekit/agents-js/pull/2492) ([@paulheinrichs-jb](https://github.com/paulheinrichs-jb))
+
+- Add `tokenize.blingfire.SentenceTokenizer` (backed by `@livekit/blingfire`) and make it the default sentence tokenizer, matching the Python agents. The framework TTS adapters now also retain formatting like Python. - [#2709](https://github.com/livekit/agents-js/pull/2709) ([@davidzhao](https://github.com/davidzhao))
+
+- Send session keyterms to the Speechmatics Linden inference model. - [#2740](https://github.com/livekit/agents-js/pull/2740) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Add Cartesia sonic-3.6 to the model lists and remove the sunset sonic, sonic-2 and sonic-turbo ids. - [#2743](https://github.com/livekit/agents-js/pull/2743) ([@cartesia-amarat](https://github.com/cartesia-amarat))
+
+- Clarify that realtime providers append chat history items when their preceding item is unknown. - [#2767](https://github.com/livekit/agents-js/pull/2767) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Correct the inference Deepgram `mip_opt_out` docs: it is always true for LiveKit Inference, and the passed value is ignored. - [#2742](https://github.com/livekit/agents-js/pull/2742) ([@shawnfeldman](https://github.com/shawnfeldman))
+
+- Treat an `away` user as inactive in `AgentActivity.waitForInactive`, so `userAwayTimeout` no longer blocks the activity's idle wait. A user who went quiet after `userAwayTimeout` kept the wait loop spinning on `delay(0)`, and the deferred result of a non-blocking tool (`ToolExecutor.deliverReply`, which awaits `waitForIdle()`) was never spoken. Only a `speaking` user holds the activity busy now, which matches the Python `wait_for_idle`. - [#2569](https://github.com/livekit/agents-js/pull/2569) ([@nhodges](https://github.com/nhodges))
+
+- Reject idle waits with `AbortError` when session shutdown starts or their activity closes so pending foreground callbacks cannot run during shutdown or handoff. - [#2822](https://github.com/livekit/agents-js/pull/2822) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+- Add `language_detection`, `inactivity_timeout` and `prompt` to the inference `AssemblyAIOptions` type, matching the Python SDK. - [#2779](https://github.com/livekit/agents-js/pull/2779) ([@adrian-cowham](https://github.com/adrian-cowham))
+
+- Add MCP toolset refresh and persistent filtering, support HTTP header updates, and preserve intentional resolver errors. Require finite connection and request timeouts in milliseconds. Keep realtime tools in sync when discovery or filters change during an agent greeting. Retain refreshes queued during discovery or publication, and allow shutdown while SSE startup is stalled. - [#2492](https://github.com/livekit/agents-js/pull/2492) ([@paulheinrichs-jb](https://github.com/paulheinrichs-jb))
+
+- Preserve MCP tool metadata as `FunctionTool.meta` so applications can inspect it during tool filtering and execution. Omit empty MCP metadata and keep application metadata out of provider tool schemas. - [#2492](https://github.com/livekit/agents-js/pull/2492) ([@paulheinrichs-jb](https://github.com/paulheinrichs-jb))
+
+- feat(mcp): add MCP (Model Context Protocol) server integration - [#2492](https://github.com/livekit/agents-js/pull/2492) ([@paulheinrichs-jb](https://github.com/paulheinrichs-jb))
+
+  Tools exposed by an MCP server are fetched by `MCPToolset` during activation.
+  Both stdio and HTTP transports (SSE + streamable HTTP) are supported.
+
+  ```ts
+  const tools = [
+    new llm.MCPToolset({
+      id: 'mcp',
+      mcpServer: new llm.MCPServerHTTP({ url: 'https://docs.livekit.io/mcp/' }),
+    }),
+  ];
+  ```
+
+  HTTP transports require TLS by default. Set `allowInsecureHttp: true` only when connecting to a
+  trusted local development server.
+
+  `@modelcontextprotocol/client` (2.3.1 or newer, Node.js 20+) is an optional peer dependency:
+  install it with `pnpm add @modelcontextprotocol/client` to use this feature.
+
+  Protocol auto-negotiation supports the stateless MCP 2026-07-28 protocol and older servers.
+  Stateless HTTP servers can return JSON responses without sessions, notifications, or persistent
+  connections. Set `transportType: 'streamable_http'` explicitly for endpoints that do not end in `/mcp`.
+
+- Remove the abort listener `waitForOrAbort` adds once its race settles, so `waitForIdle` and `ctx.filler` no longer pile listeners on the activity's close signal. - [#2727](https://github.com/livekit/agents-js/pull/2727) ([@Apeksha9389](https://github.com/Apeksha9389))
+
+- Add `inference.TurnDetector({ localFallback: false })` to disable cloud-to-local fallback, matching Python. Prediction timeouts keep cloud detection active. A terminal cloud failure disables detection for the stream and lets endpointing commit turns. Fallback remains enabled by default. - [#2726](https://github.com/livekit/agents-js/pull/2726) ([@chenghao-mou](https://github.com/chenghao-mou))
+
+- Allow pooled connection attempts to receive an abort signal. - [#2837](https://github.com/livekit/agents-js/pull/2837) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Cancel pending TTS and transcript stream reads when speech is interrupted so cleanup does not delay the next reply. - [#2784](https://github.com/livekit/agents-js/pull/2784) ([@devp19](https://github.com/devp19))
+
+- Answer every completed tool call, including interrupted, silent, and invalid calls, and keep realtime providers quiet when supported. A tool can return a handoff inside a list, and a handoff batched with another tool now applies even when that tool finishes last. - [#2289](https://github.com/livekit/agents-js/pull/2289) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Fix a crash when a session recording upload fails while reading the response, such as on a socket reset. Also retry the same DNS and connection errors as the Python SDK, such as `EPIPE` and `EAI_FAIL`. - [#2350](https://github.com/livekit/agents-js/pull/2350) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Set the session report duration when audio recording is disabled. - [#2829](https://github.com/livekit/agents-js/pull/2829) ([@rosetta-livekit-bot](https://github.com/apps/rosetta-livekit-bot))
+
+- Text simulations no longer warn about a missing VAD for the turn detector or adaptive interruption detection; both are disabled directly since there is no audio. - [#2746](https://github.com/livekit/agents-js/pull/2746) ([@u9g](https://github.com/u9g))
+
+- Add `silent` to `ctx.update()`. A silent update is recorded for the model with no reply. The reply to an update still uses `toolChoice: 'none'`, and the reply to an async tool's final result now uses the model's default tool choice instead of `'none'`. - [#2783](https://github.com/livekit/agents-js/pull/2783) ([@longcw](https://github.com/longcw))
+
+- Stop `waitForIdle` from spinning on `delay(0)` while the agent or the user is speaking. It now waits for the current speech to end or for the user state to change, which also cuts the calls that leave abort listeners on the activity's close signal. - [#2782](https://github.com/livekit/agents-js/pull/2782) ([@longcw](https://github.com/longcw))
+
 ## 1.9.3
 
 ### Patch Changes

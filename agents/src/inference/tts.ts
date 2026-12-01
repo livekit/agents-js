@@ -4,12 +4,14 @@
 import type { AudioFrame } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { WebSocket } from 'ws';
-import { APIError, APIStatusError, APITimeoutError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError, APITimeoutError } from '../_exceptions.js';
 import { AudioByteStream } from '../audio.js';
 import { ConnectionPool } from '../connection_pool.js';
 import { type LanguageCode, normalizeLanguage } from '../language.js';
 import { log } from '../log.js';
 import { createStreamChannel } from '../stream/stream_channel.js';
+import type { SentenceStream, WordStream } from '../tokenize/index.js';
+import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
 import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
@@ -27,11 +29,20 @@ import { type TimedString, createTimedString } from '../voice/io.js';
 import {
   type TtsClientEvent,
   type TtsServerEvent,
+  type TtsSessionCreatedEvent,
   ttsClientEventSchema,
   ttsKnownServerEventSchema,
   ttsServerEventSchema,
 } from './api_protos.js';
-import { type AnyString, connectWs, createAccessToken, getDefaultInferenceUrl } from './utils.js';
+import {
+  type AnyString,
+  connectWs,
+  createAccessToken,
+  getDefaultInferenceUrl,
+  resolveCredentials,
+} from './utils.js';
+
+export type { FallbackActivatedEvent } from '../tts/tts.js';
 
 export type CartesiaModels =
   | 'cartesia/sonic-3.6'
@@ -58,7 +69,10 @@ export type FishAudioModels =
   | 'fishaudio'
   | 'fishaudio/s2.1-pro'
   | 'fishaudio/s2.1-pro-free'
-  | 'fishaudio/s2-pro';
+  | 'fishaudio/s2-pro'
+  | 'fishaudio/s3-pro';
+
+export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
 
 export interface CartesiaOptions {
   emotion?: string;
@@ -143,13 +157,20 @@ export interface FishAudioOptions {
   early_stop_threshold?: number;
 }
 
+/** AssemblyAI TTS options passed through to LiveKit Inference. */
+export interface AssemblyAIOptions {
+  /** Default true; word timings are forwarded as an aligned transcript. */
+  word_timestamps?: boolean;
+}
+
 type _TTSModels =
   | CartesiaModels
   | DeepgramTTSModels
   | RimeModels
   | InworldModels
   | XaiTTSModels
-  | FishAudioModels;
+  | FishAudioModels
+  | AssemblyAIModels;
 
 export type TTSModels =
   | CartesiaModels
@@ -158,6 +179,7 @@ export type TTSModels =
   | InworldModels
   | XaiTTSModels
   | FishAudioModels
+  | AssemblyAIModels
   | AnyString;
 
 export type ModelWithVoice = `${_TTSModels}:${string}` | TTSModels;
@@ -174,7 +196,9 @@ export type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels
           ? XaiTTSOptions
           : TModel extends FishAudioModels
             ? FishAudioOptions
-            : Record<string, unknown>;
+            : TModel extends AssemblyAIModels
+              ? AssemblyAIOptions
+              : Record<string, unknown>;
 
 /** Parse a model string into [model, voice]. Voice is undefined if not specified. */
 export function parseTTSModelString(model: string): [string, string | undefined] {
@@ -189,9 +213,8 @@ export function parseTTSModelString(model: string): [string, string | undefined]
  * Whether the given Inference TTS provider+options combination emits aligned
  * (word- or character-level) timestamps alongside the synthesized audio.
  *
- * Mirrors the Python implementation: support is opt-in through the provider's
- * `extra_kwargs` / `modelOptions` payload — the gateway only emits
- * `output_alignment` events when the provider-specific flag is set.
+ * Mirrors the Python implementation: the gateway only emits `output_alignment`
+ * events when the provider-specific timestamp behavior is enabled.
  */
 export function hasAlignedTranscript(
   model: string | undefined,
@@ -205,6 +228,12 @@ export function hasAlignedTranscript(
   }
   if (provider === 'inworld') {
     return opts.timestamp_type === 'WORD' || opts.timestamp_type === 'CHARACTER';
+  }
+  if (provider === 'assemblyai') {
+    // Word timings are on by default on the service (word_boundaries=true),
+    // and the gateway forwards them as an aligned transcript, so this is
+    // opt-out rather than opt-in: only an explicit false turns them off.
+    return opts.word_timestamps !== false;
   }
   return false;
 }
@@ -239,12 +268,70 @@ export function normalizeTTSFallback(
   return [makeFallback(fallback)];
 }
 
+/**
+ * Whether every model the gateway may serve the request from emits aligned timestamps.
+ *
+ * Server-side fallback is resolved by the gateway after the agent has already chosen the
+ * timed-transcript path, so a fallback that sends no `output_alignment` would leave the
+ * transcript empty. Only claim alignment when the primary and all fallbacks support it.
+ */
+function hasAlignedTranscriptWithFallback(
+  model: string | undefined,
+  modelOptions: Record<string, unknown> | undefined,
+  fallback: TTSFallbackModel[] | undefined,
+): boolean {
+  return (
+    hasAlignedTranscript(model, modelOptions) &&
+    (fallback ?? []).every((m) => hasAlignedTranscript(m.model, m.extraKwargs))
+  );
+}
+
 type TTSEncoding = 'pcm_s16le';
 
 const DEFAULT_ENCODING: TTSEncoding = 'pcm_s16le';
 const DEFAULT_SAMPLE_RATE = 16000;
 const NUM_CHANNELS = 1;
 const DEFAULT_LANGUAGE = 'en';
+
+// A no-break space joins the parts of one word, as in the amount "1\u202F234,56\u00A0€".
+const PLAIN_WORD_RE = /\S+(?:[\u00A0\u2007\u202F]+\S+)*/g;
+
+/**
+ * Split text into words at breaking whitespace, keeping punctuation and any no-break
+ * spaces inside a word exactly as written.
+ */
+function splitPlainWords(text: string): [string, number, number][] {
+  return Array.from(text.matchAll(PLAIN_WORD_RE), (match): [string, number, number] => [
+    match[0],
+    match.index!,
+    match.index! + match[0].length,
+  ]);
+}
+
+interface TtsSocketState {
+  inUse: boolean;
+  handoffId?: string;
+  sessionCreated?: TtsSessionCreatedEvent;
+  onMessage?: (event: TtsServerEvent) => void;
+  onDisconnect?: (error?: Error) => void;
+}
+
+const ttsSocketStates = new WeakMap<WebSocket, TtsSocketState>();
+
+function retireTtsSocket(ws: WebSocket, state: TtsSocketState, pool: ConnectionPool<WebSocket>) {
+  const handoffId = state.handoffId;
+  state.handoffId = undefined;
+  if (ws.readyState !== WebSocket.OPEN || handoffId === undefined) return;
+  try {
+    ws.send(JSON.stringify({ type: 'session.handoff.complete', handoff_id: handoffId }));
+  } catch {
+    // The draining gateway can close before the acknowledgement is sent.
+  } finally {
+    pool.remove(ws);
+    ws.close();
+    pool.prewarm();
+  }
+}
 
 export interface InferenceTTSOptions<TModel extends TTSModels> {
   model?: TModel;
@@ -258,6 +345,11 @@ export interface InferenceTTSOptions<TModel extends TTSModels> {
   /** Flat provider-specific inference options forwarded as the `extra` payload field. */
   modelOptions: TTSOptions<TModel>;
   fallback?: TTSFallbackModel[];
+  /**
+   * Opt out of the gateway's system-default fallback models. Customer `fallback` models still
+   * apply. Set only at construction; `updateOptions` does not change it.
+   */
+  disableSystemDefaultFallback?: boolean;
   connOptions?: APIConnectOptions;
 }
 
@@ -284,12 +376,18 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     /** Flat provider-specific inference options forwarded as the `extra` payload field. */
     modelOptions?: TTSOptions<TModel>;
     fallback?: TTSFallbackModelType | TTSFallbackModelType[];
+    /**
+     * Opt out of the gateway's system-default fallback models. Customer `fallback` models still
+     * apply. Set only at construction; `updateOptions` does not change it.
+     */
+    disableSystemDefaultFallback?: boolean;
     connOptions?: APIConnectOptions;
   }) {
     const sampleRate = opts?.sampleRate ?? DEFAULT_SAMPLE_RATE;
-    const initialAligned = hasAlignedTranscript(
+    const initialAligned = hasAlignedTranscriptWithFallback(
       opts?.model,
       opts?.modelOptions as Record<string, unknown> | undefined,
+      opts?.fallback ? normalizeTTSFallback(opts.fallback) : undefined,
     );
     super(sampleRate, 1, { streaming: true, alignedTranscript: initialAligned });
 
@@ -303,20 +401,12 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       apiSecret,
       modelOptions = {} as TTSOptions<TModel>,
       fallback,
+      disableSystemDefaultFallback = false,
       connOptions,
     } = opts || {};
 
     const lkBaseURL = baseURL || getDefaultInferenceUrl();
-    const lkApiKey = apiKey || process.env.LIVEKIT_INFERENCE_API_KEY || process.env.LIVEKIT_API_KEY;
-    if (!lkApiKey) {
-      throw new Error('apiKey is required: pass apiKey or set LIVEKIT_API_KEY');
-    }
-
-    const lkApiSecret =
-      apiSecret || process.env.LIVEKIT_INFERENCE_API_SECRET || process.env.LIVEKIT_API_SECRET;
-    if (!lkApiSecret) {
-      throw new Error('apiSecret is required: pass apiSecret or set LIVEKIT_API_SECRET');
-    }
+    const { apiKey: lkApiKey, apiSecret: lkApiSecret } = resolveCredentials(apiKey, apiSecret);
 
     // read voice id from the model if provided: "provider/model:voice_id"
     let nextModel = model;
@@ -350,12 +440,14 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       apiSecret: lkApiSecret,
       modelOptions,
       fallback: normalizedFallback,
+      disableSystemDefaultFallback,
       connOptions: connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
     };
 
-    this.#alignedTranscript = hasAlignedTranscript(
+    this.#alignedTranscript = hasAlignedTranscriptWithFallback(
       nextModel,
       modelOptions as Record<string, unknown>,
+      normalizedFallback,
     );
 
     // Initialize connection pool
@@ -429,9 +521,10 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       language: opts.language !== undefined ? normalizeLanguage(opts.language) : this.opts.language,
     };
 
-    this.#alignedTranscript = hasAlignedTranscript(
+    this.#alignedTranscript = hasAlignedTranscriptWithFallback(
       this.opts.model,
       this.opts.modelOptions as Record<string, unknown>,
+      this.opts.fallback,
     );
 
     // The inference gateway only consumes `model` / `voice` / `language` /
@@ -472,6 +565,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
 
     const params = {
       type: 'session.create',
+      handoff_protocol: 1,
       sample_rate: String(this.opts.sampleRate),
       encoding: this.opts.encoding,
       extra: this.opts.modelOptions,
@@ -481,13 +575,16 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     if (this.opts.model) (params as Record<string, unknown>).model = this.opts.model;
     if (this.opts.language) (params as Record<string, unknown>).language = this.opts.language;
 
-    if (this.opts.fallback?.length) {
+    if (this.opts.fallback?.length || this.opts.disableSystemDefaultFallback) {
       params.fallback = {
-        models: this.opts.fallback.map((m) => ({
+        models: (this.opts.fallback ?? []).map((m) => ({
           model: m.model,
           voice: m.voice,
           extra: m.extraKwargs ?? {},
         })),
+        ...(this.opts.disableSystemDefaultFallback
+          ? { disable_system_default_fallback: true }
+          : {}),
       };
     }
 
@@ -500,8 +597,43 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
 
     this.#logger.debug({ url }, 'inference.TTS creating new websocket connection (pool miss)');
     const socket = await connectWs(url, headers, timeout);
-    socket.send(JSON.stringify(params));
-    return socket;
+    const state: TtsSocketState = { inUse: false };
+    ttsSocketStates.set(socket, state);
+    socket.on('message', (raw) => {
+      try {
+        const event = ttsServerEventSchema.parse(JSON.parse(raw.toString()));
+        if (event.type === 'session.handoff.request') {
+          const handoffId = (event as { handoff_id?: unknown }).handoff_id;
+          if (typeof handoffId !== 'string' || !handoffId || state.handoffId !== undefined) return;
+          state.handoffId = handoffId;
+          if (!state.inUse) retireTtsSocket(socket, state, this.pool);
+          return;
+        }
+        if (event.type === 'session.created') {
+          const parsed = ttsKnownServerEventSchema.parse(event);
+          if (parsed.type === 'session.created') state.sessionCreated = parsed;
+        }
+        state.onMessage?.(event);
+      } catch (error) {
+        this.#logger.error({ error }, 'Error handling TTS WebSocket message');
+      }
+    });
+    socket.on('error', (error) => {
+      state.onDisconnect?.(error);
+      this.pool.remove(socket);
+      socket.terminate();
+    });
+    socket.once('close', () => {
+      this.pool.remove(socket);
+      state.onDisconnect?.();
+    });
+    try {
+      socket.send(JSON.stringify(params));
+      return socket;
+    } catch (error) {
+      socket.close();
+      throw error;
+    }
   }
 
   async closeWs(ws: WebSocket) {
@@ -573,6 +705,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
   }
 
   protected async run(): Promise<void> {
+    this.heldTokens = [];
     let closing = false;
     let lastFrame: AudioFrame | undefined;
     // Timestamps are delivered in their own WS message; buffer them and attach
@@ -581,11 +714,11 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     // Python side.
     let pendingTimedTranscripts: TimedString[] = [];
 
-    // chunking defaults (cap + expressive batch size) live in provider_format
     const provider = (this.opts.model ?? '').split('/')[0] ?? '';
-    const sendTokenizerStream = sentenceTokenizer(provider, {
-      expressive: this.expressive,
-    }).stream();
+    const textStream: WordStream | SentenceStream =
+      provider === 'gradium' && !this.expressive
+        ? new BufferedWordStream(splitPlainWords, 1, 1)
+        : sentenceTokenizer(provider, { expressive: this.expressive }).stream();
     const eventChannel = createStreamChannel<TtsServerEvent>();
     const requestId = shortuuid('tts_request_');
     const inputSentEvent = new Event();
@@ -596,7 +729,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     const resourceCleanup = async () => {
       if (closing) return;
       closing = true;
-      sendTokenizerStream.close();
+      textStream.close();
       // close() returns a promise; don't leak it
       await eventChannel.close();
     };
@@ -632,21 +765,21 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
       for await (const data of this.input) {
         if (signal.aborted || closing) break;
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          sendTokenizerStream.flush();
+          textStream.flush();
           continue;
         }
         // only expressive turns can carry markup; without it the text is a plain
         // utterance and must reach the provider byte-for-byte
-        sendTokenizerStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
+        textStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
       }
       // Only call endInput if the stream hasn't been closed by cleanup
       if (!closing) {
-        sendTokenizerStream.endInput();
+        textStream.endInput();
       }
     };
 
-    const createSentenceStreamTask = async (ws: WebSocket, signal: AbortSignal) => {
-      for await (const ev of sendTokenizerStream) {
+    const createSendTextTask = async (ws: WebSocket, signal: AbortSignal) => {
+      for await (const ev of textStream) {
         if (signal.aborted || closing) break;
 
         // Carry per-utterance generation config so mid-stream voice/model/language
@@ -657,8 +790,8 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         if (this.opts.model) generationConfig.model = this.opts.model;
         if (this.opts.language) generationConfig.language = this.opts.language;
 
-        // re-normalize at sentence level: tags split across input chunks aren't caught by
-        // the per-chunk normalize in the input task
+        // Re-normalize the emitted text: tags split across input chunks aren't caught by
+        // the per-chunk normalize in the input task.
         const converted = this.expressive
           ? this.tts.markup.convert(this.tts.markup.normalize(ev.token))
           : ev.token;
@@ -684,51 +817,30 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
 
     // Handles WebSocket message routing and error handling
     // Completes based on protocol messages, NOT on ws.close()
-    const createWsListenerTask = async (ws: WebSocket, signal: AbortSignal) => {
-      const onMessage = (data: Buffer) => {
-        try {
-          const eventJson = JSON.parse(data.toString()) as Record<string, unknown>;
-          const validatedEvent = ttsServerEventSchema.parse(eventJson);
-          // writer.write returns a promise; avoid unhandled rejections if stream is closed
-          void eventChannel.write(validatedEvent).catch((error) => {
-            this.#logger.debug(
-              { error },
-              'Failed writing TTS event to stream channel (likely closed)',
-            );
-          });
-        } catch (e) {
-          this.#logger.error({ error: e }, 'Error parsing WebSocket message');
-        }
+    const createWsListenerTask = async (
+      ws: WebSocket,
+      state: TtsSocketState,
+      signal: AbortSignal,
+    ) => {
+      const onMessage = (event: TtsServerEvent) => {
+        void eventChannel.write(event).catch((error) => {
+          this.#logger.debug({ error }, 'Failed to queue TTS server event');
+        });
       };
-
-      const onError = (e: Error) => {
-        this.#logger.error({ error: e }, 'WebSocket error');
+      const onDisconnect = (error?: Error) => {
+        if (closing) return;
         void resourceCleanup();
-        try {
-          // If the ws is misbehaving, hard-stop it immediately to avoid buffering.
-          ws.terminate?.();
-        } catch {
-          // ignore
-        }
-        // Ensure this ws is not reused
-        this.tts.pool.remove(ws);
-        completionFuture.reject(e);
-      };
-
-      const onClose = () => {
-        // WebSocket closed unexpectedly (not by us)
-        if (!closing) {
-          this.#logger.error('WebSocket closed unexpectedly');
-          void resourceCleanup();
-          // Ensure this ws is not reused
-          this.tts.pool.remove(ws);
-          completionFuture.reject(
-            new APIStatusError({
-              message: 'Gateway connection closed unexpectedly',
-              options: { requestId },
-            }),
-          );
-        }
+        completionFuture.reject(
+          error
+            ? new APIConnectionError({
+                message: 'LiveKit TTS connection lost',
+                options: { body: error },
+              })
+            : new APIStatusError({
+                message: 'Gateway connection closed unexpectedly',
+                options: { requestId },
+              }),
+        );
       };
 
       const onAbort = () => {
@@ -745,20 +857,18 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         completionFuture.resolve();
       };
 
-      // Attach listeners
-      ws.on('message', onMessage);
-      ws.on('error', onError);
-      ws.on('close', onClose);
+      state.onMessage = onMessage;
+      state.onDisconnect = onDisconnect;
+      if (state.sessionCreated) onMessage(state.sessionCreated);
       signal.addEventListener('abort', onAbort);
+      if (ws.readyState !== WebSocket.OPEN) onDisconnect();
 
       try {
         // Wait for protocol-driven completion or error
         await completionFuture.await;
       } finally {
-        // IMPORTANT: Remove listeners so connection can be reused
-        ws.off('message', onMessage);
-        ws.off('error', onError);
-        ws.off('close', onClose);
+        state.onMessage = undefined;
+        state.onDisconnect = undefined;
         signal.removeEventListener('abort', onAbort);
       }
     };
@@ -798,6 +908,16 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
           switch (serverEvent.type) {
             case 'session.created':
               currentSessionId = serverEvent.session_id;
+              break;
+            case 'fallback_activated':
+              this.tts.emit('fallback_activated', {
+                sessionId: serverEvent.session_id,
+                fallbackType: serverEvent.fallback_type,
+                provider: serverEvent.provider,
+                model: serverEvent.model,
+                voice: serverEvent.voice,
+                cause: serverEvent.cause,
+              });
               break;
             case 'output_audio':
               const base64Data = new Int8Array(Buffer.from(serverEvent.audio, 'base64'));
@@ -882,6 +1002,8 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     try {
       await this.tts.pool.withConnection(
         async (ws: WebSocket) => {
+          const state = ttsSocketStates.get(ws)!;
+          state.inUse = true;
           try {
             // IMPORTANT: don't cancel the stream's controller on normal completion,
             // otherwise the pool will remove+close the ws and every run becomes a pool miss.
@@ -901,7 +1023,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               Task.from(
                 async (controller) => {
                   const combined = combineSignals(runController.signal, controller.signal);
-                  await createSentenceStreamTask(ws, combined);
+                  await createSendTextTask(ws, combined);
                 },
                 undefined,
                 'inference-tts-sentence',
@@ -909,7 +1031,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               Task.from(
                 async (controller) => {
                   const combined = combineSignals(runController.signal, controller.signal);
-                  await createWsListenerTask(ws, combined);
+                  await createWsListenerTask(ws, state, combined);
                 },
                 undefined,
                 'inference-tts-ws-listener',
@@ -933,12 +1055,17 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               await cancelAndWait(tasks, 5000);
               this.abortController.signal.removeEventListener('abort', onStreamAbort);
             }
+            if (!runController.signal.aborted && state.handoffId !== undefined) {
+              retireTtsSocket(ws, state, this.tts.pool);
+            }
           } catch (e) {
             // If aborted, don't throw - let cleanup handle it
             if (e instanceof Error && e.name === 'AbortError') {
               return;
             }
             throw e;
+          } finally {
+            state.inUse = false;
           }
         },
         {

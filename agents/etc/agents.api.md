@@ -10,7 +10,6 @@ import { Attributes } from '@opentelemetry/api';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import type { E2EEOptions } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
@@ -59,6 +58,7 @@ import type { SpanProcessor } from '@opentelemetry/sdk-trace-base';
 import type { TextStreamInfo } from '@livekit/rtc-node';
 import { Throws } from '@livekit/throws-transformer/throws';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TokenProvider } from 'livekit-server-sdk';
 import { Tracer } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/api';
 import { TrackKind } from '@livekit/rtc-node';
@@ -68,6 +68,7 @@ import { TranscriptionSegment } from '@livekit/protocol';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoGrant } from 'livekit-server-sdk';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
@@ -133,6 +134,8 @@ export class Agent<UserData = any> {
     get instructions(): string | Instructions;
     // @internal (undocumented)
     _instructions: string | Instructions;
+    // @internal
+    get _interruptionEnabled(): boolean | undefined;
     // (undocumented)
     get llm(): LLM | RealtimeModel | undefined;
     // @internal (undocumented)
@@ -153,11 +156,12 @@ export class Agent<UserData = any> {
     realtimeAudioOutputNode(audio: ReadableStream_2<AudioFrame> | AsyncIterable<AudioFrame>, modelSettings: ModelSettings): Promise<ReadableStream_2<AudioFrame> | null>;
     // (undocumented)
     get session(): AgentSession<UserData>;
+    // @internal
+    _setInterruptionEnabled(enabled: boolean | undefined): void;
     // (undocumented)
     get stt(): STT | undefined;
     // @internal (undocumented)
     _stt?: STT | null;
-    // (undocumented)
     sttNode(audio: ReadableStream_2<AudioFrame> | AsyncIterable<AudioFrame>, modelSettings: ModelSettings): Promise<ReadableStream_2<SpeechEvent | string> | null>;
     // (undocumented)
     get toolCtx(): ToolContext<UserData>;
@@ -362,7 +366,7 @@ export interface AgentHooks<UserData, ContextT extends AgentContext<UserData> = 
 }
 
 // @public (undocumented)
-export type AgentMetrics = STTMetrics | LLMMetrics | TTSMetrics | VADMetrics | EOUMetrics | EOTInferenceMetrics | RealtimeModelMetrics | InterruptionMetrics | AvatarMetrics;
+export type AgentMetrics = STTMetrics | LLMMetrics | DecisionMetrics | TTSMetrics | VADMetrics | EOUMetrics | EOTInferenceMetrics | RealtimeModelMetrics | InterruptionMetrics | AvatarMetrics;
 
 // @public (undocumented)
 type AgentMood = 'excited' | 'happy' | 'playful' | 'curious' | 'surprised' | 'hopeful' | 'empathetic' | 'sad' | 'angry' | 'anxious' | 'calm';
@@ -446,6 +450,8 @@ export class AgentServer {
     run(): Promise<void>;
     // (undocumented)
     simulateJob(roomName: string, participantIdentity?: string): Promise<void>;
+    // @internal
+    _updateWorkerToken(token: string): void;
 }
 
 // Warning: (ae-forgotten-export) The symbol "UnknownUserData" needs to be exported by the entry point index.d.ts
@@ -471,6 +477,12 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     clearUserTurn(): void;
     // (undocumented)
     close(): Promise<void>;
+    // @internal
+    _closeImpl(input: {
+        reason: ShutdownReason;
+        drain?: boolean;
+        error?: RealtimeModelError | STTError | TTSError | LLMError | null;
+    }): Promise<void>;
     // @internal (undocumented)
     _closeSoon(input: {
         reason: ShutdownReason;
@@ -508,9 +520,12 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
         chatCtx?: ChatContext;
         instructions?: string | Instructions;
         toolChoice?: ToolChoice;
+        tools?: string[];
         allowInterruptions?: boolean;
         inputModality?: 'audio' | 'text';
     }): SpeechHandle;
+    // @internal
+    _generateReply(options?: Parameters<AgentSession['generateReply']>[0]): SpeechHandle;
     // @internal
     _globalRunState?: RunResult;
     // (undocumented)
@@ -531,8 +546,12 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     get keyterms(): string[];
     // (undocumented)
     llm?: LLM | RealtimeModel;
+    // @internal
+    get _nextActivity(): AgentActivity | undefined;
     // @internal (undocumented)
     _onAecWarmupExpired(): void;
+    // @internal
+    _onAmdCompleted(event: AMDCompletedEvent): void;
     // @internal
     _onAmdPrediction(event: AMDPredictionEvent): void;
     // @internal (undocumented)
@@ -576,6 +595,12 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
         allowInterruptions?: boolean;
         addToChatCtx?: boolean;
     }): SpeechHandle;
+    // @internal
+    _say(text: string | ReadableStream_2<string>, options?: {
+        audio?: ReadableStream_2<AudioFrame>;
+        allowInterruptions?: boolean;
+        addToChatCtx?: boolean;
+    }): SpeechHandle;
     // Warning: (ae-forgotten-export) The symbol "InternalSessionOptions" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -606,8 +631,6 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     // (undocumented)
     stt?: STT;
     // @internal
-    _subscribeAudioStream(): ReadableStream_2<AudioFrame> | undefined;
-    // @internal
     get _textOnly(): boolean;
     // (undocumented)
     get toolCtx(): ToolContext<UserData>;
@@ -621,6 +644,10 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     turnDetection?: TurnDetectionMode;
     // @internal
     _turnDetectionExplicit: boolean;
+    // Warning: (ae-forgotten-export) The symbol "TurnHooks" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    _turnHooks: TurnHooks | undefined;
     // Warning: (ae-forgotten-export) The symbol "ActivityTransitionOptions" needs to be exported by the entry point index.d.ts
     //
     // @internal (undocumented)
@@ -796,24 +823,52 @@ export class AMD extends AMD_base {
     constructor(session: AgentSession, options?: AMDOptions);
     // (undocumented)
     aclose(): Promise<void>;
-    // (undocumented)
-    execute(): Promise<AMDPredictionEvent>;
-    // Warning: (ae-forgotten-export) The symbol "EndOfTurnInfo" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "AgentActivity"
+    // @internal (undocumented)
+    get _blocksSessionAudio(): boolean;
+    // @internal (undocumented)
+    _deadlineAt(now: number): number | undefined;
+    execute(): Promise<AMDCompletedEvent>;
+    // @internal
+    get _forbidsReply(): boolean;
+    // @internal (undocumented)
+    _getInstructions(stage: AMDCategory): string;
+    // @internal (undocumented)
+    _heldReply: SpeechHandle | undefined;
+    // @internal (undocumented)
+    _heldTurnId: number | undefined;
+    get lifecycle(): AMDLifecycle;
+    // @internal (undocumented)
+    _onReplyGeneration(tools: ToolContext): ToolContext;
+    // @internal (undocumented)
+    _onUserTurnCommitted(transcript: string, endOfTurnDelay: number | undefined): TurnHooks;
+    // @internal (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // @internal
+    _replyWords: Map<SpeechHandle, boolean>;
+    // Warning: (ae-forgotten-export) The symbol "ReplyDecision" needs to be exported by the entry point index.d.ts
     //
     // @internal
-    onEndOfTurn(info: EndOfTurnInfo): boolean;
+    _shouldReply(turnId: number, chatCtx: ChatContext): Promise<ReplyDecision>;
+    // @internal (undocumented)
+    _shouldWait: boolean;
     // @internal
-    onTranscript(text: string, source?: 'stt' | 'amd_stt'): void;
-    // @internal
-    onUserSpeechEnded(silenceDurationMs: number): void;
-    // @internal
-    onUserSpeechStarted(): void;
+    get _showsAgentWords(): boolean;
+    start(): Promise<this>;
+    // @internal (undocumented)
+    _state: AMDCategory;
+    // @internal (undocumented)
+    _trackVoicemail(turnId: number, handle: SpeechHandle): void;
+    // @internal (undocumented)
+    _turnId: number;
+    // @internal (undocumented)
+    _updateIdle(): void;
 }
 
 // @public (undocumented)
 export type AMDCallbacks = {
     amd_prediction: (event: AMDPredictionEvent) => void;
+    amd_completed: (event: AMDCompletedEvent) => void;
+    amd_menu_observed: (event: AMDMenuObservedEvent) => void;
 };
 
 // @public (undocumented)
@@ -823,48 +878,108 @@ export enum AMDCategory {
     // (undocumented)
     MACHINE_IVR = "machine-ivr",
     // (undocumented)
+    MACHINE_SCREENING = "machine-screening",
+    // (undocumented)
     MACHINE_UNAVAILABLE = "machine-unavailable",
     // (undocumented)
     MACHINE_VM = "machine-vm",
+    UNCERTAIN = "uncertain",
+    WAIT = "wait"
+}
+
+// @public (undocumented)
+export interface AMDCompletedEvent {
+    category: AMDCategory;
+    readonly isError?: boolean;
+    lastPrediction: AMDPredictionEvent | null;
     // (undocumented)
-    UNCERTAIN = "uncertain"
+    reason: AMDReason;
+    // (undocumented)
+    type: 'amd_completed';
+    // (undocumented)
+    voicemailMessagePlayed: boolean;
+}
+
+// @public (undocumented)
+export enum AMDLifecycle {
+    // (undocumented)
+    ACTIVE = "active",
+    // (undocumented)
+    FINISHED = "finished",
+    // (undocumented)
+    INITIALIZED = "initialized",
+    // (undocumented)
+    PENDING = "pending"
+}
+
+// @public
+export interface AMDMenuObservedEvent {
+    extractionDuration: number;
+    // (undocumented)
+    menu: string;
+    // (undocumented)
+    options: IVRMenuOption[];
+    // (undocumented)
+    sessionId: string;
+    // (undocumented)
+    turnId: number;
+    // (undocumented)
+    type: 'amd_menu_observed';
 }
 
 // @public (undocumented)
 export interface AMDOptions {
-    detectionTimeoutMs?: number;
-    humanSilenceThresholdMs?: number;
-    humanSpeechThresholdMs?: number;
-    // (undocumented)
-    interruptOnMachine?: boolean;
-    llm?: LLM | string | null;
-    machineSilenceThresholdMs?: number;
-    // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "DEFAULT_MAX_ENDPOINTING_DELAY_MS"
-    maxEndpointingDelayMs?: number;
-    noSpeechTimeoutMs?: number;
+    humanInstructions?: string | null;
+    idleTimeout?: number;
+    inferenceTimeout?: number;
+    ivrInstructions?: string | null;
+    llm?: LLM | DecisionModel | string | null;
+    machineSilenceThreshold?: number;
+    maxInferenceTimeouts?: number;
+    maxUncertainTurns?: number;
+    openingInstructions?: string | null;
+    openingText?: string | null;
     participantIdentity?: string;
-    prompt?: string;
+    screeningInstructions?: string | null;
     stt?: STT | string | null;
-    suppressCompatibilityWarning?: boolean;
-    waitUntilFinished?: boolean;
+    timeout?: number;
+    voicemailIdleTimeout?: number;
+    voicemailInstructions?: string | null;
+    waitUntilAnswered?: boolean;
 }
 
 // @public (undocumented)
 export interface AMDPredictionEvent {
-    // (undocumented)
     category: AMDCategory;
-    delayMs: number;
+    delay: number;
+    inferenceDuration: number | null;
     // (undocumented)
-    isMachine: boolean;
-    // (undocumented)
-    rawResponse: string;
-    // (undocumented)
-    reason: string;
-    speechDurationMs: number;
+    reason: AMDReason;
+    speechDuration: number;
+    stage: AMDCategory;
     // (undocumented)
     transcript: string;
     // (undocumented)
+    turnId: number;
+    // (undocumented)
     type: 'amd_prediction';
+}
+
+// @public
+export enum AMDReason {
+    AGENT_CHANGED = "agent_changed",
+    CANCELLED = "cancelled",
+    FINISHED = "finished",
+    IDLE_TIMEOUT = "idle_timeout",
+    INFERENCE_ERROR = "inference_error",
+    INFERENCE_TIMEOUT = "inference_timeout",
+    INTERNAL_ERROR = "internal_error",
+    MAX_UNCERTAIN_TURNS = "max_uncertain_turns",
+    PARTICIPANT_DISCONNECTED = "participant_disconnected",
+    PARTICIPANT_MISSING = "participant_missing",
+    PREDICTION = "prediction",
+    REUSED = "reused",
+    TIMEOUT = "timeout"
 }
 
 // Warning: (ae-forgotten-export) The symbol "JSONObject" needs to be exported by the entry point index.d.ts
@@ -940,7 +1055,10 @@ export function asError(maybeError: unknown): Error;
 export function asLanguageCode(language: string): LanguageCode;
 
 // @public (undocumented)
-type AssemblyaiModels = 'assemblyai/universal-streaming' | 'assemblyai/universal-streaming-multilingual' | 'assemblyai/u3-rt-pro' | 'assemblyai/universal-3-5-pro' | 'assemblyai/universal-3-6-pro';
+type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+
+// @public (undocumented)
+type AssemblyaiModels = 'assemblyai/universal-streaming' | 'assemblyai/universal-streaming-multilingual' | 'assemblyai/u3-rt-pro' | 'assemblyai/universal-3-5-pro' | 'assemblyai/universal-3-6-pro' | 'assemblyai/assemblyai-stt-3-7-realtime-agent';
 
 // @public (undocumented)
 interface AssemblyAIOptions {
@@ -952,12 +1070,18 @@ interface AssemblyAIOptions {
     language_detection?: boolean;
     max_turn_silence?: number;
     min_end_of_turn_silence_when_confident?: number;
-    mode?: 'min_latency' | 'balanced' | 'max_accuracy';
+    min_turn_silence?: number;
+    mode?: 'min_latency' | 'balanced' | 'max_accuracy' | 'manual';
     previous_context_n_turns?: number;
     prompt?: string;
     speaker_labels?: boolean;
     voice_focus?: 'near-field' | 'far-field';
     voice_focus_threshold?: number;
+}
+
+// @public
+interface AssemblyAIOptions_2 {
+    word_timestamps?: boolean;
 }
 
 // @public
@@ -1007,6 +1131,7 @@ export interface AsyncToolOptions {
 
 // @public (undocumented)
 export class AsyncToolset extends Toolset {
+    protected constructor(input: AsyncToolsetCreateOptions);
     // (undocumented)
     aclose(): Promise<void>;
     // (undocumented)
@@ -1151,6 +1276,9 @@ const ATTR_EOU_FROM_CACHE = "lk.eou.from_cache";
 // @public (undocumented)
 const ATTR_EOU_LANGUAGE = "lk.eou.language";
 
+// @public (undocumented)
+const ATTR_EOU_MODEL = "lk.eou.model";
+
 // @public
 const ATTR_EOU_NOT_COMMITTED_COUNT = "lk.eou.not_committed_count";
 
@@ -1159,6 +1287,9 @@ const ATTR_EOU_OUTCOME = "lk.eou.outcome";
 
 // @public (undocumented)
 const ATTR_EOU_PROBABILITY = "lk.eou.probability";
+
+// @public (undocumented)
+const ATTR_EOU_PROVIDER = "lk.eou.provider";
 
 // @public
 const ATTR_EOU_REARM_COUNT = "lk.eou.rearm_count";
@@ -1192,6 +1323,9 @@ const ATTR_FALLBACK_INDEX = "lk.fallback.index";
 
 // @public
 const ATTR_FALLBACK_LABEL = "lk.fallback.label";
+
+// @public (undocumented)
+const ATTR_FALLBACK_RECOVERY = "lk.fallback.recovery";
 
 // @public
 const ATTR_FIRST_FRAME_DELAY = "lk.first_frame_delay";
@@ -1725,6 +1859,8 @@ export abstract class AudioOutput extends EventEmitter_2 {
     pause(): void;
     // @internal
     get pendingPlayoutSegments(): number;
+    // @internal
+    get _playbackStartIsEstimated(): boolean;
     resume(): void;
     // (undocumented)
     sampleRate?: number | undefined;
@@ -2137,7 +2273,7 @@ interface ChatCompletionOptions extends Record<string, unknown> {
     // (undocumented)
     prompt_cache_retention?: 'in_memory' | '24h';
     // (undocumented)
-    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
     // Warning: (ae-forgotten-export) The symbol "ResponseFormat" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -2348,6 +2484,17 @@ interface ChatMessagePayload {
 // @public (undocumented)
 export type ChatRole = 'developer' | 'system' | 'user' | 'assistant';
 
+// @public
+export class Choice {
+    constructor(prompt: string, options: Record<string, string>);
+    // (undocumented)
+    readonly kind: "choice";
+    // (undocumented)
+    readonly options: Record<string, string>;
+    // (undocumented)
+    readonly prompt: string;
+}
+
 // @public (undocumented)
 export interface ChoiceDelta {
     // (undocumented)
@@ -2358,6 +2505,22 @@ export interface ChoiceDelta {
     role: ChatRole;
     // (undocumented)
     toolCalls?: FunctionCall[];
+}
+
+// @public (undocumented)
+export class ChoiceResult {
+    constructor(input: {
+        value: string;
+        probabilities?: Record<string, number> | null;
+        providerData?: Record<string, unknown>;
+    });
+    // (undocumented)
+    readonly kind: "choice";
+    probabilities?: Record<string, number>;
+    // (undocumented)
+    providerData: Record<string, unknown>;
+    // (undocumented)
+    value: string;
 }
 
 // @public
@@ -2476,6 +2639,7 @@ class CloudTransport implements StreamingTurnDetectionTransport {
     get numRetries(): number;
     // (undocumented)
     protected _numRetries: number;
+    onStartOfTurn(elapsed: number): void;
     // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetectorOptions" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -2490,7 +2654,7 @@ class CloudTransport implements StreamingTurnDetectionTransport {
     run(): Promise<void>;
     protected _runAbort: AbortController | undefined;
     // (undocumented)
-    runInference(requestId: string): void;
+    runInference(requestId: string, chatCtx?: ChatContext): void;
     // (undocumented)
     protected _runOnce(): Promise<void>;
     // Warning: (ae-forgotten-export) The symbol "ClientMsg" needs to be exported by the entry point index.d.ts
@@ -2501,6 +2665,8 @@ class CloudTransport implements StreamingTurnDetectionTransport {
     protected _streamRef: WeakRef<BaseStreamingTurnDetectorStream> | undefined;
     // @internal
     transportReady(): boolean;
+    // (undocumented)
+    protected _turnSamples: number;
     // Warning: (ae-forgotten-export) The symbol "CloudWebSocket" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -2566,7 +2732,7 @@ export const CONFIRM_DUPLICATE_PARAM = "lk_agents_confirm_duplicate";
 export class ConnectionPool<T> {
     constructor(options: ConnectionPoolOptions<T>);
     close(): Promise<void>;
-    get(timeout?: number): Promise<T>;
+    get(timeout?: number, signal?: AbortSignal): Promise<T>;
     invalidate(): void;
     prewarm(): void;
     put(conn: T): void;
@@ -2581,7 +2747,7 @@ export class ConnectionPool<T> {
 // @public
 export interface ConnectionPoolOptions<T> {
     closeCb?: (conn: T) => Promise<void>;
-    connectCb: (timeout: number) => Promise<T>;
+    connectCb: (timeout: number, signal?: AbortSignal) => Promise<T>;
     connectTimeout?: number;
     markRefreshedOnGet?: boolean;
     maxSessionDuration?: number;
@@ -2727,7 +2893,7 @@ export const createUserInputTranscribedEvent: (input: {
 }) => UserInputTranscribedEvent;
 
 // @public (undocumented)
-export const createUserStateChangedEvent: (oldState: UserState, newState: UserState, createdAt?: number) => UserStateChangedEvent;
+export const createUserStateChangedEvent: (oldState: UserState, newState: UserState, createdAt?: number, speechTimestamp?: number) => UserStateChangedEvent;
 
 // @public (undocumented)
 export const createUserTranscriptionTimeoutEvent: (input: {
@@ -2767,6 +2933,8 @@ export class DataStreamAudioOutput extends AudioOutput {
     static _playbackStartedHandlers: Record<string, (data: RpcInvocationData) => string>;
     // (undocumented)
     static _playbackStartedRpcRegistered: boolean;
+    // @internal (undocumented)
+    get _playbackStartIsEstimated(): boolean;
     // (undocumented)
     static registerPlaybackFinishedRpc(input: {
         room: Room;
@@ -2794,6 +2962,206 @@ export interface DataStreamAudioOutputOptions {
     waitRemoteTrack?: TrackKind;
 }
 
+// @public (undocumented)
+export type Decision = Probability | Choice | Score;
+
+// @public
+export interface DecisionAvailabilityChangedEvent {
+    // (undocumented)
+    available: boolean;
+    // (undocumented)
+    model: DecisionModel;
+}
+
+// @public (undocumented)
+export interface DecisionCapabilities {
+    decisionKinds: DecisionKind[];
+}
+
+// @public
+interface DecisionEventEnvelope {
+    // (undocumented)
+    event: Record<string, unknown>;
+    // (undocumented)
+    event_id?: string | null;
+    // (undocumented)
+    type: 'decision.event';
+}
+
+// @public (undocumented)
+export type DecisionKind = 'probability' | 'choice' | 'score';
+
+// @public (undocumented)
+export type DecisionMetrics = {
+    type: 'decision_metrics';
+    label: string;
+    requestId: string;
+    timestamp: number;
+    durationMs: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    metadata?: MetricsMetadata;
+};
+
+// Warning: (ae-forgotten-export) The symbol "DecisionModelEventEmitter" needs to be exported by the entry point index.d.ts
+//
+// @public
+export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = DecisionModelCallbacks> extends DecisionModelEventEmitter<Callbacks> {
+    constructor(input: {
+        capabilities: DecisionCapabilities;
+    });
+    aclose(): Promise<void>;
+    // (undocumented)
+    readonly capabilities: DecisionCapabilities;
+    evaluate(input: {
+        input: string | ChatContext;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions?: APIConnectOptions;
+        abortSignal?: AbortSignal;
+    }): Promise<DecisionResponse>;
+    // (undocumented)
+    protected abstract _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+    }): Promise<DecisionResponse>;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public
+class DecisionModel_2 extends DecisionModel {
+    constructor(input?: DecisionModelOptions);
+    // (undocumented)
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+    }): Promise<DecisionResponse>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public (undocumented)
+export type DecisionModelCallbacks = {
+    ['metrics_collected']: (metrics: DecisionMetrics) => void;
+};
+
+// @public
+export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFallbackCallbacks> {
+    constructor(input: DecisionModelFallbackAdapterOptions);
+    // (undocumented)
+    aclose(): Promise<void>;
+    // (undocumented)
+    readonly attemptTimeoutMs: number;
+    // (undocumented)
+    evaluate(input: {
+        input: string | ChatContext;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions?: APIConnectOptions;
+        abortSignal?: AbortSignal;
+    }): Promise<DecisionResponse>;
+    // (undocumented)
+    protected _evaluateImpl(): Promise<DecisionResponse>;
+    // (undocumented)
+    readonly maxRetryPerModel: number;
+    // (undocumented)
+    get model(): string;
+    get models(): readonly DecisionModel[];
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    readonly retryIntervalMs: number;
+}
+
+// @public
+export interface DecisionModelFallbackAdapterOptions {
+    attemptTimeoutMs?: number;
+    maxRetryPerModel?: number;
+    models: readonly DecisionModel[];
+    retryIntervalMs?: number;
+}
+
+// @public (undocumented)
+export type DecisionModelFallbackCallbacks = DecisionModelCallbacks & {
+    decision_availability_changed: (event: DecisionAvailabilityChangedEvent) => void;
+};
+
+// @public
+interface DecisionModelOptions {
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    apiSecret?: string;
+    // (undocumented)
+    baseURL?: string;
+    fallback?: DecisionModels | DecisionModels[];
+    // (undocumented)
+    fetch?: typeof globalThis.fetch;
+    // (undocumented)
+    model?: DecisionModels;
+}
+
+// Warning: (ae-forgotten-export) The symbol "AnyString" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-1' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
+
+// @public (undocumented)
+export class DecisionResponse {
+    constructor(input: {
+        results: Record<string, DecisionResult>;
+        errors?: Record<string, string>;
+        model?: string;
+        provider?: string;
+        requestId?: string;
+        inputTokens?: number;
+        outputTokens?: number;
+    });
+    errors: Record<string, string>;
+    // (undocumented)
+    inputTokens?: number;
+    // (undocumented)
+    model: string;
+    // (undocumented)
+    outputTokens?: number;
+    // (undocumented)
+    provider: string;
+    // (undocumented)
+    requestId: string;
+    // (undocumented)
+    results: Record<string, DecisionResult>;
+}
+
+// @public (undocumented)
+export type DecisionResult = ProbabilityResult | ChoiceResult | ScoreResult;
+
+// @public
+interface DecisionsOptions {
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    questions?: Record<string, unknown>[];
+}
+
+// @public
+interface DecisionsTrigger {
+    // (undocumented)
+    decisions: DecisionsOptions;
+    // (undocumented)
+    eventType: string;
+    // (undocumented)
+    type: 'decisions';
+}
+
 // @public
 export function dedent(strings: TemplateStringsArray, ...values: unknown[]): string;
 
@@ -2807,7 +3175,7 @@ interface DeepgramFluxOptions {
     eot_threshold?: number;
     eot_timeout_ms?: number;
     keyterm?: string | string[];
-    language_hint?: string;
+    language_hint?: string | string[];
     mip_opt_out?: boolean;
 }
 
@@ -2822,6 +3190,7 @@ interface DeepgramOptions {
     interim_results?: boolean;
     keyterm?: string | string[];
     keywords?: Array<[string, number]>;
+    language_hint?: string | string[];
     mip_opt_out?: boolean;
     numerals?: boolean;
     profanity_filter?: boolean;
@@ -2937,6 +3306,9 @@ type DtmfEvent = (typeof DTMF_EVENTS)[number];
 declare namespace duplex {
     export {
         isDuplexModel,
+        DecisionEventEnvelope,
+        DecisionsOptions,
+        DecisionsTrigger,
         OpenAIDuplexModels,
         DuplexModels,
         OpenAIResponsesOptions,
@@ -3015,8 +3387,6 @@ interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
 // @public
 type DuplexModels = OpenAIDuplexModels;
 
-// Warning: (ae-forgotten-export) The symbol "AnyString" needs to be exported by the entry point index.d.ts
-//
 // @public (undocumented)
 type DuplexOptions<TModel extends DuplexModels | AnyString> = TModel extends OpenAIDuplexModels ? OpenAIDuplexOptions : Record<string, unknown>;
 
@@ -3553,6 +3923,16 @@ interface FakeUserSpeech {
 }
 
 // @public
+interface FallbackActivatedEvent {
+    cause: 'unknown' | 'timeout' | 'provider_error' | 'quota_exceeded';
+    fallbackType: 'unknown' | 'fallback' | 'system_default';
+    model: string;
+    provider: string;
+    sessionId: string;
+    voice: string;
+}
+
+// @public
 export class FallbackAdapter extends LLM {
     constructor(options: FallbackAdapterOptions);
     // (undocumented)
@@ -3594,6 +3974,8 @@ class FallbackAdapter_2 extends STT {
     constructor(opts: FallbackAdapterOptions_2);
     // (undocumented)
     readonly attemptTimeoutMs: number;
+    // (undocumented)
+    get capabilities(): STTCapabilities;
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
@@ -3721,7 +4103,7 @@ function finishReasonFor(params: {
 }): string;
 
 // @public (undocumented)
-type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro';
+type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro' | 'fishaudio/s3-pro';
 
 // @public
 interface FishAudioOptions {
@@ -3857,6 +4239,7 @@ export class FunctionCallOutput {
         id?: string;
         createdAt?: number;
         name?: string;
+        replyRequired?: boolean;
     });
     // (undocumented)
     callId: string;
@@ -3868,6 +4251,7 @@ export class FunctionCallOutput {
         id?: string;
         createdAt?: number;
         name?: string;
+        replyRequired?: boolean;
     }): FunctionCallOutput;
     // (undocumented)
     createdAt: number;
@@ -3879,6 +4263,7 @@ export class FunctionCallOutput {
     name: string;
     // (undocumented)
     output: string;
+    replyRequired: boolean;
     // (undocumented)
     toJSON(excludeTimestamp?: boolean): JSONValue;
     // (undocumented)
@@ -3924,6 +4309,7 @@ export interface FunctionTool<Parameters extends JSONObject = JSONObject, UserDa
     execute: ToolExecuteFunction<Parameters, UserData, Result>;
     // (undocumented)
     flags: number;
+    meta?: Record<string, unknown>;
     name: string;
     // (undocumented)
     onDuplicate: DuplicateMode;
@@ -3939,6 +4325,11 @@ export type FunctionToolsExecutedEvent = {
     functionCalls: FunctionCall[];
     functionCallOutputs: FunctionCallOutput[];
     createdAt: number;
+    readonly hasToolReply: boolean;
+    readonly hasAgentHandoff: boolean;
+    cancelToolReply(): void;
+    cancelAgentHandoff(): void;
+    _handoffRequired: boolean;
 };
 
 // Warning: (ae-internal-missing-underscore) The name "Future" should be prefixed with an underscore because the declaration is marked as @internal
@@ -4079,7 +4470,7 @@ export function getLanguageRegion(language: string): string | undefined;
 function getMonitor(): EventLoopMonitor | undefined;
 
 // @public (undocumented)
-type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-3.1-pro' | 'google/gemini-3-flash' | 'google/gemini-3.1-flash-lite' | 'google/gemini-3.5-flash' | 'google/gemini-2.5-pro' | 'google/gemini-2.5-flash' | 'google/gemini-2.5-flash-lite';
+type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'google/gemini-4-neon' | 'google/gemini-3.1-pro' | 'google/gemini-3-flash' | 'google/gemini-3.1-flash-lite' | 'google/gemini-3.5-flash' | 'google/gemini-2.5-pro' | 'google/gemini-2.5-flash' | 'google/gemini-2.5-flash-lite';
 
 // @public (undocumented)
 type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
@@ -4139,6 +4530,9 @@ export interface ImageContent {
 declare namespace inference {
     export {
         eot,
+        DecisionModel_2 as DecisionModel,
+        DecisionModelOptions,
+        DecisionModels,
         TurnDetector,
         TurnDetectorStreamImpl,
         LOCAL_LANGUAGES,
@@ -4182,6 +4576,9 @@ declare namespace inference {
         DuplexModelOptions,
         DuplexModels,
         DuplexOptions,
+        DecisionsOptions,
+        DecisionsTrigger,
+        DecisionEventEnvelope,
         OpenAIDuplexOptions,
         OpenAIResponsesOptions,
         normalizeSTTFallback,
@@ -4202,6 +4599,7 @@ declare namespace inference {
         normalizeTTSFallback,
         parseTTSModelString,
         TTS_2 as TTS,
+        FallbackActivatedEvent,
         TTSFallbackModel,
         TTSFallbackModelType,
         TTSModels,
@@ -4284,6 +4682,8 @@ interface InferenceSTTOptions<TModel extends STTModels> {
     // (undocumented)
     encoding: STTEncoding;
     // (undocumented)
+    externalEndpointing: boolean;
+    // (undocumented)
     fallback?: STTFallbackModel[];
     // (undocumented)
     language?: LanguageCode;
@@ -4305,6 +4705,7 @@ interface InferenceTTSOptions<TModel extends TTSModels> {
     baseURL: string;
     // (undocumented)
     connOptions?: APIConnectOptions;
+    disableSystemDefaultFallback?: boolean;
     // (undocumented)
     encoding: TTSEncoding;
     // (undocumented)
@@ -4588,8 +4989,14 @@ export function isFunctionTool(tool: unknown): tool is FunctionTool;
 // @public
 export const isHosted: () => boolean;
 
+// @public
+export function isHumanPrediction(event: Pick<AMDPredictionEvent, 'category'>): boolean;
+
 // @public (undocumented)
 export function isImmutableArray(array: unknown): boolean;
+
+// @public
+export function isMachinePrediction(event: Pick<AMDPredictionEvent, 'category'>): boolean;
 
 // @public (undocumented)
 export const isPending: (promise: Promise<unknown>) => Promise<Throws<boolean, Error>>;
@@ -4616,6 +5023,16 @@ export function isToolset(value: any): value is Toolset;
 export function isWritableStreamClosedError(error: unknown): boolean;
 
 // @public (undocumented)
+export interface IVRMenuOption {
+    // (undocumented)
+    dtmf: string;
+    // (undocumented)
+    label: string;
+    // (undocumented)
+    spokenResponse: string;
+}
+
+// @public (undocumented)
 export type JobAcceptArguments = {
     name: string;
     identity: string;
@@ -4633,7 +5050,24 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     // (undocumented)
     get agent(): LocalParticipant | undefined;
     connect(e2ee?: E2EEOptions, autoSubscribe?: AutoSubscribe, rtcConfig?: RtcConfiguration): Promise<void>;
+    // @internal
+    _connectCalledMonoUs: number;
+    // @internal
+    _connectedMonoUs: number;
+    createParticipantToken(options: ParticipantTokenOptions): Promise<string>;
     deleteRoom(roomName?: string): Promise<void>;
+    // @internal
+    _hostedOutput?: {
+        readonly decided: boolean;
+        undecidedChoice?: {
+            logs: boolean;
+            redaction: boolean;
+        };
+        decide(choice: {
+            logs: boolean;
+            redaction: boolean;
+        }): void;
+    };
     // (undocumented)
     get inferenceExecutor(): InferenceExecutor;
     get inferenceHeaders(): Record<string, string>;
@@ -4643,12 +5077,19 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     //
     // (undocumented)
     initRecording(options: ResolvedRecordingOptions): Promise<void>;
+    // @internal (undocumented)
+    _initRecording(options: ResolvedRecordingOptions, exportJobLogFile?: boolean): Promise<void>;
     // (undocumented)
     get isFakeJob(): boolean;
     // (undocumented)
     get job(): proto.Job;
     // @internal
     _jobSpanContext?: Context;
+    // Warning: (ae-forgotten-export) The symbol "JobTokenClient" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    _jobTokens?: JobTokenClient;
+    get localParticipantIdentity(): string;
     // (undocumented)
     makeSessionReport(session?: AgentSession): SessionReport;
     // @internal
@@ -4671,12 +5112,19 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     _recordingInitialized: boolean;
     // @internal (undocumented)
     _redactionEnabled: boolean;
+    // @internal
+    _rejectedRecording?: {
+        logs: boolean;
+        redaction: boolean;
+    };
     // (undocumented)
     get room(): Room;
     // (undocumented)
     get sessionDirectory(): string;
     // @internal (undocumented)
     _sessionDirectory: string;
+    // @internal
+    _sessionHost?: SessionHost;
     shutdown(reason?: string): void;
     // @internal (undocumented)
     shutdownCallbacks: (() => Promise<void>)[];
@@ -4824,6 +5272,7 @@ declare namespace llm {
         ToolContext,
         ToolError,
         ToolFlag,
+        ToolResult,
         Toolset,
         toToolContext,
         AgentHandoff,
@@ -4884,6 +5333,23 @@ declare namespace llm {
         CollectedResponse,
         CompletionUsage,
         LLMCallbacks,
+        Choice,
+        ChoiceResult,
+        DecisionModel,
+        DecisionResponse,
+        Probability,
+        ProbabilityResult,
+        Score,
+        ScoreResult,
+        Decision,
+        DecisionCapabilities,
+        DecisionKind,
+        DecisionModelCallbacks,
+        DecisionResult,
+        DecisionModelFallbackAdapter,
+        DecisionAvailabilityChangedEvent,
+        DecisionModelFallbackAdapterOptions,
+        DecisionModelFallbackCallbacks,
         RealtimeError,
         RealtimeModel,
         RealtimeSession,
@@ -4894,6 +5360,7 @@ declare namespace llm {
         MessageGeneration,
         RealtimeCapabilities,
         RealtimeModelError,
+        RealtimeSessionOptions,
         RealtimeSessionReconnectedEvent,
         RemoteChatContext,
         computeChatCtxDiff,
@@ -4912,7 +5379,22 @@ declare namespace llm {
         SerializedImage,
         FallbackAdapter,
         AvailabilityChangedEvent,
-        FallbackAdapterOptions
+        FallbackAdapterOptions,
+        MCPServer,
+        MCPServerHTTP,
+        MCPServerStdio,
+        MCPToolset,
+        MCPHTTPTransportType,
+        MCPServerHTTPOptions,
+        MCPServerOptions,
+        MCPServerStdioOptions,
+        MCPToolCallResult,
+        MCPToolContent,
+        MCPToolDescriptor,
+        MCPToolResultContext,
+        MCPToolResultResolver,
+        MCPToolOptions,
+        MCPToolsetOptions
     }
 }
 
@@ -4946,6 +5428,8 @@ class LLM_2 extends llm_2.LLM {
     label(): string;
     // (undocumented)
     get model(): string;
+    // (undocumented)
+    prewarm(): void;
     // (undocumented)
     protected _prewarmImpl(signal: AbortSignal): Promise<void>;
     // (undocumented)
@@ -5104,7 +5588,7 @@ class LLMStream_2 extends llm_2.LLMStream {
     protected run(): Promise<void>;
 }
 
-// @public (undocumented)
+// @public
 const LOCAL_LANGUAGES: Readonly<Record<string, number>>;
 
 // @public
@@ -5127,20 +5611,23 @@ class LocalTransport implements StreamingTurnDetectionTransport {
     flush(_sentinel: FlushSentinel_2): Promise<void>;
     // (undocumented)
     protected _logger: Logger;
+    onStartOfTurn(elapsed: number): void;
     // (undocumented)
     protected _opts: BaseStreamingTurnDetectorOptions;
     // (undocumented)
-    protected _predict(requestId: string, pcmSnapshot: Int16Array): Promise<void>;
+    protected _predict(requestId: string, pcmSnapshot: Int16Array, turnSamples: number): Promise<void>;
     // (undocumented)
     pushFrame(frame: AudioFrame): Promise<void>;
     // (undocumented)
     run(): Promise<void>;
     // (undocumented)
-    runInference(requestId: string): void;
+    runInference(requestId: string, _chatCtx?: ChatContext): void;
     // (undocumented)
     protected _streamRef: WeakRef<BaseStreamingTurnDetectorStream> | undefined;
     // (undocumented)
     protected _tasks: Set<Promise<void>>;
+    // (undocumented)
+    protected _turnSamples: number;
     // (undocumented)
     protected _warnedNoExecutor: boolean;
 }
@@ -5241,6 +5728,175 @@ const MAX_SPANS_PER_MINUTE = 6;
 // @public
 function maxInputLen(provider: string): number | undefined;
 
+// @internal
+export function _maybeRegisterLocalEotRunner(): void;
+
+// @public (undocumented)
+export type MCPHTTPTransportType = 'sse' | 'streamable_http';
+
+// @public (undocumented)
+export abstract class MCPServer {
+    constructor(options?: MCPServerOptions);
+    // (undocumented)
+    aclose(): Promise<void>;
+    // (undocumented)
+    protected abstract createTransport(): Promise<unknown>;
+    // (undocumented)
+    protected filterTools(tools: readonly MCPToolDescriptor[]): readonly MCPToolDescriptor[];
+    // (undocumented)
+    initialize(): Promise<void>;
+    // (undocumented)
+    get initialized(): boolean;
+    // (undocumented)
+    invalidateCache(): void;
+    // (undocumented)
+    listTools(options?: Record<string, MCPToolOptions>): Promise<FunctionTool[]>;
+    // (undocumented)
+    protected logger: Logger;
+    // (undocumented)
+    protected notifyToolsChanged(): Promise<void>;
+    // (undocumented)
+    onToolsChanged(listener: () => void | Promise<void>): () => void;
+}
+
+// @public (undocumented)
+export class MCPServerHTTP extends MCPServer {
+    constructor(options: MCPServerHTTPOptions);
+    // (undocumented)
+    protected createTransport(): Promise<unknown>;
+    // (undocumented)
+    protected filterTools(tools: readonly MCPToolDescriptor[]): readonly MCPToolDescriptor[];
+    get headers(): Readonly<Record<string, string>>;
+    set headers(headers: Record<string, string>);
+    // (undocumented)
+    readonly transportType: MCPHTTPTransportType;
+    // (undocumented)
+    readonly url: string;
+}
+
+// @public (undocumented)
+export interface MCPServerHTTPOptions extends MCPServerOptions {
+    // (undocumented)
+    allowedTools?: string[];
+    allowInsecureHttp?: boolean;
+    // (undocumented)
+    headers?: Record<string, string>;
+    // (undocumented)
+    transportType?: MCPHTTPTransportType;
+    // (undocumented)
+    url: string;
+}
+
+// @public (undocumented)
+export interface MCPServerOptions {
+    clientSessionTimeout?: number;
+    // (undocumented)
+    toolResultResolver?: MCPToolResultResolver;
+}
+
+// @public (undocumented)
+export class MCPServerStdio extends MCPServer {
+    constructor(options: MCPServerStdioOptions);
+    // (undocumented)
+    readonly args: string[];
+    // (undocumented)
+    readonly command: string;
+    // (undocumented)
+    protected createTransport(): Promise<unknown>;
+    // (undocumented)
+    readonly cwd?: string;
+    // (undocumented)
+    readonly env?: Record<string, string>;
+}
+
+// @public (undocumented)
+export interface MCPServerStdioOptions extends MCPServerOptions {
+    // (undocumented)
+    args?: string[];
+    // (undocumented)
+    command: string;
+    // (undocumented)
+    cwd?: string;
+    // (undocumented)
+    env?: Record<string, string>;
+}
+
+// @public (undocumented)
+export interface MCPToolCallResult {
+    // (undocumented)
+    [key: string]: unknown;
+    // (undocumented)
+    content: MCPToolContent[];
+    // (undocumented)
+    isError?: boolean;
+    // (undocumented)
+    structuredContent?: unknown;
+}
+
+// @public (undocumented)
+export type MCPToolContent = {
+    type: string;
+    [key: string]: unknown;
+};
+
+// @public (undocumented)
+export interface MCPToolDescriptor {
+    // (undocumented)
+    description?: string;
+    // (undocumented)
+    inputSchema: Record<string, unknown>;
+    // (undocumented)
+    _meta?: Record<string, unknown>;
+    // (undocumented)
+    name: string;
+}
+
+// @public (undocumented)
+export interface MCPToolOptions {
+    // (undocumented)
+    flags?: number;
+    // (undocumented)
+    onDuplicate?: DuplicateMode;
+    // (undocumented)
+    reportProgress?: boolean;
+}
+
+// @public (undocumented)
+export interface MCPToolResultContext {
+    // (undocumented)
+    arguments: JSONObject;
+    // (undocumented)
+    result: MCPToolCallResult;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public (undocumented)
+export type MCPToolResultResolver = (ctx: MCPToolResultContext) => unknown | Promise<unknown>;
+
+// @public (undocumented)
+export class MCPToolset extends AsyncToolset {
+    constructor(input: MCPToolsetOptions);
+    // (undocumented)
+    aclose(): Promise<void>;
+    filterTools(predicate: (tool: FunctionTool) => boolean): this;
+    refresh(): Promise<void>;
+    // (undocumented)
+    setup(ctx: ToolsetContext): Promise<void>;
+}
+
+// @public (undocumented)
+export interface MCPToolsetOptions {
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    mcpServer: MCPServer;
+    // (undocumented)
+    toolHandling?: AsyncToolsetCreateOptions['toolHandling'];
+    // (undocumented)
+    toolOptions?: Record<string, MCPToolOptions>;
+}
+
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "AudioFrame"
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "AudioFrame"
 //
@@ -5308,6 +5964,7 @@ declare namespace metrics {
     export {
         AgentMetrics,
         AvatarMetrics,
+        DecisionMetrics,
         EOTInferenceMetrics,
         EOUMetrics,
         InterruptionMetrics,
@@ -5378,6 +6035,11 @@ type MockToolFn = (...args: any[]) => any;
 //
 // @public
 type MockToolsMap = Map<AgentConstructor, Record<string, MockToolFn>>;
+
+// @public
+interface MockToolsOptions {
+    session?: AgentSession;
+}
 
 // @public (undocumented)
 export interface ModelSettings {
@@ -5475,8 +6137,10 @@ type OpenAIDuplexModels = 'openai/gpt-live-1';
 
 // @public (undocumented)
 interface OpenAIDuplexOptions {
-    delegation?: 'responses' | 'client';
+    decisionsOptions?: DecisionsOptions;
+    delegation?: 'responses' | 'client' | 'decisions';
     responsesOptions?: OpenAIResponsesOptions;
+    triggers?: DecisionsTrigger[];
 }
 
 // @public
@@ -5578,6 +6242,21 @@ export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscr
     publishTranscription(id: string, text: string, final: boolean, signal?: AbortSignal): Promise<void>;
     // (undocumented)
     protected resetState(): void;
+}
+
+// @public
+export interface ParticipantTokenOptions {
+    apiKey?: string;
+    apiSecret?: string;
+    // (undocumented)
+    attributes?: Record<string, string>;
+    grant?: VideoGrant;
+    // (undocumented)
+    identity: string;
+    kind?: string;
+    // (undocumented)
+    name?: string;
+    ttl?: number | string;
 }
 
 // @public (undocumented)
@@ -5746,6 +6425,29 @@ function prepareCloudTracer(options: ObservabilityEndpoint & {
     agentName?: string;
 }): Promise<void>;
 
+// @public
+export class Probability {
+    constructor(prompt: string);
+    // (undocumented)
+    readonly kind: "probability";
+    // (undocumented)
+    readonly prompt: string;
+}
+
+// @public (undocumented)
+export class ProbabilityResult {
+    constructor(input: {
+        value: number;
+        providerData?: Record<string, unknown>;
+    });
+    // (undocumented)
+    readonly kind: "probability";
+    // (undocumented)
+    providerData: Record<string, unknown>;
+    // (undocumented)
+    value: number;
+}
+
 // @public (undocumented)
 export type ProviderFormat = 'openai' | 'openai.responses' | 'google' | 'mistralai';
 
@@ -5870,9 +6572,7 @@ export abstract class RealtimeModel {
     // (undocumented)
     get provider(): string;
     // (undocumented)
-    abstract session(options?: {
-        turnDetectionDisabled?: boolean;
-    }): RealtimeSession;
+    abstract session(options?: RealtimeSessionOptions): RealtimeSession;
 }
 
 // Warning: (ae-forgotten-export) The symbol "RealtimeModel_3" needs to be exported by the entry point index.d.ts
@@ -5891,9 +6591,7 @@ class RealtimeModel_2 extends RealtimeModel_3 {
     // (undocumented)
     get provider(): string;
     // (undocumented)
-    session(options?: {
-        turnDetectionDisabled?: boolean;
-    }): RealtimeSession_3;
+    session(options?: llm_2.RealtimeSessionOptions): RealtimeSession_3;
 }
 
 // @public (undocumented)
@@ -5979,9 +6677,10 @@ export abstract class RealtimeSession extends EventEmitter {
     // (undocumented)
     close(): Promise<void>;
     abstract commitAudio(): Promise<void>;
-    // (undocumented)
     abstract generateReply(instructions?: string, options?: {
         signal?: AbortSignal;
+        toolChoice?: ToolChoice;
+        tools?: ToolContext;
     }): Promise<GenerationCreatedEvent>;
     abstract interrupt(): Promise<void>;
     // (undocumented)
@@ -6021,9 +6720,9 @@ export abstract class RealtimeSession extends EventEmitter {
 //
 // @public (undocumented)
 class RealtimeSession_3 extends RealtimeSession_2 {
-    constructor(realtimeModel: RealtimeModel_2, options?: {
-        turnDetectionDisabled?: boolean;
-    });
+    constructor(realtimeModel: RealtimeModel_2, options?: llm_2.RealtimeSessionOptions);
+    // @internal (undocumented)
+    protected get acceptsEmptyDeleteAcknowledgement(): boolean;
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
@@ -6035,7 +6734,7 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     // (undocumented)
     protected createToolsUpdateEvent(tools: ToolContext): api_proto.SessionUpdateEvent;
     // (undocumented)
-    protected createWsConn(): Promise<default_2>;
+    protected createWsConn(): Promise<WebSocket_2>;
     // (undocumented)
     protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void;
     // (undocumented)
@@ -6054,6 +6753,16 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     protected isFatalError(error: unknown): boolean;
     // (undocumented)
     protected resetInputTurnState(): void;
+    // @internal (undocumented)
+    protected waitForSocketRecycle(ws: WebSocket_2, signal: AbortSignal): Promise<void>;
+}
+
+// @public
+export interface RealtimeSessionOptions {
+    chatCtx?: ChatContext;
+    instructions?: string;
+    tools?: ToolContext;
+    turnDetectionDisabled?: boolean;
 }
 
 // @public (undocumented)
@@ -6145,6 +6854,7 @@ export class RemoteSession extends RemoteSession_base {
     sendMessage(text: string, responseTimeout?: number): Promise<AgentSession_2.SessionResponse_RunInputResponse>;
     // (undocumented)
     start(): Promise<void>;
+    waitForReady(timeout?: number, retryInterval?: number): Promise<void>;
 }
 
 // @public (undocumented)
@@ -6157,14 +6867,16 @@ export type RemoteSessionCallbacks = {
     function_tools_executed: (ev: AgentSession_2.AgentSessionEvent_FunctionToolsExecuted) => void;
     overlapping_speech: (ev: AgentSession_2.AgentSessionEvent_OverlappingSpeech) => void;
     amd_prediction: (ev: AgentSession_2.AgentSessionEvent_AmdPrediction) => void;
+    amd_completed: (ev: AgentSession_2.AgentSessionEvent_AmdCompleted) => void;
     eot_prediction: (ev: AgentSession_2.AgentSessionEvent_EotPrediction) => void;
     session_usage: (ev: AgentSession_2.AgentSessionEvent_SessionUsageUpdated) => void;
     debug_message: (ev: AgentSession_2.DebugMessage) => void;
+    session_closed: (ev: AgentSession_2.AgentSessionEvent_SessionClosed) => void;
     error: (ev: AgentSession_2.AgentSessionEvent_Error) => void;
 };
 
 // @public (undocumented)
-export type RemoteSessionEventTypes = 'agent_false_interruption' | 'agent_state_changed' | 'user_state_changed' | 'conversation_item_added' | 'user_input_transcribed' | 'function_tools_executed' | 'overlapping_speech' | 'amd_prediction' | 'eot_prediction' | 'session_usage' | 'debug_message' | 'error';
+export type RemoteSessionEventTypes = 'agent_false_interruption' | 'agent_state_changed' | 'user_state_changed' | 'conversation_item_added' | 'user_input_transcribed' | 'function_tools_executed' | 'overlapping_speech' | 'amd_prediction' | 'amd_completed' | 'eot_prediction' | 'session_usage' | 'debug_message' | 'session_closed' | 'error';
 
 // @public (undocumented)
 function replace(replacements: Record<string, string>, options?: {
@@ -6272,6 +6984,8 @@ export class RoomIO {
     get transcriptionOutput(): TextOutput | undefined;
     // (undocumented)
     unsetParticipant(): void;
+    // @internal
+    _waitForLinkedParticipant(): Promise<RemoteParticipant>;
 }
 
 // @public (undocumented)
@@ -6291,12 +7005,12 @@ export interface RoomOutputOptions {
 // @public (undocumented)
 export class RoomSessionTransport extends SessionTransport {
     // (undocumented)
-    [Symbol.asyncIterator](): AsyncIterator<AgentSession_2.AgentSessionMessage>;
+    [Symbol.asyncIterator](signal?: AbortSignal): AsyncIterator<AgentSession_2.AgentSessionMessage>;
     constructor(room: Room, roomIO: RoomIO);
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
-    sendMessage(msg: AgentSession_2.AgentSessionMessage): Promise<void>;
+    sendMessage(msg: AgentSession_2.AgentSessionMessage, signal?: AbortSignal): Promise<void>;
     // (undocumented)
     start(): Promise<void>;
 }
@@ -6374,10 +7088,14 @@ export class RunContext<UserData = UnknownUserData> {
     _makeUpdatePair(message: unknown, callIdSuffix?: string): [FunctionCall, FunctionCallOutput];
     // (undocumented)
     _recordUpdatePair(pair: [FunctionCall, FunctionCallOutput]): void;
+    // @internal (undocumented)
+    _replyToolChoice?: ToolChoice;
     // (undocumented)
     readonly session: AgentSession<UserData>;
     // (undocumented)
     readonly speechHandle: SpeechHandle;
+    // @internal (undocumented)
+    _suppressReply: boolean;
     // Warning: (ae-forgotten-export) The symbol "RunContextUpdateOptions" needs to be exported by the entry point index.d.ts
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "RunContextUpdateOptions"
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "RunContextUpdateOptions"
@@ -6406,6 +7124,11 @@ export type RunningJobInfo = {
     acceptedAt?: number;
     assignedAt?: number;
     launchedAt?: number;
+    receivedMonoUs?: number;
+    acceptedMonoUs?: number;
+    assignedMonoUs?: number;
+    launchedMonoUs?: number;
+    launchedWarm?: boolean;
 };
 
 // @public
@@ -6428,10 +7151,14 @@ class RunResult<T = unknown> {
         oldAgent?: Agent;
         newAgent: Agent;
     }): void;
+    // @internal
+    _cancel(): Promise<void>;
     done(): boolean;
     get events(): RunEvent[];
     get expect(): RunAssert;
     get finalOutput(): T;
+    // @internal
+    _isActive(): boolean;
     // @internal
     _itemAdded(item: ChatItem): void;
     // @internal (undocumented)
@@ -6469,10 +7196,40 @@ export type ScenarioUserdata = {
     [key: string]: unknown;
 };
 
+// @public
+export class Score {
+    constructor(prompt: string, levels: string[]);
+    // (undocumented)
+    readonly kind: "score";
+    // (undocumented)
+    readonly levels: string[];
+    // (undocumented)
+    readonly prompt: string;
+}
+
+// @public (undocumented)
+export class ScoreResult {
+    constructor(input: {
+        value: number;
+        probabilities: Record<number, number>;
+        levels: string[];
+        providerData?: Record<string, unknown>;
+    });
+    // (undocumented)
+    readonly kind: "score";
+    // (undocumented)
+    levels: string[];
+    probabilities: Record<number, number>;
+    // (undocumented)
+    providerData: Record<string, unknown>;
+    // (undocumented)
+    value: number;
+}
+
 // @public (undocumented)
 const sendDtmfEvents: FunctionTool<    {
 events: ("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "#" | "*" | "A" | "B" | "C" | "D")[];
-}, unknown, string>;
+}, unknown, ToolResult>;
 
 // @public (undocumented)
 abstract class SentenceStream {
@@ -6574,6 +7331,7 @@ export class ServerOptions {
         wsURL?: string;
         apiKey?: string;
         apiSecret?: string;
+        token?: string;
         workerToken?: string;
         host?: string;
         port?: number;
@@ -6628,6 +7386,7 @@ export class ServerOptions {
     shutdownProcessTimeout: number;
     // (undocumented)
     simulation: boolean;
+    token?: string;
     // (undocumented)
     workerToken?: string;
     // (undocumented)
@@ -6642,23 +7401,28 @@ export interface SessionConnectOptions {
     ttsConnOptions?: Partial<APIConnectOptions>;
 }
 
-// @public (undocumented)
+// @public
 export class SessionHost {
     constructor(transport: SessionTransport, audioInput?: TcpAudioInput, audioOutput?: TcpAudioOutput);
-    // (undocumented)
+    get attachedSession(): AgentSession | undefined;
     close(): Promise<void>;
+    // @internal
+    _onAmdCompleted(event: AMDCompletedEvent): void;
     // @internal
     _onAmdPrediction(event: AMDPredictionEvent): void;
     // @internal
     _onEotPrediction(event: EotPredictionEvent): void;
-    // (undocumented)
     registerSession(session: AgentSession): void;
     // (undocumented)
     start(): Promise<void>;
+    unregisterSession(): void;
+    // @internal
+    _waitForSimulationFinalized(): Promise<void>;
 }
 
 // @public (undocumented)
 export interface SessionReport {
+    agentName?: string;
     audioRecordingPath?: string;
     audioRecordingStartedAt?: number;
     // (undocumented)
@@ -6684,7 +7448,14 @@ export interface SessionReport {
 }
 
 // @public (undocumented)
+export interface SessionReportJSONOptions {
+    includeChatHistory?: boolean;
+    includeEvents?: boolean;
+}
+
+// @public (undocumented)
 export interface SessionReportOptions {
+    agentName?: string;
     audioRecordingPath?: string;
     audioRecordingStartedAt?: number;
     // (undocumented)
@@ -6707,16 +7478,14 @@ export interface SessionReportOptions {
 }
 
 // @public (undocumented)
-export function sessionReportToJSON(report: SessionReport): Record<string, unknown>;
+export function sessionReportToJSON(report: SessionReport, jsonOptions?: SessionReportJSONOptions): Record<string, unknown>;
 
 // @public (undocumented)
 export abstract class SessionTransport {
-    // (undocumented)
-    abstract [Symbol.asyncIterator](): AsyncIterator<AgentSession_2.AgentSessionMessage>;
+    abstract [Symbol.asyncIterator](signal?: AbortSignal): AsyncIterator<AgentSession_2.AgentSessionMessage>;
     // (undocumented)
     abstract close(): Promise<void>;
-    // (undocumented)
-    abstract sendMessage(msg: AgentSession_2.AgentSessionMessage): Promise<void>;
+    abstract sendMessage(msg: AgentSession_2.AgentSessionMessage, signal?: AbortSignal): Promise<void>;
     // (undocumented)
     start(): Promise<void>;
 }
@@ -7004,6 +7773,8 @@ export class SpeechHandle {
     _authorizedAt?: number;
     // @internal (undocumented)
     _authorizeGeneration(): void;
+    // @internal
+    _bypassAuthorizationPause: boolean;
     // @internal (undocumented)
     _cancel(source?: InterruptionSource): SpeechHandle;
     // (undocumented)
@@ -7173,6 +7944,8 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected input: AsyncIterableQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
     // (undocumented)
     abstract label: string;
+    get manualFlush(): boolean;
+    protected markProviderProgress(): void;
     // (undocumented)
     protected monitorMetrics(): Promise<void>;
     // (undocumented)
@@ -7206,11 +7979,19 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
 
 // @public (undocumented)
 class SpeechStream_2<TModel extends STTModels> extends SpeechStream {
-    constructor(sttImpl: STT_2<TModel>, opts: InferenceSTTOptions<TModel>, connOptions: APIConnectOptions);
+    constructor(sttImpl: STT_2<TModel>, opts: InferenceSTTOptions<TModel>, connOptions: APIConnectOptions, extraHeaders?: Record<string, string>);
+    // (undocumented)
+    endInput(): void;
+    // (undocumented)
+    flush(): void;
     // (undocumented)
     get label(): string;
+    // (undocumented)
+    get manualFlush(): boolean;
     // @internal (undocumented)
     _pendingExtra?: Record<string, unknown>;
+    // (undocumented)
+    pushFrame(frame: AudioFrame): void;
     // (undocumented)
     protected run(): Promise<void>;
     // @internal (undocumented)
@@ -7301,6 +8082,8 @@ declare namespace stream {
 // @public (undocumented)
 class StreamAdapter extends STT {
     constructor(stt: STT, vad: VAD);
+    // (undocumented)
+    close(): Promise<void>;
     // (undocumented)
     label: string;
     // (undocumented)
@@ -7466,9 +8249,10 @@ class STT_2<TModel extends STTModels> extends STT {
         fallback?: STTFallbackModelType | STTFallbackModelType[];
         connOptions?: APIConnectOptions;
         vad?: VAD;
+        externalEndpointing?: boolean;
     });
     // (undocumented)
-    connectWs(timeout: number): Promise<WebSocket_2>;
+    connectWs(timeout: number, opts?: InferenceSTTOptions<TModel>, sessionKeyterms?: string[], handoffProbeId?: string, extraHeaders?: Record<string, string>): Promise<WebSocket_2>;
     // (undocumented)
     static fromModelString(modelString: string): STT_2<AnyString>;
     // (undocumented)
@@ -7483,16 +8267,18 @@ class STT_2<TModel extends STTModels> extends STT {
     protected _recognize(_: AudioBuffer_2): Promise<SpeechEvent>;
     // @internal
     _sessionKeyterms: string[];
-    // (undocumented)
     stream(options?: {
         language?: STTLanguages | string;
         connOptions?: APIConnectOptions;
+        extraHeaders?: Record<string, string>;
     }): SpeechStream_2<TModel>;
     // (undocumented)
     updateOptions(opts: Partial<Pick<InferenceSTTOptions<TModel>, 'model' | 'language' | 'modelOptions'>>): void;
     // (undocumented)
     _updateSessionKeyterms(keyterms: string[]): void;
     get vadPromise(): Promise<VAD | undefined>;
+    // @internal
+    _warnLanguageHintIgnored(model: string | undefined, language: string | undefined): void;
 }
 
 declare namespace stt_2 {
@@ -7542,6 +8328,7 @@ interface STTCapabilities {
     // (undocumented)
     interimResults: boolean;
     keyterms?: boolean;
+    manualFlush?: boolean;
     // (undocumented)
     streaming: boolean;
 }
@@ -7601,6 +8388,8 @@ interface SynthesizedAudio {
     deltaText?: string;
     final: boolean;
     frame: AudioFrame;
+    // @internal
+    providerRequestId?: string;
     requestId: string;
     segmentId: string;
     timedTranscripts?: TimedString[];
@@ -7618,6 +8407,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     close(): void;
     // (undocumented)
     protected closed: boolean;
+    protected closeInput(): void;
     // (undocumented)
     protected connOptions: APIConnectOptions;
     protected emitMetrics: boolean;
@@ -7634,6 +8424,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     //
     // (undocumented)
     protected input: AsyncIterableQueue<string | typeof SynthesizeStream.FLUSH_SENTINEL>;
+    protected readonly inputRetryMode: 'replay' | 'stream' | 'resume';
     // (undocumented)
     abstract label: string;
     // Warning: (ae-forgotten-export) The symbol "SynthesizeStreamStartedTime" needs to be exported by the entry point index.d.ts
@@ -7673,6 +8464,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     protected get ttsRequestSpan(): Span | undefined;
     // (undocumented)
     updateInputStream(text: ReadableStream_2<string>): void;
+    protected writeInput(item: string | typeof SynthesizeStream.FLUSH_SENTINEL): void;
 }
 
 // @public (undocumented)
@@ -7788,12 +8580,12 @@ export class TcpAudioOutput extends AudioOutput {
 // @public
 export class TcpSessionTransport extends SessionTransport {
     // (undocumented)
-    [Symbol.asyncIterator](): AsyncIterableIterator<AgentSession_2.AgentSessionMessage>;
+    [Symbol.asyncIterator](signal?: AbortSignal): AsyncIterableIterator<AgentSession_2.AgentSessionMessage>;
     constructor(host: string, port: number);
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
-    sendMessage(msg: AgentSession_2.AgentSessionMessage): Promise<void>;
+    sendMessage(msg: AgentSession_2.AgentSessionMessage, signal?: AbortSignal): Promise<void>;
     // (undocumented)
     start(): Promise<void>;
 }
@@ -7857,6 +8649,7 @@ declare namespace testing {
         RunResult,
         withMockTools,
         MockToolFn,
+        MockToolsOptions,
         MockToolsMap,
         RunOutputOptions,
         isAgentHandoffEvent,
@@ -8055,6 +8848,7 @@ export function tool<UserData = UnknownUserData, Schema extends ToolInputSchema<
 Result = unknown>(input: {
     name: string;
     description: string;
+    meta?: Record<string, unknown>;
     parameters?: Schema;
     execute: ToolExecuteFunction<ToolArgs<Schema>, UserData, Result>;
     flags?: number;
@@ -8066,6 +8860,7 @@ export function tool<UserData = UnknownUserData, Schema extends ToolInputSchema<
 Result = unknown>(input: {
     name?: never;
     description: string;
+    meta?: Record<string, unknown>;
     parameters?: Schema;
     execute: ToolExecuteFunction<ToolArgs<Schema>, UserData, Result>;
     flags?: number;
@@ -8174,6 +8969,17 @@ export interface ToolOptions<UserData = UnknownUserData> {
 }
 
 // @public
+export class ToolResult {
+    // (undocumented)
+    readonly [TOOL_RESULT_SYMBOL]: true;
+    constructor(output: unknown, options?: {
+        replyRequired?: boolean;
+    });
+    output: unknown;
+    replyRequired: boolean;
+}
+
+// @public
 export class Toolset {
     // (undocumented)
     readonly [TOOLSET_SYMBOL]: true;
@@ -8196,7 +9002,7 @@ export class Toolset {
 
 // @public
 export interface ToolsetContext {
-    updateTools(tools: readonly ToolContextEntry[]): void;
+    updateTools(tools: readonly ToolContextEntry[]): void | Promise<void>;
 }
 
 // @public
@@ -8328,6 +9134,8 @@ declare namespace traceTypes {
         ATTR_TTS_STREAMING,
         ATTR_TTS_LABEL,
         ATTR_RESPONSE_TTFB,
+        ATTR_EOU_MODEL,
+        ATTR_EOU_PROVIDER,
         ATTR_EOU_PROBABILITY,
         ATTR_EOU_UNLIKELY_THRESHOLD,
         ATTR_EOU_DELAY,
@@ -8359,6 +9167,7 @@ declare namespace traceTypes {
         ATTR_PREVIOUS_AGENT_LABEL,
         ATTR_FALLBACK_LABEL,
         ATTR_FALLBACK_INDEX,
+        ATTR_FALLBACK_RECOVERY,
         ATTR_IS_INTERRUPTION,
         ATTR_INTERRUPTION_PROBABILITY,
         ATTR_INTERRUPTION_TOTAL_DURATION,
@@ -8502,6 +9311,7 @@ abstract class TTS extends TTS_base {
 declare namespace tts {
     export {
         SynthesizedAudio,
+        FallbackActivatedEvent,
         TTSCapabilities,
         TTSCallbacks,
         TTS,
@@ -8551,6 +9361,7 @@ class TTS_2<TModel extends TTSModels> extends TTS {
         apiSecret?: string;
         modelOptions?: TTSOptions<TModel>;
         fallback?: TTSFallbackModelType | TTSFallbackModelType[];
+        disableSystemDefaultFallback?: boolean;
         connOptions?: APIConnectOptions;
     });
     // (undocumented)
@@ -8593,18 +9404,21 @@ declare namespace tts_2 {
         parseTTSModelString,
         hasAlignedTranscript,
         normalizeTTSFallback,
+        FallbackActivatedEvent,
         CartesiaModels_2 as CartesiaModels,
         DeepgramTTSModels,
         InworldModels,
         RimeModels,
         XaiTTSModels,
         FishAudioModels,
+        AssemblyAIModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
         RimeOptions,
         InworldOptions,
         XaiTTSOptions,
         FishAudioOptions,
+        AssemblyAIOptions_2 as AssemblyAIOptions,
         TTSModels,
         ModelWithVoice,
         TTSOptions,
@@ -8623,6 +9437,7 @@ export const TTS_INSTRUCTIONS_PLACEHOLDER = "{tts.markup.llm_instructions}";
 type TTSCallbacks = {
     ['metrics_collected']: (metrics: TTSMetrics) => void;
     ['error']: (error: TTSError) => void;
+    ['fallback_activated']: (event: FallbackActivatedEvent) => void;
 };
 
 // @public
@@ -8681,7 +9496,7 @@ export type TTSMetrics = {
 };
 
 // @public (undocumented)
-type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AnyString;
+type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | AnyString;
 
 // @public (undocumented)
 export type TTSModelUsage = {
@@ -8695,7 +9510,7 @@ export type TTSModelUsage = {
 };
 
 // @public (undocumented)
-type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : Record<string, unknown>;
+type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : Record<string, unknown>;
 
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
@@ -8872,11 +9687,12 @@ export type UserInputTranscribedEvent = {
 // @public (undocumented)
 export type UserState = 'speaking' | 'listening' | 'away';
 
-// @public (undocumented)
+// @public
 export type UserStateChangedEvent = {
     type: 'user_state_changed';
     oldState: UserState;
     newState: UserState;
+    speechTimestamp?: number;
     createdAt: number;
 };
 
@@ -9115,11 +9931,18 @@ declare namespace voice {
         testing,
         RunOutputOptions,
         textTransforms,
-        AMDCategory,
-        AMDPredictionEvent,
-        AMDCallbacks,
-        AMDOptions,
         AMD,
+        AMDOptions,
+        AMDCallbacks,
+        AMDCategory,
+        AMDCompletedEvent,
+        AMDLifecycle,
+        AMDMenuObservedEvent,
+        AMDPredictionEvent,
+        AMDReason,
+        IVRMenuOption,
+        isHumanPrediction,
+        isMachinePrediction,
         AvatarSessionCallbacks,
         AvatarSession,
         DataStreamAudioOutputOptions,
@@ -9180,6 +10003,7 @@ declare namespace voice {
         sessionReportToJSON,
         SessionReport,
         SessionReportOptions,
+        SessionReportJSONOptions,
         TranscriptionOutputOptions,
         ParticipantTranscriptionOutputOptions,
         ParticipantTranscriptionOutput,
@@ -9345,7 +10169,7 @@ function withInferenceTracking<T>(fn: (marker: InferenceMarker) => T, options?: 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "Disposable"
 //
 // @public
-function withMockTools(agent: AgentConstructor, mocks: Record<string, MockToolFn>): Disposable;
+function withMockTools(agent: AgentConstructor, mocks: Record<string, MockToolFn>, options?: MockToolsOptions): Disposable;
 
 // @public (undocumented)
 export function withResolvers<T = unknown>(): {
@@ -9461,7 +10285,7 @@ interface XaiOptions {
 type XAIRealtimeModels = 'xai/grok-voice' | 'xai/grok-voice-latest' | 'xai/grok-voice-3.0';
 
 // @public (undocumented)
-type XaiSTTModels = 'xai/stt-1';
+type XaiSTTModels = 'xai/stt-1' | 'xai/stt-2';
 
 // @public (undocumented)
 type XaiTTSModels = 'xai/tts-1';
@@ -9482,25 +10306,21 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:280:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:372:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
-// src/llm/tool_context.ts:702:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
-// src/llm/tool_context.ts:746:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
-// src/metrics/base.ts:213:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
-// src/metrics/base.ts:217:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
-// src/stt/stt.ts:378:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
+// src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
+// src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
+// src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
+// src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
+// src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:411:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1091:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1808:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
-// src/voice/amd.ts:315:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "waitForTrackPublication" has more than one declaration; you need to add a TSDoc member reference selector
-// src/voice/amd.ts:315:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "gateListening"
-// src/voice/amd.ts:323:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "aclose"
-// src/voice/amd.ts:517:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "gateListening"
-// src/voice/events.ts:424:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:428:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1105:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:183:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
-// src/voice/testing/run_result.ts:93:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
+// src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 
 ```

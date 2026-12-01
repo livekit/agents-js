@@ -7,9 +7,15 @@ import { APIConnectionError, APIError } from '../_exceptions.js';
 import { initializeLogger } from '../log.js';
 import type { APIConnectOptions } from '../types.js';
 import { type AudioBuffer, delay } from '../utils.js';
+import { VAD, VADStream } from '../vad.js';
 import { FallbackAdapter } from './fallback_adapter.js';
 import { STT, type SpeechEvent, SpeechEventType, SpeechStream } from './stt.js';
-import { FakeSTT, RecognizeSentinel, emptyAudioFrame } from './testing/fake_stt.js';
+import {
+  FakeRecognizeStream,
+  FakeSTT,
+  RecognizeSentinel,
+  emptyAudioFrame,
+} from './testing/fake_stt.js';
 
 type RetryTimelineMode = 'outer' | 'child';
 
@@ -79,6 +85,30 @@ class RetryTimelineStream extends SpeechStream {
     for await (const _ of this.input) {
       /* drain */
     }
+  }
+}
+
+class FakeVAD extends VAD {
+  label = 'fake-vad';
+
+  constructor() {
+    super({ updateInterval: 100 });
+  }
+
+  stream(): VADStream {
+    return new (class extends VADStream {})(this);
+  }
+}
+
+class NonStreamingSTT extends FakeSTT {
+  closeCount = 0;
+
+  constructor() {
+    super({ capabilities: { streaming: false, interimResults: false } });
+  }
+
+  override async close(): Promise<void> {
+    this.closeCount++;
   }
 }
 
@@ -281,12 +311,66 @@ describe('FallbackAdapter', () => {
 
     expect(received).toHaveLength(0);
   });
+
+  it('close closes automatically created stream adapters', async () => {
+    const stt = new NonStreamingSTT();
+    const baseline = stt.listenerCount('metrics_collected');
+    const adapter = new FallbackAdapter({ sttInstances: [stt], vad: new FakeVAD() });
+
+    expect(stt.listenerCount('metrics_collected')).toBe(baseline + 1);
+
+    await adapter.close();
+
+    expect(stt.listenerCount('metrics_collected')).toBe(baseline);
+    expect(stt.closeCount).toBe(0);
+  });
 });
 
 describe('FallbackSpeechStream (streaming path)', () => {
   beforeAll(() => {
     initializeLogger({ pretty: false });
     process.on('unhandledRejection', () => {});
+  });
+
+  it("reports the live child's manual flush setting", async () => {
+    class FixedFlushStream extends FakeRecognizeStream {
+      readonly #manualFlush: boolean;
+
+      constructor(stt: FakeSTT, connOptions?: APIConnectOptions) {
+        super(stt, connOptions);
+        this.#manualFlush = stt.capabilities.manualFlush === true;
+      }
+
+      override get manualFlush(): boolean {
+        return this.#manualFlush;
+      }
+    }
+    class FixedFlushSTT extends FakeSTT {
+      setManualFlush(manualFlush: boolean): void {
+        this.updateCapabilities({ manualFlush });
+      }
+
+      override stream(options?: { connOptions?: APIConnectOptions }): FakeRecognizeStream {
+        const stream = new FixedFlushStream(this, options?.connOptions);
+        this.streamCh.put(stream);
+        return stream;
+      }
+    }
+
+    const instances = [new FixedFlushSTT(), new FixedFlushSTT()];
+    for (const instance of instances) instance.setManualFlush(true);
+    const adapter = new FallbackAdapter({ sttInstances: instances });
+    const stream = adapter.stream();
+    try {
+      await instances[0]!.streamCh.next();
+      instances[0]!.setManualFlush(false);
+      expect(adapter.capabilities.manualFlush).toBe(false);
+      expect(stream.manualFlush).toBe(true);
+      stream.endInput();
+    } finally {
+      stream.close();
+      await adapter.close();
+    }
   });
 
   it('forwards events from the primary without triggering fallback when it succeeds', async () => {
