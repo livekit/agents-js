@@ -1178,7 +1178,8 @@ export class AgentServer {
       }
     };
 
-    const req = new JobRequest(msg.job!, onReject, onAccept);
+    // JobRequest.accept() does not await the launch, so track it here: close() waits for it.
+    const req = new JobRequest(msg.job!, onReject, (args) => this.#trackTask(onAccept(args)));
     this.#logger
       .child({
         jobId: msg.job?.id,
@@ -1255,12 +1256,17 @@ export class AgentServer {
     const proc = this.#procPool.getByJobId(msg.jobId);
     if (proc === null) return;
 
-    const task = proc.close().catch((e) => this.#logger.error(e, 'Error terminating job'));
+    this.#trackTask(proc.close().catch((e) => this.#logger.error(e, 'Error terminating job')));
+  }
+
+  #trackTask(task: Promise<void>): Promise<void> {
     this.#tasks.push(task);
-    task.finally(() => {
+    const remove = () => {
       const index = this.#tasks.indexOf(task);
       if (index !== -1) this.#tasks.splice(index, 1);
-    });
+    };
+    void task.then(remove, remove);
+    return task;
   }
 
   async close() {
@@ -1275,10 +1281,12 @@ export class AgentServer {
     if (this.#loopMonitor) stopMonitoring(this.#loopMonitor);
     this.#loopMonitor = undefined;
 
+    // Let in-flight job requests finish launching their jobs before closing the pool: they
+    // accepted before shutdown. The pool then shuts those jobs down.
+    await ThrowsPromise.allSettled(this.#tasks);
     await this.#inferenceExecutor?.close();
     await this.#procPool.close();
     await this.#httpServer?.close();
-    await ThrowsPromise.allSettled(this.#tasks);
 
     this.#session?.close();
     await this.#close.await.catch(() => undefined);

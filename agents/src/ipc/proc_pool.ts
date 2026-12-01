@@ -16,7 +16,11 @@ import { monotonicUs } from './job_trace.js';
 const MAX_LAUNCH_ATTEMPTS = 3;
 const MAX_ACQUIRE_ATTEMPTS = 3;
 
+const POOL_CLOSED_ERROR = 'process pool closed before the job launched';
+
 type WarmedProc = { proc: JobExecutor; unlock: () => void };
+/** An executor taken for one launch. Warmed executors carry their pool slot until dispatch. */
+type AcquiredProc = { proc: JobExecutor; unlock?: () => void };
 
 type ProcPoolOptions = {
   agent: string;
@@ -162,35 +166,43 @@ export class ProcPool {
   /** @internal */
   async launchJobTask(info: RunningJobInfo, handle: JobLaunchHandle): Promise<Throws<void, Error>> {
     let lastError: Error | undefined;
+    let lastFailedStep: 'acquire' | 'dispatch' = 'dispatch';
     for (let attempt = 0; attempt < MAX_LAUNCH_ATTEMPTS; attempt++) {
-      if (handle.cancelled || this.closed) return;
+      if (handle.cancelled) return;
+      if (this.closed) throw new Error(POOL_CLOSED_ERROR);
       const warm = this.procMutex !== undefined && this.warmedProcQueue.items.length > 0;
-      let proc: JobExecutor | undefined;
+      let acquired: AcquiredProc | undefined;
       handle.setWaitingForExecutor(true);
       try {
-        if (this.procMutex) {
-          // Throws once warm initialization fails MAX_ACQUIRE_ATTEMPTS times, without a dispatch
-          // retry, as Python's _acquire_proc does.
-          proc = await this.#takeWarmedProc(handle);
-        } else {
-          try {
-            proc = await this.#startProc(handle);
-          } catch (error) {
-            lastError = error instanceof Error ? error : new Error(String(error));
-            if (handle.cancelled || this.closed) return;
-            if (attempt < MAX_LAUNCH_ATTEMPTS - 1) {
-              log().warn(
-                { jobId: info.job.id, attempt: attempt + 1, error },
-                'process failed to initialize, retrying',
-              );
-            }
-            continue;
-          }
+        acquired = this.procMutex
+          ? await this.#takeWarmedProc(handle)
+          : await this.#startProc(handle);
+      } catch (error) {
+        if (handle.cancelled) return;
+        if (this.closed) throw new Error(POOL_CLOSED_ERROR);
+        // Warm initialization failures end the launch here; they do not use dispatch attempts.
+        if (this.procMutex) throw error;
+        lastError = error instanceof Error ? error : new Error(String(error));
+        lastFailedStep = 'acquire';
+        if (attempt < MAX_LAUNCH_ATTEMPTS - 1) {
+          log().warn(
+            { jobId: info.job.id, attempt: attempt + 1, error },
+            'process failed to initialize, retrying',
+          );
         }
+        continue;
       } finally {
         handle.setWaitingForExecutor(false);
       }
-      if (!proc) return;
+
+      // cancel() accepts until the finally above, so check after it, then dispatch in this turn.
+      if (!acquired || handle.cancelled || this.closed) {
+        if (acquired) await this.#release(acquired);
+        if (handle.cancelled) return;
+        throw new Error(POOL_CLOSED_ERROR);
+      }
+      const { proc } = acquired;
+      acquired.unlock?.();
 
       try {
         info.launchedAt = Date.now();
@@ -202,14 +214,14 @@ export class ProcPool {
         return;
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        const failed = proc;
+        lastFailedStep = 'dispatch';
         this.trackTask(
-          failed
+          proc
             .close()
             .catch(() => undefined)
             .finally(() => {
               // procWatchTask owns removal of warmed executors.
-              if (!this.procMutex) this.#removeExecutor(failed);
+              if (!this.procMutex) this.#removeExecutor(proc);
             }),
         );
         if (attempt < MAX_LAUNCH_ATTEMPTS - 1) {
@@ -221,16 +233,17 @@ export class ProcPool {
       }
     }
 
-    if (handle.cancelled || this.closed) return;
     log().error(
       { jobId: info.job.id },
-      `failed to launch job after ${MAX_LAUNCH_ATTEMPTS} attempts`,
+      lastFailedStep === 'dispatch'
+        ? `failed to launch job on process after ${MAX_LAUNCH_ATTEMPTS} attempts`
+        : `failed to acquire process for job after ${MAX_LAUNCH_ATTEMPTS} attempts`,
     );
     throw lastError ?? new Error(`failed to launch job ${info.job.id}`);
   }
 
-  /** Take a warmed process, or return undefined if the launch is cancelled first. */
-  async #takeWarmedProc(handle: JobLaunchHandle): Promise<Throws<JobExecutor | undefined, Error>> {
+  /** Take a warmed process, or return undefined if cancellation or pool close ends the wait. */
+  async #takeWarmedProc(handle: JobLaunchHandle): Promise<Throws<AcquiredProc | undefined, Error>> {
     const exhausted = new AbortController();
     let failures = 0;
     const onInitFailure = () => {
@@ -251,11 +264,10 @@ export class ProcPool {
       );
     };
 
-    let entry: WarmedProc;
     this.#initFailureListeners.add(onInitFailure);
     try {
-      entry = await this.warmedProcQueue.get({
-        signal: AbortSignal.any([handle.signal, exhausted.signal]),
+      return await this.warmedProcQueue.get({
+        signal: AbortSignal.any([handle.signal, this.controller.signal, exhausted.signal]),
       });
     } catch (error) {
       if (handle.cancelled || this.closed) return undefined;
@@ -263,23 +275,10 @@ export class ProcPool {
     } finally {
       this.#initFailureListeners.delete(onInitFailure);
     }
-
-    if (handle.cancelled || this.closed) {
-      // The queue getter can take an executor before termination wakes the waiter.
-      // The executor may have exited in the meantime.
-      if (!this.closed && this.executors.includes(entry.proc)) {
-        await this.warmedProcQueue.put(entry);
-      } else {
-        entry.unlock();
-      }
-      return undefined;
-    }
-    entry.unlock();
-    return entry.proc;
   }
 
-  /** Start a process for one job, or return undefined if the launch is cancelled first. */
-  async #startProc(handle: JobLaunchHandle): Promise<Throws<JobExecutor | undefined, Error>> {
+  /** Start a process for one job, or return undefined if cancellation or pool close comes first. */
+  async #startProc(handle: JobLaunchHandle): Promise<Throws<AcquiredProc | undefined, Error>> {
     const proc: JobProcExecutor = new JobProcExecutor({
       agent: this.agent,
       inferenceExecutor: this.inferenceExecutor,
@@ -299,19 +298,20 @@ export class ProcPool {
       await proc.start();
       await proc.initialize({ sessionEndTimeout: this.sessionEndTimeout });
     })();
-    const cancelled = new Promise<void>((resolve) => {
-      if (handle.cancelled) resolve();
-      else handle.signal.addEventListener('abort', () => resolve(), { once: true });
+    const stop = AbortSignal.any([handle.signal, this.controller.signal]);
+    const stopped = new Promise<void>((resolve) => {
+      if (stop.aborted) resolve();
+      else stop.addEventListener('abort', () => resolve(), { once: true });
     });
     try {
-      await Promise.race([initialization, cancelled]);
+      await Promise.race([initialization, stopped]);
     } catch (error) {
       await proc.close().catch(() => undefined);
       this.#removeExecutor(proc);
       throw error;
     }
 
-    if (handle.cancelled) {
+    if (stop.aborted) {
       this.trackTask(
         initialization
           .catch(() => undefined)
@@ -320,7 +320,25 @@ export class ProcPool {
       );
       return undefined;
     }
-    return proc;
+    return { proc };
+  }
+
+  /** Return an executor that a cancelled or closed launch took but did not use. */
+  async #release({ proc, unlock }: AcquiredProc): Promise<void> {
+    if (!unlock) {
+      this.trackTask(
+        proc
+          .close()
+          .catch(() => undefined)
+          .finally(() => this.#removeExecutor(proc)),
+      );
+    } else if (!this.closed && this.executors.includes(proc)) {
+      // The queue getter can take an executor before termination wakes the waiter.
+      await this.warmedProcQueue.put({ proc, unlock });
+    } else {
+      // The executor exited in the meantime, or close() already closes every executor.
+      unlock();
+    }
   }
 
   #removeExecutor(proc: JobExecutor): void {
@@ -412,8 +430,8 @@ export class ProcPool {
       return;
     }
     this.closed = true;
+    // Ends launches still waiting for an executor: they fail with POOL_CLOSED_ERROR.
     const launches = [...this.launchHandles];
-    launches.forEach((handle) => handle.cancel());
     this.controller.abort();
     const executors = new Set(this.executors);
     this.warmedProcQueue.items.forEach((e) => {

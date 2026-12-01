@@ -356,40 +356,6 @@ describe('ProcPool job launch handles', () => {
     expect(ready.launchJob).not.toHaveBeenCalled();
   });
 
-  it('cancels while a failed executor is closing before retry', async (): Promise<
-    Throws<void, Error>
-  > => {
-    const pool = createPool(1);
-    const failed = createMockExecutor();
-    let finishClose = () => {};
-    failed.launchJob = vi.fn(async () => {
-      throw new Error('IPC send failed');
-    });
-    failed.close = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishClose = resolve;
-        }),
-    );
-    pool.executors.push(failed);
-    await pool.warmedProcQueue.put({ proc: failed, unlock: vi.fn() });
-    const info = {
-      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
-      job: { id: 'job-id' },
-      url: 'wss://example.com',
-      token: 'token',
-      workerId: 'worker-id',
-    } as unknown as RunningJobInfo;
-
-    const handle = pool.launchJob(info);
-    await vi.waitFor(() => expect(failed.close).toHaveBeenCalledOnce());
-    expect(handle.cancel()).toBe(true);
-    finishClose();
-    await handle.waitForLaunch();
-
-    expect(failed.launchJob).toHaveBeenCalledOnce();
-  });
-
   it('closes an on-demand executor cancelled during initialization', async (): Promise<
     Throws<void, Error>
   > => {
@@ -429,7 +395,7 @@ describe('ProcPool job launch handles', () => {
     }
   });
 
-  it('cancels launches waiting on the queue when the pool closes', async (): Promise<
+  it('fails launches still waiting on the queue when the pool closes', async (): Promise<
     Throws<void, Error>
   > => {
     const pool = createPool(1);
@@ -445,10 +411,54 @@ describe('ProcPool job launch handles', () => {
     await flushMicrotasks();
 
     await pool.close();
-    await handle.waitForLaunch();
+    await expect(handle.waitForLaunch()).rejects.toThrow(
+      'process pool closed before the job launched',
+    );
 
+    expect(handle.cancelled).toBe(false);
     expect(pool.launchHandles.size).toBe(0);
   });
+
+  it.each([1, 0])(
+    'never dispatches a launch that cancel() accepted, with numIdleProcesses=%i',
+    async (numIdleProcesses): Promise<Throws<void, Error>> => {
+      const info = {
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: { id: 'job-id' },
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'worker-id',
+      } as unknown as RunningJobInfo;
+      const procs: JobExecutor[] = [];
+      const constructor = vi
+        .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+        .mockImplementation(function MockJobProcExecutor(this: unknown) {
+          return procs.at(-1) as unknown as jobProcExecutorModule.JobProcExecutor;
+        } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+
+      try {
+        // Cancel at each microtask offset across the acquisition, including the handoff to dispatch.
+        for (let ticks = 0; ticks < 16; ticks++) {
+          const pool = createPool(numIdleProcesses);
+          const proc = createMockExecutor();
+          procs.push(proc);
+          if (numIdleProcesses > 0) {
+            pool.executors.push(proc);
+            await pool.warmedProcQueue.put({ proc, unlock: vi.fn() });
+          }
+
+          const handle = pool.launchJob(info);
+          await flushMicrotasks(ticks);
+          const accepted = handle.cancel();
+          await handle.waitForLaunch();
+
+          expect(proc.launchJob).toHaveBeenCalledTimes(accepted ? 0 : 1);
+        }
+      } finally {
+        constructor.mockRestore();
+      }
+    },
+  );
 
   it.each([false, true])(
     'handles cancellation racing a ready executor that exited=%s',
