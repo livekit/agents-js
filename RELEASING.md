@@ -67,7 +67,7 @@ Find the cause first. The paths by cause are in the
 |---|---|
 | A job failed for a transient reason | `gh run rerun <run-id> --failed` |
 | The workflow file needed a fix, and the fix is on `main` | `gh workflow run release.yml -f ref=<tag>` |
-| The docs upload or the downstream dispatch failed | `gh run rerun <run-id> --failed`. Both are safe to re-run. |
+| The docs upload or the downstream dispatch failed | `gh run rerun <run-id> --failed`. If a newer release uploaded docs since, do not re-run the docs upload. It overwrites the newer docs. |
 | The released commit is wrong | `verwalter release --abandon <tag>`, then a changeset and the next version |
 
 ## After a release

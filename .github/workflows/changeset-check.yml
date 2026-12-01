@@ -28,6 +28,10 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
+      # `pnpm publish` resolves `workspace:*` from node_modules, so the
+      # dry run on a release PR needs the workspace links.
+      - if: startsWith(github.head_ref, 'release/')
+        run: pnpm install --frozen-lockfile
       - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
           command: check
