@@ -78,6 +78,8 @@ export type XAIModels =
   | 'xai/grok-4.3'
   | 'xai/grok-4.5';
 
+export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+
 type ChatCompletionPredictionContentParam =
   Expand<OpenAI.Chat.Completions.ChatCompletionPredictionContent>;
 type WebSearchOptions = Expand<OpenAI.Chat.Completions.ChatCompletionCreateParams.WebSearchOptions>;
@@ -124,6 +126,7 @@ export type LLMModels =
   | DeepSeekModels
   | ZAIModels
   | XAIModels
+  | MetaModels
   | AnyString;
 
 const REASONING_UNSUPPORTED_PARAMS = new Set([
