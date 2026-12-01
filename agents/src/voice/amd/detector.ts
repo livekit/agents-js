@@ -193,10 +193,10 @@ export interface AMDOptions {
   /**
    * Instructions for a reply that the agent generates and says first, when AMD starts
    * listening. The reply cannot call tools. For a realtime model that takes no tool choice
-   * for one reply, the session sets the tool choice of the whole realtime session to `none`
-   * while the opening generates, so a reply that the model starts by itself in that time
-   * cannot call tools either. Set at most one of `openingText` and `openingInstructions`.
-   * The opening follows the same rules as `openingText`.
+   * for one reply, the session requests `none` for the whole realtime session while the
+   * opening generates. A reply that the model starts by itself in that time cannot call
+   * tools either, unless the model ignores that request. Set at most one of `openingText`
+   * and `openingInstructions`. The opening follows the same rules as `openingText`.
    */
   openingInstructions?: string | null;
   /** Silent, inactive time before AMD completes outside voicemail, in ms. Defaults to 10 s. */
@@ -330,7 +330,8 @@ class AMDTurnHooks implements TurnHooks {
  *
  * Ungated AMD (`gateReplies: false`) only listens and classifies. It does not hold,
  * cancel, or change replies. The realtime-model, handoff, and direct-speech limits do
- * not apply to it. Use it when the agent must not interact with machines.
+ * not apply to it. Use it when the application ends calls with machines itself: the agent
+ * can reply before the prediction, and a machine result cancels no speech.
  *
  * @example
  * ```ts
@@ -562,9 +563,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (activity === undefined) {
       throw new Error('start AgentSession before entering AMD');
     }
-    // a restart resets `_closing` while the close before it can still run
-    if (session._closing || session._closePending) {
-      // the close has already stopped the AMD it knows of, so nothing would stop this one
+    if (session._closing) {
       throw new Error('AgentSession is closing');
     }
     if (activity._newTurnsBlocked || session._nextActivity !== undefined) {

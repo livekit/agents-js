@@ -719,11 +719,6 @@ export class AgentSession<
     return this.closing;
   }
 
-  /** @internal - Whether a close has started and not ended, also after a restart. */
-  get _closePending(): boolean {
-    return this.closingTask !== null;
-  }
-
   /**
    * Aborted when shutdown starts, before the activity drains or Agent.onExit() runs.
    * Use this signal to release work that activity teardown can await.

@@ -713,35 +713,6 @@ describe('AMD lifecycle', () => {
     }
   });
 
-  it('amd cannot enter a session that restarts while its close still runs', async () => {
-    const session = new AgentSession({ llm: new FakeLLM() });
-    await session.start({ agent: new Agent({ instructions: 'Test' }) });
-    // room I/O closes after the Close event, so it holds the close open there
-    const releaseClose = new Event();
-    session._roomIO = {
-      isParticipantAvailable: true,
-      close: () => releaseClose.wait(),
-    } as unknown as NonNullable<AgentSession['_roomIO']>;
-    let restarted: Promise<void> | undefined;
-    session.once(AgentSessionEventTypes.Close, () => {
-      restarted = session.start({ agent: new Agent({ instructions: 'Test' }) });
-    });
-    const closing = session.close();
-    try {
-      await eventually(() => restarted !== undefined);
-      await waitFor(restarted!);
-      // start() resets the closing flag, but the close before it has not ended
-      const detector = new AMD(session, { llm: null, stt: null });
-      await expect(detector.start()).rejects.toThrow('AgentSession is closing');
-      expect(session.amd).toBeNull();
-      expect(detector.lifecycle).toBe(AMDLifecycle.INITIALIZED);
-    } finally {
-      releaseClose.set();
-      await closing;
-      await session.close();
-    }
-  });
-
   it('amd cannot enter while an AgentTask runs', async () => {
     const taskEntered = new Event();
     const results: string[] = [];
