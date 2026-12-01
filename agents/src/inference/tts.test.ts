@@ -4,7 +4,8 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { type WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
+import { APIConnectionError, APIStatusError } from '../_exceptions.js';
 import * as agents from '../index.js';
 import { normalizeLanguage } from '../language.js';
 import { initializeLogger } from '../log.js';
@@ -146,9 +147,106 @@ describe('Inference TTS connection', () => {
   });
 });
 
+type GatewayPacket = { type: string; transcript?: string };
+
+/** Feed text to a TTS stream backed by an in-process gateway and return the input transcripts. */
+async function captureInputTranscripts(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+): Promise<Array<string | undefined>> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const packets: GatewayPacket[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as GatewayPacket;
+      packets.push(event);
+      if (event.type === 'session.create') {
+        socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+      } else if (event.type === 'session.flush') {
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      }
+    });
+  });
+  const tts = makeTts({
+    model,
+    baseURL: `http://127.0.0.1:${port}`,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1_000 },
+  });
+  tts._setExpressive(expressive);
+  const stream = tts.stream();
+  let input!: ReadableStreamDefaultController<string>;
+  stream.updateInputStream(
+    new ReadableStream<string>({
+      start(controller) {
+        input = controller;
+      },
+    }),
+  );
+
+  try {
+    await feed(input, packets);
+    input.close();
+    for await (const _event of stream) {
+      // Drain the stream to completion.
+    }
+    return packets
+      .filter(({ type }) => type === 'input_transcript')
+      .map(({ transcript }) => transcript);
+  } finally {
+    await stream.close();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+describe('Inference TTS input streaming', () => {
+  it.each([
+    ['gradium/default', false, true],
+    ['gradium/gradium-tts-beta', false, true],
+    ['gradium/default', true, false],
+    ['xai/tts-1', false, false],
+  ] as const)(
+    'streams words for plain Gradium speech: %s expressive=%s',
+    async (model, expressive, streamWords) => {
+      const transcripts = await captureInputTranscripts(
+        model,
+        expressive,
+        async (input, packets) => {
+          input.enqueue('Hel');
+          input.enqueue('lo, how are ');
+          if (streamWords) {
+            await vi.waitFor(() =>
+              expect(packets.some(({ type }) => type === 'input_transcript')).toBe(true),
+            );
+          }
+          input.enqueue('you?');
+        },
+      );
+      expect(transcripts).toEqual(
+        streamWords ? ['Hello, ', 'how ', 'are ', 'you? '] : ['Hello, how are you? '],
+      );
+    },
+  );
+
+  it('keeps no-break spaces inside a streamed Gradium word', async () => {
+    // "1 234,56 €" groups the digits with U+202F and keeps the currency attached with U+00A0;
+    // the input chunk ends right after a no-break space
+    const transcripts = await captureInputTranscripts('gradium/default', false, async (input) => {
+      input.enqueue('Votre solde est de 1\u202F');
+      input.enqueue('234,56\u00A0€.');
+    });
+    expect(transcripts).toEqual(['Votre ', 'solde ', 'est ', 'de ', '1\u202F234,56\u00A0€. ']);
+  });
+});
+
 describe('Inference TTS session.create fallback', () => {
   const basePayload = {
     type: 'session.create',
+    handoff_protocol: 1,
     sample_rate: '16000',
     encoding: 'pcm_s16le',
     extra: {},
@@ -804,4 +902,185 @@ describe('Inference TTS releaseIdleConnections', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+describe('Inference TTS gateway drain', () => {
+  it.each(['close', 'socket error'])('reports %s during synthesis promptly', async (failure) => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.on('connection', (socket) => {
+      socket.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as { type: string };
+        if (event.type === 'session.create') {
+          socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+        } else if (event.type === 'session.flush' && failure === 'close') {
+          socket.close(1001);
+        }
+      });
+    });
+    const original = WebSocket.prototype.send;
+    const send = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      ...args: Parameters<WebSocket['send']>
+    ) {
+      const data = args[0];
+      if (
+        failure === 'socket error' &&
+        typeof data === 'string' &&
+        JSON.parse(data).type === 'session.flush'
+      ) {
+        queueMicrotask(() => this.emit('error', new Error('test transport error')));
+      }
+      return original.apply(this, args);
+    });
+    const tts = makeTts({
+      baseURL: `http://127.0.0.1:${port}`,
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 10_000 },
+    });
+    const errors: unknown[] = [];
+    tts.on('error', ({ error }) => errors.push(error));
+    const synth = tts.stream();
+    try {
+      synth.updateInputStream(
+        new ReadableStream<string>({
+          start(controller) {
+            controller.enqueue('Hello.');
+            controller.close();
+          },
+        }),
+      );
+      await vi.waitFor(
+        () =>
+          expect(errors[0]).toBeInstanceOf(
+            failure === 'close' ? APIStatusError : APIConnectionError,
+          ),
+        { timeout: 1_000 },
+      );
+    } finally {
+      send.mockRestore();
+      await synth.close();
+      await tts.close();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each(['idle', 'synthesizing', 'closed'])(
+    'gets the next turn off the %s pooled socket',
+    async (state) => {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const requests: Array<{ socket: WebSocket; event: Record<string, unknown> }> = [];
+      const tts = makeTts({
+        baseURL: `http://127.0.0.1:${port}`,
+        connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 2_000 },
+      });
+      server.on('connection', (socket) => {
+        socket.on('message', (raw) => {
+          const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+          requests.push({ socket, event });
+          if (event.type === 'session.create') {
+            socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+          }
+        });
+      });
+      const synthesize = async () => {
+        const synth = tts.stream();
+        try {
+          synth.updateInputStream(
+            new ReadableStream<string>({
+              start(controller) {
+                controller.enqueue('Hello.');
+                controller.close();
+              },
+            }),
+          );
+          const output = [];
+          for await (const frame of synth) {
+            if (typeof frame !== 'symbol') output.push(frame);
+          }
+          return output;
+        } finally {
+          await synth.close();
+        }
+      };
+      const sendAudio = (socket: WebSocket) => {
+        socket.send(
+          JSON.stringify({
+            type: 'output_audio',
+            session_id: 'session-1',
+            audio: Buffer.alloc(640).toString('base64'),
+          }),
+        );
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      };
+      try {
+        tts.prewarm();
+        await vi.waitFor(() => expect(requests[0]?.event.type).toBe('session.create'));
+        const first = requests[0]!.socket;
+        expect(requests[0]!.event.handoff_protocol).toBe(1);
+
+        const firstTurn = state === 'synthesizing' ? synthesize() : undefined;
+        if (firstTurn) {
+          void firstTurn.catch(() => {});
+          await vi.waitFor(() =>
+            expect(requests.some(({ event }) => event.type === 'session.flush')).toBe(true),
+          );
+        }
+
+        if (state === 'closed') {
+          const closed = once(first, 'close');
+          first.close();
+          await closed;
+        } else {
+          first.send(JSON.stringify({ type: 'session.handoff.request', handoff_id: 'tts-drain' }));
+        }
+        if (firstTurn) {
+          await new Promise((resolve) => setTimeout(resolve, 75));
+          expect(requests.filter(({ event }) => event.type === 'session.handoff.complete')).toEqual(
+            [],
+          );
+          sendAudio(first);
+          expect(await firstTurn).toHaveLength(1);
+        }
+
+        const expectedAck =
+          state === 'closed'
+            ? []
+            : [
+                {
+                  socket: first,
+                  event: { type: 'session.handoff.complete', handoff_id: 'tts-drain' },
+                },
+              ];
+        if (state !== 'closed') {
+          await vi.waitFor(() =>
+            expect(requests.filter(({ event }) => event.type === 'session.create')).toHaveLength(2),
+          );
+        }
+        expect(requests.filter(({ event }) => event.type === 'session.handoff.complete')).toEqual(
+          expectedAck,
+        );
+        const secondTurn = synthesize();
+        void secondTurn.catch(() => {});
+        await vi.waitFor(() =>
+          expect(requests.filter(({ event }) => event.type === 'session.create')).toHaveLength(2),
+        );
+        const next = requests.find(({ socket }) => socket !== first)!.socket;
+        await vi.waitFor(() =>
+          expect(
+            requests.some(({ socket, event }) => socket === next && event.type === 'session.flush'),
+          ).toBe(true),
+        );
+        sendAudio(next);
+        expect(await secondTurn).toHaveLength(1);
+      } finally {
+        await tts.close();
+        for (const client of server.clients) client.terminate();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
 });
