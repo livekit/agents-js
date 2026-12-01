@@ -1189,7 +1189,7 @@ export class AgentServer {
       })
       .info('received job request');
 
-    if (this.#draining) {
+    if (this.#draining || this.#closed) {
       this.#logger
         .child({
           jobId: msg.job?.id,
@@ -1197,7 +1197,7 @@ export class AgentServer {
           resuming: msg.resuming,
           agentName: this.#opts.agentName,
         })
-        .info('Worker is draining and no longer available, rejecting job');
+        .info('Worker is draining or closing and no longer available, rejecting job');
       await req.reject();
       return;
     }

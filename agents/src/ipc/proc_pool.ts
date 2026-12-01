@@ -299,9 +299,11 @@ export class ProcPool {
       await proc.initialize({ sessionEndTimeout: this.sessionEndTimeout });
     })();
     const stop = AbortSignal.any([handle.signal, this.controller.signal]);
+    let onStop = () => {};
     const stopped = new Promise<void>((resolve) => {
+      onStop = resolve;
       if (stop.aborted) resolve();
-      else stop.addEventListener('abort', () => resolve(), { once: true });
+      else stop.addEventListener('abort', onStop, { once: true });
     });
     try {
       await Promise.race([initialization, stopped]);
@@ -309,6 +311,10 @@ export class ProcPool {
       await proc.close().catch(() => undefined);
       this.#removeExecutor(proc);
       throw error;
+    } finally {
+      // The pool controller outlives this launch: a listener left on the combined signal keeps
+      // it alive until the pool closes.
+      stop.removeEventListener('abort', onStop);
     }
 
     if (stop.aborted) {

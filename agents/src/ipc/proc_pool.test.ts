@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { Throws } from '@livekit/throws-transformer/throws';
+import { getEventListeners } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunningJobInfo } from '../job.js';
 import { type JobExecutor, JobStatus } from './job_executor.js';
@@ -391,6 +392,43 @@ describe('ProcPool job launch handles', () => {
       expect(proc.close).toHaveBeenCalledOnce();
       expect(pool.executors).toEqual([]);
     } finally {
+      constructor.mockRestore();
+    }
+  });
+
+  it('removes its abort listener once an on-demand process is ready', async (): Promise<
+    Throws<void, Error>
+  > => {
+    const pool = createPool(0);
+    const proc = createMockExecutor();
+    const constructor = vi
+      .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+      .mockImplementation(function MockJobProcExecutor(this: unknown) {
+        return proc as unknown as jobProcExecutorModule.JobProcExecutor;
+      } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+    const any = AbortSignal.any.bind(AbortSignal);
+    const signals: AbortSignal[] = [];
+    const anySpy = vi.spyOn(AbortSignal, 'any').mockImplementation((sources) => {
+      const signal = any(sources);
+      signals.push(signal);
+      return signal;
+    });
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+
+    try {
+      await pool.launchJob(info).waitForLaunch();
+
+      expect(proc.launchJob).toHaveBeenCalledOnce();
+      expect(signals).toHaveLength(1);
+      expect(getEventListeners(signals[0]!, 'abort')).toEqual([]);
+    } finally {
+      anySpy.mockRestore();
       constructor.mockRestore();
     }
   });

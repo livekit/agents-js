@@ -652,7 +652,11 @@ describe('AgentServer job launch termination', () => {
     await once(wss, 'listening');
     const registered = new Future();
     const job = new Job({ id: 'AJ_shutdown' });
+    const lateJob = new Job({ id: 'AJ_late' });
+    const answers = new Map<string, boolean>();
+    let ws: WebSocket | undefined;
     wss.on('connection', (socket) => {
+      ws = socket;
       socket.on('message', (data: Buffer) => {
         const msg = WorkerMessage.fromBinary(new Uint8Array(data));
         if (msg.message.case === 'register') {
@@ -670,15 +674,18 @@ describe('AgentServer job launch termination', () => {
               message: { case: 'availability', value: new AvailabilityRequest({ job }) },
             }).toBinary(),
           );
-        } else if (msg.message.case === 'availability' && msg.message.value.available) {
-          socket.send(
-            new ServerMessage({
-              message: {
-                case: 'assignment',
-                value: new JobAssignment({ job, token: 'test-token' }),
-              },
-            }).toBinary(),
-          );
+        } else if (msg.message.case === 'availability') {
+          answers.set(msg.message.value.jobId, msg.message.value.available);
+          if (msg.message.value.available) {
+            socket.send(
+              new ServerMessage({
+                message: {
+                  case: 'assignment',
+                  value: new JobAssignment({ job, token: 'test-token' }),
+                },
+              }).toBinary(),
+            );
+          }
         }
       });
     });
@@ -708,6 +715,14 @@ describe('AgentServer job launch termination', () => {
       const closed = server.close();
       await delay(20);
       expect(pool.closed).toBe(false);
+
+      // While close() waits for the accepted job, the worker rejects new jobs.
+      ws!.send(
+        new ServerMessage({
+          message: { case: 'availability', value: new AvailabilityRequest({ job: lateJob }) },
+        }).toBinary(),
+      );
+      await vi.waitFor(() => expect(answers.get(lateJob.id)).toBe(false));
 
       const proc = executor();
       pool.executors.push(proc);
