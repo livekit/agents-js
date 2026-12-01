@@ -1108,7 +1108,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       case 'conversation_created':
         this.conversationId = message.conversation_id;
         this.#logger.info(`Phonic Conversation began with ID: ${this.conversationId}`);
-        this.options.onConversationCreated?.(this.conversationId);
+        void this.notifyConversationCreated(this.conversationId);
         break;
       case 'tool_call_interrupted':
         this.handleToolCallInterrupted(message);
@@ -1122,6 +1122,14 @@ export class RealtimeSession extends llm.RealtimeSession {
       case 'dtmf':
       default:
         break;
+    }
+  }
+
+  private async notifyConversationCreated(conversationId: string): Promise<void> {
+    try {
+      await this.options.onConversationCreated?.(conversationId);
+    } catch (error) {
+      this.#logger.error(error, 'Phonic onConversationCreated callback failed');
     }
   }
 
