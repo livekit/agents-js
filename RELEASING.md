@@ -29,7 +29,7 @@ and are not released.
 
 | File | Starts when | Does |
 |---|---|---|
-| `changeset-check.yml` | A PR is opened or updated | Fails a PR that changes a package without a changeset. Fails the release PR when a `pnpm publish` dry run fails. |
+| `changeset-check.yml` | A PR is opened or updated | Fails a PR that changes a package without a changeset. Fails the release PR when npm does not have a package yet, or when a `pnpm publish` dry run fails. |
 | `release-pr.yml` | A push to `main` | Keeps the release PR `release/main` current. |
 | `release-gate.yml` | A release PR is opened or reviewed | Fails the release PR until two reviewers with write access approve it. |
 | `release.yml` | The release PR merges | Builds, tags, creates the GitHub releases, publishes to npm. Then, for a final release from `main`, uploads the docs and dispatches the downstream bumps. |
@@ -49,8 +49,9 @@ A release is complete when:
   `dispatch-downstream-bumps` jobs)
 
 A new plugin package is a first release. npm trusted publishing cannot
-create a package. Publish its first version by hand. Then configure
-trusted publishing for `release.yml` on npm.
+create a package, so `changeset-check.yml` fails the release PR until
+npm has it. Publish its first version by hand. Then configure trusted
+publishing for `release.yml` on npm.
 
 ## Pre-release
 

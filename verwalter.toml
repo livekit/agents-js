@@ -20,4 +20,9 @@ tag = "{package}@{version}"
 registry = "npm"
 
 [check]
-publish_dry_run = true
+# The built-in pnpm dry run, after a check that npm has the package:
+# trusted publishing cannot create one. Publish its first version by hand.
+publish_dry_run = """
+npm view {package} name > /dev/null 2>&1 || { echo "{package} is not on npm. Trusted publishing cannot create it: publish its first version by hand."; exit 1; }
+pnpm publish --dry-run --no-git-checks --tag {npm_tag}
+"""
