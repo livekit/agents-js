@@ -1,0 +1,16 @@
+agents/etc/agents.api.md
+  h_a827ab16c3c189 10319-10322
+agents/src/voice/amd/detector.ts
+  h_a827ab16c3c189 196-199,333-334,566
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d87fc742618c5f6cbdf4edb1ed8f44148da39a5a",
+  "prompts": {},
+  "humans": {
+    "h_a827ab16c3c189": {
+      "author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
