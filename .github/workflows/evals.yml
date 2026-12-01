@@ -32,15 +32,7 @@ jobs:
         run: pnpm build
       - name: Install LiveKit CLI
         run: |
-          for attempt in 1 2 3; do
-            if curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://get.livekit.io/cli | bash; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+          curl -sSL https://get.livekit.io/cli | bash
           lk --version
       - name: Run simulation
         env:
