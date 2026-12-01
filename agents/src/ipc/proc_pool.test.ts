@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Throws } from '@livekit/throws-transformer/throws';
 import { getEventListeners } from 'node:events';
-import { availableParallelism } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
+import * as cpuModule from '../cpu.js';
 import type { RunningJobInfo } from '../job.js';
 import { type JobExecutor, JobStatus } from './job_executor.js';
 import * as jobProcExecutorModule from './job_proc_executor.js';
@@ -40,6 +40,13 @@ function createPool(
     memoryLimitMB: 0,
     onJobUpdate,
   });
+}
+
+/** Make getCpuMonitor() report `count` CPUs for pools created while the stub is active. */
+function stubCpuCount(count: number) {
+  return vi.spyOn(cpuModule, 'getCpuMonitor').mockReturnValue({
+    cpuCount: () => count,
+  } as unknown as ReturnType<typeof cpuModule.getCpuMonitor>);
 }
 
 /** Flush the microtask queue enough times for an async chain to settle. */
@@ -79,28 +86,49 @@ describe('ProcPool close', () => {
 });
 
 describe('ProcPool warmed process lock handling', () => {
-  it('allows the configured number of process initializations to run concurrently', async () => {
-    const pool = createPool(4);
-    const concurrency = Math.min(availableParallelism(), 4);
-    const unlocks = await Promise.all(
-      Array.from({ length: concurrency }, () => pool.initMutex.lock()),
-    );
+  it.each([
+    [8, 4],
+    [2, 2],
+    [0, 1],
+  ])(
+    'with a CPU count of %i, initializes %i processes at once',
+    async (cpuCount, concurrency): Promise<Throws<void, Error>> => {
+      const cpu = stubCpuCount(cpuCount);
+      const initialized: Array<() => void> = [];
+      const jobEnded = Promise.withResolvers<void>();
+      const constructor = vi
+        .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+        .mockImplementation(function MockJobProcExecutor(this: unknown) {
+          return {
+            ...createMockExecutor(),
+            initialize: vi.fn(() => new Promise<void>((resolve) => initialized.push(resolve))),
+            join: vi.fn(() => jobEnded.promise),
+          } as unknown as jobProcExecutorModule.JobProcExecutor;
+        } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
 
-    let nextAcquired = false;
-    const next = pool.initMutex.lock().then((unlock) => {
-      nextAcquired = true;
-      return unlock;
-    });
-    await flushMicrotasks();
-    expect(nextAcquired).toBe(false);
+      try {
+        const pool = createPool(5);
+        const tasks = Array.from({ length: 5 }, () => pool.procWatchTask(vi.fn()));
+        await flushMicrotasks(30);
+        expect(initialized).toHaveLength(concurrency);
 
-    unlocks[0]!();
-    const nextUnlock = await next;
-    expect(nextAcquired).toBe(true);
+        // A process that finished initializing frees its slot while its job still runs.
+        initialized[0]!();
+        await vi.waitFor(() => expect(initialized).toHaveLength(concurrency + 1));
 
-    for (const unlock of unlocks.slice(1)) unlock();
-    nextUnlock();
-  });
+        // Release every initialization, including the ones that start as slots free up.
+        await vi.waitFor(() => {
+          initialized.forEach((resolve) => resolve());
+          expect(initialized).toHaveLength(5);
+        });
+        jobEnded.resolve();
+        await Promise.all(tasks);
+      } finally {
+        constructor.mockRestore();
+        cpu.mockRestore();
+      }
+    },
+  );
 
   it('releases lock token from the dequeued warmed process entry', async (): Promise<
     Throws<void, Error>
@@ -156,9 +184,8 @@ describe('ProcPool warmed process lock handling', () => {
   it('releases initMutex after warming so concurrent procWatchTasks can initialise', async (): Promise<
     Throws<void, Error>
   > => {
-    // Regression: initMutex must be released after enqueue, not after join().
-    // Child procs are one-shot, so holding initMutex through join() serialises
-    // the pool to effective concurrency 1 regardless of numIdleProcesses.
+    // Regression: initMutex must be released after enqueue, not after join(). Child procs are
+    // one-shot, so holding the slot through join() would keep it for the whole job.
     const pool = createPool(1);
     const initUnlock = vi.fn();
     const procUnlock = vi.fn();
@@ -612,4 +639,132 @@ describe('ProcPool job launch handles', () => {
       }
     },
   );
+
+  it.each([
+    ['a process that is still initializing', true],
+    ['the next round, after one whole round failed', false],
+  ])(
+    'serves a launch from %s while warmed processes fail concurrently',
+    async (_, readyInRound): Promise<Throws<void, Error>> => {
+      const cpu = stubCpuCount(4);
+      const failing = (): JobExecutor => ({
+        ...createMockExecutor(),
+        initialize: vi.fn(async () => {
+          throw new Error('simulated initialization failure');
+        }),
+      });
+      const ready = Promise.withResolvers<void>();
+      const healthy: JobExecutor = {
+        ...createMockExecutor(),
+        initialize: vi.fn(() => ready.promise),
+        join: vi.fn(() => new Promise<void>(() => {})),
+      };
+      const round = readyInRound
+        ? [failing(), healthy, failing(), failing()]
+        : [failing(), failing(), failing(), failing()];
+      const executors = readyInRound ? [...round] : [...round, healthy];
+      const constructor = vi
+        .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+        .mockImplementation(function MockJobProcExecutor(this: unknown) {
+          return executors.shift() as unknown as jobProcExecutorModule.JobProcExecutor;
+        } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+      const info = {
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: { id: 'job-id' },
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'worker-id',
+      } as unknown as RunningJobInfo;
+
+      try {
+        const pool = createPool(4);
+        const handle = pool.launchJob(info);
+        await flushMicrotasks();
+        // Four initializations at once. Every failure in the round settles while the healthy
+        // process, if it is in this round, is still initializing.
+        const tasks = round.map(() => pool.procWatchTask(vi.fn()));
+        await Promise.all(tasks.filter((_, index) => round[index] !== healthy));
+        if (!readyInRound) void pool.procWatchTask(vi.fn());
+        await flushMicrotasks(10);
+        ready.resolve();
+
+        await handle.waitForLaunch();
+        expect(healthy.launchJob).toHaveBeenCalledWith(info);
+      } finally {
+        constructor.mockRestore();
+        cpu.mockRestore();
+      }
+    },
+  );
+
+  it('fails a launch after three failed rounds while failed processes restart at once', async (): Promise<
+    Throws<void, Error>
+  > => {
+    const cpu = stubCpuCount(8);
+    const failInitialization: Array<() => void> = [];
+    const constructor = vi
+      .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+      .mockImplementation(function MockJobProcExecutor(this: unknown) {
+        return {
+          ...createMockExecutor(),
+          initialize: vi.fn(
+            () =>
+              new Promise<void>((_, reject) =>
+                failInitialization.push(() =>
+                  reject(new Error('simulated initialization failure')),
+                ),
+              ),
+          ),
+        } as unknown as jobProcExecutorModule.JobProcExecutor;
+      } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+    const info = {
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: { id: 'job-id' },
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'worker-id',
+    } as unknown as RunningJobInfo;
+    const spawn = async (count: number) => {
+      const before = failInitialization.length;
+      for (let i = 0; i < count; i++) void pool.procWatchTask(vi.fn());
+      await vi.waitFor(() => expect(failInitialization).toHaveLength(before + count));
+    };
+    const fail = async (index: number) => {
+      failInitialization[index]!();
+      await flushMicrotasks(30);
+    };
+    const pool = createPool(4);
+
+    try {
+      let settled = false;
+      const launch = pool.launchJob(info).waitForLaunch();
+      void launch.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      await flushMicrotasks();
+
+      // Round 1: four processes. Each failed process restarts before the round ends.
+      await spawn(4);
+      await fail(0);
+      await spawn(1);
+      await fail(1);
+      await fail(2);
+      await fail(3);
+      expect(settled).toBe(false);
+
+      // Round 2 is the restarted process. Round 3 is the processes that restart meanwhile.
+      await spawn(3);
+      await fail(4);
+      expect(settled).toBe(false);
+      await fail(5);
+      await fail(6);
+      await fail(7);
+
+      await expect(launch).rejects.toThrow('no process became available after 3 attempts');
+    } finally {
+      constructor.mockRestore();
+      cpu.mockRestore();
+    }
+  });
 });
