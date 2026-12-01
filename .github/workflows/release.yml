@@ -37,10 +37,15 @@ jobs:
       contents: read
     outputs:
       release: ${{ steps.verwalter.outputs.release }}
+      # The commit this run releases. A tag or branch in `inputs.ref`
+      # resolves here once, so every job and the dispatch use one SHA.
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: verwalter
         uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
@@ -57,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
           lfs: true
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -75,7 +80,7 @@ jobs:
             plugins/*/dist
 
   release:
-    needs: build
+    needs: [gate, build]
     runs-on: ubuntu-latest
     outputs:
       released: ${{ steps.verwalter.outputs.released }}
@@ -85,7 +90,7 @@ jobs:
         with:
           # The merge commit itself: a push to main right after the merge
           # must not move the tags.
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0
       - id: verwalter
         uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
@@ -96,7 +101,7 @@ jobs:
   # Runs `pnpm publish` per package, dependencies first. A version npm
   # already has is skipped, so a re-run of this job is safe.
   publish:
-    needs: release
+    needs: [gate, release]
     if: needs.release.outputs.released == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # One publish at a time, in arrival order, so that a waiting publish
@@ -111,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0 # tags decide what is published
           lfs: true # silero_vad.onnx ships in src
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -135,14 +140,14 @@ jobs:
   # The end state, asserted: fails when a tag is not on the remote, a
   # GitHub release is missing or still a draft, or npm lacks the version.
   verify:
-    needs: publish
+    needs: [gate, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write # reads only. A draft release is visible only with write access
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0
       - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
         with:
@@ -150,7 +155,7 @@ jobs:
           args: --check
 
   # The docs site and the downstream bumps follow final releases from main
-  # only: an rc must not replace them. Both are safe to re-run.
+  # only: an rc must not replace them. See RELEASING.md before a re-run.
   stable:
     needs: [release, publish]
     if: success() && (github.event.pull_request.base.ref == 'main' || github.ref == 'refs/heads/main')
@@ -171,15 +176,21 @@ jobs:
           fi
 
   docs:
-    needs: stable
+    needs: [gate, stable]
     if: needs.stable.outputs.stable == 'true'
     runs-on: ubuntu-latest
+    # One upload at a time, in arrival order: an older release that
+    # finishes late must not overwrite the docs of a newer one.
+    concurrency:
+      group: docs-upload
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -198,7 +209,7 @@ jobs:
 
   dispatch-downstream-bumps:
     name: Bump agents-js in downstream repos
-    needs: stable
+    needs: [gate, stable]
     if: needs.stable.outputs.stable == 'true'
     runs-on: ubuntu-latest
     permissions: {}
@@ -209,7 +220,7 @@ jobs:
           TARGET_REPO: ${{ vars.TARGET_REPO }}
           PUBLISHED_PACKAGES: ${{ needs.stable.outputs.packages }}
           SOURCE_REPO: ${{ github.repository }}
-          SOURCE_SHA: ${{ github.event.pull_request.merge_commit_sha || inputs.ref || github.sha }}
+          SOURCE_SHA: ${{ needs.gate.outputs.sha }}
         run: |
           if [ -z "$TARGET_REPO" ]; then
             echo "::error::TARGET_REPO repository variable is not configured"
