@@ -160,7 +160,7 @@ describe('supervised process shutdown', () => {
       connected: boolean;
       exitCode: number | null;
       killed: boolean;
-      send: (message: IPCMessage) => boolean;
+      send: (message: IPCMessage, callback?: (error: Error | null) => void) => boolean;
       kill: (signal?: NodeJS.Signals | number) => boolean;
     };
 
@@ -168,7 +168,7 @@ describe('supervised process shutdown', () => {
     child.connected = true;
     child.exitCode = null;
     child.killed = false;
-    const sendSpy = vi.fn((message: IPCMessage) => {
+    const sendSpy = vi.fn((message: IPCMessage, callback?: (error: Error | null) => void) => {
       if (message.case === 'initializeRequest') {
         queueMicrotask(() =>
           child.emit('message', {
@@ -202,6 +202,7 @@ describe('supervised process shutdown', () => {
           }
         });
       }
+      callback?.(null);
       return true;
     });
     const killSpy = vi.fn(() => {

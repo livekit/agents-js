@@ -12,7 +12,7 @@ import { log } from '../../log.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import { isDevMode, isHosted, resolveEnvVar } from '../../utils.js';
 import { _getLocalInferenceModule } from '../_warmup.js';
-import { getDefaultInferenceUrl } from '../utils.js';
+import { getDefaultInferenceUrl, inferenceTokenMode } from '../utils.js';
 import {
   BaseStreamingTurnDetector,
   type BaseStreamingTurnDetectorOptions,
@@ -32,7 +32,7 @@ export interface TurnDetectorOptions {
    * auto-selects `'v1'` on hosted/dev environments (falling back to `'v1-mini'`
    * if cloud creds are missing) and `'v1-mini'` otherwise. The worker still
    * preloads the mini weights unless `LIVEKIT_AGENTS_PRELOAD_LOCAL_INFERENCE=0`
-   * is set.
+   * is set. The shared inference process holds approximately 450 MB of mini model weights.
    */
   version?: TurnDetectorVersion;
   unlikelyThreshold?: number | Record<string, number>;
@@ -93,10 +93,12 @@ export class TurnDetector extends BaseStreamingTurnDetector {
         'LIVEKIT_INFERENCE_API_SECRET',
         'LIVEKIT_API_SECRET',
       ]);
+      // token mode: no key or secret, createAccessToken uses the job's token
+      const tokenMode = inferenceTokenMode(opts.apiKey, opts.apiSecret);
       const missing: string[] = [];
       if (!baseUrl) missing.push('LIVEKIT_INFERENCE_URL');
-      if (!apiKey) missing.push('LIVEKIT_API_KEY');
-      if (!apiSecret) missing.push('LIVEKIT_API_SECRET');
+      if (!apiKey && !tokenMode) missing.push('LIVEKIT_API_KEY');
+      if (!apiSecret && !tokenMode) missing.push('LIVEKIT_API_SECRET');
       if (missing.length > 0) {
         if (auto) {
           log().warn(
@@ -427,7 +429,6 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
           return;
         }
         this._onLocalFailure(e);
-        return;
       }
     }
   }
