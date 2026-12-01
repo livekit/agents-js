@@ -33,7 +33,7 @@ export interface LLMOptions {
   maxCompletionTokens?: number;
   serviceTier?: string;
   store?: boolean;
-  reasoningEffort?: ReasoningEffort;
+  reasoningEffort?: ReasoningEffort | 'xhigh' | 'max';
   safetyIdentifier?: string;
   promptCacheKey?: string;
   strictToolSchema?: boolean;
@@ -486,9 +486,9 @@ export class LLM extends llm.LLM {
    * `baseURL` defaults to the shared inference gateway in the hostname's region and can be set to
    * a dedicated Endpoint or self-hosted server URL.
    *
-   * `apiKey` must be set to your Modal proxy token, either using the argument or by setting the
-   * `MODAL_PROXY_TOKEN` environment variable (or the `MODAL_PROXY_TOKEN_ID` and
-   * `MODAL_PROXY_TOKEN_SECRET` pair).
+   * For authenticated Modal endpoints, pass your proxy token as `apiKey`, or set
+   * `MODAL_PROXY_TOKEN` or the `MODAL_PROXY_TOKEN_ID` and `MODAL_PROXY_TOKEN_SECRET` pair.
+   * A supplied `client` uses its own URL and credentials.
    */
   static withModal(opts: {
     model: string;
@@ -499,32 +499,34 @@ export class LLM extends llm.LLM {
     temperature?: number;
     parallelToolCalls?: boolean;
     toolChoice?: llm.ToolChoice;
-    reasoningEffort?: ReasoningEffort;
+    reasoningEffort?: LLMOptions['reasoningEffort'];
     safetyIdentifier?: string;
     promptCacheKey?: string;
     topP?: number;
   }): LLM {
-    opts.apiKey = opts.apiKey || process.env.MODAL_PROXY_TOKEN;
-    if (!opts.apiKey) {
+    let apiKey = opts.apiKey || process.env.MODAL_PROXY_TOKEN;
+    if (!apiKey) {
       const tokenId = process.env.MODAL_PROXY_TOKEN_ID;
       const tokenSecret = process.env.MODAL_PROXY_TOKEN_SECRET;
       if (tokenId && tokenSecret) {
-        opts.apiKey = `${tokenId}.${tokenSecret}`;
+        apiKey = `${tokenId}.${tokenSecret}`;
       }
     }
 
-    opts.apiKey ||= 'modal';
-    if (opts.baseURL === undefined) {
+    let baseURL = opts.baseURL;
+    if (baseURL === undefined) {
       const region = opts.model.endsWith('.modal.direct')
         ? opts.model.split('.').at(-3)
         : 'us-west';
-      opts.baseURL = `https://inference.${region}.modal.direct/v1`;
+      baseURL = `https://inference.${region}.modal.direct/v1`;
     }
 
     return new LLM({
       parallelToolCalls: undefined,
-      toolChoice: 'auto',
       ...opts,
+      apiKey: apiKey || 'modal',
+      baseURL,
+      toolChoice: opts.toolChoice ?? 'auto',
     });
   }
 
@@ -558,7 +560,7 @@ export class LLM extends llm.LLM {
       extras.max_completion_tokens = this.#opts.maxCompletionTokens;
     }
 
-    if (this.#opts.temperature) {
+    if (this.#opts.temperature !== undefined) {
       extras.temperature = this.#opts.temperature;
     }
 

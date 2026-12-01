@@ -479,10 +479,6 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      if (!tools) {
-        delete requestOptions.tool_choice;
-      }
-
       // Dynamically set the access token for the LiveKit Agent Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
@@ -509,23 +505,25 @@ export class LLMStream extends llm.LLMStream {
       delete requestOptions.extra_body;
       delete requestOptions.extra_query;
 
-      const stream = await this.client.chat.completions.create(
-        {
-          model: this.model,
-          messages,
-          tools,
-          stream: true,
-          stream_options: { include_usage: true },
-          ...requestOptions,
-          ...extraBody,
-        },
-        {
-          headers: extraHeaders,
-          query: extraQuery,
-          timeout: this.connOptions.timeoutMs,
-          signal: this.abortController.signal,
-        },
-      );
+      const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
+        model: this.model,
+        messages,
+        tools,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...requestOptions,
+        ...extraBody,
+      };
+      if (!requestBody.tools?.length) {
+        delete requestBody.tools;
+        delete requestBody.tool_choice;
+      }
+      const stream = await this.client.chat.completions.create(requestBody, {
+        headers: extraHeaders,
+        query: extraQuery,
+        timeout: this.connOptions.timeoutMs,
+        signal: this.abortController.signal,
+      });
 
       if (this.abortController.signal.aborted) {
         return;

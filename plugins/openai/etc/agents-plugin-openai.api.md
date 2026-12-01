@@ -901,7 +901,7 @@ export class LLM extends llm.LLM {
         temperature?: number;
         parallelToolCalls?: boolean;
         toolChoice?: llm.ToolChoice;
-        reasoningEffort?: ReasoningEffort;
+        reasoningEffort?: LLMOptions['reasoningEffort'];
         safetyIdentifier?: string;
         promptCacheKey?: string;
         topP?: number;
@@ -1002,7 +1002,7 @@ export interface LLMOptions {
     // (undocumented)
     promptCacheKey?: string;
     // (undocumented)
-    reasoningEffort?: ReasoningEffort;
+    reasoningEffort?: ReasoningEffort | 'xhigh' | 'max';
     // (undocumented)
     safetyIdentifier?: string;
     // (undocumented)

@@ -76,6 +76,74 @@ it('does not crash the stream when usage token counts are null', async () => {
   expect(usageChunks[0]?.totalTokens).toBe(0);
 });
 
+describe('OpenAI LLM with Modal', () => {
+  it('resolves the gateway without modifying the options', async () => {
+    const opts = Object.freeze({ model: 'test-endpoint.us-east.modal.direct', apiKey: 'test-key' });
+    const model = LLM.withModal(opts);
+
+    try {
+      expect(model.provider).toBe('inference.us-east.modal.direct');
+    } finally {
+      await model.aclose();
+    }
+  });
+
+  it.each(['no tools', 'a tool context', 'raw tools', 'a raw tool choice'] as const)(
+    'builds a completion request with %s',
+    async (toolSource) => {
+      const withTools = toolSource === 'a tool context' || toolSource === 'raw tools';
+      const fetch = vi.fn<typeof globalThis.fetch>(
+        async () =>
+          new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+      const client = new OpenAI({ apiKey: 'test-key', fetch });
+      const model = LLM.withModal({
+        model: 'test-endpoint.us-west.modal.direct',
+        client,
+        temperature: withTools ? undefined : 0,
+        reasoningEffort: 'xhigh',
+      });
+      const chatCtx = new llm.ChatContext();
+      chatCtx.addMessage({ role: 'user', content: 'hi' });
+      const toolCtx =
+        toolSource === 'a tool context'
+          ? { echo: llm.tool({ description: 'Echo a message', execute: async () => 'ok' }) }
+          : llm.ToolContext.empty();
+      const stream = model.chat({
+        chatCtx,
+        toolCtx,
+        toolChoice: toolSource === 'raw tools' ? 'required' : undefined,
+        extraKwargs:
+          toolSource === 'raw tools'
+            ? { tools: [{ type: 'function', function: { name: 'echo' } }] }
+            : toolSource === 'a raw tool choice'
+              ? { extra_body: { tool_choice: 'required' } }
+              : undefined,
+      });
+
+      try {
+        for await (const _chunk of stream) {
+          // Consume the reply so the request runs.
+        }
+      } finally {
+        await model.aclose();
+      }
+
+      const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+      expect(body.reasoning_effort).toBe('xhigh');
+      if (withTools) {
+        expect(body.tools).toHaveLength(1);
+        expect(body.tool_choice).toBe(toolSource === 'raw tools' ? 'required' : 'auto');
+        expect(body).not.toHaveProperty('temperature');
+      } else {
+        expect(body).not.toHaveProperty('tools');
+        expect(body).not.toHaveProperty('tool_choice');
+        expect(body.temperature).toBe(0);
+      }
+    },
+  );
+});
+
 const hasOpenAIApiKey = Boolean(process.env.OPENAI_API_KEY);
 
 if (hasOpenAIApiKey) {
