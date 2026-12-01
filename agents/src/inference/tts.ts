@@ -14,7 +14,7 @@ import type { SentenceStream, WordStream } from '../tokenize/index.js';
 import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
-import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
+import { dropBracketCues, sentenceTokenizer, splitExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import {
   Event,
@@ -73,6 +73,15 @@ export type FishAudioModels =
   | 'fishaudio/s3-pro';
 
 export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+
+export type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+const GEMINI_STYLE_MODELS = new Set<GoogleTTSModels>([
+  'google/gemini-3.8-flash-lite-tts',
+  'google/gemini-3.8-flash-tts',
+]);
+const GEMINI_MAX_STYLE_CHARS = 1000;
+const GEMINI_EXPRESSION_MARKER_RE = /<expr\b(?=[^>]*type="expression")[^>]*?\/\s*>/g;
 
 export interface CartesiaOptions {
   emotion?: string;
@@ -163,6 +172,12 @@ export interface AssemblyAIOptions {
   word_timestamps?: boolean;
 }
 
+/** See https://ai.google.dev/gemini-api/docs/speech-generation#controllable */
+export interface GoogleTTSOptions {
+  /** Natural-language delivery direction, for example "calm and warm"; up to 1000 characters. */
+  style?: string;
+}
+
 type _TTSModels =
   | CartesiaModels
   | DeepgramTTSModels
@@ -170,7 +185,8 @@ type _TTSModels =
   | InworldModels
   | XaiTTSModels
   | FishAudioModels
-  | AssemblyAIModels;
+  | AssemblyAIModels
+  | GoogleTTSModels;
 
 export type TTSModels =
   | CartesiaModels
@@ -180,6 +196,7 @@ export type TTSModels =
   | XaiTTSModels
   | FishAudioModels
   | AssemblyAIModels
+  | GoogleTTSModels
   | AnyString;
 
 export type ModelWithVoice = `${_TTSModels}:${string}` | TTSModels;
@@ -198,7 +215,9 @@ export type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels
             ? FishAudioOptions
             : TModel extends AssemblyAIModels
               ? AssemblyAIOptions
-              : Record<string, unknown>;
+              : TModel extends GoogleTTSModels
+                ? GoogleTTSOptions
+                : Record<string, unknown>;
 
 /** Parse a model string into [model, voice]. Voice is undefined if not specified. */
 export function parseTTSModelString(model: string): [string, string | undefined] {
@@ -306,6 +325,32 @@ function splitPlainWords(text: string): [string, number, number][] {
     match.index!,
     match.index! + match[0].length,
   ]);
+}
+
+function geminiPackets(
+  text: string,
+  extra: Record<string, unknown>,
+): Array<[string, Record<string, unknown>]> {
+  const base = String(extra.style || '');
+  const bounds = [
+    0,
+    ...Array.from(text.matchAll(GEMINI_EXPRESSION_MARKER_RE), (match) => match.index),
+    text.length,
+  ];
+  const packets: Array<[string, Record<string, unknown>]> = [];
+
+  for (let i = 0; i < bounds.length - 1; i++) {
+    const [words, markers] = splitExprMarkup(text.slice(bounds[i]!, bounds[i + 1]!));
+    const transcript = words.trim();
+    if (!transcript) continue;
+
+    const marker = markers.find(({ type }) => type === 'expression')?.value ?? '';
+    let style = [base, marker].filter(Boolean).join(', ');
+    if (style.length > GEMINI_MAX_STYLE_CHARS) style = base;
+    packets.push([transcript, { ...extra, style }]);
+  }
+
+  return packets;
 }
 
 interface TtsSocketState {
@@ -477,6 +522,9 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       return 'inworld';
     } else if (provider === 'inworld') {
       return ''; // older inworld models don't support markup
+    } else if (provider === 'google') {
+      // Delivery markers ride each transcript's extra.style in geminiPackets.
+      return GEMINI_STYLE_MODELS.has(model as GoogleTTSModels) ? 'gemini' : '';
     }
     return provider;
   }
@@ -796,18 +844,30 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
           ? this.tts.markup.convert(this.tts.markup.normalize(ev.token))
           : ev.token;
 
-        this.markStarted();
-        await sendClientEvent(
-          {
-            type: 'input_transcript',
-            transcript: converted + ' ',
-            generation_config: generationConfig,
-            extra: (this.opts.modelOptions as Record<string, unknown>) ?? {},
-          },
-          ws,
-          signal,
-        );
-        inputSentEvent.set();
+        const extra = (this.opts.modelOptions as Record<string, unknown>) ?? {};
+        const packets =
+          this.tts.markup.providerKey === 'gemini'
+            ? this.expressive
+              ? geminiPackets(converted, extra)
+              : ([[converted, { ...extra, style: String(extra.style || '') }]] as Array<
+                  [string, Record<string, unknown>]
+                >)
+            : ([[converted, extra]] as Array<[string, Record<string, unknown>]>);
+
+        for (const [transcript, packetExtra] of packets) {
+          this.markStarted();
+          await sendClientEvent(
+            {
+              type: 'input_transcript',
+              transcript: transcript + ' ',
+              generation_config: generationConfig,
+              extra: packetExtra,
+            },
+            ws,
+            signal,
+          );
+          inputSentEvent.set();
+        }
       }
 
       await sendClientEvent({ type: 'session.flush' }, ws, signal);
