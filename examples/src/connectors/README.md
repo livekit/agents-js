@@ -129,7 +129,10 @@ to supervisor C, [Telnyx requires](https://support.telnyx.com/en/articles/131174
   header identifying B.
 
 The existing `sipNumber` and `sipHeaders` options are enough. Both numbers come from
-the caller's own SIP attributes, so they belong to the same inbound call:
+the caller's own SIP attributes, so they belong to the same inbound call. The snippet
+assumes one SIP caller per room, as in an inbound phone call; if your rooms can hold
+more than one SIP participant, pass in the participant your session is linked to. The
+`Diversion` value is one valid form; Telnyx requires only that it identify number B:
 
 ```ts
 import { getJobContext } from '@livekit/agents';
@@ -154,24 +157,17 @@ function telnyxCallerId(): CallerId {
 }
 ```
 
-Then, in the `transfer_to_human` tool of `../warm_transfer.ts`, spread those options in
-place of `sipNumber`:
+Then, in the `WarmTransferTask` options of `../warm_transfer.ts`, replace
+`sipNumber: SIP_NUMBER,` and keep the other options as they are:
 
 ```ts
-const result = await new workflows.WarmTransferTask({
-  sipCallTo: SUPERVISOR_PHONE_NUMBER,
-  sipTrunkId: SIP_TRUNK_ID,
-  ...telnyxCallerId(),
-  chatCtx: ctx.session.history,
-  instructions: { extra: SUMMARY_INSTRUCTIONS },
-}).run();
+...telnyxCallerId(),
 ```
 
-Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Telnyx. No
-CallToken or Telnyx-specific SDK option is needed.
+Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Telnyx and
+`LIVEKIT_SIP_NUMBER` to your business number. No CallToken or Telnyx-specific SDK
+option is needed.
 
-- The snippet takes the room's SIP participant as the caller. If your rooms can hold
-  more than one SIP participant, pass the participant your session is linked to.
 - If either number is missing or not in E.164 form, the supervisor sees
   `LIVEKIT_SIP_NUMBER`. The customer's call stays connected while the supervisor is
   briefed, which satisfies the active-call requirement.
