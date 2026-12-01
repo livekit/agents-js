@@ -393,23 +393,6 @@ export class ServerOptions {
   }
 }
 
-class PendingAssignment {
-  promise: ThrowsPromise<JobAssignment, never>;
-  resolved = false;
-  #resolve: (arg: JobAssignment) => void = () => {};
-
-  constructor() {
-    this.promise = new ThrowsPromise<JobAssignment, never>((resolve) => {
-      this.#resolve = resolve;
-    });
-  }
-
-  resolve(arg: JobAssignment) {
-    this.resolved = true;
-    this.#resolve(arg);
-  }
-}
-
 /**
  * Central orchestrator for all processes and job requests.
  *
@@ -429,7 +412,7 @@ export class AgentServer {
   #draining = false;
   #connecting = false;
   #tasks: Promise<void>[] = [];
-  #pending: { [id: string]: PendingAssignment } = {};
+  #pending: { [id: string]: Future<JobAssignment, never> } = {};
   #jobLaunchHandles = new Map<string, JobLaunchHandle>();
   #close = new Future();
 
@@ -965,9 +948,9 @@ export class AgentServer {
         case 'assignment': {
           if (!msg.message.value.job) return;
           const job = msg.message.value.job;
-          if (job.id in this.#pending) {
-            const task = this.#pending[job.id];
-            if (task && !task.resolved) task.resolve(msg.message.value);
+          const pending = this.#pending[job.id];
+          if (pending && !pending.done) {
+            pending.resolve(msg.message.value);
           } else {
             this.#logger.child({ job }).warn('received assignment for unknown job ' + job.id);
           }
@@ -1116,7 +1099,7 @@ export class AgentServer {
       answered = true;
       const acceptedAt = Date.now();
       const acceptedMonoUs = monotonicUs();
-      const pending = new PendingAssignment();
+      const pending = new Future<JobAssignment, never>();
       this.#pending[req.id] = pending;
 
       this.event.emit(
@@ -1149,7 +1132,7 @@ export class AgentServer {
         const timeout = new ThrowsPromise<never, Error>((_, reject) => {
           timer = setTimeout(() => reject(new Error('assignment timed out')), ASSIGNMENT_TIMEOUT);
         });
-        asgn = await Promise.race([pending.promise, timeout]);
+        asgn = await Promise.race([pending.await, timeout]);
       } catch {
         this.#logger.child({ req }).warn(`assignment for job ${req.id} timed out`);
         return;
@@ -1261,7 +1244,7 @@ export class AgentServer {
 
   #termination(msg: JobTermination) {
     const pending = this.#pending[msg.jobId];
-    if (pending?.resolved) {
+    if (pending?.done) {
       delete this.#pending[msg.jobId];
       return;
     }

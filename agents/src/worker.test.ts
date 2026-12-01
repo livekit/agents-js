@@ -21,7 +21,7 @@ import {
   WorkerStatus,
 } from '@livekit/protocol';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -533,11 +533,12 @@ describe('AgentServer job launch termination', () => {
   });
 
   it.each([
-    [true, true],
-    [false, false],
-  ])(
-    'handles termination before assignment=%s without losing or launching the job',
-    async (beforeAssignment, shouldLaunch) => {
+    ['before', true],
+    ['after', false],
+    ['with', false],
+  ] as const)(
+    'handles a termination %s the assignment without losing or launching the job',
+    async (timing, shouldLaunch) => {
       const wss = new WebSocketServer({ port: 0 });
       await once(wss, 'listening');
       const registered = new Future();
@@ -597,14 +598,23 @@ describe('AgentServer job launch termination', () => {
         const termination = new ServerMessage({
           message: { case: 'termination', value: new JobTermination({ jobId: job.id }) },
         }).toBinary();
-        if (beforeAssignment) {
+        const poolLaunch = vi.spyOn(pool, 'launchJob');
+        if (timing === 'before') {
           ws!.send(termination);
           await delay(20);
           ws!.send(assignment);
+        } else if (timing === 'after') {
+          ws!.send(assignment);
+          await delay(20);
+          ws!.send(termination);
         } else {
+          // One TCP write delivers both frames in the same tick, before the availability task
+          // hands the resolved assignment to the pool.
+          const tcp = (ws as unknown as { _socket: Socket })._socket;
+          tcp.cork();
           ws!.send(assignment);
-          await delay(20);
           ws!.send(termination);
+          process.nextTick(() => tcp.uncork());
         }
         await delay(20);
         await pool.warmedProcQueue.put({ proc, unlock: vi.fn() });
@@ -616,6 +626,7 @@ describe('AgentServer job launch termination', () => {
           expect(proc.launchJob).not.toHaveBeenCalled();
           expect(pool.warmedProcQueue.items[0]?.proc).toBe(proc);
         }
+        if (timing === 'with') expect(poolLaunch).not.toHaveBeenCalled();
       } finally {
         await server.close();
         await run;

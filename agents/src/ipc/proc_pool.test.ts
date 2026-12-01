@@ -488,4 +488,56 @@ describe('ProcPool job launch handles', () => {
       }
     },
   );
+
+  it.each([
+    [3, false],
+    [2, true],
+  ])(
+    'after %i warmed process initialization failures, launches the job=%s',
+    async (failures, launches): Promise<Throws<void, Error>> => {
+      const pool = createPool(1);
+      const failing = (): JobExecutor => ({
+        ...createMockExecutor(),
+        initialize: vi.fn(async () => {
+          throw new Error('simulated initialization failure');
+        }),
+      });
+      const ready: JobExecutor = {
+        ...createMockExecutor(),
+        join: vi.fn(() => new Promise(() => {})),
+      };
+      const executors = [...Array.from({ length: failures }, failing), ready];
+      const constructor = vi
+        .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+        .mockImplementation(function MockJobProcExecutor(this: unknown) {
+          return executors.shift() as unknown as jobProcExecutorModule.JobProcExecutor;
+        } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+      const info = {
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: { id: 'job-id' },
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'worker-id',
+      } as unknown as RunningJobInfo;
+
+      try {
+        const handle = pool.launchJob(info);
+        await flushMicrotasks();
+        for (let i = 0; i < failures; i++) await pool.procWatchTask(vi.fn());
+
+        if (launches) {
+          void pool.procWatchTask(vi.fn());
+          await handle.waitForLaunch();
+          expect(ready.launchJob).toHaveBeenCalledWith(info);
+        } else {
+          await expect(handle.waitForLaunch()).rejects.toThrow(
+            'no process became available after 3 attempts',
+          );
+          expect(constructor).toHaveBeenCalledTimes(3);
+        }
+      } finally {
+        constructor.mockRestore();
+      }
+    },
+  );
 });
