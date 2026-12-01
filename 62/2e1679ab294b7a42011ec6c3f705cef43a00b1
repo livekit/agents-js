@@ -1,0 +1,29 @@
+.changeset/modal-llm-convenience.md
+  s_ee4a689a1b5913::t_906bd7ea39b3ab 8
+agents/src/inference/utils.ts
+  s_ee4a689a1b5913::t_906bd7ea39b3ab 120,123-126,143
+plugins/openai/src/llm.test.ts
+  s_ee4a689a1b5913::t_be2b0838bc5887 4,91-128
+  s_ee4a689a1b5913::t_9c0bebea0b6a08 129-131
+agents/src/inference/llm.ts
+  s_ee4a689a1b5913::t_906bd7ea39b3ab 503-504,506
+  s_ee4a689a1b5913::t_d3f4a4d3e905d0 505
+agents/src/inference/llm.test.ts
+  s_ee4a689a1b5913::t_be2b0838bc5887 412-419
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "622e1679ab294b7a42011ec6c3f705cef43a00b1",
+  "prompts": {},
+  "sessions": {
+    "s_ee4a689a1b5913": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23144-5a3d-70a0-b632-0b08a5e3612d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
