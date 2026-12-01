@@ -13,7 +13,7 @@ voice agents that can see, hear, and understand.
 This package contains the [Finesse](https://finesse.flamapp.ai) plugin by Flam, which provides
 realtime text-to-speech in 60 languages, including 22 Indian languages, in voices from the catalog
 or your own cloned voices.
-Refer to the [documentation](https://docs.livekit.io/agents/overview/) for
+Refer to the [documentation](https://docs.livekit.io/agents/models/tts/finesse/) for
 information on how to use it.
 See the [repository](https://github.com/livekit/agents-js) for more information
 about the framework as a whole.
@@ -48,15 +48,15 @@ PCM by default) as it arrives. When the user interrupts, the reply is cancelled 
 server straight away. Connections are pooled across replies, and `prewarm()` opens one before the
 first reply. Each open connection holds one of your plan's concurrent streams.
 
-| Option             | Default              | Notes                                                                           |
-| ------------------ | -------------------- | ------------------------------------------------------------------------------- |
-| `voice`            | required             | id of a ready Finesse voice, including cloned voices                            |
-| `language`         | `en`                 | Finesse language code; region subtags such as `hi-IN` work                      |
-| `sampleRate`       | `24000`              | 8000 (telephony), or 24000 (native) to 48000 Hz                                 |
-| `numStep`          | server default (32)  | 1-32, quality vs latency                                                        |
-| `guidanceScale`    | server default (2.0) | 0-10                                                                            |
-| `lengthScale`      | server default (1.0) | speaking rate, greater than 0 up to 5; higher is slower                         |
-| `idleFlushMs`      | server default (800) | 200-5000 ms; speak a pending partial sentence after this long without new text  |
+| Option             | Default              | Notes                                                                                         |
+| ------------------ | -------------------- | --------------------------------------------------------------------------------------------- |
+| `voice`            | required             | id of a ready Finesse voice, including cloned voices                                          |
+| `language`         | `en`                 | Finesse language code; region subtags such as `hi-IN` work                                    |
+| `sampleRate`       | `24000`              | 8000 (telephony), or 24000 (native) to 48000 Hz                                               |
+| `numStep`          | server default (32)  | 1-32, quality vs latency                                                                      |
+| `guidanceScale`    | server default (2.0) | 0-10                                                                                          |
+| `lengthScale`      | server default (1.0) | speaking rate, greater than 0 up to 5; higher is slower                                       |
+| `idleFlushMs`      | server default (800) | 200-5000 ms; speak a pending partial sentence after this long without new text                |
 | `useDirectSession` | `false`              | connect straight to the synthesis GPU in your account's region, for lower first-audio latency |
 
 ### Direct sessions

@@ -393,13 +393,13 @@ describe('streaming', () => {
 
   it('keeps speaking through a pause in the text longer than the timeout', async () => {
     const t = await makeTTS();
-    const stream = t.stream({ connOptions: { ...NO_RETRY, timeoutMs: 300 } });
+    const stream = t.stream({ connOptions: { ...NO_RETRY, timeoutMs: 50 } });
     stream.pushText('Let me check that for you.');
     setTimeout(() => {
-      // e.g. a tool call, well past the 300 ms timeout
+      // e.g. a tool call, well past the 50 ms timeout
       stream.pushText(' Your order shipped today.');
       stream.endInput();
-    }, 1000);
+    }, 100);
 
     const audio = await collect(stream);
 
@@ -415,7 +415,7 @@ describe('streaming', () => {
     const t = await makeTTS();
     server.answerFinalize = false;
     const error = await errorOf(t, () => {
-      const stream = t.stream({ connOptions: { ...NO_RETRY, timeoutMs: 300 } });
+      const stream = t.stream({ connOptions: { ...NO_RETRY, timeoutMs: 50 } });
       stream.pushText('Hello.');
       stream.endInput();
       void collect(stream);
@@ -632,6 +632,44 @@ describe('direct session', () => {
     expect(error).toBeInstanceOf(APIStatusError);
     expect((error as APIStatusError).statusCode).toBe(402);
     expect(error.retryable).toBe(false);
+  });
+
+  it('fails before connecting when the mint leaves no time for the handshake', async () => {
+    const t = await makeDirectTTS();
+    // A mint that spends the whole connect budget leaves 0 ms for the handshake; ws reads
+    // handshakeTimeout 0 as "no timeout", so connectDirect must fail rather than open a socket that
+    // could hang holding the pool lock.
+    (
+      t as unknown as {
+        mintSession: (timeout: number, voice: string) => Promise<{ url: string; token: string }>;
+      }
+    ).mintSession = async (timeout) => {
+      await new Promise((r) => setTimeout(r, timeout + 10));
+      return { url: server.url, token: 'sess_token' };
+    };
+    await expect(t.connectDirect(50, VOICE)).rejects.toBeInstanceOf(APITimeoutError);
+  });
+
+  it('keeps a pool that is switched back to while it is being released', async () => {
+    const OTHER = '221100ffeeddccbbaa998877';
+    const t = await makeDirectTTS();
+    await collect(t.synthesize('One.', NO_RETRY)); // mints + pools VOICE
+    const voicePool = t.poolFor(VOICE);
+    t.updateOptions({ voice: OTHER }); // VOICE is now evictable...
+    // ...but flip back to VOICE (as a prewarm would) while its releaseIdle() is in flight: the
+    // window where a fresh connection enters the very pool the sweep is about to drop.
+    const realReleaseIdle = voicePool.releaseIdle.bind(voicePool);
+    let flipped = false;
+    (voicePool as unknown as { releaseIdle: () => Promise<void> }).releaseIdle = async () => {
+      await realReleaseIdle();
+      if (!flipped) {
+        flipped = true;
+        t.updateOptions({ voice: VOICE });
+      }
+    };
+    await t.releaseDirect(OTHER);
+    // The pool is current again, so the sweep must keep it rather than orphan the new connection.
+    expect(t.poolFor(VOICE)).toBe(voicePool);
   });
 });
 

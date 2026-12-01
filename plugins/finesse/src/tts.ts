@@ -380,9 +380,15 @@ export class TTS extends tts.TTS {
         // releaseIdle() serializes with any in-flight prewarm through the pool's connection lock,
         // so a prewarm connection that finishes during eviction is closed rather than leaked into
         // a pool we have already dropped. Only drop the pool if nothing re-created or started
-        // using this voice while we awaited.
+        // using this voice while we awaited: re-check that it is still this pool, still not the
+        // current voice (it may have been switched back to and prewarmed, seeding a fresh
+        // connection), and still has no active stream.
         await pool.releaseIdle();
-        if (this.#directPools.get(v) === pool && (this.#directInuse.get(v) ?? 0) === 0) {
+        if (
+          this.#directPools.get(v) === pool &&
+          v !== this.#opts.voice &&
+          (this.#directInuse.get(v) ?? 0) === 0
+        ) {
           this.#directPools.delete(v);
         }
       }
@@ -441,7 +447,14 @@ export class TTS extends tts.TTS {
   async connectDirect(timeout: number, voice: string): Promise<WebSocket> {
     const started = Date.now();
     const minted = await this.mintSession(timeout, voice);
-    const remaining = Math.max(0, timeout - (Date.now() - started));
+    const remaining = timeout - (Date.now() - started);
+    // ws reads handshakeTimeout: 0 as "no timeout", so a mint that spent the whole budget would let
+    // the handshake hang indefinitely while holding the pool's connection lock. Fail now instead.
+    if (remaining <= 0) {
+      throw new APITimeoutError({
+        message: 'Finesse direct session mint used up the connect timeout before the handshake',
+      });
+    }
     // The session token is the auth; it travels as the second subprotocol, not an API key.
     const ws = new WebSocket(minted.url, [SUBPROTOCOL, minted.token], {
       headers: { 'X-Finesse-Client': `livekit-agents-js/${__PACKAGE_VERSION__}` },
