@@ -115,6 +115,77 @@ avoid duplicate calls. A failed fallback is propagated to the transfer workflow.
 The [Twilio Calls API](https://www.twilio.com/docs/voice/api/call-resource#create-a-call)
 supports CallToken directly, so this workflow does not require a Twilio conference.
 
+### Preserve the caller's number on Twilio Elastic SIP Trunking
+
+This applies to the SIP trunk path (`WarmTransferTask`) only when your outbound trunk
+terminates on Twilio Elastic SIP Trunking. Other SIP providers do not use this header;
+keep [`../warm_transfer.ts`](../warm_transfer.ts) as it is for them.
+
+With Twilio's [immutable call forwarding](https://www.twilio.com/en-us/changelog/elastic-sip-trunking---immutable-call-forwarding-with-calltoken-)
+(public beta), Elastic SIP Trunking adds an `X-Twilio-CallToken` header to each inbound
+trunk call. Sending that header back unchanged on the outbound call, with the
+customer's number as the caller, lets Twilio show the customer's number to the
+supervisor. The existing `sipNumber` and `sipHeaders` options are enough:
+
+```ts
+import { getJobContext } from '@livekit/agents';
+import { ParticipantKind } from '@livekit/rtc-node';
+
+type CallerId = { sipNumber?: string; sipHeaders?: Record<string, string> };
+
+// WarmTransferTask options that show the supervisor the customer's number.
+async function twilioCallerId(): Promise<CallerId> {
+  const fallback: CallerId = { sipNumber: process.env.LIVEKIT_SIP_NUMBER }; // business number
+  const room = getJobContext().room;
+  const caller = [...room.remoteParticipants.values()].find((p) => p.kind === ParticipantKind.SIP);
+  const callerNumber = caller?.attributes['sip.phoneNumber'];
+  if (!caller || !callerNumber || !room.localParticipant) return fallback;
+  try {
+    const response = await room.localParticipant.performRpc({
+      destinationIdentity: caller.identity,
+      method: 'lk.sip.GetRemoteHeaders',
+      payload: JSON.stringify({ include: ['X-Twilio-CallToken'] }),
+    });
+    const headers: Record<string, unknown> = JSON.parse(response)?.headers ?? {};
+    const token = Object.entries(headers).find(
+      ([name]) => name.toLowerCase() === 'x-twilio-calltoken',
+    )?.[1];
+    return typeof token === 'string' && token
+      ? { sipNumber: callerNumber, sipHeaders: { 'X-Twilio-CallToken': token } }
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+```
+
+Then, in the `transfer_to_human` tool of `../warm_transfer.ts`, spread those options in
+place of `sipNumber`:
+
+```ts
+const result = await new workflows.WarmTransferTask({
+  sipCallTo: SUPERVISOR_PHONE_NUMBER,
+  sipTrunkId: SIP_TRUNK_ID,
+  ...(await twilioCallerId()),
+  chatCtx: ctx.session.history,
+  instructions: { extra: SUMMARY_INSTRUCTIONS },
+}).run();
+```
+
+Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Twilio Elastic
+SIP Trunking, and enroll your Twilio account in the CallToken beta; without it, Twilio
+sends no token. No inbound trunk changes are needed: `lk.sip.GetRemoteHeaders` reads the
+header from the caller's SIP leg, so the token never goes into participant attributes.
+
+- The snippet takes the room's SIP participant as the caller. If your rooms can hold
+  more than one SIP participant, pass the participant your session is linked to.
+- If the caller has no SIP number or token, the supervisor sees `LIVEKIT_SIP_NUMBER`.
+  The token is valid only with the customer's number from the same inbound call.
+- If Twilio rejects the forwarded call, the task fails and the customer conversation
+  resumes; there is no automatic retry from the business number.
+- Keep the token out of prompts, chat history, and logs. RPC responses are recorded in
+  traces as PII (`lk.pii.rpc.response`), so keep PII redaction on if you export traces.
+
 ## Connectors and SIP
 
 Connectors are one of two telephony paths. SIP trunking (see [`../telephony/amd.ts`](../telephony/amd.ts)) stays the recommended path when you are starting fresh: it works with any provider and LiveKit manages routing with dispatch rules. Use the connector when your call logic already lives in Twilio, or for WhatsApp, which has no phone number to trunk.
