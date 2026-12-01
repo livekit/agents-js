@@ -141,6 +141,12 @@ export interface AMDOptions {
    */
   waitUntilAnswered?: boolean;
   /**
+   * Whether AMD holds each reply until its turn has a prediction, then allows, denies, or
+   * directs it. Set to `false` to only listen and classify while the session replies normally.
+   * Ungated AMD completes at the first human or machine prediction. Defaults to `true`.
+   */
+  gateReplies?: boolean;
+  /**
    * Instructions for each screening turn. `null` completes AMD when the call enters
    * screening, without a reply.
    */
@@ -175,8 +181,9 @@ export interface AMDOptions {
   openingText?: string | null;
   /**
    * Instructions for a reply that the agent generates and says first, when AMD starts
-   * listening. The reply cannot call tools. Set at most one of `openingText` and
-   * `openingInstructions`. The opening follows the same rules as `openingText`.
+   * listening. The reply cannot call tools unless a realtime model takes no tool choice for
+   * one reply. Set at most one of `openingText` and `openingInstructions`. The opening follows
+   * the same rules as `openingText`.
    */
   openingInstructions?: string | null;
   /** Silent, inactive time before AMD completes outside voicemail, in ms. Defaults to 10 s. */
@@ -243,6 +250,7 @@ class AMDTurnHooks implements TurnHooks {
 
   constructor(
     private readonly amd: AMD,
+    readonly gatesReplies: boolean,
     private readonly turnId: number | undefined = undefined,
   ) {}
 
@@ -259,6 +267,9 @@ class AMDTurnHooks implements TurnHooks {
   }
 
   async shouldReply(chatCtx: ChatContext): Promise<boolean> {
+    if (!this.gatesReplies) {
+      return true;
+    }
     // decide now: a later turn's prediction can arrive while the reply plays
     this.replyWords = this.amd._showsAgentWords;
     if (this.turnId === undefined) {
@@ -304,6 +315,10 @@ class AMDTurnHooks implements TurnHooks {
  * is not supported. To let the agent speak first, set `openingText` or
  * `openingInstructions`.
  *
+ * Ungated AMD (`gateReplies: false`) only listens and classifies. It does not hold,
+ * cancel, or change replies. The realtime-model, handoff, and direct-speech limits do
+ * not apply to it. Use it when the agent must not interact with machines.
+ *
  * @example
  * ```ts
  * const amd = new voice.AMD(session);
@@ -327,6 +342,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
   private readonly modelSources: readonly [llm: string, stt: string];
   private participantIdentity: string | undefined;
   private readonly waitUntilAnswered: boolean;
+  private readonly gateReplies: boolean;
   private readonly instructions: ReadonlyMap<AMDCategory, string | null>;
   private readonly openingText: string | null;
   private readonly openingInstructions: string | null;
@@ -398,6 +414,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     const {
       participantIdentity,
       waitUntilAnswered = true,
+      gateReplies = true,
       screeningInstructions = DEFAULT_SCREENING_INSTRUCTIONS,
       voicemailInstructions = DEFAULT_VOICEMAIL_INSTRUCTIONS,
       ivrInstructions = DEFAULT_IVR_INSTRUCTIONS,
@@ -459,7 +476,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     }
 
     this.session = session;
-    this.turnHooks = new AMDTurnHooks(this);
+    this.turnHooks = new AMDTurnHooks(this, gateReplies);
     this.ownsLlm = typeof llm === 'string';
     this.llmModel = typeof llm === 'string' ? llm : undefined;
     this.llm = typeof llm === 'string' ? undefined : llm ?? undefined;
@@ -472,12 +489,16 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     }
     this.participantIdentity = participantIdentity;
     this.waitUntilAnswered = waitUntilAnswered;
-    this.instructions = new Map([
+    this.gateReplies = gateReplies;
+    const instructions = new Map<AMDCategory, string | null>([
       [AMDCategory.MACHINE_SCREENING, screeningInstructions],
       [AMDCategory.MACHINE_VM, voicemailInstructions],
       [AMDCategory.MACHINE_IVR, ivrInstructions],
       [AMDCategory.HUMAN, humanInstructions],
     ]);
+    this.instructions = gateReplies
+      ? instructions
+      : new Map([...instructions.keys()].map((category) => [category, null]));
     this.openingText = openingText;
     this.openingInstructions = openingInstructions;
     this.options = {
@@ -503,6 +524,11 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     return this._lifecycle;
   }
 
+  /** Whether the current Agent's realtime model detects turns. */
+  private get serverTurnDetection(): boolean {
+    return this.session._activity?._rtTurnDetectionEnabled ?? false;
+  }
+
   /** @internal */
   get _blocksSessionAudio(): boolean {
     return this.lifecycle !== AMDLifecycle.ACTIVE && this.lifecycle !== AMDLifecycle.FINISHED;
@@ -523,26 +549,50 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (activity === undefined) {
       throw new Error('start AgentSession before entering AMD');
     }
+    if (session._closing) {
+      throw new Error('AgentSession is closing');
+    }
     if (activity._newTurnsBlocked || session._nextActivity !== undefined) {
       throw new Error('wait for the agent handoff to finish before entering AMD');
     }
-    if (activity.agent instanceof AgentTask) {
-      // the task's return to its caller is a handoff, which AMD rejects
+    if (activity.agent instanceof AgentTask && this.gateReplies) {
       throw new Error('finish the AgentTask before entering AMD');
     }
+    const sessionStt = activity.stt !== undefined;
+    const amdStt = this.stt !== undefined || this.sttModel !== undefined;
+    const serverTurnDetection = activity._rtTurnDetectionEnabled;
     if (activity.llm instanceof RealtimeModel) {
-      if (activity._rtTurnDetectionEnabled) {
-        throw new Error('amd requires client-side turn detection with realtime models');
-      }
       const capabilities = activity.llm.capabilities;
-      if (capabilities.autoToolReplyGeneration || !capabilities.perResponseToolChoice) {
-        throw new Error(
-          'amd requires a realtime model with per-response tools and ' +
-            'client-controlled tool replies',
-        );
+      if (this.gateReplies) {
+        if (serverTurnDetection) {
+          throw new Error(
+            'amd requires client-side turn detection with realtime models; ' +
+              'set gateReplies=false to only detect',
+          );
+        }
+        if (capabilities.autoToolReplyGeneration || !capabilities.perResponseToolChoice) {
+          throw new Error(
+            'amd requires a realtime model with per-response tools and ' +
+              'client-controlled tool replies; set gateReplies=false to only detect',
+          );
+        }
       }
-      if (activity.stt === undefined && this.stt === undefined && this.sttModel === undefined) {
+      if (!serverTurnDetection && !sessionStt && !amdStt) {
         throw new Error('amd requires session STT or AMD STT with realtime models');
+      }
+      if (serverTurnDetection && !amdStt) {
+        if (!sessionStt && !capabilities.userTranscription) {
+          throw new Error(
+            'amd requires session STT, AMD STT, or user transcription with ' +
+              'server-side turn detection',
+          );
+        }
+        if (capabilities.userTranscription) {
+          this.logger.warn(
+            "amd classifies the realtime model's own transcript, which arrives late; " +
+              'set an AMD STT to detect faster',
+          );
+        }
       }
     }
     if (session.amd) {
@@ -587,7 +637,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         llm: model,
         completion: new Future<AMDCompletedEvent>(),
         stt: new AMDTranscriber(this.stt, session.connOptions.sttConnOptions, {
-          sessionStt: activity.stt !== undefined,
+          sessionStt: sessionStt && !serverTurnDetection,
         }),
         sessionAllowInterruptions: session.sessionOptions.turnHandling.interruption.enabled,
         agentAllowInterruptions: activity.agent._interruptionEnabled,
@@ -628,9 +678,11 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
       this.startedAt = Date.now();
       session._setAmd(this);
       session._turnHooks = this.turnHooks;
-      session.sessionOptions.turnHandling.interruption.enabled = true;
-      activity.agent._setInterruptionEnabled(true);
-      activity.pauseReplyAuthorization();
+      if (this.gateReplies) {
+        session.sessionOptions.turnHandling.interruption.enabled = true;
+        activity.agent._setInterruptionEnabled(true);
+        activity.pauseReplyAuthorization();
+      }
 
       const subscribe = <K extends AgentSessionEventTypes>(
         event: K,
@@ -645,6 +697,10 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
       subscribe(AgentSessionEventTypes.SpeechCreated, this.onSpeechCreated);
       subscribe(AgentSessionEventTypes.AgentStateChanged, this.onAgentStateChanged);
       subscribe(AgentSessionEventTypes.AgentFalseInterruption, this.onFalseInterruption);
+      this.resources.stt.on('user_input_transcribed', this.onAmdUserInputTranscribed);
+      this.unsubscribers.push(() =>
+        this.resources.stt.off('user_input_transcribed', this.onAmdUserInputTranscribed),
+      );
       const roomIO = session._roomIO;
       if (roomIO) {
         const room = roomIO.rtcRoom;
@@ -802,7 +858,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (this.lifecycle !== AMDLifecycle.PENDING && this.lifecycle !== AMDLifecycle.ACTIVE) {
       return;
     }
-    if (event.hasAgentHandoff) {
+    if (event.hasAgentHandoff && this.gateReplies) {
       event.cancelAgentHandoff();
       this.logger.warn('agent handoff cancelled while AMD is running');
     }
@@ -869,13 +925,44 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
   };
 
   private onUserInputTranscribed = (event: UserInputTranscribedEvent): void => {
-    if (this.lifecycle === AMDLifecycle.ACTIVE && event.isFinal) {
-      this.resources.stt.pushTranscript(event.transcript);
+    if (event.isFinal) {
+      this.onFinalTranscript(event.transcript, 'session');
     }
   };
 
+  private onAmdUserInputTranscribed = (event: UserInputTranscribedEvent): void => {
+    this.onFinalTranscript(event.transcript, 'amd');
+  };
+
+  private onFinalTranscript(transcript: string, source: 'session' | 'amd'): void {
+    if (this.lifecycle !== AMDLifecycle.ACTIVE) {
+      return;
+    }
+    const transcriber = this.resources.stt;
+    if (source === 'session') {
+      if (this.serverTurnDetection && transcriber.amdSttActive) {
+        return;
+      }
+      transcriber.pushTranscript(transcript);
+    }
+    if (this.serverTurnDetection && transcript.trim() && !this.checkHardTimeout()) {
+      // Server-side turn detection sends no EOT to AMD, so each final is one turn.
+      this.commitTurn('', undefined);
+    }
+  }
+
   /** @internal */
   _onUserTurnCommitted(transcript: string, endOfTurnDelay: number | undefined): TurnHooks {
+    if (!this.gateReplies) {
+      if (
+        this.lifecycle === AMDLifecycle.ACTIVE &&
+        !this.serverTurnDetection &&
+        !this.checkHardTimeout()
+      ) {
+        this.commitTurn(transcript, endOfTurnDelay);
+      }
+      return this.turnHooks;
+    }
     if (this.lifecycle !== AMDLifecycle.ACTIVE || this.checkHardTimeout()) {
       return this.turnHooks;
     }
@@ -884,6 +971,11 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     this._heldReply?._cancel();
     this._heldTurnId = undefined;
     this._heldReply = undefined;
+    const turn = this.commitTurn(transcript, endOfTurnDelay);
+    return new AMDTurnHooks(this, this.gateReplies, turn.turnId);
+  }
+
+  private commitTurn(transcript: string, endOfTurnDelay: number | undefined): Turn {
     const turnTranscript = this.resources.stt.endTurn(transcript, {
       lateWait: LATE_AMD_FINAL_WAIT,
     });
@@ -926,7 +1018,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     }
     this.predictionChanged.set();
     this._updateIdle();
-    return new AMDTurnHooks(this, turn.turnId);
+    return turn;
   }
 
   private startClassification(turn: Turn, lateFinal?: LateAMDFinal): void {
@@ -991,6 +1083,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     const activity = this.session._activity;
     if (
       activity !== undefined &&
+      this.gateReplies &&
       activity.llm instanceof RealtimeModel &&
       !activity.llm.capabilities.userTranscription &&
       activity.stt === undefined &&
@@ -1102,7 +1195,9 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
 
     try {
       if (stateChanged) {
-        this.session._activity?._cancelPreemptiveGeneration();
+        if (this.gateReplies) {
+          this.session._activity?._cancelPreemptiveGeneration();
+        }
       }
 
       for (const released of events) {
@@ -1403,6 +1498,9 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
 
   /** @internal */
   _onReplyGeneration(tools: ToolContext): ToolContext {
+    if (!this.gateReplies) {
+      return tools;
+    }
     if (this.lifecycle === AMDLifecycle.ACTIVE && this._state === AMDCategory.MACHINE_IVR) {
       if (!tools.hasTool(this.dtmfTool!.id)) {
         return new ToolContext([...tools.tools, this.dtmfTool!]);
@@ -1706,21 +1804,23 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     const session = this.session;
     if (session.amd === this) {
       const resources = this.resources;
-      session.sessionOptions.turnHandling.interruption.enabled =
-        resources.sessionAllowInterruptions;
-      resources.agent._setInterruptionEnabled(resources.agentAllowInterruptions);
       session._setAmd(null);
       if (session._turnHooks === this.turnHooks) {
         session._turnHooks = undefined;
       }
-      const activity = session._activity;
-      if (activity) {
-        if (this._forbidsReply) {
-          activity._cancelPendingSpeeches();
-        } else {
-          activity._cancelPreemptiveGeneration();
+      if (this.gateReplies) {
+        session.sessionOptions.turnHandling.interruption.enabled =
+          resources.sessionAllowInterruptions;
+        resources.agent._setInterruptionEnabled(resources.agentAllowInterruptions);
+        const activity = session._activity;
+        if (activity) {
+          if (this._forbidsReply) {
+            activity._cancelPendingSpeeches();
+          } else {
+            activity._cancelPreemptiveGeneration();
+          }
+          activity.resumeReplyAuthorization();
         }
-        activity.resumeReplyAuthorization();
       }
     }
     this.finishTask = this.cleanup();

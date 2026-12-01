@@ -929,6 +929,7 @@ export interface AMDMenuObservedEvent {
 
 // @public (undocumented)
 export interface AMDOptions {
+    gateReplies?: boolean;
     humanInstructions?: string | null;
     idleTimeout?: number;
     inferenceTimeout?: number;

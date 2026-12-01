@@ -2580,7 +2580,7 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   onUserTurnExceeded(ev: UserTurnExceededEvent): void {
-    if (this.agentSession.amd) {
+    if (this.agentSession._turnHooks?.gatesReplies) {
       return; // AMD owns replies while it runs, and a voicemail greeting runs long
     }
     if (this.userTurnExceededLocked) {
@@ -2848,10 +2848,11 @@ export class AgentActivity implements RecognitionHooks {
     // Refactored interruption word count check for consistency with onVADInferenceDone:
     // - Always apply minInterruptionWords filtering when STT is available and minInterruptionWords > 0
     // - Use consistent word splitting logic with splitWords (matching onVADInferenceDone pattern)
-    // AMD classifies every turn, so short turns are committed while it runs
+    const turnHooks = this.agentSession._turnHooks;
+    // Gated AMD classifies every turn, so short turns are committed while it runs.
     if (
       this.stt &&
-      !this.agentSession.amd &&
+      !turnHooks?.gatesReplies &&
       this.turnDetection !== 'manual' &&
       this._currentSpeech &&
       this._currentSpeech.allowInterruptions &&
@@ -2888,9 +2889,12 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
 
-    let turnHooks = this.agentSession._turnHooks;
-    if (turnHooks !== undefined) {
-      turnHooks = turnHooks.onUserTurnCommitted(info.newTranscript, info.endOfUtteranceDelay);
+    let committedTurnHooks = turnHooks;
+    if (committedTurnHooks !== undefined) {
+      committedTurnHooks = committedTurnHooks.onUserTurnCommitted(
+        info.newTranscript,
+        info.endOfUtteranceDelay,
+      );
     }
 
     // A replying turn interrupts the paused speech, so cancel the resume that would race it.
@@ -2905,11 +2909,11 @@ export class AgentActivity implements RecognitionHooks {
     // the span, so that turn is left for recognition to end
     info.userTurnSpanAdopted = info.userTurnSpan !== undefined && !info.skipReply;
     this._userTurnCompletedTask = this.createSpeechTask({
-      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks),
+      taskFn: () => this.userTurnCompleted(info, oldTask, committedTurnHooks),
       name: 'AgentActivity.userTurnCompleted',
     });
-    if (turnHooks !== undefined) {
-      const hooks = turnHooks;
+    if (committedTurnHooks !== undefined) {
+      const hooks = committedTurnHooks;
       this._userTurnCompletedTask.addDoneCallback(() => hooks.onUserTurnCompleted());
     }
     return true;
@@ -3641,6 +3645,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (
       turnHooks !== undefined &&
+      turnHooks.gatesReplies &&
       info.newTranscript &&
       this.llm instanceof RealtimeModel &&
       !this.llm.capabilities.userTranscription
