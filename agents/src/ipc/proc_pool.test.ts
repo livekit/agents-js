@@ -767,4 +767,80 @@ describe('ProcPool job launch handles', () => {
       cpu.mockRestore();
     }
   });
+
+  it('does not count a round with a ready process that another launch took', async (): Promise<
+    Throws<void, Error>
+  > => {
+    const cpu = stubCpuCount(8);
+    const settle: Array<{ ready: () => void; fail: () => void }> = [];
+    const constructor = vi
+      .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+      .mockImplementation(function MockJobProcExecutor(this: unknown) {
+        let ready = () => {};
+        let fail = () => {};
+        const initialized = new Promise<void>((resolve, reject) => {
+          ready = resolve;
+          fail = () => reject(new Error('simulated initialization failure'));
+        });
+        settle.push({ ready, fail });
+        let exited = () => {};
+        const join = new Promise<void>((resolve) => (exited = resolve));
+        initialized.catch(() => exited());
+        return {
+          ...createMockExecutor(),
+          initialize: vi.fn(() => initialized),
+          join: vi.fn(() => join),
+        } as unknown as jobProcExecutorModule.JobProcExecutor;
+      } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+    const info = (id: string) =>
+      ({
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: { id },
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'worker-id',
+      }) as unknown as RunningJobInfo;
+    const pool = createPool(4);
+    const spawn = async (count: number) => {
+      const before = settle.length;
+      for (let i = 0; i < count; i++) void pool.procWatchTask(vi.fn());
+      await vi.waitFor(() => expect(settle).toHaveLength(before + count));
+    };
+    const step = async (action: () => void) => {
+      action();
+      await flushMicrotasks(30);
+    };
+
+    try {
+      const launches = ['first', 'second'].map((id) => pool.launchJob(info(id)).waitForLaunch());
+      let settled = 0;
+      for (const launch of launches) {
+        void launch.then(
+          () => settled++,
+          () => settled++,
+        );
+      }
+      await flushMicrotasks();
+
+      // One round: one process gets ready and one launch takes it; the other process fails.
+      await spawn(2);
+      await step(settle[0]!.ready);
+      await step(settle[1]!.fail);
+      expect(settled).toBe(1);
+
+      // Two more rounds fail. The other launch has used two attempts, not three.
+      await spawn(1);
+      await step(settle[2]!.fail);
+      await spawn(1);
+      await step(settle[3]!.fail);
+      expect(settled).toBe(1);
+
+      await spawn(1);
+      await step(settle[4]!.ready);
+      await Promise.all(launches);
+    } finally {
+      constructor.mockRestore();
+      cpu.mockRestore();
+    }
+  });
 });

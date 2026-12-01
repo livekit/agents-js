@@ -257,7 +257,8 @@ export class ProcPool {
     // An attempt fails when every initialization in the current round fails, as in Python's
     // _acquire_proc. A round is the set in flight when it begins, or the next ones to start if
     // none is. Replacements that start later join the next round, so a crash loop cannot keep a
-    // round open forever.
+    // round open forever. Unlike Python, a round with a ready process never counts, even if
+    // another launch takes that process.
     let round = new Set(this.#initializing);
     let collecting = round.size === 0;
     const onInit = (event: InitEvent, proc: JobExecutor) => {
@@ -266,25 +267,30 @@ export class ProcPool {
         if (collecting) round.add(proc);
         return;
       }
+      if (!round.delete(proc)) return;
       collecting = false;
-      if (!round.delete(proc) || round.size > 0) return;
-      if (event === 'fail') {
-        attempts++;
-        if (attempts >= MAX_ACQUIRE_ATTEMPTS) {
-          log().error(
-            { jobId: handle.jobId },
-            `failed to acquire process for job after ${MAX_ACQUIRE_ATTEMPTS} attempts`,
-          );
-          exhausted.abort(
-            new Error(`no process became available after ${MAX_ACQUIRE_ATTEMPTS} attempts`),
-          );
-          return;
-        }
-        log().warn(
-          { jobId: handle.jobId, attempt: attempts },
-          'all in-flight spawns failed to initialize, retrying',
-        );
+      if (event === 'ready') {
+        // The next round is the processes that start next: the ones in flight belonged to this one.
+        round = new Set();
+        collecting = true;
+        return;
       }
+      if (round.size > 0) return;
+      attempts++;
+      if (attempts >= MAX_ACQUIRE_ATTEMPTS) {
+        log().error(
+          { jobId: handle.jobId },
+          `failed to acquire process for job after ${MAX_ACQUIRE_ATTEMPTS} attempts`,
+        );
+        exhausted.abort(
+          new Error(`no process became available after ${MAX_ACQUIRE_ATTEMPTS} attempts`),
+        );
+        return;
+      }
+      log().warn(
+        { jobId: handle.jobId, attempt: attempts },
+        'all in-flight spawns failed to initialize, retrying',
+      );
       round = new Set(this.#initializing);
       collecting = round.size === 0;
     };
