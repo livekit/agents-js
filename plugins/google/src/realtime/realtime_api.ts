@@ -77,6 +77,14 @@ const KNOWN_GEMINI_API_MODELS = new Set([
 // reply instructions as a user turn instead.
 const MODELS_WITHOUT_REPLY_PLACEHOLDER = ['3.1', '3.8'];
 
+// These models fill free-form object arguments only from parametersJsonSchema. The 2.5
+// native audio models accept it but ignore the schema, so they keep the simplified one.
+const MODELS_WITH_PARAMETERS_JSON_SCHEMA = ['3.1', '3.8'];
+
+function defaultUseParametersJsonSchema(model: string): boolean {
+  return MODELS_WITH_PARAMETERS_JSON_SCHEMA.some((tag) => model.includes(tag));
+}
+
 function needsReplyPlaceholder(model: string): boolean {
   return !MODELS_WITHOUT_REPLY_PLACEHOLDER.some((tag) => model.includes(tag));
 }
@@ -206,6 +214,7 @@ interface RealtimeOptions {
   thinkingConfig?: types.ThinkingConfig;
   toolBehavior?: types.Behavior;
   toolResponseScheduling?: types.FunctionResponseScheduling;
+  useParametersJsonSchema: boolean;
 }
 
 /**
@@ -424,6 +433,14 @@ export class RealtimeModel extends llm.RealtimeModel {
        * Note: Vertex AI currently does not support the scheduling parameter.
        */
       toolResponseScheduling?: types.FunctionResponseScheduling;
+
+      /**
+       * Whether to declare function tools with `parametersJsonSchema` instead of the simplified
+       * Gemini schema in `parameters`. The JSON schema keeps keywords the simplified one drops,
+       * such as `additionalProperties` on free-form object arguments. Defaults to `true` on
+       * Gemini 3.1 Flash Live and Gemini 3.8 Live, and to `false` elsewhere.
+       */
+      useParametersJsonSchema?: boolean;
     } = {},
   ) {
     const inputAudioTranscription =
@@ -511,6 +528,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       thinkingConfig: options.thinkingConfig,
       toolBehavior: options.toolBehavior,
       toolResponseScheduling: options.toolResponseScheduling,
+      useParametersJsonSchema:
+        options.useParametersJsonSchema ?? defaultUseParametersJsonSchema(model),
     };
   }
 
@@ -1692,7 +1711,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       toolCtx: this._tools,
       geminiTools: this.options.geminiTools,
       toolBehavior: this.options.toolBehavior,
-      useParametersJsonSchema: false,
+      useParametersJsonSchema: this.options.useParametersJsonSchema,
     });
 
     const config: types.LiveConnectConfig = {

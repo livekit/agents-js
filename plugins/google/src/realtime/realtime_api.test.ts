@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { LiveServerContent, UsageMetadata } from '@google/genai';
+import type { FunctionDeclaration, LiveServerContent, UsageMetadata } from '@google/genai';
 import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
 import { llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   RealtimeModel,
   RealtimeSession,
@@ -179,6 +180,114 @@ describe('Google Realtime thinking configuration', () => {
     expect(model.provider).toBe('Vertex AI');
     vi.unstubAllEnvs();
   });
+});
+
+const saveContact = llm.tool({
+  name: 'save_contact',
+  description: 'Save the contact fields gathered in the conversation.',
+  parameters: z.object({ fields: z.record(z.string(), z.string()) }),
+  execute: async () => {},
+});
+
+const useAction = llm.tool({
+  name: 'use_action',
+  description: 'Run a workflow action with its own arguments.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string' },
+      arguments: { type: 'object', additionalProperties: true },
+    },
+    required: ['action'],
+  },
+  execute: async () => {},
+});
+
+function connectDeclarations(options: ConstructorParameters<typeof RealtimeModel>[0]) {
+  const realtimeModel = new RealtimeModel({ apiKey: 'fake-key', ...options });
+  const session = Object.create(RealtimeSession.prototype) as {
+    options: typeof realtimeModel._options;
+    _tools: llm.ToolContext;
+    buildConnectConfig(): { tools?: Array<{ functionDeclarations?: FunctionDeclaration[] }> };
+  };
+  session.options = realtimeModel._options;
+  session._tools = new llm.ToolContext([saveContact, useAction]);
+  const declarations = session.buildConnectConfig().tools?.[0]?.functionDeclarations;
+  expect(declarations).toBeDefined();
+  return Object.fromEntries(
+    declarations!.map((declaration) => [declaration.name, declaration]),
+  ) as Record<string, FunctionDeclaration>;
+}
+
+describe('Google Realtime function declaration schemas', () => {
+  it.each([
+    ['gemini-3.8-live', false, true],
+    ['gemini-3.8-live', true, true],
+    ['gemini-3.8-live-extended-thinking', false, true],
+    ['gemini-3.1-flash-live-preview', false, true],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', false, false],
+    ['gemini-live-2.5-flash-native-audio', true, false],
+  ] as const)(
+    'defaults parametersJsonSchema for %s with vertexai=%s to %s',
+    (model, vertexai, expected) => {
+      const realtimeModel = new RealtimeModel({
+        model,
+        vertexai,
+        apiKey: 'fake-key',
+        project: 'test-project',
+        location: 'us-central1',
+      });
+      expect(realtimeModel._options.useParametersJsonSchema).toBe(expected);
+    },
+  );
+
+  it('lets an explicit parametersJsonSchema setting override the model default', () => {
+    const v38 = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      useParametersJsonSchema: false,
+    });
+    const g25 = new RealtimeModel({
+      model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+      apiKey: 'fake-key',
+      useParametersJsonSchema: true,
+    });
+    expect(v38._options.useParametersJsonSchema).toBe(false);
+    expect(g25._options.useParametersJsonSchema).toBe(true);
+  });
+
+  it('uses the simplified schema on 2.5 models', () => {
+    const declarations = connectDeclarations({
+      model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    });
+
+    for (const declaration of Object.values(declarations)) {
+      expect(declaration.parametersJsonSchema).toBeUndefined();
+      expect(declaration.parameters).toBeDefined();
+    }
+    expect(declarations.save_contact?.parameters?.properties?.fields).toMatchObject({
+      type: 'object',
+    });
+    expect(declarations.save_contact?.parameters?.properties?.fields?.properties).toBeUndefined();
+  });
+
+  it.each(['gemini-3.8-live', 'gemini-3.1-flash-live-preview'])(
+    'keeps free-form objects with parametersJsonSchema on %s',
+    (model) => {
+      const declarations = connectDeclarations({ model });
+
+      for (const declaration of Object.values(declarations)) {
+        expect(declaration.parameters).toBeUndefined();
+      }
+      expect(declarations.save_contact?.parametersJsonSchema).toMatchObject({
+        properties: { fields: { additionalProperties: { type: 'string' } } },
+      });
+      expect(declarations.use_action?.parametersJsonSchema).toMatchObject({
+        properties: { arguments: { additionalProperties: true } },
+        required: ['action'],
+      });
+    },
+  );
 });
 
 type ToolCallStatus = {

@@ -196,6 +196,8 @@ export function toFunctionDeclarations(
       if (useParametersJsonSchema) {
         declaration.parametersJsonSchema = isEmptyObjectSchema(schemaCopy) ? undefined : schemaCopy;
       } else {
+        // Older Gemini Live models don't support parametersJsonSchema, so use the simplified
+        // JSON Schema in parameters instead.
         declaration.parameters = convertJSONSchemaToOpenAPISchema(schemaCopy) as Schema;
         if (declaration.parameters) {
           validateGeminiSchema(declaration.parameters as JSONSchema7Definition);
