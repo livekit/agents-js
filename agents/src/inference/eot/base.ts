@@ -392,8 +392,9 @@ export class BaseStreamingTurnDetectorStream {
   }
 
   /**
-   * Tell the detector when the user started speaking. A turn begins with the model's expected
-   * prefix audio; agent speech between user bursts restarts it from the later onset.
+   * Tell the detector when the user started speaking. A turn starts `PREFIX_PADDING_MS` before
+   * its first onset. Agent speech since the user's last end of speech starts the turn again,
+   * `PREFIX_PADDING_MS` before this onset.
    *
    * @param startedAt - Wall-clock time of the onset, in milliseconds since the epoch. The
    * transport receives the milliseconds elapsed since the padded start.

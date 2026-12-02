@@ -439,7 +439,7 @@ describe('Turn detector speech lifecycle', () => {
   );
 
   it('forwards the backdated user end and every resumed onset', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     const { internals } = makeRecognition();
     const stream = makeAudioStream();
     internals.turnDetectorStream = stream;
@@ -447,11 +447,12 @@ describe('Turn detector speech lifecycle', () => {
     try {
       await vad.feed(startOfSpeech());
       await vad.feed(endOfSpeech());
+      now.mockReturnValue(11_000);
       await vad.feed(startOfSpeech());
 
       expect(stream.onEndOfUserSpeech).toHaveBeenCalledWith(9700);
       expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(1, 9500, { newTurn: true });
-      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(2, 9500, { newTurn: false });
+      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(2, 10_500, { newTurn: false });
     } finally {
       vi.restoreAllMocks();
       await vad.stop();

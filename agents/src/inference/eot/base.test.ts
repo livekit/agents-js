@@ -182,6 +182,17 @@ describe('TurnStart', () => {
     await s.aclose();
   });
 
+  it('keeps agent speech across a flush', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.flush();
+    s.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 5600);
+    s.onStartOfUserSpeech(NOW - 2000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([6500, 2500]);
+    await s.aclose();
+  });
+
   it('starts again for a burst while the agent still speaks', async () => {
     const s = makeStream();
     s.onStartOfAgentSpeech(NOW - 10_000);
