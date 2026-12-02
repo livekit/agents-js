@@ -132,7 +132,9 @@ async function turnStarts(stream: FakeBackend): Promise<number[]> {
 }
 
 describe('TurnStart', () => {
-  beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(NOW));
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('pads a new turn before the onset', async () => {

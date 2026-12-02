@@ -394,6 +394,10 @@ export class BaseStreamingTurnDetectorStream {
   /**
    * Tell the detector when the user started speaking. A turn begins with the model's expected
    * prefix audio; agent speech between user bursts restarts it from the later onset.
+   *
+   * @param startedAt - Wall-clock time of the onset, in milliseconds since the epoch. The
+   * transport receives the milliseconds elapsed since the padded start.
+   * @param options - `newTurn` when this onset opens the turn.
    */
   onStartOfUserSpeech(startedAt: number, options: { newTurn: boolean }): void {
     if (this._degraded || this._audioChannel.closed) return;
@@ -406,6 +410,7 @@ export class BaseStreamingTurnDetectorStream {
 
   private _agentSpokeSinceUserSpeech(onset: number): boolean {
     if (this._userSpeechEndedAt === undefined) return false;
+    // speaking at the onset; a start after it (a late event) doesn't count
     if (this._agentSpeechStartedAt !== undefined && this._agentSpeechStartedAt <= onset) {
       return true;
     }
