@@ -33,6 +33,7 @@ import {
 
 /** Default silence duration that closes unsegmented model output, in milliseconds. */
 export const DEFAULT_OUTPUT_SEGMENT_TIMEOUT = 500;
+const TEXT_WAIT_TIMEOUT = 3000;
 
 /** A transcript of the translation spoken by the model. */
 export interface TranslationTranscribedEvent {
@@ -126,12 +127,21 @@ export class TranslationSession<
   private inputTask: Task<void> | null = null;
   private outputTask: Task<void> | null = null;
   private transcriptTail: Promise<void> = Promise.resolve();
+  private outputTranscriptText = '';
   private segmentTimer?: ReturnType<typeof setTimeout>;
+  private textWaitTimeout = TEXT_WAIT_TIMEOUT;
+  private awaitingText = false;
   private segmentTasks = new Set<Promise<void>>();
   private resampler: AudioResampler | null = null;
   private resamplerKey?: string;
   private resamplerSink: AudioOutput | null = null;
   private outputSink: AudioOutput | null = null;
+  private outputLanguage: string | null = null;
+  private outputLanguageStamped = false;
+  private segmentHasAudio = false;
+  private segmentHasText = false;
+  private textOpen = false;
+  private relabelAtSegmentEnd: string | null = null;
   private logger = log();
 
   constructor(options: TranslationSessionOptions<UserData>) {
@@ -185,6 +195,13 @@ export class TranslationSession<
     }
     this.modelSession?.updateOptions({ targetLanguage: language });
     this.model.updateOptions({ targetLanguage: language });
+    if (!this.modelSession) {
+      this.relabelOutput(language);
+    } else if (!this.outputLanguageStamped) {
+      const task = this.closeSegmentAndRelabel(language);
+      this.segmentTasks.add(task);
+      void task.finally(() => this.segmentTasks.delete(task));
+    }
   }
 
   /** Start translating. Calling this on an active run is a no-op. */
@@ -228,6 +245,10 @@ export class TranslationSession<
 
         this.closingTask = null;
         this.transcriptTail = Promise.resolve();
+        this.outputTranscriptText = '';
+        this.outputLanguage = this.model.targetLanguage;
+        this.outputLanguageStamped = false;
+        this.resetSegmentState();
         this.started = true;
         if (this.input.audio) this.startInputTask();
         this.outputTask = Task.from(
@@ -303,6 +324,7 @@ export class TranslationSession<
       this._roomIO = null;
       this.discardResampler();
       this.outputSink = null;
+      this.resetSegmentState();
       this._userState = 'listening';
     } finally {
       unlock();
@@ -348,6 +370,8 @@ export class TranslationSession<
 
     this.discardResampler();
     this.outputSink = null;
+    this.resetSegmentState();
+    this.outputTranscriptText = '';
     this.transcriptTail = Promise.resolve();
     this._userState = 'listening';
   }
@@ -407,6 +431,14 @@ export class TranslationSession<
           await this.closeOutputSegment();
           continue;
         }
+        if (result.value.language !== undefined) {
+          this.outputLanguageStamped = true;
+          this.relabelAtSegmentEnd = null;
+          if (result.value.language !== this.outputLanguage) {
+            await this.closeOutputSegment();
+            this.relabelOutput(result.value.language);
+          }
+        }
         if (!this.output.audio || !this.output.audioEnabled) continue;
 
         const unlock = await this.outputLock.lock();
@@ -461,20 +493,34 @@ export class TranslationSession<
   };
 
   private onOutputTranscript = (event: OutputTranscript): void => {
+    if (event.text) {
+      this.segmentHasText = true;
+      this.textOpen = true;
+    }
+    if (event.isFinal) this.textOpen = false;
+
     const output = this.output.transcription;
     if (output && this.output.transcriptionEnabled) {
       this.transcriptTail = this.transcriptTail
         .then(async () => {
-          await output.captureText(event.text);
-          if (event.isFinal) output.flush();
+          if (event.text) await output.captureText(event.text);
+          if (event.isFinal && !this.textFollowsAudio()) output.flush();
         })
         .catch((error) => {
           this.logger.error({ error }, 'failed to forward translated transcript');
         });
     }
+    if (event.isFinal && this.awaitingText) {
+      this.cancelSegmentTimer();
+      this.closeOutputSegmentSoon();
+    }
+
+    this.outputTranscriptText += event.text;
+    const transcript = this.outputTranscriptText.trimStart();
+    if (event.isFinal) this.outputTranscriptText = '';
     this.emit('translation_transcribed', {
       type: 'translation_transcribed',
-      transcript: event.text,
+      transcript,
       isFinal: event.isFinal,
       language: event.language ?? this.model.targetLanguage,
       createdAt: Date.now(),
@@ -514,6 +560,7 @@ export class TranslationSession<
 
     if (!targetRate || frame.sampleRate === targetRate) {
       await output.captureFrame(frame);
+      this.segmentHasAudio = true;
       return;
     }
     if (!this.resampler) {
@@ -523,6 +570,7 @@ export class TranslationSession<
     }
     for (const resampled of this.resampler.push(frame)) {
       await output.captureFrame(resampled);
+      this.segmentHasAudio = true;
     }
   }
 
@@ -531,7 +579,10 @@ export class TranslationSession<
     const sink = this.resamplerSink;
     this.discardResampler();
     if (!resampler || !sink) return;
-    for (const frame of resampler.flush()) await sink.captureFrame(frame);
+    for (const frame of resampler.flush()) {
+      await sink.captureFrame(frame);
+      this.segmentHasAudio = true;
+    }
   }
 
   private discardResampler(): void {
@@ -555,21 +606,99 @@ export class TranslationSession<
     await this.drainResampler();
     sink?.flush();
     if (this.outputSink === sink) this.outputSink = null;
+    const hadAudio = this.segmentHasAudio;
+    this.segmentHasAudio = false;
+    this.segmentHasText = false;
+    this.textOpen = false;
+    if (hadAudio) {
+      const output = this.output.transcription;
+      if (output && this.output.transcriptionEnabled) {
+        this.transcriptTail = this.transcriptTail
+          .then(() => output.flush())
+          .catch((error) => {
+            this.logger.error({ error }, 'failed to end translated transcript');
+          });
+      }
+    }
+    if (hadAudio && this.relabelAtSegmentEnd !== null) {
+      const language = this.relabelAtSegmentEnd;
+      this.relabelAtSegmentEnd = null;
+      this.relabelOutput(language);
+    }
   }
 
   private armSegmentTimer(): void {
     this.cancelSegmentTimer();
     this.segmentTimer = setTimeout(() => {
       this.segmentTimer = undefined;
-      const task = this.closeOutputSegment();
-      this.segmentTasks.add(task);
-      void task.finally(() => this.segmentTasks.delete(task));
+      this.onOutputSilence();
     }, this.outputSegmentTimeout);
   }
 
   private cancelSegmentTimer(): void {
+    this.awaitingText = false;
     if (this.segmentTimer) clearTimeout(this.segmentTimer);
     this.segmentTimer = undefined;
+  }
+
+  private onOutputSilence(): void {
+    if (this.waitsForText() && (this.textOpen || !this.segmentHasText)) {
+      this.awaitingText = true;
+      this.segmentTimer = setTimeout(() => this.closeOutputSegmentSoon(), this.textWaitTimeout);
+      return;
+    }
+    this.closeOutputSegmentSoon();
+  }
+
+  private closeOutputSegmentSoon(): void {
+    this.segmentTimer = undefined;
+    this.awaitingText = false;
+    const task = this.closeOutputSegment();
+    this.segmentTasks.add(task);
+    void task.finally(() => this.segmentTasks.delete(task));
+  }
+
+  private textFollowsAudio(): boolean {
+    return this.output.audio !== null && this.output.audioEnabled;
+  }
+
+  private waitsForText(): boolean {
+    return (
+      this.model.capabilities.outputTranscription &&
+      this.textFollowsAudio() &&
+      this.output.transcription !== null &&
+      this.output.transcriptionEnabled
+    );
+  }
+
+  private relabelOutput(language: string): void {
+    this.outputLanguage = language;
+    this._roomIO?._onOutputLanguageChanged(language);
+  }
+
+  private async closeSegmentAndRelabel(language: string): Promise<void> {
+    const unlock = await this.outputLock.lock();
+    try {
+      await this.drainResampler();
+      if (this.segmentHasAudio) {
+        this.cancelSegmentTimer();
+        await this.closeSegmentLocked();
+      } else if (this.segmentHasText) {
+        this.relabelAtSegmentEnd = language;
+        return;
+      }
+    } finally {
+      unlock();
+    }
+    this.relabelAtSegmentEnd = null;
+    this.relabelOutput(language);
+  }
+
+  private resetSegmentState(): void {
+    this.segmentHasAudio = false;
+    this.segmentHasText = false;
+    this.textOpen = false;
+    this.relabelAtSegmentEnd = null;
   }
 
   private updateUserState(state: UserState): void {

@@ -6276,6 +6276,7 @@ export class ParticipantAudioOutput extends AudioOutput {
     pause(): void;
     // (undocumented)
     resume(): void;
+    setTrackName(trackName: string): Promise<void>;
     // (undocumented)
     start(signal: AbortSignal, traceContext?: Context): Promise<void>;
     // (undocumented)
@@ -9326,6 +9327,7 @@ class TracingRpcInterceptor implements RpcInterceptor {
 
 // @public (undocumented)
 export interface TranscriptionOutputOptions {
+    attributes?: Record<string, string>;
     expressiveEnabled?: () => boolean;
     trackSid?: string | null;
 }
@@ -9486,6 +9488,8 @@ class TranslationRoomIO {
     close(): Promise<void>;
     get linkedParticipant(): RemoteParticipant | null;
     get linkedTrack(): LinkedTranslationTrack | null;
+    // @internal
+    _onOutputLanguageChanged(language: string): void;
     // @internal
     _onTrackPublished(publication: RemoteTrackPublication, participant: RemoteParticipant): void;
     readonly room: Room;
@@ -10617,7 +10621,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
 // src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
-// src/voice/room_io/_output.ts:183:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
+// src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 
 ```

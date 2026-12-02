@@ -16,7 +16,7 @@ import {
   TrackPublishOptions,
   TrackSource,
 } from '@livekit/rtc-node';
-import { ATTRIBUTE_PUBLISH_ON_BEHALF } from '../../constants.js';
+import { ATTRIBUTE_PUBLISH_ON_BEHALF, ATTRIBUTE_TRANSCRIPTION_LANGUAGE } from '../../constants.js';
 import { log } from '../../log.js';
 import { Future, Task } from '../../utils.js';
 import { CloseReason, type UserInputTranscribedEvent } from '../../voice/events.js';
@@ -128,6 +128,12 @@ export class TranslationRoomIO {
   private initTask: Task<void> | null = null;
   private closeTask: Promise<void> | null = null;
   private transcriptTail: Promise<void> = Promise.resolve();
+  private sourceTrackSid: string | null = null;
+  private outputLanguage: string;
+  private requestedOutputLanguage: string | null = null;
+  private relabelTask: Promise<void> | null = null;
+  private metadataTasks = new Set<Promise<void>>();
+  private readonly fixedTrackName: boolean;
   private logger = log();
 
   constructor(
@@ -139,6 +145,9 @@ export class TranslationRoomIO {
     this.options = options;
     this.trackSid = options.track ?? null;
     this.participantIdentity = options.participantIdentity ?? null;
+    this.outputLanguage = session.model.targetLanguage;
+    const audioOutput = this.resolveOption(options.audioOutput);
+    this.fixedTrackName = audioOutput?.trackName !== undefined;
   }
 
   /** Attach room-backed devices and begin waiting for the selected source track. */
@@ -175,6 +184,7 @@ export class TranslationRoomIO {
         participant: null,
         jsonFormat: textOutput.jsonFormat ?? false,
         nextInChain: textOutput.nextInChain,
+        attributes: this.outputAttributes(),
       });
       const audio = this.participantAudioOutput ?? this.session.output.audio;
       if (textOutput.syncTranscription !== false && audio) {
@@ -221,6 +231,8 @@ export class TranslationRoomIO {
     await this.transcriptTail.catch(() => {});
     await this._audioInput?.close();
     await this.synchronizer?.close();
+    await Promise.allSettled(this.metadataTasks);
+    this.metadataTasks.clear();
     await Promise.all([this.inputTranscriptOutput?.close(), this.outputTranscriptOutput?.close()]);
     await this.participantAudioOutput?.close();
   }
@@ -302,6 +314,7 @@ export class TranslationRoomIO {
   unsetTrack(): void {
     this.trackSid = null;
     this.participantIdentity = null;
+    this.sourceTrackSid = null;
     this.trackAvailable = new Future();
     this._audioInput?.setTrackSid(null);
     this._audioInput?.setParticipant(null);
@@ -318,6 +331,28 @@ export class TranslationRoomIO {
     this.onTrackPublished(publication, participant);
   }
 
+  /** @internal Apply the language actually stamped on translated speech. */
+  _onOutputLanguageChanged(language: string): void {
+    if (language === (this.requestedOutputLanguage ?? this.outputLanguage)) return;
+    this.requestedOutputLanguage = language;
+    const pending = this.relabelTask !== null;
+    if (!this.synchronizer && !pending) {
+      this.applyOutputLanguage(language);
+      return;
+    }
+
+    const task = this.relabelAfterPlayout(language, this.relabelTask);
+    this.relabelTask = task;
+    this.metadataTasks.add(task);
+    void task.then(
+      () => this.finishRelabelTask(task),
+      (error: unknown) => {
+        this.logger.error({ error }, 'failed to relabel translated room output');
+        this.finishRelabelTask(task);
+      },
+    );
+  }
+
   private resolveOption<T>(option: T | boolean | undefined): T | null {
     if (option === false) return null;
     return (option === true || option === undefined ? {} : option) as T;
@@ -329,8 +364,13 @@ export class TranslationRoomIO {
     track?: string;
     jsonFormat?: boolean;
     nextInChain?: TextOutput;
+    attributes?: Record<string, string>;
   }): ParalellTextOutput {
-    const sinkOptions = { trackSid: options.track, expressiveEnabled: () => false };
+    const sinkOptions = {
+      trackSid: options.track,
+      expressiveEnabled: () => false,
+      attributes: options.attributes,
+    };
     return new ParalellTextOutput(
       [
         new ParticipantLegacyTranscriptionOutput(
@@ -363,13 +403,68 @@ export class TranslationRoomIO {
     this.participantIdentity = linked.participant.identity;
     const trackSid = linked.publication.sid;
     if (!trackSid) throw new Error('linked translation track has no SID');
+    this.sourceTrackSid = trackSid;
     this._audioInput?.setTrackSid(trackSid);
     this._audioInput?.setParticipant(this.participantIdentity);
     this.setTranscriptLink(this.participantIdentity, trackSid);
+    this.updateOutputMetadata();
     this.logger.info(
       { trackSid, participantIdentity: this.participantIdentity, roomName: this.room.name },
       'TranslationRoomIO linked to track',
     );
+  }
+
+  private outputAttributes(): Record<string, string> {
+    return { [ATTRIBUTE_TRANSCRIPTION_LANGUAGE]: this.outputLanguage };
+  }
+
+  private async relabelAfterPlayout(
+    language: string,
+    previous: Promise<void> | null,
+  ): Promise<void> {
+    await previous?.catch(() => {});
+    if (this.synchronizer) {
+      await this.synchronizer.audioOutput.waitForPlayout();
+      await this.synchronizer.barrier();
+    }
+    this.applyOutputLanguage(language);
+  }
+
+  private applyOutputLanguage(language: string): void {
+    this.outputLanguage = language;
+    if (this.requestedOutputLanguage === language) this.requestedOutputLanguage = null;
+    this.updateOutputMetadata();
+  }
+
+  private finishRelabelTask(task: Promise<void>): void {
+    this.metadataTasks.delete(task);
+    if (this.relabelTask === task) this.relabelTask = null;
+  }
+
+  private updateOutputMetadata(): void {
+    for (const sink of this.outputTranscriptOutput?._sinks ?? []) {
+      if (
+        sink instanceof ParticipantLegacyTranscriptionOutput ||
+        sink instanceof ParticipantTranscriptionOutput
+      ) {
+        sink.setAttributes(this.outputAttributes());
+      }
+    }
+    if (!this.fixedTrackName && this.sourceTrackSid) {
+      const task = this.participantAudioOutput?.setTrackName(
+        `${this.sourceTrackSid}-${this.outputLanguage}`,
+      );
+      if (task) {
+        this.metadataTasks.add(task);
+        void task.then(
+          () => this.metadataTasks.delete(task),
+          (error: unknown) => {
+            this.logger.error({ error }, 'failed to rename translated audio track');
+            this.metadataTasks.delete(task);
+          },
+        );
+      }
+    }
   }
 
   private async init(signal: AbortSignal): Promise<void> {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { Mutex } from '@livekit/mutex';
 import { AgentSession as pb } from '@livekit/protocol';
 import type { RemoteParticipant } from '@livekit/rtc-node';
 import {
@@ -21,6 +22,7 @@ import type { Context } from '@opentelemetry/api';
 import {
   ATTRIBUTE_PUBLISH_ON_BEHALF,
   ATTRIBUTE_TRANSCRIPTION_FINAL,
+  ATTRIBUTE_TRANSCRIPTION_LANGUAGE,
   ATTRIBUTE_TRANSCRIPTION_SEGMENT_ID,
   ATTRIBUTE_TRANSCRIPTION_TRACK_ID,
   CLIENT_PROTOCOL_TRANSCRIPTION_STREAMS,
@@ -52,6 +54,8 @@ export interface TranscriptionOutputOptions {
   expressiveEnabled?: () => boolean;
   /** Stamp transcripts with this publication instead of resolving a microphone track. */
   trackSid?: string | null;
+  /** Attributes stamped on subsequent transcription segments. */
+  attributes?: Record<string, string>;
 }
 
 abstract class BaseParticipantTranscriptionOutput extends TextOutput {
@@ -65,6 +69,7 @@ abstract class BaseParticipantTranscriptionOutput extends TextOutput {
   protected currentId: string = this.generateCurrentId();
   protected logger = log();
   protected expressiveEnabled: () => boolean;
+  protected attributes: Record<string, string>;
 
   constructor(
     room: Room,
@@ -76,6 +81,7 @@ abstract class BaseParticipantTranscriptionOutput extends TextOutput {
     this.room = room;
     this.isDeltaStream = isDeltaStream;
     this.expressiveEnabled = options.expressiveEnabled ?? (() => false);
+    this.attributes = { ...(options.attributes ?? {}) };
     this.pinnedTrackId = options.trackSid ?? undefined;
     this.trackId = this.pinnedTrackId;
 
@@ -146,6 +152,12 @@ abstract class BaseParticipantTranscriptionOutput extends TextOutput {
     }
     this.trackId = pinned;
     this.resetState();
+  }
+
+  /** Finalize the open segment and stamp subsequent segments with these attributes. */
+  setAttributes(attributes: Record<string, string>): void {
+    this.flush();
+    this.attributes = { ...attributes };
   }
 
   protected onTrackPublished = (track: RemoteTrackPublication, participant: RemoteParticipant) => {
@@ -376,6 +388,7 @@ export class ParticipantTranscriptionOutput extends BaseParticipantTranscription
         senderIdentity,
         segmentId,
         latestText,
+        { ...this.attributes },
       ),
     );
   }
@@ -404,6 +417,7 @@ export class ParticipantTranscriptionOutput extends BaseParticipantTranscription
     if (!attributes) {
       attributes = {
         [ATTRIBUTE_TRANSCRIPTION_FINAL]: 'false',
+        ...this.attributes,
       };
       if (trackId) {
         attributes[ATTRIBUTE_TRANSCRIPTION_TRACK_ID] = trackId;
@@ -432,9 +446,11 @@ export class ParticipantTranscriptionOutput extends BaseParticipantTranscription
     senderIdentity = this.participantIdentity,
     segmentId = this.currentId,
     latestText = this.latestText,
+    transcriptionAttributes = this.attributes,
   ): Promise<void> {
     const attributes: Record<string, string> = {
       [ATTRIBUTE_TRANSCRIPTION_FINAL]: 'true',
+      ...transcriptionAttributes,
     };
     if (trackId) {
       attributes[ATTRIBUTE_TRANSCRIPTION_TRACK_ID] = trackId;
@@ -617,6 +633,7 @@ export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscr
         participantIdentity: this.participantIdentity,
         trackId: this.trackId,
         representedBy: this.representedBy,
+        attributes: { ...this.attributes },
       },
     );
     this.resetState();
@@ -640,6 +657,7 @@ export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscr
       participantIdentity: this.participantIdentity,
       trackId: this.trackId,
       representedBy: this.representedBy,
+      attributes: { ...this.attributes },
     });
   }
 
@@ -652,6 +670,7 @@ export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscr
       participantIdentity: string | null;
       trackId?: string;
       representedBy?: string | null;
+      attributes: Record<string, string>;
     },
   ) {
     const participantIdentity = snapshot.participantIdentity;
@@ -678,7 +697,16 @@ export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscr
         await this.room.localParticipant?.publishTranscription({
           participantIdentity: representedBy ?? participantIdentity,
           trackSid: trackId,
-          segments: [{ id, text, final, startTime: BigInt(0), endTime: BigInt(0), language: '' }],
+          segments: [
+            {
+              id,
+              text,
+              final,
+              startTime: BigInt(0),
+              endTime: BigInt(0),
+              language: snapshot.attributes[ATTRIBUTE_TRANSCRIPTION_LANGUAGE] ?? '',
+            },
+          ],
         });
       }
     } catch (error) {
@@ -759,6 +787,7 @@ export class ParticipantAudioOutput extends AudioOutput {
   private interruptedFuture: Future<void> = new Future();
   private closedFuture: Future<void> = new Future();
   private closed = false;
+  private publicationLock = new Mutex();
   // playbackStarted fires once per segment; a mid-segment pause/resume does not re-arm this.
   private firstFrameEmitted: boolean = false;
   /** Gate held closed while the output is paused; frame forwarding awaits it. */
@@ -801,6 +830,23 @@ export class ParticipantAudioOutput extends AudioOutput {
     return this.startedFuture.done;
   }
 
+  /** Publish subsequent audio under another track name. */
+  async setTrackName(trackName: string): Promise<void> {
+    if (trackName === this.options.trackName) return;
+    this.options.trackName = trackName;
+    const unlock = await this.publicationLock.lock();
+    try {
+      if (!this.publication || this.closed) return;
+      if (this.publication.sid) {
+        await this.room.localParticipant?.unpublishTrack(this.publication.sid);
+      }
+      this.publication = undefined;
+      await this.publishTrack(new AbortController().signal, false);
+    } finally {
+      unlock();
+    }
+  }
+
   /** Report the open run, and begin the next past any audio that never played. */
   private reportRun(opts: { offset: number; endedAt: number; resumesAt?: number }): void {
     const { offset, resumesAt } = opts;
@@ -823,7 +869,12 @@ export class ParticipantAudioOutput extends AudioOutput {
     // detached: publishing spawns the track's tasks, which must not inherit this span
     await tracer.detachedSpan(
       async (span) => {
-        await this.publishTrack(signal);
+        const unlock = await this.publicationLock.lock();
+        try {
+          await this.publishTrack(signal, true);
+        } finally {
+          unlock();
+        }
         if (this.publication?.sid) {
           span.setAttribute(traceTypes.ATTR_TRACK_SID, this.publication.sid);
         }
@@ -980,7 +1031,7 @@ export class ParticipantAudioOutput extends AudioOutput {
     }
   }
 
-  private async publishTrack(signal: AbortSignal) {
+  private async publishTrack(signal: AbortSignal, waitForSubscription = true) {
     const track = LocalAudioTrack.createAudioTrack(
       this.options.trackName ?? 'roomio_audio',
       this.audioSource,
@@ -995,7 +1046,7 @@ export class ParticipantAudioOutput extends AudioOutput {
       return;
     }
 
-    if (this.publication) {
+    if (this.publication && waitForSubscription) {
       await Promise.race([
         this.publication.waitForSubscription(),
         new Promise<void>((resolve) => {

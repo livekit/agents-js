@@ -143,8 +143,8 @@ class FakeModelSession extends TranslationModelSession {
     this.retargeted.push(options.targetLanguage);
   }
 
-  speak(value = frame()): void {
-    this.controller.enqueue({ frame: value });
+  speak(value = frame(), language?: string): void {
+    this.controller.enqueue({ frame: value, language });
   }
 
   endSpeech(): void {
@@ -298,6 +298,7 @@ describe('translation model and session', () => {
       text: 'hola',
       isFinal: true,
     } satisfies OutputTranscript);
+    model.sessions[0]!.speak();
     expect(heard.mock.calls[0]![0]).toMatchObject({
       transcript: 'hello',
       isFinal: true,
@@ -310,7 +311,7 @@ describe('translation model and session', () => {
       language: 'es',
     });
     await vi.waitFor(() => expect(text.messages).toEqual(['hola']));
-    expect(text.flushes).toBe(1);
+    await vi.waitFor(() => expect(text.flushes).toBe(1));
     await session.close();
   });
 
@@ -319,7 +320,7 @@ describe('translation model and session', () => {
     const session = new TranslationSession({ model });
     const text = new RejectOnceTextOutput();
     session.input.audio = new FakeAudioInput();
-    session.output.audio = new FakeAudioOutput();
+    session.output.audio = null;
     session.output.transcription = text;
     await session.start();
     model.sessions[0]!.emit('output_transcript', { text: 'drop', isFinal: false });
@@ -330,6 +331,74 @@ describe('translation model and session', () => {
     await session.start();
     model.sessions[1]!.emit('output_transcript', { text: 'again', isFinal: true });
     await vi.waitFor(() => expect(text.messages).toEqual(['kept', 'again']));
+    await session.close();
+  });
+
+  it('reports each translated transcript as the whole text accumulated so far', async () => {
+    const model = new FakeModel();
+    const [session] = makeSession(model);
+    const spoken: Array<[string, boolean]> = [];
+    session.on('translation_transcribed', (event) => {
+      spoken.push([event.transcript, event.isFinal]);
+    });
+    await session.start();
+    model.sessions[0]!.emit('output_transcript', { text: 'hola ', isFinal: false });
+    model.sessions[0]!.emit('output_transcript', { text: 'mundo', isFinal: false });
+    model.sessions[0]!.emit('output_transcript', { text: '', isFinal: true });
+    model.sessions[0]!.emit('output_transcript', { text: 'adios', isFinal: true });
+    expect(spoken).toEqual([
+      ['hola ', false],
+      ['hola mundo', false],
+      ['hola mundo', true],
+      ['adios', true],
+    ]);
+    await session.close();
+  });
+
+  it('ends translated text with its audio segment', async () => {
+    const model = new FakeModel();
+    const [session, , output, text] = makeSession(model, { outputSegmentTimeout: 20 });
+    await session.start();
+    model.sessions[0]!.emit('output_transcript', { text: 'hola', isFinal: true });
+    model.sessions[0]!.speak();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(text.flushes).toBe(0);
+    await vi.waitFor(() => expect(output.pushedDuration).toBe(0));
+    await vi.waitFor(() => expect(text.flushes).toBe(1));
+    await session.close();
+  });
+
+  it('waits for translated text that trails quiet audio', async () => {
+    const model = new FakeModel();
+    const [session, , , text] = makeSession(model, { outputSegmentTimeout: 20 });
+    await session.start();
+    model.sessions[0]!.speak();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(text.flushes).toBe(0);
+    model.sessions[0]!.emit('output_transcript', { text: 'hola', isFinal: false });
+    model.sessions[0]!.emit('output_transcript', { text: '', isFinal: true });
+    await vi.waitFor(() => expect(text.flushes).toBe(1));
+    await session.close();
+  });
+
+  it('follows the language stamped on translated speech', async () => {
+    const model = new FakeModel({ retargetable: true });
+    const [session, , output] = makeSession(model);
+    const labels: string[] = [];
+    await session.start();
+    Object.assign(session as unknown as Record<string, unknown>, {
+      _roomIO: { _onOutputLanguageChanged: (language: string) => labels.push(language) },
+    });
+    model.sessions[0]!.speak(frame(), 'es');
+    await vi.waitFor(() => expect(output.frames).toHaveLength(1));
+    session.setTargetLanguage('fr');
+    model.sessions[0]!.speak(frame(), 'es');
+    await vi.waitFor(() => expect(output.frames).toHaveLength(2));
+    expect(labels).toEqual([]);
+    model.sessions[0]!.speak(frame(), 'fr');
+    await vi.waitFor(() => expect(output.frames).toHaveLength(3));
+    expect(labels).toEqual(['fr']);
+    Object.assign(session as unknown as Record<string, unknown>, { _roomIO: null });
     await session.close();
   });
 
@@ -380,6 +449,7 @@ describe('translation model and session', () => {
   it('ends unsegmented output after model silence', async () => {
     const model = new FakeModel();
     const [session, , output] = makeSession(model, { outputSegmentTimeout: 20 });
+    Object.assign(session as unknown as Record<string, unknown>, { textWaitTimeout: 20 });
     const played = vi.fn();
     output.on(AudioOutput.EVENT_PLAYBACK_FINISHED, played);
     await session.start();
