@@ -27,7 +27,8 @@ const NORMAL_CLOSE_CODE = 1000;
 const TRAILING_PUNCTUATION = /^\s*[.?!…。？！؟।]+(?=\s|$)/u;
 
 export type GeminiTranslationModels =
-  'gemini-3.5-live-translate-preview' | 'gemini-4-live-translate';
+  | 'gemini-3.5-live-translate-preview'
+  | 'gemini-4-live-translate';
 
 export interface GeminiTranslationOptions {
   targetLanguage: string;
