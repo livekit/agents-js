@@ -1,0 +1,23 @@
+agents/src/inference/eot/base.test.ts
+  s_342953b2c18827::t_c89bcda9debe9b 135-137
+agents/src/inference/eot/base.ts
+  s_342953b2c18827::t_12dad9d74d3948 413
+  s_342953b2c18827::t_22ffce12f6d028 397-399
+  s_342953b2c18827::t_4cbaa74a387a9f 400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0fc2853e0c161f03a127f9ba80f84ebd182e0506",
+  "prompts": {},
+  "sessions": {
+    "s_342953b2c18827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2a36cb8-e793-4a92-bf42-59db0ee5eff0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
