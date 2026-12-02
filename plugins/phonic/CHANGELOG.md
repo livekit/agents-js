@@ -1,5 +1,13 @@
 # @livekit/agents-plugin-phonic
 
+## 1.11.1
+
+### Patch Changes
+
+- Keep caller audio pushed before the Phonic conversation is ready instead of dropping it. - [#3086](https://github.com/livekit/agents-js/pull/3086) ([@arunwpm-work](https://github.com/arunwpm-work))
+- Add `dataRetentionPolicy` and `externalStoragePolicy` realtime config options so a conversation can set zero data retention and deliver its transcripts and audio to an external storage policy. - [#3085](https://github.com/livekit/agents-js/pull/3085) ([@arunwpm-work](https://github.com/arunwpm-work))
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

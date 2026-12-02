@@ -1,5 +1,11 @@
 # @livekit/agents-plugin-fishaudio
 
+## 1.11.1
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes
