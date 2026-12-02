@@ -1,0 +1,23 @@
+agents/src/inference/eot/base.ts
+  s_342953b2c18827::t_6b1e67103e1832 395-397
+agents/src/inference/eot/base.test.ts
+  s_342953b2c18827::t_c7379b5554f2ec 185-195
+agents/src/voice/audio_recognition_turn_detection.test.ts
+  s_342953b2c18827::t_5628aa146fdad1 442,450,455
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4949a81b7b5218f4e3fbc026e3f66e2d84781301",
+  "prompts": {},
+  "sessions": {
+    "s_342953b2c18827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e2a36cb8-e793-4a92-bf42-59db0ee5eff0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
