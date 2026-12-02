@@ -190,6 +190,122 @@ describe('AWS Provider Format - toChatCtx', () => {
     );
   });
 
+  describe('reasoning replay', () => {
+    const REDACTED = Buffer.from([1, 2, 3]);
+    const reasoning = [
+      { reasoningText: { text: 'Let me think.', signature: 'sig-1' } },
+      { redactedContent: REDACTED.toString('base64') },
+    ];
+    const reasoningBlocks = [
+      { reasoningContent: { reasoningText: { text: 'Let me think.', signature: 'sig-1' } } },
+      { reasoningContent: { redactedContent: REDACTED } },
+    ];
+
+    function toolCall(id: string, callId: string, extra?: Record<string, unknown>) {
+      return FunctionCall.create({ id, callId, name: 'get_weather', args: '{}', extra });
+    }
+
+    function toolOutput(callId: string) {
+      return FunctionCallOutput.create({
+        callId,
+        name: 'get_weather',
+        output: 'sunny',
+        isError: false,
+      });
+    }
+
+    it('puts reasoning before the tool call of a tool-only turn', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      chatCtx.insert([toolCall('item_a', 'c1', { aws: { reasoning } }), toolOutput('c1')]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]).toEqual({
+        role: 'assistant',
+        content: [
+          ...reasoningBlocks,
+          { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+        ],
+      });
+    });
+
+    it('puts reasoning before the text the model produced after it', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      const reply = chatCtx.addMessage({ role: 'assistant', content: 'Checking.' });
+      chatCtx.insert([
+        toolCall(`${reply.id}/fnc_0`, 'c1', { aws: { reasoning } }),
+        toolOutput('c1'),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        ...reasoningBlocks,
+        { text: 'Checking.' },
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('keeps each tool call next to its own reasoning', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather in two cities?' });
+      chatCtx.insert([
+        FunctionCall.create({
+          id: 'item_a',
+          groupId: 'turn',
+          callId: 'c1',
+          name: 'get_weather',
+          args: '{}',
+          extra: { aws: { reasoning: [reasoning[0]] } },
+        }),
+        FunctionCall.create({
+          id: 'item_b',
+          groupId: 'turn',
+          callId: 'c2',
+          name: 'get_weather',
+          args: '{}',
+          extra: { aws: { reasoning: [reasoning[1]] } },
+        }),
+        toolOutput('c1'),
+        toolOutput('c2'),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        reasoningBlocks[0],
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+        reasoningBlocks[1],
+        { toolUse: { toolUseId: 'c2', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('leaves tool calls without reasoning unchanged', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      chatCtx.insert([toolCall('item_a', 'c1'), toolOutput('c1')]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('places the cache point after the reasoning and tool result', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      chatCtx.insert([toolCall('item_a', 'c1', { aws: { reasoning } }), toolOutput('c1')]);
+
+      const [messages] = await toChatCtx(chatCtx, true, { cacheMessages: true });
+
+      expect(cachePoints(messages)).toEqual([[messages.length - 1, 1]]);
+      expect((messages as Message[])[1]!.content).toHaveLength(3);
+    });
+  });
+
   describe('cacheMessages', () => {
     it('is off by default', async () => {
       const { chatCtx } = ctxWithPerTurnInstructions();

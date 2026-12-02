@@ -386,6 +386,147 @@ describe('AWS Bedrock LLM', () => {
     });
   });
 
+  describe('reasoning', () => {
+    const REDACTED = new Uint8Array([1, 2, 3]);
+
+    function reasoningDelta(
+      contentBlockIndex: number,
+      reasoningContent: Record<string, unknown>,
+    ): ConverseStreamOutput {
+      return {
+        contentBlockDelta: { contentBlockIndex, delta: { reasoningContent } },
+      } as unknown as ConverseStreamOutput;
+    }
+
+    const stop = (contentBlockIndex: number): ConverseStreamOutput => ({
+      contentBlockStop: { contentBlockIndex },
+    });
+
+    function toolUseEvents(contentBlockIndex: number): ConverseStreamOutput[] {
+      return [
+        {
+          contentBlockStart: {
+            contentBlockIndex,
+            start: { toolUse: { toolUseId: 'call-1', name: 'getWeather' } },
+          },
+        },
+        {
+          contentBlockDelta: {
+            contentBlockIndex,
+            delta: { toolUse: { input: '{"city":"Paris"}' } },
+          },
+        },
+        stop(contentBlockIndex),
+      ];
+    }
+
+    /** A signed reasoning block, a redacted one, some text, and a tool call. */
+    const signedTurn: ConverseStreamOutput[] = [
+      reasoningDelta(0, { text: 'Let me ' }),
+      reasoningDelta(0, { text: 'think.' }),
+      reasoningDelta(0, { signature: 'sig-1' }),
+      stop(0),
+      reasoningDelta(1, { redactedContent: REDACTED }),
+      stop(1),
+      { contentBlockDelta: { contentBlockIndex: 2, delta: { text: 'Checking.' } } },
+      stop(2),
+      ...toolUseEvents(3),
+    ];
+
+    const storedReasoning = [
+      { reasoningText: { text: 'Let me think.', signature: 'sig-1' } },
+      { redactedContent: Buffer.from(REDACTED).toString('base64') },
+    ];
+
+    it('keeps signed reasoning on the tool call, in order, and out of the output', async () => {
+      const { client } = fakeClient(() => signedTurn);
+
+      const chunks = await collect(
+        new LLM({ client }).chat({
+          chatCtx: userChatCtx(),
+          toolCtx: { getWeather },
+          connOptions: NO_RETRY,
+        }),
+      );
+
+      const toolCall = chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!;
+      expect(toolCall.extra).toEqual({ aws: { reasoning: storedReasoning } });
+      expect(chunks.map((chunk) => chunk.delta?.content).filter(Boolean)).toEqual(['Checking.']);
+    });
+
+    it('stores reasoning on a tool-only turn', async () => {
+      const { client } = fakeClient(() => [
+        reasoningDelta(0, { text: 'Weather.' }),
+        reasoningDelta(0, { signature: 'sig-1' }),
+        stop(0),
+        ...toolUseEvents(1),
+      ]);
+
+      const chunks = await collect(
+        new LLM({ client }).chat({
+          chatCtx: userChatCtx(),
+          toolCtx: { getWeather },
+          connOptions: NO_RETRY,
+        }),
+      );
+
+      expect(chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!.extra).toEqual({
+        aws: { reasoning: [{ reasoningText: { text: 'Weather.', signature: 'sig-1' } }] },
+      });
+    });
+
+    it('drops unsigned reasoning, which models without replay stream as plain text', async () => {
+      const { client } = fakeClient(() => [
+        reasoningDelta(0, { text: 'unsigned thoughts' }),
+        stop(0),
+        ...toolUseEvents(1),
+      ]);
+
+      const chunks = await collect(
+        new LLM({ client }).chat({
+          chatCtx: userChatCtx(),
+          toolCtx: { getWeather },
+          connOptions: NO_RETRY,
+        }),
+      );
+
+      expect(chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!.extra).toEqual({});
+    });
+
+    it('sends the reasoning back unchanged in the tool follow-up', async () => {
+      let turn = 0;
+      const { client, requests } = fakeClient(() => (turn++ === 0 ? signedTurn : []));
+      const bedrock = new LLM({ client });
+      const toolCtx = { getWeather };
+
+      const chatCtx = userChatCtx("What's the weather in Paris?");
+      const first = await collect(bedrock.chat({ chatCtx, toolCtx, connOptions: NO_RETRY }));
+      const toolCall = first.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!;
+      chatCtx.insert([
+        toolCall,
+        llm.FunctionCallOutput.create({
+          callId: toolCall.callId,
+          name: toolCall.name,
+          output: 'sunny',
+          isError: false,
+        }),
+      ]);
+      await collect(bedrock.chat({ chatCtx, toolCtx, connOptions: NO_RETRY }));
+
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.messages![1]).toEqual({
+        role: 'assistant',
+        content: [
+          {
+            reasoningContent: { reasoningText: { text: 'Let me think.', signature: 'sig-1' } },
+          },
+          { reasoningContent: { redactedContent: Buffer.from(REDACTED) } },
+          { toolUse: { toolUseId: 'call-1', name: 'getWeather', input: { city: 'Paris' } } },
+        ],
+      });
+    });
+  });
+
   describe('usage', () => {
     it('includes cache reads in promptTokens', async () => {
       // 2000 of the 2100 billed input tokens came from the cache

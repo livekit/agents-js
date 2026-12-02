@@ -59,6 +59,22 @@ const MODELS_REJECTING_FORCED_TOOL_CHOICE = [
   'claude-fable-5-1',
 ];
 
+/**
+ * A signed reasoning block, kept on the tool call it precedes so the follow-up request can send
+ * it back unchanged. Redacted content is base64 encoded to keep the chat history JSON-safe. The
+ * `aws` provider format reads this shape from `FunctionCall.extra.aws.reasoning`.
+ */
+type StoredReasoning =
+  | { reasoningText: { text: string; signature: string } }
+  | { redactedContent: string };
+
+/** A reasoning content block being assembled from its stream deltas. */
+interface PendingReasoning {
+  text: string;
+  signature?: string;
+  redactedContent?: Uint8Array;
+}
+
 type DocumentType = NonNullable<ConverseStreamCommandInput['additionalModelRequestFields']>;
 
 /** The request fields {@link LLM.chat} resolves; messages and system are added by the stream. */
@@ -348,6 +364,8 @@ export class LLMStream extends llm.LLMStream {
   #toolCallId?: string;
   #fncName?: string;
   #fncRawArgs?: string;
+  #pendingReasoning = new Map<number, PendingReasoning>();
+  #completedReasoning: StoredReasoning[] = [];
 
   constructor(
     llmInstance: LLM,
@@ -382,6 +400,8 @@ export class LLMStream extends llm.LLMStream {
     this.#toolCallId = undefined;
     this.#fncName = undefined;
     this.#fncRawArgs = undefined;
+    this.#pendingReasoning.clear();
+    this.#completedReasoning = [];
 
     const timeoutController = new AbortController();
     const timer = setTimeout(() => timeoutController.abort(), this.connOptions.timeoutMs);
@@ -461,6 +481,60 @@ export class LLMStream extends llm.LLMStream {
     }
   }
 
+  #collectReasoning(
+    index: number | undefined,
+    delta: NonNullable<
+      NonNullable<ConverseStreamOutput['contentBlockDelta']>['delta']
+    >['reasoningContent'],
+  ): void {
+    if (index === undefined || !delta) {
+      return;
+    }
+    const block = this.#pendingReasoning.get(index) ?? { text: '' };
+    if (delta.text !== undefined) {
+      block.text += delta.text;
+    }
+    if (delta.signature !== undefined) {
+      block.signature = delta.signature;
+    }
+    if (delta.redactedContent !== undefined) {
+      block.redactedContent = delta.redactedContent;
+    }
+    this.#pendingReasoning.set(index, block);
+  }
+
+  /**
+   * Completes the reasoning block at `index`, if there is one. Only signed or redacted blocks are
+   * kept: models that do not require reasoning replay stream unsigned text that must not be sent
+   * back.
+   */
+  #finishReasoning(index: number | undefined): void {
+    const block = index === undefined ? undefined : this.#pendingReasoning.get(index);
+    if (index === undefined || !block) {
+      return;
+    }
+    this.#pendingReasoning.delete(index);
+    if (block.redactedContent) {
+      this.#completedReasoning.push({
+        redactedContent: Buffer.from(block.redactedContent).toString('base64'),
+      });
+    } else if (block.signature) {
+      this.#completedReasoning.push({
+        reasoningText: { text: block.text, signature: block.signature },
+      });
+    }
+  }
+
+  /** Takes the completed reasoning blocks as the `extra` of the tool call that follows them. */
+  #takeReasoning(): Record<string, unknown> | undefined {
+    if (this.#completedReasoning.length === 0) {
+      return undefined;
+    }
+    const extra = { aws: { reasoning: this.#completedReasoning } };
+    this.#completedReasoning = [];
+    return extra;
+  }
+
   #parseEvent(requestId: string, event: ConverseStreamOutput): llm.ChatChunk | undefined {
     if (event.contentBlockStart) {
       const toolUse = event.contentBlockStart.start?.toolUse;
@@ -479,8 +553,8 @@ export class LLMStream extends llm.LLMStream {
       } else if (delta?.text !== undefined) {
         return { id: requestId, delta: { role: 'assistant', content: delta.text } };
       } else if (delta?.reasoningContent) {
-        // Reasoning deltas (text/signature, or the redacted content some models stream) are not
-        // surfaced; skip them quietly.
+        // Reasoning is never surfaced as output; it is kept for the tool call it precedes.
+        this.#collectReasoning(event.contentBlockDelta.contentBlockIndex, delta.reasoningContent);
       } else {
         log().warn({ event }, 'aws bedrock llm: unknown chunk type');
       }
@@ -507,6 +581,10 @@ export class LLMStream extends llm.LLMStream {
       };
     }
 
+    if (event.contentBlockStop) {
+      this.#finishReasoning(event.contentBlockStop.contentBlockIndex);
+    }
+
     if (event.contentBlockStop && this.#toolCallId !== undefined) {
       if (!this.#fncName) {
         log().warn('aws bedrock llm: no function name in the response');
@@ -522,6 +600,7 @@ export class LLMStream extends llm.LLMStream {
               callId: this.#toolCallId,
               name: this.#fncName,
               args: this.#fncRawArgs ?? '',
+              extra: this.#takeReasoning(),
             }),
           ],
         },
