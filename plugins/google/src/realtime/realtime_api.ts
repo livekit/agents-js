@@ -591,6 +591,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   // Google-specific properties
   private activeSession?: Session;
+  private _sessionId?: string;
   private sessionShouldClose = new Event();
   private responseCreatedFutures: { [id: string]: Future<llm.GenerationCreatedEvent> } = {};
   private pendingGenerationFut?: Future<llm.GenerationCreatedEvent>;
@@ -671,6 +672,11 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     // A session whose connection loop ended can no longer apply option updates.
     this.#task = this.#mainTask().finally(() => realtimeModel._removeSession(this));
+  }
+
+  /** The ID of the current Gemini Live connection. */
+  get sessionId(): string | undefined {
+    return this._sessionId;
   }
 
   private async closeActiveSession(): Promise<void> {
@@ -1246,6 +1252,9 @@ export class RealtimeSession extends llm.RealtimeSession {
         setupClosed.await.catch(() => {});
         const session = await Promise.race([connecting, setupClosed.await]);
         connected.session = session;
+
+        this._sessionId = session.setupComplete?.sessionId;
+        this.#logger.info({ sessionId: this._sessionId }, 'connected to Gemini Realtime API');
 
         await sessionOpened.wait();
 
