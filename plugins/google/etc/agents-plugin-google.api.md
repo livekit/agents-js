@@ -12,7 +12,6 @@ import { AudioTranscriptionConfig } from '@google/genai';
 import { Behavior } from '@google/genai';
 import { Context } from '@opentelemetry/api';
 import { ContextWindowCompressionConfig } from '@google/genai';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
