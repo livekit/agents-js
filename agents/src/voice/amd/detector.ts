@@ -45,6 +45,7 @@ import {
   AMDChatContext,
   type AMDRequest,
   AMDTranscript,
+  type AMDTranscriptSource,
   type Turn,
   updateTranscript,
 } from './chat_context.js';
@@ -948,7 +949,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     this.onFinalTranscript(event.transcript, 'amd');
   };
 
-  private onFinalTranscript(transcript: string, source: 'session' | 'amd'): void {
+  private onFinalTranscript(transcript: string, source: AMDTranscriptSource): void {
     if (this.lifecycle !== AMDLifecycle.ACTIVE) {
       return;
     }

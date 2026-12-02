@@ -2845,10 +2845,10 @@ export class AgentActivity implements RecognitionHooks {
       return true;
     }
 
+    let turnHooks = this.agentSession._turnHooks;
     // Refactored interruption word count check for consistency with onVADInferenceDone:
     // - Always apply minInterruptionWords filtering when STT is available and minInterruptionWords > 0
     // - Use consistent word splitting logic with splitWords (matching onVADInferenceDone pattern)
-    const turnHooks = this.agentSession._turnHooks;
     // Gated AMD classifies every turn, so short turns are committed while it runs.
     if (
       this.stt &&
@@ -2889,12 +2889,8 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
 
-    let committedTurnHooks = turnHooks;
-    if (committedTurnHooks !== undefined) {
-      committedTurnHooks = committedTurnHooks.onUserTurnCommitted(
-        info.newTranscript,
-        info.endOfUtteranceDelay,
-      );
+    if (turnHooks !== undefined) {
+      turnHooks = turnHooks.onUserTurnCommitted(info.newTranscript, info.endOfUtteranceDelay);
     }
 
     // A replying turn interrupts the paused speech, so cancel the resume that would race it.
@@ -2909,11 +2905,11 @@ export class AgentActivity implements RecognitionHooks {
     // the span, so that turn is left for recognition to end
     info.userTurnSpanAdopted = info.userTurnSpan !== undefined && !info.skipReply;
     this._userTurnCompletedTask = this.createSpeechTask({
-      taskFn: () => this.userTurnCompleted(info, oldTask, committedTurnHooks),
+      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks),
       name: 'AgentActivity.userTurnCompleted',
     });
-    if (committedTurnHooks !== undefined) {
-      const hooks = committedTurnHooks;
+    if (turnHooks !== undefined) {
+      const hooks = turnHooks;
       this._userTurnCompletedTask.addDoneCallback(() => hooks.onUserTurnCompleted());
     }
     return true;
