@@ -405,6 +405,26 @@ describe('AMD model selection', () => {
     );
   });
 
+  it('ungated AMD keeps interruption settings', async () => {
+    const agent = new Agent({
+      instructions: INSTRUCTIONS,
+      turnHandling: { interruption: { enabled: false } },
+    });
+    const { detector, session } = await running({
+      agent,
+      gateReplies: false,
+      sessionOptions: {
+        turnHandling: { turnDetection: 'manual', interruption: { enabled: false } },
+      },
+    });
+    expect(session.sessionOptions.turnHandling.interruption.enabled).toBe(false);
+    expect(agent._interruptionEnabled).toBe(false);
+    session.sessionOptions.turnHandling.interruption.enabled = true;
+    await detector.aclose();
+    expect(session.sessionOptions.turnHandling.interruption.enabled).toBe(true);
+    expect(agent._interruptionEnabled).toBe(false);
+  });
+
   it('decision model classifies with one choice and skips menus', async () => {
     const model = new ChoiceModel();
     const { detector } = await running({ llm: model });

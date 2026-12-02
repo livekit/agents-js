@@ -147,6 +147,117 @@ describe('Inference TTS connection', () => {
   });
 });
 
+type GatewayPacket = {
+  type: string;
+  transcript?: string;
+  extra?: Record<string, unknown>;
+};
+
+/** Feed text to a TTS stream backed by an in-process gateway and return its input packets. */
+async function captureInputTranscriptPackets(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+  modelOptions: Record<string, unknown> = {},
+): Promise<GatewayPacket[]> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const packets: GatewayPacket[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as GatewayPacket;
+      packets.push(event);
+      if (event.type === 'session.create') {
+        socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+      } else if (event.type === 'session.flush') {
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      }
+    });
+  });
+  const tts = makeTts({
+    model,
+    modelOptions,
+    baseURL: `http://127.0.0.1:${port}`,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1_000 },
+  });
+  tts._setExpressive(expressive);
+  const stream = tts.stream();
+  let input!: ReadableStreamDefaultController<string>;
+  stream.updateInputStream(
+    new ReadableStream<string>({
+      start(controller) {
+        input = controller;
+      },
+    }),
+  );
+
+  try {
+    await feed(input, packets);
+    input.close();
+    for await (const _event of stream) {
+      // Drain the stream to completion.
+    }
+    return packets.filter(({ type }) => type === 'input_transcript');
+  } finally {
+    await stream.close();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+/** Feed text to a TTS stream backed by an in-process gateway and return the transcripts. */
+async function captureInputTranscripts(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+): Promise<Array<string | undefined>> {
+  return (await captureInputTranscriptPackets(model, expressive, feed)).map(
+    ({ transcript }) => transcript,
+  );
+}
+
+describe('Inference TTS input streaming', () => {
+  it.each([
+    ['gradium/default', false, true],
+    ['gradium/gradium-tts-beta', false, true],
+    ['gradium/default', true, false],
+    ['xai/tts-1', false, false],
+  ] as const)(
+    'streams words for plain Gradium speech: %s expressive=%s',
+    async (model, expressive, streamWords) => {
+      const transcripts = await captureInputTranscripts(
+        model,
+        expressive,
+        async (input, packets) => {
+          input.enqueue('Hel');
+          input.enqueue('lo, how are ');
+          if (streamWords) {
+            await vi.waitFor(() =>
+              expect(packets.some(({ type }) => type === 'input_transcript')).toBe(true),
+            );
+          }
+          input.enqueue('you?');
+        },
+      );
+      expect(transcripts).toEqual(
+        streamWords ? ['Hello, ', 'how ', 'are ', 'you? '] : ['Hello, how are you? '],
+      );
+    },
+  );
+
+  it('keeps no-break spaces inside a streamed Gradium word', async () => {
+    // "1 234,56 €" groups the digits with U+202F and keeps the currency attached with U+00A0;
+    // the input chunk ends right after a no-break space
+    const transcripts = await captureInputTranscripts('gradium/default', false, async (input) => {
+      input.enqueue('Votre solde est de 1\u202F');
+      input.enqueue('234,56\u00A0€.');
+    });
+    expect(transcripts).toEqual(['Votre ', 'solde ', 'est ', 'de ', '1\u202F234,56\u00A0€. ']);
+  });
+});
+
 describe('Inference TTS session.create fallback', () => {
   const basePayload = {
     type: 'session.create',
@@ -210,6 +321,96 @@ describe('Inference TTS session.create fallback', () => {
       });
     },
   );
+});
+
+describe('Inference Gemini TTS', () => {
+  it.each(['google/gemini-3.8-flash-tts', 'google/gemini-3.8-flash-lite-tts'] as const)(
+    'sends style as extra for %s',
+    async (model) => {
+      const payload = await captureSessionCreate({
+        model,
+        voice: 'Kore',
+        modelOptions: { style: 'calm and warm' },
+      });
+
+      expect(payload.model).toBe(model);
+      expect(payload.voice).toBe('Kore');
+      expect(payload.extra).toEqual({ style: 'calm and warm' });
+    },
+  );
+
+  it.each([
+    ['google/gemini-3.8-flash-tts', 'gemini'],
+    ['google/gemini-3.8-flash-lite-tts', 'gemini'],
+    ['google/some-future-tts', ''],
+  ] as const)('uses the Gemini markup for %s', (model, key) => {
+    expect(makeTts({ model }).markup.providerKey).toBe(key);
+  });
+
+  it('carries expression markers in each transcript style', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue(
+          '<expr type="expression" label="thoughtful"/> <expr type="sound" label="chuckle"/>' +
+            ' Sienna? Okay. Let me check. ' +
+            '<expr type="expression" label="wistful"/> What is on your mind?',
+        );
+      },
+      { style: 'warm' },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['<chuckle> Sienna? Okay. Let me check. ', { style: 'warm, thoughtful' }],
+      ['What is on your mind? ', { style: 'warm, wistful' }],
+    ]);
+  });
+
+  it('clears style on an unmarked span', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue('Hi. <expr type="expression" label="sad"/> Sorry.');
+      },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['Hi. ', { style: '' }],
+      ['Sorry. ', { style: 'sad' }],
+    ]);
+  });
+
+  it('keeps the base style when a marker would overflow', async () => {
+    const base = 'x'.repeat(995);
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue('<expr type="expression" label="cheerful"/> Hello.');
+      },
+      { style: base },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['Hello. ', { style: base }],
+    ]);
+  });
+
+  it('leaves literal <expr> tags unchanged when expressive mode is off', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      false,
+      async (input) => {
+        input.enqueue('The tag is <expr type="expression" label="sad"/> here.');
+      },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['The tag is <expr type="expression" label="sad"/> here. ', { style: '' }],
+    ]);
+  });
 });
 
 describe('Inference TTS gateway notices', () => {
