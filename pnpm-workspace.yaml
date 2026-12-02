@@ -11,8 +11,8 @@ minimumReleaseAgeExclude:
   - '@mistralai/mistralai@3.4.0'
   - encodeurl@2.0.1
   - qs@6.17.1
-  # Gemini 4 continuation support.
-  - '@google/genai@2.29.1'
+  # Gemini Decisions API support.
+  - '@google/genai@3.2.0'
   - '@livekit/*'
   # Token mode (tokenProvider).
   - livekit-server-sdk@2.20.0
