@@ -23,6 +23,8 @@ import type { ThresholdOptions, TurnDetectorModel } from './languages.js';
 export const DEFAULT_SAMPLE_RATE = 16000;
 export const MIN_SILENCE_DURATION_MS = 200;
 export const DEFAULT_PREDICTION_TIMEOUT_MS = 1000;
+/** Audio retained before the user's speech onset, as expected by the model. */
+export const PREFIX_PADDING_MS = 500;
 
 /**
  * Options shared by the audio EOT stream and every transport.
@@ -234,6 +236,10 @@ export class BaseStreamingTurnDetectorStream {
    * a default event when the request is cancelled / flushed). */
   protected _requestFut: Future<TurnDetectionEvent> | undefined;
 
+  private _agentSpeechStartedAt: number | undefined;
+  private _agentSpeechEndedAt: number | undefined;
+  private _userSpeechEndedAt: number | undefined;
+
   protected _mainTask: Task<void>;
   protected _logger = log();
   /**
@@ -372,19 +378,40 @@ export class BaseStreamingTurnDetectorStream {
     }
   }
 
+  onStartOfAgentSpeech(startedAt: number): void {
+    this._agentSpeechStartedAt = startedAt;
+  }
+
+  onEndOfAgentSpeech(endedAt: number): void {
+    this._agentSpeechStartedAt = undefined;
+    this._agentSpeechEndedAt = endedAt;
+  }
+
+  onEndOfUserSpeech(endedAt: number): void {
+    this._userSpeechEndedAt = endedAt;
+  }
+
   /**
-   * Tell the detector when the user's turn started, so a prediction covers
-   * only the audio of that turn.
-   *
-   * @param startedAt - Wall-clock time of the turn start, in milliseconds since
-   * the epoch. The transport receives it as milliseconds elapsed since then.
+   * Tell the detector when the user started speaking. A turn begins with the model's expected
+   * prefix audio; agent speech between user bursts restarts it from the later onset.
    */
-  onStartOfTurn(startedAt: number): void {
+  onStartOfUserSpeech(startedAt: number, options: { newTurn: boolean }): void {
     if (this._degraded || this._audioChannel.closed) return;
+    if (!options.newTurn && !this._agentSpokeSinceUserSpeech(startedAt)) return;
     void this._audioChannel.write({
       kind: 'start_of_turn',
-      elapsed: Math.max(0, Date.now() - startedAt),
+      elapsed: Math.max(0, Date.now() - (startedAt - PREFIX_PADDING_MS)),
     });
+  }
+
+  private _agentSpokeSinceUserSpeech(onset: number): boolean {
+    if (this._userSpeechEndedAt === undefined) return false;
+    if (this._agentSpeechStartedAt !== undefined && this._agentSpeechStartedAt <= onset) {
+      return true;
+    }
+    return (
+      this._agentSpeechEndedAt !== undefined && this._agentSpeechEndedAt > this._userSpeechEndedAt
+    );
   }
 
   endInput(): void {

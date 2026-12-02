@@ -15,7 +15,7 @@
  * `voice/audio_recognition_turn_detection.test.ts`.
  */
 import { AudioFrame } from '@livekit/rtc-node';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatContext } from '../../llm/chat_context.js';
 import type { Future } from '../../utils.js';
 import {
@@ -23,6 +23,7 @@ import {
   type BaseStreamingTurnDetectorOptions,
   BaseStreamingTurnDetectorStream,
   type FlushSentinel,
+  PREFIX_PADDING_MS,
   type StreamingTurnDetectionTransport,
   type TurnDetectionEvent,
 } from './base.js';
@@ -119,6 +120,138 @@ const frame = (samples = 160) => new AudioFrame(new Int16Array(samples), 16000, 
 async function drain(): Promise<void> {
   for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
+
+const NOW = 1_000_000;
+
+async function turnStarts(stream: FakeBackend): Promise<number[]> {
+  stream.endInput();
+  await drain();
+  return stream.events
+    .filter(([name]) => name === 'on_start_of_turn')
+    .map(([, elapsed]) => elapsed as number);
+}
+
+describe('TurnStart', () => {
+  beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(NOW));
+  afterEach(() => vi.restoreAllMocks());
+
+  it('pads a new turn before the onset', async () => {
+    const s = makeStream();
+    s.onStartOfUserSpeech(NOW - 500, { newTurn: true });
+    expect(await turnStarts(s)).toEqual([1000]);
+    await s.aclose();
+  });
+
+  it('pads a reply after agent speech before the onset', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 15_000);
+    s.onEndOfAgentSpeech(NOW - 8000);
+    s.onStartOfUserSpeech(NOW - 500, { newTurn: true });
+    expect(await turnStarts(s)).toEqual([1000]);
+    await s.aclose();
+  });
+
+  it('pads a fast reply into the agent speech', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 3000);
+    s.onEndOfAgentSpeech(NOW - 700);
+    s.onStartOfUserSpeech(NOW - 500, { newTurn: true });
+    expect(await turnStarts(s)).toEqual([1000]);
+    await s.aclose();
+  });
+
+  it('keeps the turn start for a later burst without agent speech', async () => {
+    const s = makeStream();
+    s.onStartOfUserSpeech(NOW - 3000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 2500);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([3500]);
+    await s.aclose();
+  });
+
+  it('starts again for a reply after a backchannel', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 5600);
+    s.onEndOfAgentSpeech(NOW - 3000);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([6500, 1500]);
+    await s.aclose();
+  });
+
+  it('starts again for a burst while the agent still speaks', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 5600);
+    s.onStartOfUserSpeech(NOW - 2000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([6500, 2500]);
+    await s.aclose();
+  });
+
+  it('starts again when interrupted agent speech falls between bursts', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onStartOfUserSpeech(NOW - 5000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 4600);
+    s.onEndOfAgentSpeech(NOW - 4000);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([5500, 1500]);
+    await s.aclose();
+  });
+
+  it('keeps the start when the reply began over agent speech', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onStartOfUserSpeech(NOW - 5000, { newTurn: true });
+    s.onEndOfAgentSpeech(NOW - 4700);
+    s.onEndOfUserSpeech(NOW - 4500);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([5500]);
+    await s.aclose();
+  });
+
+  it('keeps the start when agent and user speech end together', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 3000);
+    s.onEndOfAgentSpeech(NOW - 3000);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([6500]);
+    await s.aclose();
+  });
+
+  it('splits after a late-reported backchannel start', async () => {
+    const s = makeStream();
+    s.onStartOfAgentSpeech(NOW - 10_000);
+    s.onEndOfAgentSpeech(NOW - 3000);
+    s.onStartOfUserSpeech(NOW - 3200, { newTurn: true });
+    s.onEndOfUserSpeech(NOW - 3050);
+    s.onStartOfUserSpeech(NOW - 1000, { newTurn: false });
+    expect(await turnStarts(s)).toEqual([3700, 1500]);
+    await s.aclose();
+  });
+
+  it('splits only when agent speech starts before the user onset', async () => {
+    const before = makeStream();
+    before.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    before.onEndOfUserSpeech(NOW - 5000);
+    before.onStartOfAgentSpeech(NOW - 600);
+    before.onStartOfUserSpeech(NOW - 500, { newTurn: false });
+    expect(await turnStarts(before)).toEqual([6500, 1000]);
+    await before.aclose();
+
+    const after = makeStream();
+    after.onStartOfUserSpeech(NOW - 6000, { newTurn: true });
+    after.onEndOfUserSpeech(NOW - 5000);
+    after.onStartOfAgentSpeech(NOW - 200);
+    after.onStartOfUserSpeech(NOW - 500, { newTurn: false });
+    expect(await turnStarts(after)).toEqual([6500]);
+    await after.aclose();
+  });
+});
 
 describe('AudioTurnDetectionRequests', () => {
   it('predict starts inference', async () => {
@@ -222,7 +355,7 @@ describe('AudioTurnDetectionRequests', () => {
     try {
       const now = Date.now();
       s.pushAudio(frame());
-      s.onStartOfTurn(now - 250);
+      s.onStartOfUserSpeech(now - 250, { newTurn: true });
       s.pushAudio(frame());
       const chatCtx = ChatContext.empty();
       chatCtx.addMessage({ role: 'assistant', content: 'First question' });
@@ -232,7 +365,7 @@ describe('AudioTurnDetectionRequests', () => {
 
       expect(s.events[0]).toEqual(['push_frame', 160]);
       expect(s.events[1]![0]).toBe('on_start_of_turn');
-      expect(s.events[1]![1]).toBeGreaterThanOrEqual(250);
+      expect(s.events[1]![1]).toBeGreaterThanOrEqual(250 + PREFIX_PADDING_MS);
       expect(s.events.slice(2)).toEqual([
         ['push_frame', 160],
         ['run_inference', s.requestId!],
