@@ -81,9 +81,7 @@ export function _maybeRegisterLocalEotRunner(): void {
   if (InferenceRunner.registeredRunners[EOT_INFERENCE_METHOD]) return;
   if (_getLocalInferenceModule() === undefined) {
     log().warn(
-      '@livekit/local-inference native binding unavailable; local audio EOT disabled ' +
-        '(predictions will degrade to a positive default). cloud EOT and other turn ' +
-        'detection modes are unaffected.',
+      'local inference binding is unavailable; local audio EOT will use a positive prediction',
     );
     return;
   }
@@ -609,8 +607,13 @@ export class AgentServer {
           const delay = Math.min(retries * 2, 10);
 
           this.#logger.warn(
-            { error: e, retry_count: retries, max_retry: this.#opts.maxRetry },
-            `failed to connect to LiveKit server (${this.#opts.wsURL}), retrying in ${delay} seconds: (${retries}/${this.#opts.maxRetry})`,
+            {
+              error: e,
+              retryCount: retries,
+              maxRetries: this.#opts.maxRetry,
+              retryDelayMs: delay * 1000,
+            },
+            'failed to connect to LiveKit; retrying',
           );
 
           await new ThrowsPromise<void, never>((resolve) => setTimeout(resolve, delay * 1000));
@@ -774,7 +777,8 @@ export class AgentServer {
         )) as unknown as ParticipantInfo;
       } catch (e) {
         this.#logger.fatal(
-          `participant with identity ${participantIdentity} not found in room ${roomName}`,
+          { participantIdentity, roomName },
+          'participant was not found in the room',
         );
         throw e;
       }
@@ -861,7 +865,10 @@ export class AgentServer {
     });
 
     ws.addEventListener('error', (event) => {
-      this.#logger.error('worker error:', event.message);
+      this.#logger.debug(
+        { error: event.error, 'lk.pii.message': event.message },
+        'worker WebSocket reported a transport error',
+      );
     });
 
     ws.addEventListener('message', (event) => {
@@ -905,7 +912,14 @@ export class AgentServer {
                 `protocol ${agentProtocol}, and token mode needs ${TOKEN_MODE_AGENT_PROTOCOL}. ` +
                 'Upgrade the server, or run the agent with LIVEKIT_API_KEY and LIVEKIT_API_SECRET',
             );
-            this.#logger.error(this.#fatalError.message);
+            this.#logger.error(
+              {
+                expectedProtocol: TOKEN_MODE_AGENT_PROTOCOL,
+                actualProtocol: agentProtocol,
+                hint: 'upgrade LiveKit Server or authenticate with an API key and secret',
+              },
+              'token-mode worker could not register with the server',
+            );
             ws.close();
             return;
           }
@@ -948,7 +962,7 @@ export class AgentServer {
           if (pending && !pending.done) {
             pending.resolve(msg.message.value);
           } else {
-            this.#logger.child({ job }).warn('received assignment for unknown job ' + job.id);
+            this.#logger.warn({ jobId: job.id }, 'discarding assignment for an unknown job');
           }
           break;
         }
@@ -1130,7 +1144,10 @@ export class AgentServer {
         });
         asgn = await Promise.race([pending.await, timeout]);
       } catch {
-        this.#logger.child({ req }).warn(`assignment for job ${req.id} timed out`);
+        this.#logger.warn(
+          { jobId: req.id, timeoutMs: ASSIGNMENT_TIMEOUT },
+          'job assignment timed out; skipping the job',
+        );
         return;
       } finally {
         if (timer) clearTimeout(timer);
@@ -1198,7 +1215,7 @@ export class AgentServer {
           resuming: msg.resuming,
           agentName: this.#opts.agentName,
         })
-        .info('Worker is draining or closing and no longer available, rejecting job');
+        .info('worker is draining or closing and no longer available, rejecting job');
       await req.reject();
       return;
     }
@@ -1250,7 +1267,7 @@ export class AgentServer {
     const proc = this.#procPool.getByJobId(msg.jobId);
     if (proc === null) return;
 
-    this.#trackTask(proc.close().catch((e) => this.#logger.error(e, 'Error terminating job')));
+    this.#trackTask(proc.close().catch((e) => this.#logger.error(e, 'error terminating job')));
   }
 
   #trackTask(task: Promise<void>): Promise<void> {

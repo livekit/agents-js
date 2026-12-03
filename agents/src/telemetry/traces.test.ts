@@ -593,7 +593,7 @@ describe('setupCloudTracer with a user-configured provider', () => {
       createCloudSpanProcessor: () => new SimpleSpanProcessor(new InMemorySpanExporter()),
     });
 
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring createCloudSpanProcessor'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ignoring createCloudSpanProcessor'));
   });
 
   it('preserves a custom provider when no processor registrar is available', async () => {
@@ -886,6 +886,7 @@ describe('uploadSessionReport metadata', () => {
     const readError = new Error('ENOENT');
     vi.spyOn(fs, 'readFile').mockRejectedValue(readError);
     const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(log(), 'debug').mockImplementation(() => undefined);
     vi.spyOn(SimpleOTLPHttpLogExporter.prototype, 'export').mockResolvedValue(undefined);
     const submitSpy = mockSuccessfulFormSubmit();
 
@@ -906,8 +907,11 @@ describe('uploadSessionReport metadata', () => {
     });
 
     expect(warn).toHaveBeenCalledWith(
+      'failed to read audio recording; uploading the session report without audio',
+    );
+    expect(debug).toHaveBeenCalledWith(
       { error: readError, path: '/tmp/missing-recording.ogg' },
-      'failed to read audio recording for session report upload, uploading without the audio part',
+      'failed to read audio recording',
     );
     expect(submitSpy).toHaveBeenCalledTimes(1);
     const formData = submitSpy.mock.instances[0] as FormData;

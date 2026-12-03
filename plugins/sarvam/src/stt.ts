@@ -14,6 +14,7 @@ import {
   mergeFrames,
   normalizeLanguage,
   stt,
+  telemetry,
   waitForAbort,
   waitForWebSocketOpen,
 } from '@livekit/agents';
@@ -26,6 +27,8 @@ import type {
   STTV2Languages,
   STTV3Languages,
 } from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 // ---------------------------------------------------------------------------
 // Endpoint URLs
@@ -380,7 +383,8 @@ function extractConfidence(
   }
   if (value != null) {
     logger.debug(
-      `Unexpected language_probability type: ${typeof value} (value=${JSON.stringify(value)}); falling back to confidence=1.0`,
+      { valueType: typeof value },
+      'unexpected language_probability value type; using confidence 1.0',
     );
   }
   return 1;
@@ -590,7 +594,7 @@ export class SpeechStream extends stt.SpeechStream {
 
     while (!this.input.closed && !this.closed) {
       const wsUrl = buildWsUrl(this.#opts);
-      this.#logger.info(`Sarvam STT connecting to: ${wsUrl}`);
+      this.#logger.info('Sarvam STT connecting');
       const ws = new WebSocket(wsUrl, {
         headers: { 'api-subscription-key': this.#opts.apiKey },
       });
@@ -617,7 +621,7 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
           this.#logger.warn(
             { error: e, retryDelayMs: delay * 1000, attempt: retries, maxRetry },
-            'Failed to connect to Sarvam STT, retrying',
+            'failed to connect to Sarvam STT, retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {
@@ -652,7 +656,7 @@ export class SpeechStream extends stt.SpeechStream {
       const closed = new Promise<void>((_, reject) => {
         ws.once('close', (code: number, reason: Buffer) => {
           if (!closing) {
-            this.#logger.error(`WebSocket closed with code ${code}: ${reason}`);
+            this.#logger.error({ code, 'lk.pii.reason': reason.toString() }, 'WebSocket closed');
             reject(
               new APIConnectionError({
                 message: `Sarvam STT WebSocket closed unexpectedly (${code})`,
@@ -792,7 +796,11 @@ export class SpeechStream extends stt.SpeechStream {
               // Log metrics when available
               if (td.metrics) {
                 this.#logger.debug(
-                  `Sarvam STT metrics: audio_duration=${td.metrics.audio_duration}s, latency=${td.metrics.processing_latency}s`,
+                  {
+                    audioDurationSeconds: td.metrics.audio_duration,
+                    processingLatencySeconds: td.metrics.processing_latency,
+                  },
+                  'Sarvam STT metrics',
                 );
               }
 
@@ -827,7 +835,7 @@ export class SpeechStream extends stt.SpeechStream {
                 json['message'] ??
                 'Unknown error';
               const errorCode = nested?.code ?? json['code'] ?? '';
-              this.#logger.error({ 'lk.pii.error': json }, 'Sarvam STT WebSocket error');
+              this.#logger.error({ [ATTR_LK_ERROR]: json }, 'Sarvam STT WebSocket error');
               reject(
                 new APIStatusError({
                   message: `Sarvam STT API error [${errorCode}]: ${errorInfo}`,
@@ -849,7 +857,7 @@ export class SpeechStream extends stt.SpeechStream {
                 error: err,
                 'lk.pii.message': msg.toString(),
               },
-              'Error processing Sarvam STT message',
+              'error processing Sarvam STT message',
             );
             reject(err);
           }

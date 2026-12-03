@@ -604,8 +604,8 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         }
         if (capabilities.userTranscription) {
           this.logger.warn(
-            "amd classifies the realtime model's own transcript, which arrives late; " +
-              'set an AMD STT to detect faster',
+            { hint: 'configure a dedicated STT for faster answering machine detection' },
+            'AMD waits for the realtime model transcript, which arrives late',
           );
         }
       }
@@ -1929,7 +1929,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         if (error instanceof TypeError) {
           throw error;
         }
-        this.logger.error({ error }, `failed to emit event ${event}`);
+        this.logger.error({ error, eventType: event }, 'failed to emit AMD event');
       }
     }
   }

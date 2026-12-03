@@ -289,7 +289,7 @@ export class TTSv2 extends tts.TTS {
       throw new APIConnectionError({ message: 'Deepgram Flux TTS is closed' });
     }
 
-    this.#logger.debug('Established new Deepgram Flux TTS WebSocket connection');
+    this.#logger.debug('established new Deepgram Flux TTS WebSocket connection');
 
     // Drop a socket that closes (or errors) while idle in the pool. Between turns no
     // generation listeners are attached, so without this the pool keeps a dead socket in
@@ -577,7 +577,7 @@ export class SynthesizeStreamv2 extends tts.SynthesizeStream {
         try {
           message = JSON.parse(data.toString());
         } catch (err) {
-          this.#logger.warn({ err }, 'Failed to parse Deepgram Flux TTS message');
+          this.#logger.warn({ err }, 'failed to parse Deepgram Flux TTS message');
           resetMessageTimeout();
           return;
         }
@@ -608,9 +608,9 @@ export class SynthesizeStreamv2 extends tts.SynthesizeStream {
             // lifecycle / telemetry messages, no audio action needed
             break;
           case 'Warning':
-            this.#logger.warn(
-              { code: message.code },
-              `Deepgram warning: ${message.description ?? message.warn_msg}`,
+            this.#logger.debug(
+              { code: message.code, 'lk.pii.description': message.description ?? message.warn_msg },
+              'Deepgram sent a TTS warning',
             );
             break;
           case 'Error':
@@ -620,7 +620,7 @@ export class SynthesizeStreamv2 extends tts.SynthesizeStream {
             }
             return;
           default:
-            this.#logger.warn({ 'lk.pii.message': message }, 'Unknown Deepgram message type');
+            this.#logger.warn({ 'lk.pii.message': message }, 'unknown Deepgram message type');
         }
 
         resetMessageTimeout();
@@ -722,7 +722,7 @@ const closeWebSocket = async (ws: WebSocket): Promise<void> => {
       });
     }
   } catch (e) {
-    log().warn({ err: asError(e) }, 'Error during WebSocket close sequence');
+    log().warn({ err: asError(e) }, 'error during WebSocket close sequence');
   } finally {
     try {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
