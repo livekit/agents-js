@@ -72,7 +72,8 @@ type StoredReasoning =
 interface PendingReasoning {
   text: string;
   signature?: string;
-  redactedContent?: Uint8Array;
+  /** Encrypted fragments, in arrival order; the block is their concatenation. */
+  redactedContent: Uint8Array[];
 }
 
 type DocumentType = NonNullable<ConverseStreamCommandInput['additionalModelRequestFields']>;
@@ -490,7 +491,7 @@ export class LLMStream extends llm.LLMStream {
     if (index === undefined || !delta) {
       return;
     }
-    const block = this.#pendingReasoning.get(index) ?? { text: '' };
+    const block = this.#pendingReasoning.get(index) ?? { text: '', redactedContent: [] };
     if (delta.text !== undefined) {
       block.text += delta.text;
     }
@@ -498,7 +499,7 @@ export class LLMStream extends llm.LLMStream {
       block.signature = delta.signature;
     }
     if (delta.redactedContent !== undefined) {
-      block.redactedContent = delta.redactedContent;
+      block.redactedContent.push(delta.redactedContent);
     }
     this.#pendingReasoning.set(index, block);
   }
@@ -514,9 +515,9 @@ export class LLMStream extends llm.LLMStream {
       return;
     }
     this.#pendingReasoning.delete(index);
-    if (block.redactedContent) {
+    if (block.redactedContent.length > 0) {
       this.#completedReasoning.push({
-        redactedContent: Buffer.from(block.redactedContent).toString('base64'),
+        redactedContent: Buffer.concat(block.redactedContent).toString('base64'),
       });
     } else if (block.signature) {
       this.#completedReasoning.push({

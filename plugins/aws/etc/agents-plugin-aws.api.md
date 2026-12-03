@@ -101,7 +101,7 @@ export class LLMStream extends llm.LLMStream {
 
 // Warnings were encountered during analysis:
 //
-// src/llm.ts:237:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/llm.ts:238:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

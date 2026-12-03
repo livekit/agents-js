@@ -387,7 +387,7 @@ describe('AWS Bedrock LLM', () => {
   });
 
   describe('reasoning', () => {
-    const REDACTED = new Uint8Array([1, 2, 3]);
+    const REDACTED = new Uint8Array([1, 2, 3, 4]);
 
     function reasoningDelta(
       contentBlockIndex: number,
@@ -426,7 +426,9 @@ describe('AWS Bedrock LLM', () => {
       reasoningDelta(0, { text: 'think.' }),
       reasoningDelta(0, { signature: 'sig-1' }),
       stop(0),
-      reasoningDelta(1, { redactedContent: REDACTED }),
+      // the encrypted block arrives in fragments that must be joined in order
+      reasoningDelta(1, { redactedContent: REDACTED.slice(0, 2) }),
+      reasoningDelta(1, { redactedContent: REDACTED.slice(2) }),
       stop(1),
       { contentBlockDelta: { contentBlockIndex: 2, delta: { text: 'Checking.' } } },
       stop(2),
