@@ -2,4 +2,4 @@
 '@livekit/agents': patch
 ---
 
-Preserve explicit worker option values when applying defaults.
+Preserve explicit zero-valued worker options when applying defaults.
