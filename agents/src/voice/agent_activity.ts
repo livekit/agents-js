@@ -57,6 +57,7 @@ import {
 import type { LLMError } from '../llm/llm.js';
 import { isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
+import { exceptionLogFields } from '../log_core.js';
 import type {
   EOTInferenceMetrics,
   EOUMetrics,
@@ -6067,10 +6068,7 @@ export class AgentActivity implements RecognitionHooks {
         await this._onExitTask.result;
       } catch (error) {
         if (this._onExitTask.cancelled) throw error;
-        this.logger.error(
-          { 'lk.pii.error': error instanceof Error ? error.message : String(error) },
-          'error in agent onExit',
-        );
+        this.logger.error({ ...exceptionLogFields(error) }, 'error in agent onExit');
       }
       await this._pauseSchedulingTask([]);
 

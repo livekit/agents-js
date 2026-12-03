@@ -4,7 +4,9 @@
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIStatusError } from '../_exceptions.js';
+import { exceptionLogFields } from '../log_core.js';
 import { PinoCloudExporter } from './pino_otel_transport.js';
+import { ATTR_LK_ERROR, ATTR_LK_ERRORS } from './trace_types.js';
 import { uploadGate } from './upload_gate.js';
 
 describe('PinoCloudExporter flush', () => {
@@ -111,15 +113,31 @@ describe('exception log redaction', () => {
       for (const error of [new Error(secret), secret, { message: secret }, { detail: secret }]) {
         logger.error({ error }, 'provider failed');
       }
+      logger.error(
+        { ...exceptionLogFields(new TypeError(secret)), [ATTR_LK_ERRORS]: [secret] },
+        'provider batch failed',
+      );
       await exporter.flush();
       const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
       const records = body.resourceLogs[0].scopeLogs[0].logRecords;
-      expect(records).toHaveLength(4);
-      for (const record of records) {
+      expect(records).toHaveLength(5);
+      for (const record of records.slice(0, 4)) {
         expect(record.body.stringValue).toBe('provider failed');
         expect(JSON.stringify(record).includes(secret)).toBe(!redacted);
         if (redacted) expect(JSON.stringify(record)).toContain('exception details redacted');
       }
+      const batch = records[4];
+      expect(batch.body.stringValue).toBe('provider batch failed');
+      expect(batch.attributes).toContainEqual({
+        key: 'errorType',
+        value: { stringValue: 'TypeError' },
+      });
+      for (const key of [ATTR_LK_ERROR, ATTR_LK_ERRORS]) {
+        expect(batch.attributes.some((attribute: { key: string }) => attribute.key === key)).toBe(
+          !redacted,
+        );
+      }
+      expect(JSON.stringify(batch).includes(secret)).toBe(!redacted);
     },
   );
 });
