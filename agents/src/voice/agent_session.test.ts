@@ -190,6 +190,23 @@ describe('AgentSession AEC warmup', () => {
   });
 });
 
+describe('AgentSession state', () => {
+  it('can start speaking before the room connects', () => {
+    const session = new AgentSession({ vad: null });
+    const roomIO = {
+      rtcRoom: { isConnected: false },
+      get localParticipant(): never {
+        throw new Error('cannot access local participant before connecting');
+      },
+    };
+    Object.assign(session, { _roomIO: roomIO });
+
+    expect(() => session._updateAgentState('speaking')).not.toThrow();
+    expect(session.agentState).toBe('speaking');
+    session._updateAgentState('listening');
+  });
+});
+
 describe('AgentSession.run', () => {
   it('forwards inputModality to generateReply', async () => {
     const session = new AgentSession();
