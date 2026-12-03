@@ -1,0 +1,32 @@
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 18,1933,2323
+agents/src/telemetry/pino_otel_transport.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 19,29
+plugins/google/src/beta/gemini_stt.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 22,173,195,200,252,266,271
+agents/src/voice/generation.ts
+  s_64f4ed07eec395::t_6766244ec07564 1513
+  s_64f4ed07eec395::t_d30d65a331ab11 359,452,493,1493,1550
+agents/src/telemetry/pino_otel_transport.test.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 9,80,99,152
+agents/src/log_core.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 5,8-11,13,15
+plugins/synthesia/src/avatar.ts
+  s_64f4ed07eec395::t_01fc0fd65bee1e 22,400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "27702398b869615492db69cd284fddf60cafd748",
+  "prompts": {},
+  "sessions": {
+    "s_64f4ed07eec395": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9f7-b2d8-7663-a1e4-d6ecad76c415",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
