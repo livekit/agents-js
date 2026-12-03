@@ -35,6 +35,12 @@ describe('exception logging check', () => {
 });
 
 describe('exception log fields', () => {
+  it.each(['ATTR_LK_ERROR', 'ATTR_LK_ERRORS'])('allows redactable fields named by %s', (key) => {
+    expect(
+      checkSource(`task.catch(error => logger.error({ [${key}]: String(error) }, "failed"))`),
+    ).toEqual([]);
+  });
+
   it('checks error messages returned by provider factories', () => {
     expect(
       checkSource('const error = errorFromFrame(frame); logger.error(error.message)'),

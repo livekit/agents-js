@@ -2,6 +2,15 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { Logger } from 'pino';
+import { ATTR_LK_ERROR } from './telemetry/trace_types.js';
+
+/** Keep the exception type visible and the exception text redactable. */
+export function exceptionLogFields(error: unknown): { [ATTR_LK_ERROR]: string; errorType: string } {
+  if (error instanceof Error) {
+    return { [ATTR_LK_ERROR]: error.message, errorType: error.constructor.name };
+  }
+  return { [ATTR_LK_ERROR]: String(error), errorType: typeof error };
+}
 
 /** @internal */
 export type LoggerOptions = {

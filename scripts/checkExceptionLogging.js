@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const methods = new Set(['debug', 'info', 'warn', 'error', 'fatal', 'trace', 'log']);
+const piiErrorKeys = new Set(['ATTR_LK_ERROR', 'ATTR_LK_ERRORS']);
 
 export function checkSource(source, filename = 'source.ts') {
   const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
@@ -102,6 +103,11 @@ export function checkSource(source, filename = 'source.ts') {
         if (structured && !target.includes('console')) {
           for (const property of args[0].properties) {
             if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
+              continue;
+            if (
+              ts.isComputedPropertyName(property.name) &&
+              piiErrorKeys.has(property.name.expression.getText(file))
+            )
               continue;
             const key = property.name.text;
             if (['error', 'err'].includes(key) || /(^|\.)pii(\.|$)/i.test(key)) continue;

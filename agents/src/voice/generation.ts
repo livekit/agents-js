@@ -31,6 +31,7 @@ import {
 import { parseFunctionArguments } from '../llm/utils.js';
 import { isZodSchema, parseZodSchema } from '../llm/zod-utils.js';
 import { log } from '../log.js';
+import { exceptionLogFields } from '../log_core.js';
 import { IdentityTransform } from '../stream/identity_transform.js';
 import { genAI, inputDelta, traceTypes, tracer } from '../telemetry/index.js';
 import { stripAllMarkup } from '../tts/provider_format.js';
@@ -1556,7 +1557,7 @@ export function performToolExecutions({
             function: toolCall.name,
             'lk.pii.arguments': toolCall.args,
             speech_id: speechHandle.id,
-            'lk.pii.error': error.message,
+            ...exceptionLogFields(error),
           },
           `tried to call AI function ${toolCall.name} with invalid arguments`,
         );
