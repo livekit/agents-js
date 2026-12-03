@@ -75,9 +75,29 @@ describe('PinoCloudExporter flush', () => {
     await exporter.flush();
 
     const record = JSON.parse(String(stderr.mock.calls[0]?.[0]));
-    expect(record.msg).toBe('failed to export cloud logs');
-    expect(record.error.message).toBe('Log export failed: status 500');
+    expect(record).toMatchObject({
+      msg: 'failed to export cloud logs; retained the records for retry',
+      errorType: 'APIStatusError',
+      statusCode: 500,
+    });
     expect(JSON.stringify(stderr.mock.calls)).not.toContain('secret customer response');
+  });
+
+  it('keeps transport error text off stderr', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('synthetic credential'));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const exporter = new PinoCloudExporter({
+      observabilityUrl: 'https://example.livekit.cloud',
+      roomId: 'room1',
+      jobId: 'job1',
+    });
+
+    exporter.emit({ level: 30, time: 0, msg: 'record' });
+    await exporter.flush();
+
+    const record = JSON.parse(String(stderr.mock.calls[0]?.[0]));
+    expect(record.errorType).toBe('Error');
+    expect(JSON.stringify(stderr.mock.calls)).not.toContain('synthetic credential');
   });
 });
 

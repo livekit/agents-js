@@ -244,7 +244,7 @@ export class SpeechStream extends stt.SpeechStream {
 
             // Skip if no transcript text
             if (!transcript) {
-              this.#logger.debug({ 'lk.pii.message': msg }, 'Received non-transcript message');
+              this.#logger.debug({ 'lk.pii.message': msg }, 'received non-transcript message');
               return;
             }
 

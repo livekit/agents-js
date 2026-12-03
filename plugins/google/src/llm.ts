@@ -152,6 +152,7 @@ export interface LLMOptions {
 
 export class LLM extends llm.LLM {
   #opts: LLMOptions;
+  #warnedAboutThinkingOption = false;
   #client: GoogleGenAI;
 
   label(): string {
@@ -459,11 +460,16 @@ export class LLM extends llm.LLM {
 
       if (supportsThinkingLevel(this.#opts.model)) {
         // Gemini 3 and Gemma 4 configure thinking with a level, not a token budget.
-        if (thinkingBudget !== undefined && thinkingLevel === undefined) {
+        if (
+          thinkingBudget !== undefined &&
+          thinkingLevel === undefined &&
+          !this.#warnedAboutThinkingOption
+        ) {
           log().warn(
-            `Model ${this.#opts.model} does not support thinkingBudget. ` +
-              `Please use thinkingLevel instead. Ignoring thinkingBudget.`,
+            { model: this.#opts.model, hint: 'use thinkingLevel instead' },
+            'model does not support thinkingBudget; ignoring it',
           );
+          this.#warnedAboutThinkingOption = true;
         }
         extras.thinkingConfig = {
           includeThoughts,
@@ -478,11 +484,13 @@ export class LLM extends llm.LLM {
       } else {
         // Gemini 2.5 and earlier: only supports thinkingBudget
         if (thinkingLevel !== undefined && thinkingBudget === undefined) {
-          log().warn(
-            `Model ${this.#opts.model} does not support thinkingLevel. ` +
-              `Please use thinkingBudget (number) instead for Gemini 2.5 and earlier models. ` +
-              `Ignoring thinkingLevel.`,
-          );
+          if (!this.#warnedAboutThinkingOption) {
+            log().warn(
+              { model: this.#opts.model, hint: 'use a numeric thinkingBudget instead' },
+              'model does not support thinkingLevel; ignoring it',
+            );
+            this.#warnedAboutThinkingOption = true;
+          }
           extras.thinkingConfig = { includeThoughts };
         } else if (thinkingBudget !== undefined) {
           // Preserve includeThoughts so callers relying on visible reasoning keep receiving it.
@@ -699,7 +707,7 @@ export class LLMStream extends llm.LLMStream {
             }
             if (chunk.candidates.length > 1) {
               this.logger.warn(
-                'Google LLM: there are multiple candidates in the response, returning response from the first one.',
+                'Google LLM: there are multiple candidates in the response, returning response from the first one',
               );
             }
 
@@ -756,13 +764,13 @@ export class LLMStream extends llm.LLMStream {
         if (longDecode && checkpoint && unfinished && emittedSinceCheckpoint) {
           this.logger.warn(
             { model: this.#model },
-            'gemini llm: output arrived after the last checkpoint, not resuming so it is not repeated',
+            'Gemini output arrived after the last checkpoint; stopped to avoid repeating output',
           );
         } else if (longDecode && checkpoint && unfinished) {
           if (streamError !== undefined) {
             this.logger.warn(
-              { model: this.#model, error: String(streamError) },
-              'gemini llm: the stream ended early, resuming from the last checkpoint',
+              { model: this.#model, error: streamError },
+              'Gemini stream ended early; resuming from the last checkpoint',
             );
           }
           continuationToken = checkpoint;

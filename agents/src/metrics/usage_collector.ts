@@ -25,7 +25,7 @@ export class UsageCollector {
   private logger = log();
 
   constructor() {
-    this.logger.warn('UsageCollector is deprecated. Use ModelUsageCollector instead.');
+    this.logger.warn('UsageCollector is deprecated. Use ModelUsageCollector instead');
     this.summary = {
       llmPromptTokens: 0,
       llmPromptCachedTokens: 0,

@@ -262,7 +262,7 @@ class WSConnectionPool {
         clearTimeout(handshakeTimer);
         this.#ws = ws;
         this.#connecting = undefined;
-        this.#logger.debug({ requestId }, 'Established Inworld TTS WebSocket connection');
+        this.#logger.debug({ requestId }, 'established Inworld TTS WebSocket connection');
         resolve(ws);
       });
 
@@ -299,7 +299,7 @@ class WSConnectionPool {
             this.#logger.warn({ error: json.error }, 'Inworld received error message');
           }
         } catch (e) {
-          this.#logger.warn({ error: e }, 'Failed to parse Inworld WebSocket message');
+          this.#logger.warn({ error: e }, 'failed to parse Inworld WebSocket message');
         }
       });
     });
@@ -529,7 +529,7 @@ class ChunkedStream extends tts.ChunkedStream {
                 error: e,
                 'lk.pii.line': line,
               },
-              'Failed to parse Inworld chunk',
+              'failed to parse Inworld chunk',
             );
           }
         }
@@ -841,7 +841,7 @@ class SynthesizeStream extends tts.SynthesizeStream {
       }
       sendLastFrame(true);
     } catch (e) {
-      log().error({ error: e }, 'Error in SynthesizeStream run');
+      log().error({ error: e }, 'error in SynthesizeStream run');
       throw e;
     } finally {
       ws.off('close', onClose);
@@ -926,7 +926,7 @@ class SynthesizeStream extends tts.SynthesizeStream {
     try {
       await this.#send(ws, { cancel_context: {}, contextId: this.#contextId });
     } catch (e) {
-      log().debug({ error: e }, 'Failed to cancel Inworld context');
+      log().debug({ error: e }, 'failed to cancel Inworld context');
     }
   }
 }

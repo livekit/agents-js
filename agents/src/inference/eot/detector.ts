@@ -209,17 +209,21 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     const overrides = this._opts.thresholds.overrides;
     if (overrides !== undefined) {
       log().warn(
-        { unlikelyThreshold: overrides },
-        'a non-default turn detection threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          unlikelyThreshold: overrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default turn detection threshold may be suboptimal',
       );
     }
     const bcOverrides = this._opts.thresholds.backchannelOverrides;
     if (bcOverrides !== undefined) {
       log().warn(
-        { backchannelThreshold: bcOverrides },
-        'a non-default backchannel threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          backchannelThreshold: bcOverrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default backchannel threshold may be suboptimal',
       );
     }
   }
@@ -421,9 +425,8 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
         if (this._model === 'turn-detector-v1') {
           if (this._fallBackToLocal(e)) continue;
           this._detLogger.warn(
-            { reason: e.message },
-            'cloud turn detector failed; local fallback is disabled, so turn detection is off ' +
-              'for the rest of this stream and turns commit on the endpointing delay',
+            { error: e },
+            'cloud turn detector failed; local fallback is disabled, so turns commit on the endpointing delay',
           );
           await this._disableDetection();
           return;

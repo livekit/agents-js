@@ -15,6 +15,7 @@ import {
   getBaseLanguage,
   inference,
   log,
+  loggerOptions,
   mergeFrames,
   normalizeLanguage,
   stt,
@@ -238,15 +239,22 @@ export function _requiresRealtimeVad(
   return turnDetection === null || isRealtimeOnly(model);
 }
 
+function warnSttOption(message: string, fields: Record<string, unknown> = {}): void {
+  if (loggerOptions()) {
+    log().warn(fields, message);
+  } else {
+    console.warn(message, fields);
+  }
+}
+
 export function _normalizeRealtimeTurnDetection(
   model: string,
   turnDetection: SessionTurnDetection | null | undefined,
 ): api_proto.TurnDetectionType | null | undefined {
   if (turnDetection !== null && isRealtimeOnly(model)) {
-    console.warn(
-      `Turn detection is not supported for ${model}; ignoring the provided turnDetection and ` +
-        'using plugin-side VAD commits instead.',
-    );
+    warnSttOption('turn detection is not supported by this model; using plugin-side VAD commits', {
+      model,
+    });
     return null;
   }
   return turnDetection
@@ -379,8 +387,9 @@ export class STT extends stt.STT {
     this.#userKeywords = keywords;
     let temperature = opts.temperature;
     if (useRealtime && temperature !== undefined) {
-      console.warn(
+      warnSttOption(
         'temperature is not supported for realtime transcription; ignoring the provided value',
+        { model },
       );
       temperature = undefined;
     }
@@ -538,8 +547,9 @@ export class STT extends stt.STT {
         : opts.detectLanguage
           ? []
           : opts.detectLanguage === false && this.#opts.languages.length === 0
-            ? (console.warn(
-                `detectLanguage: false names no language; falling back to ${this.#specifiedLanguages.join(', ')}`,
+            ? (warnSttOption(
+                'detectLanguage is false but no language is specified; using configured languages',
+                { languages: this.#specifiedLanguages },
               ),
               this.#specifiedLanguages)
             : this.#opts.languages;
@@ -580,8 +590,9 @@ export class STT extends stt.STT {
     }
     let temperature = opts.temperature ?? this.#opts.temperature;
     if (useRealtime && temperature !== undefined) {
-      console.warn(
+      warnSttOption(
         'temperature is not supported for realtime transcription; ignoring the provided value',
+        { model },
       );
       temperature = undefined;
     }

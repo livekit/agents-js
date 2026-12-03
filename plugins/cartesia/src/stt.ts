@@ -305,7 +305,7 @@ export class SpeechStream extends stt.SpeechStream {
 
     try {
       const url = this.#getCartesiaUrl();
-      this.#logger.debug(`Connecting to Cartesia STT: ${url}`);
+      this.#logger.debug('connecting to Cartesia STT');
 
       let ws: WebSocket;
       try {
@@ -462,7 +462,7 @@ export class SpeechStream extends stt.SpeechStream {
 
     if (ws.readyState === WebSocket.OPEN) {
       this.#closingWs = true;
-      this.#logger.debug('Sending close message to Cartesia STT');
+      this.#logger.debug('sending close message to Cartesia STT');
       ws.send(JSON.stringify({ type: 'close' }));
 
       // After `close`, the server should flush any pending turn events and
@@ -470,7 +470,8 @@ export class SpeechStream extends stt.SpeechStream {
       // the stream wait forever.
       const drainTimer = setTimeout(() => {
         this.#logger.warn(
-          `Cartesia STT did not close within ${DRAIN_TIMEOUT_MS}ms after done; forcing close`,
+          { drainTimeoutMs: DRAIN_TIMEOUT_MS },
+          'Cartesia STT did not close after done; forcing close',
         );
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CLOSING) {
           ws.terminate();
@@ -491,7 +492,7 @@ export class SpeechStream extends stt.SpeechStream {
 
       ws.on('message', (data: Buffer, isBinary: boolean) => {
         if (isBinary) {
-          this.#logger.warn('Received unexpected binary message from Cartesia STT');
+          this.#logger.warn('received unexpected binary message from Cartesia STT');
           return;
         }
         let msg: STTEventMessage;
@@ -564,7 +565,10 @@ export class SpeechStream extends stt.SpeechStream {
           settle();
           return;
         }
-        this.#logger.warn(`Cartesia STT WebSocket closed: ${code} ${reason.toString()}`);
+        this.#logger.warn(
+          { code, 'lk.pii.reason': reason.toString() },
+          'Cartesia STT WebSocket closed unexpectedly',
+        );
         settle(
           new APIConnectionError({
             message: `Cartesia STT connection closed unexpectedly (code=${code})`,

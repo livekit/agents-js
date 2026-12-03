@@ -54,7 +54,10 @@ function coalesceWithDeprecated(
 ): string | undefined {
   // Prefer the new option; fall back to the deprecated alias and warn only when it's used.
   if (!newValue && deprecatedValue) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return newValue || deprecatedValue;
 }
@@ -63,7 +66,10 @@ function deprecatedEnv(deprecatedName: string, newName: string): string | undefi
   // Read a deprecated env var, warning if it's set so callers migrate to `newName`.
   const value = process.env[deprecatedName];
   if (value) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return value;
 }

@@ -277,7 +277,7 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
           this.#logger.warn(
             { error: e, retryDelayMs: delay * 1000, attempt: retries, maxRetry },
-            'Failed to connect to Inworld STT, retrying',
+            'failed to connect to Inworld STT, retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {

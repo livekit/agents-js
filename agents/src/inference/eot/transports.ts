@@ -191,8 +191,7 @@ export class LocalTransport implements StreamingTurnDetectionTransport {
       if (!this._warnedNoExecutor) {
         this._warnedNoExecutor = true;
         this._logger.warn(
-          'local audio EOT unavailable (no inference executor / native binding); ' +
-            'defaulting predictions to 1.0 so turns still commit after minDelay',
+          'local audio EOT is unavailable; using a positive prediction so turns commit after minDelay',
         );
       }
       stream._resolvePrediction(requestId, 1.0);

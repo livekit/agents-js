@@ -1000,7 +1000,7 @@ describe('ElevenLabs STT', () => {
     'keeps %s provider content in PII fields and sets retryable=%s',
     async (messageType, retryable) => {
       const { wss, baseURL } = await startWebSocketServer();
-      const logged = vi.spyOn(log(), 'error').mockImplementation(() => undefined);
+      const logged = vi.spyOn(log(), 'debug').mockImplementation(() => undefined);
       wss.on('connection', (ws) => {
         ws.once('message', () =>
           ws.send(
@@ -1027,13 +1027,11 @@ describe('ElevenLabs STT', () => {
           retryable,
         });
         const providerLog = logged.mock.calls.find(
-          (call) => call[1] === `ElevenLabs STT error [${messageType}]`,
+          (call) => call[1] === 'ElevenLabs STT rejected the stream',
         );
         expect(providerLog?.[0]).toEqual({
-          'lk.pii.data': expect.objectContaining({
-            message: 'customer transcript',
-            details: 'provider credential',
-          }),
+          messageType,
+          'lk.pii.error': 'customer transcript',
         });
         expect(providerLog?.[1]).not.toContain('customer transcript');
         expect(providerLog?.[1]).not.toContain('provider credential');
