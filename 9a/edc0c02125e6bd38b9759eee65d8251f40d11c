@@ -1,0 +1,71 @@
+agents/src/ipc/inference_proc_lazy_main.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 112
+plugins/liveavatar/src/avatar.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 598,612
+agents/src/voice/generation.ts
+  s_64f4ed07eec395::t_7abbc99b006f77 1562
+plugins/sarvam/src/tts.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 497
+agents/src/audio.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 189
+plugins/anam/src/api.test.ts
+  s_64f4ed07eec395::t_6c1c43f349e05f 5-46
+  s_64f4ed07eec395::t_4bc6c9db6c0df0 1-4,47-50
+agents/src/voice/audio_recognition.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 933,2182,2187,2578,2589,2609
+agents/src/worker.ts
+  s_64f4ed07eec395::t_7abbc99b006f77 612-618
+agents/src/bin/livekit-agents.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 28
+agents/src/inference/stt.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 1791
+agents/src/telemetry/traces.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 433-434,884-885
+plugins/azure/src/stt.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 426
+agents/src/inference/tts.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 1057
+plugins/krisp/src/_krisp.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 111,222,351
+  s_64f4ed07eec395::t_7abbc99b006f77 316,320-322
+agents/src/stt/stt.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 482
+agents/src/telemetry/pino_otel_transport.test.ts
+  s_64f4ed07eec395::t_4fceb5988941df 78
+agents/src/vad.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 153
+.changeset/quiet-errors-redacted.md
+  s_64f4ed07eec395::t_7abbc99b006f77 22
+plugins/anam/src/api.ts
+  s_64f4ed07eec395::t_7abbc99b006f77 37,43,52-54,57,64-67,70
+agents/src/download.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 170
+plugins/resemble/src/tts.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 167
+agents/src/voice/agent_activity.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 2098
+plugins/deepgram/src/tts.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 283
+plugins/google/src/realtime/realtime_api.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 1278,1571,1695
+plugins/soniox/src/tts.ts
+  s_64f4ed07eec395::t_7abbc99b006f77 665-667
+agents/src/telemetry/pino_otel_transport.ts
+  s_64f4ed07eec395::t_f3aa2ab74fa2cb 243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9aedc0c02125e6bd38b9759eee65d8251f40d11c",
+  "prompts": {},
+  "sessions": {
+    "s_64f4ed07eec395": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9f7-b2d8-7663-a1e4-d6ecad76c415",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
