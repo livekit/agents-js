@@ -566,7 +566,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             const json = JSON.parse(rawMsg.toString());
             serverMsg = cartesiaMessageSchema.parse(json);
           } catch (parseErr) {
-            this.#logger.warn({ error: parseErr }, 'Failed to parse Cartesia message');
+            this.#logger.debug({ error: parseErr }, 'failed to parse Cartesia TTS message');
             continue;
           }
 

@@ -263,7 +263,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 }
                 resolve();
               } catch (error) {
-                this.#logger.error({ error: error }, 'Error parsing WebSocket message');
                 reject(error);
               }
             });

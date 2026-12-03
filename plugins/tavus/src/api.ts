@@ -249,7 +249,7 @@ export class TavusAPI {
           this.#logger.warn(
             {
               attempt: attempt + 1,
-              error_message: e.message,
+              errorMessage: e.message,
               statusCode: e.statusCode,
               retryable: e.retryable,
             },

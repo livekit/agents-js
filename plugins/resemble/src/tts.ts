@@ -268,7 +268,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                       lastFrame = frame;
                     }
                   } catch (audioError) {
-                    this.#logger.error({ error: audioError }, 'Error processing audio content');
+                    this.#logger.debug(
+                      { error: audioError },
+                      'failed to process Resemble audio chunk',
+                    );
                   }
                 } else if ('type' in json && json.type === 'audio_end') {
                   for (const frame of bstream.flush()) {
@@ -302,7 +305,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 }
                 resolve();
               } catch (error) {
-                this.#logger.error({ error: error }, 'Error parsing WebSocket message');
                 reject(error);
               }
             });

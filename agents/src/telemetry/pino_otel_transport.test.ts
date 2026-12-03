@@ -157,7 +157,7 @@ describe('selected exception diagnostics', () => {
       logger.error(
         {
           error: frameworkError,
-          error_message: frameworkError.message,
+          errorMessage: frameworkError.message,
           code: frameworkError.statusCode,
         },
         'provider failed',
@@ -187,7 +187,7 @@ describe('selected exception diagnostics', () => {
         expect(error.requestId).toBe(index === 0 ? 'request-123' : 'request-456');
         expect(JSON.stringify(record).includes(secret)).toBe(!redacted);
         if (index === 0) {
-          expect(attributes.error_message).toBe(frameworkError.message);
+          expect(attributes.errorMessage).toBe(frameworkError.message);
           expect(attributes.code).toBe('503');
         }
       }

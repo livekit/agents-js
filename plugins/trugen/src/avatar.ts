@@ -203,7 +203,7 @@ export class AvatarSession extends voice.AvatarSession {
         if (e instanceof APIStatusError) {
           this.#logger.warn(
             {
-              error_message: e.message,
+              errorMessage: e.message,
               statusCode: e.statusCode,
               retryable: e.retryable,
               'lk.pii.body': e.body,

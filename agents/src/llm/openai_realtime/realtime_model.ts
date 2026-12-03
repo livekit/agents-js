@@ -721,8 +721,11 @@ export class RealtimeSession extends llm.RealtimeSession {
         const rejected = results.filter((result) => result.status === 'rejected');
         if (rejected.length > 0) {
           this.#logger.warn(
-            { 'lk.pii.errors': rejected.map((result) => String(result.reason)) },
-            `${this.oaiRealtimeModel.label()} rejected part of a chat context update`,
+            {
+              modelLabel: this.oaiRealtimeModel.label(),
+              'lk.pii.errors': rejected.map((result) => String(result.reason)),
+            },
+            'realtime provider rejected part of a chat context update',
           );
         }
       } finally {

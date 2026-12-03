@@ -396,14 +396,14 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
 
           this.#logger.warn(
-            { error: e },
-            `failed to connect to Deepgram, retrying in ${delay} seconds (${retries}/${maxRetry})`,
+            { error: e, retryDelaySeconds: delay, retryCount: retries, maxRetry },
+            'Deepgram STT connection failed; retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {
-          this.#logger.warn(
-            { error: e },
-            `Deepgram disconnected, connection is closed (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'Deepgram STT disconnected during shutdown',
           );
         }
       }
