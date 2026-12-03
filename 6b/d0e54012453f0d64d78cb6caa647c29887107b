@@ -1,0 +1,73 @@
+plugins/runway/src/avatar.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 229
+plugins/trugen/src/avatar.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 206
+agents/src/inference/eot/runner.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 60
+plugins/baseten/src/stt.ts
+  s_64f4ed07eec395::t_2f3f33d57ccb37 137-138,142-144
+agents/src/inference/_warmup.ts
+  s_64f4ed07eec395::t_a55d54484c0a2b 46
+agents/src/inference/avatar.ts
+  s_64f4ed07eec395::t_a55d54484c0a2b 456-461
+agents/src/inference/eot/transports.ts
+  s_64f4ed07eec395::t_a55d54484c0a2b 221,569
+agents/src/download.ts
+  s_64f4ed07eec395::t_a55d54484c0a2b 151,163
+plugins/bey/src/avatar.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 277
+plugins/lemonslice/src/avatar.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 594,692
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 724-728
+plugins/cartesia/src/stt.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 501,526
+plugins/google/src/realtime/realtime_api.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 1897
+plugins/deepgram/src/stt.ts
+  s_64f4ed07eec395::t_2f3f33d57ccb37 399-400,404-406
+agents/src/voice/audio_recognition.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 659,2420
+agents/src/voice/agent_activity.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 6117
+plugins/azure/src/stt.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 424
+scripts/checkExceptionLogging.test.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 56,68
+plugins/assemblyai/src/stt.ts
+  s_64f4ed07eec395::t_2f3f33d57ccb37 485-486,490-492
+plugins/cartesia/src/tts.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 569
+plugins/liveavatar/src/api.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 190-191
+agents/src/cli.ts
+  s_64f4ed07eec395::t_a55d54484c0a2b 303,317
+plugins/did/src/api.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 137
+plugins/resemble/src/tts.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 271-274
+plugins/tavus/src/api.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 252
+plugins/deepgram/src/stt_v2.ts
+  s_64f4ed07eec395::t_8d84d65aa42a6e 539
+agents/src/telemetry/pino_otel_transport.test.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 160,190
+agents/src/inference/interruption/ws_transport.ts
+  s_64f4ed07eec395::t_27eb43c74fbb15 186,189,191,200-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6bd0e54012453f0d64d78cb6caa647c29887107b",
+  "prompts": {},
+  "sessions": {
+    "s_64f4ed07eec395": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9f7-b2d8-7663-a1e4-d6ecad76c415",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
