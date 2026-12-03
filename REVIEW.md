@@ -61,7 +61,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ```ts
 // Correct: a numeric status is ordinary diagnostic metadata.
-logger.warn({ status_code: statusCode }, 'provider request failed');
+logger.warn({ statusCode }, 'provider request failed');
 
 // Wrong: this event contains transcript and tool content in the message body.
 logger.debug(`received provider event: ${event}`);
@@ -99,7 +99,7 @@ argument. The message is the second argument.
 
 ```ts
 logger.warn(
-  { error, attempt, max_attempts: maxAttempts },
+  { error, attempt, maxAttempts },
   'failed to connect to Deepgram; retrying',
 );
 ```
@@ -126,8 +126,8 @@ logger.warn(
 | M3 | When it is not obvious, say what happens next: `; retrying`, `; falling back to VAD`, `; closing the session`. |
 | M4 | Use names the developer knows: `AgentSession`, option names, and plugin names. Do not use private class names, method names, or tags such as `[GEN]`. |
 | M5 | One call is one line. Do not put newlines, tables, or multi-line dumps in the message. |
-| F1 | Use one `snake_case` key for one concept: `{ room_name: roomName }`, not `{ roomName }`. Use the `ATTR_*` constant from `agents/src/telemetry/trace_types.ts` when one exists. |
-| F3 | Put the unit in the key and log numbers as numbers: `{ duration_ms: 1200 }`, not `{ duration: '1.2s' }`. |
+| F1 | Use one `camelCase` key for one concept. When existing log calls already log the same value, reuse their key, such as `jobId` or `roomName`. Use the `ATTR_*` constant from `agents/src/telemetry/trace_types.ts` when one exists. |
+| F3 | Put the unit in the key and log numbers as numbers: `{ durationMs: 1200 }`, not `{ duration: '1.2s' }`. |
 | F5 | Above `debug`, log the fields that matter, not a whole event, request, or response. |
 | F6 | When a check fails, log the expected value and the actual value. |
 | E3 | When the developer can fix the cause (configuration, API key, quota, or an unsupported option), add a `hint` field that tells them the fix. A deprecation names the replacement. |
