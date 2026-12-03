@@ -16,6 +16,7 @@ import { getWorkerToken, observabilityToken } from '../job_token.js';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
 import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
+import { ATTR_ERROR_TYPE } from './trace_types.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
 
 // Export failures must not be sent back into the exporter that just failed.
@@ -25,7 +26,7 @@ function logFlushError(error: unknown): void {
   // This logger writes directly to stderr to avoid exporting its own records.
   exporterLogger.error(
     {
-      errorType: error instanceof Error ? error.name : typeof error,
+      [ATTR_ERROR_TYPE]: error instanceof Error ? error.name : typeof error,
       statusCode: error instanceof APIStatusError ? error.statusCode : undefined,
     },
     'failed to export cloud logs; retained the records for retry',

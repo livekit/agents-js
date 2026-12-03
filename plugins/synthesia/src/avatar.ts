@@ -19,7 +19,7 @@ import {
   TOKEN_TTL,
 } from './types.js';
 
-const { ATTR_LK_ERROR } = telemetry.traceTypes;
+const { ATTR_ERROR_TYPE, ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 
@@ -397,7 +397,7 @@ export class AvatarSession extends voice.AvatarSession {
     this.teardownPromise = this.aclose();
     void this.teardownPromise.catch((error) =>
       log().error(
-        { errorType: errorName(error), [ATTR_LK_ERROR]: String(error) },
+        { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) },
         'avatar teardown failed',
       ),
     );
