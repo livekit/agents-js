@@ -1,0 +1,276 @@
+agents/src/inference/stt.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 1717,1720-1722,1763,1966
+  s_64f4ed07eec395::t_96d5495315bb5d 838-839,1248,1254,1322,1968
+agents/src/telemetry/loop_monitor_stacks.test.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 465,556,558,562-574
+  s_64f4ed07eec395::t_d2afc0b641e94c 488
+plugins/xai/src/stt.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 261
+agents/src/voice/avatar/avatar_session.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 205
+plugins/phonic/src/realtime/realtime_model.ts
+  s_64f4ed07eec395::t_be66670454a899 455,1218-1219
+  s_64f4ed07eec395::t_fb1fe393b02670 589,603,664,678,803,977,980,985,990,1134,1200
+  s_64f4ed07eec395::t_c5eea75bd7a837 456
+  s_64f4ed07eec395::t_0a82be9a986955 1220
+agents/src/ipc/job_proc_lazy_main.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 440,458,540
+plugins/rime/src/options.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 224
+agents/src/stt/stt.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 501
+  s_64f4ed07eec395::t_3fc8c3288759bd 438-444
+plugins/nvidia/src/stt.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 103,106
+plugins/assemblyai/src/stt.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 307
+  s_64f4ed07eec395::t_be66670454a899 293,740-741,753-754
+  s_64f4ed07eec395::t_713d38a630328d 294
+  s_64f4ed07eec395::t_d8c839e1a0f6e9 755-757
+agents/src/voice/room_io/room_io.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 328,366-367,389,421,440
+agents/src/llm/fallback_adapter.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 386,453
+  s_64f4ed07eec395::t_3940dd6cdc6e42 460
+agents/src/metrics/usage_collector.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 28
+plugins/livekit/src/hf_utils.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 102,109,112,209,217,222,234,238,259,273,301,304,309,318,325,339,344,348,356
+  s_64f4ed07eec395::t_be66670454a899 284-287
+  s_64f4ed07eec395::t_420cade7dc54c2 55-58,60-66,68-70,106-108,114-116,243,294,335
+plugins/google/src/llm.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 710
+  s_64f4ed07eec395::t_a2fbfd0253f824 155,463-467,469-470,472,487-493,767,772-773
+plugins/deepgram/src/tts.ts
+  s_64f4ed07eec395::t_3cbde81214a32c 422,424-425
+  s_64f4ed07eec395::t_eddecccadc796d 13,22-23,423,430
+plugins/xai/src/tts.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 443,473
+plugins/google/src/realtime/realtime_api.ts
+  s_64f4ed07eec395::t_3cbde81214a32c 1294-1301
+  s_64f4ed07eec395::t_fb1fe393b02670 168,718,831,861,870,924,1024,1091,1201,1258,1584,1922,1990,2107,2114,2202,2277
+  s_64f4ed07eec395::t_be66670454a899 149-150,160,1466,1654-1657
+  s_64f4ed07eec395::t_65f007bdb18c30 161,1435,1441,1467,1567,1612
+agents/src/stt/fallback_adapter.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 304,522
+plugins/silero/src/vad.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 439
+agents/src/tts/tts.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 463,550-551,689
+  s_64f4ed07eec395::t_a88309e2dee513 1040-1041
+agents/src/voice/keyterm_detection.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 662-663
+  s_64f4ed07eec395::t_3cbde81214a32c 472-478
+agents/src/ipc/inference_proc_lazy_main.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 66
+  s_64f4ed07eec395::t_1f230216f429c7 107,124
+agents/src/job.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 766,769,780,880
+  s_64f4ed07eec395::t_206e483f2c5c33 69,71
+agents/src/metrics/utils.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 76,89
+plugins/cartesia/src/tts.ts
+  s_64f4ed07eec395::t_be66670454a899 140-143,537,540,595-598,626
+  s_64f4ed07eec395::t_347d0f3bf930ef 21,47-48,144-146,528,538-539,627,677,701,704
+plugins/elevenlabs/src/stt.ts
+  s_64f4ed07eec395::t_be66670454a899 439,1164
+  s_64f4ed07eec395::t_fb1fe393b02670 283,306,308,315,319,330
+  s_64f4ed07eec395::t_bed9e70da4a5b4 25,34-35,440,1153,1161-1163,1172-1174
+agents/src/tts/fallback_adapter.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 447,619,631
+  s_64f4ed07eec395::t_dfaaf1f948a181 222-223
+agents/src/worker.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 915-922,965,1147-1150
+  s_64f4ed07eec395::t_3d558061eef6b3 84,780-781,868-871,1218,1270
+plugins/deepgram/src/tts_v2.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 292,580,623,725
+  s_64f4ed07eec395::t_be66670454a899 611
+  s_64f4ed07eec395::t_e303ae78e423a2 612-613
+plugins/deepgram/src/stt.ts
+  s_64f4ed07eec395::t_be66670454a899 272
+  s_64f4ed07eec395::t_598625542f2079 273
+plugins/resemble/src/tts.ts
+  s_64f4ed07eec395::t_be66670454a899 305,308
+  s_64f4ed07eec395::t_91642140d9c7ab 306-307
+agents/src/voice/agent_activity.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 762,3127,3261-3262,3326,4389,4613,5016
+  s_64f4ed07eec395::t_f4c575de74cedc 5658,5667,5678-5686
+  s_64f4ed07eec395::t_8eb20723f67f87 793-794,818-819,851-852,1024-1025,1509-1513,1820-1821,2059,2180,3111,5052-5053,5320
+agents/src/telemetry/traces.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 1219-1220
+  s_64f4ed07eec395::t_4212c5448186af 460,548,555,840
+plugins/elevenlabs/src/tts.ts
+  s_64f4ed07eec395::t_be66670454a899 597-600,661-663,691-694,704-706,822-825,937-938,980-981,1002
+  s_64f4ed07eec395::t_8c92c9da1225e5 19,33-34,664-666,695-697,1003
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 1973
+  s_64f4ed07eec395::t_f782e19c397c3b 18,330-334,647,656,665,1137,1185,1247,1341,1350,1392-1393,1562,1577,1817,1931-1935,1964-1967,2185,2294,2297,2320-2327,2488,2492
+agents/src/stream/multi_input_stream.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 161
+agents/src/voice/recorder_io/recorder_io.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 291,332,459
+plugins/cartesia/src/stt.ts
+  s_64f4ed07eec395::t_be66670454a899 473-474,495,568,571
+  s_64f4ed07eec395::t_9ab5bacd72b309 569-570
+plugins/tavus/src/api.ts
+  s_64f4ed07eec395::t_be66670454a899 57-60,69-72
+agents/src/llm/decision_fallback_adapter.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 168
+agents/src/voice/agent_session.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 958,1017,1069-1073,1090-1091,1636,1698,1729,2116,2243,2312
+plugins/minimax/src/tts.ts
+  s_64f4ed07eec395::t_be66670454a899 592-595
+plugins/inworld/src/tts.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 265,302,532,844,929
+plugins/livekit/src/turn_detector/base.ts
+  s_64f4ed07eec395::t_be66670454a899 234-237
+plugins/krisp/src/_krisp.ts
+  s_64f4ed07eec395::t_be66670454a899 94-97,108-111,285-286
+  s_64f4ed07eec395::t_3bde50a5408da5 287
+agents/src/voice/speech_handle.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 516-517
+agents/src/cli.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 74,85,95,108
+  s_64f4ed07eec395::t_6d26d74e1f8f44 33,53,62,296-297,304,307
+plugins/sarvam/src/stt.ts
+  s_64f4ed07eec395::t_be66670454a899 386,799-800
+  s_64f4ed07eec395::t_daf13e03ca39b4 17,31-32,387,597,624,801-803,838,860
+plugins/deepgram/src/stt_v2.ts
+  s_64f4ed07eec395::t_fb1fe393b02670 411
+  s_64f4ed07eec395::t_bbf8aa37715887 226,267,317,455,528
+agents/src/telemetry/loop_monitor.ts
+  s_64f4ed07eec395::t_f4c575de74cedc 656-659,661,665-670,679,685
+  s_64f4ed07eec395::t_cd75791e6938f2 134-135,149-155
+.changeset/quiet-errors-redacted.md
+  s_64f4ed07eec395::t_34e590e328a62a 11,17-19,21,23,26,29,31,34,37
+agents/src/audio.ts
+  s_64f4ed07eec395::t_25d07c38687ea9 82,144,222
+agents/src/console.ts
+  s_64f4ed07eec395::t_a306f7bc29575b 172
+agents/src/cpu.ts
+  s_64f4ed07eec395::t_402a6aba7f4b50 6,14-15,21-30
+agents/src/download.ts
+  s_64f4ed07eec395::t_3af6aad199b0ed 141-142,158,161
+agents/src/ffmpeg.ts
+  s_64f4ed07eec395::t_c238712e47a7da 38-43,45,47
+agents/src/http_server.ts
+  s_64f4ed07eec395::t_a3baa0728e49c7 65
+agents/src/inference/eot/detector.ts
+  s_64f4ed07eec395::t_9715df2756473c 212-216,222-226,428-429
+agents/src/inference/eot/transports.ts
+  s_64f4ed07eec395::t_449e8dae2ae7ee 194
+agents/src/inference/realtime.test.ts
+  s_64f4ed07eec395::t_dea4ace24b8d26 89-92
+agents/src/inference/realtime.ts
+  s_64f4ed07eec395::t_afba2b98f89f23 138-141
+agents/src/inference/stt.test.ts
+  s_64f4ed07eec395::t_d3578c10ea99df 2301-2302,2410-2411,2485-2486,2559-2560,2627-2628,2631-2634,2697-2698,2765-2766,2843-2844,2928-2929
+agents/src/inference/tts.ts
+  s_64f4ed07eec395::t_f48d06f3c39343 666,791,887,1035
+agents/src/ipc/_preload.ts
+  s_64f4ed07eec395::t_c1b97d2cf207aa 23,26-29
+agents/src/ipc/proc_pool.ts
+  s_64f4ed07eec395::t_b9e14b3f87d446 245-246,280-281
+agents/src/ipc/supervised_proc.ts
+  s_64f4ed07eec395::t_aca1178ea0959b 120,129-130,299
+agents/src/job.test.ts
+  s_64f4ed07eec395::t_cc9d0f30b65f72 603
+agents/src/job_lifecycle.test.ts
+  s_64f4ed07eec395::t_b6149023b6f28b 61,78,158,178-179,231,250,439,451,472,484,505
+agents/src/job_lifecycle.ts
+  s_64f4ed07eec395::t_8d82155b0fc40b 73,75,87,107-109,119,149-151,228,237,246
+agents/src/llm/llm.ts
+  s_64f4ed07eec395::t_0c6703ddf7e178 351-352
+agents/src/llm/openai_realtime/gpt_live_model.ts
+  s_64f4ed07eec395::t_c565a56578d662 13,301,610,696,823
+agents/src/llm/utils.test.ts
+  s_64f4ed07eec395::t_77531196736c70 8,1078,1081,1153-1155
+agents/src/llm/utils.ts
+  s_64f4ed07eec395::t_28beae387f274c 8,202-204
+agents/src/stt/stream_adapter.ts
+  s_64f4ed07eec395::t_5bb9ce4f7694fb 138
+agents/src/telemetry/loop_monitor.test.ts
+  s_64f4ed07eec395::t_c35c31fe7ee074 461
+agents/src/telemetry/loop_stack_sampler.ts
+  s_64f4ed07eec395::t_0f32aed7ce3d23 52-53
+agents/src/telemetry/pino_otel_transport.ts
+  s_64f4ed07eec395::t_33612565faddd3 14,22-33,181,186,255,309
+agents/src/telemetry/traces.test.ts
+  s_64f4ed07eec395::t_ff703e7ba12718 596,889,910-912,914
+agents/src/telemetry/upload_gate.ts
+  s_64f4ed07eec395::t_b6ee998108be9c 49
+agents/src/utils.ts
+  s_64f4ed07eec395::t_696751e364c4cc 522,546
+agents/src/voice/agent.ts
+  s_64f4ed07eec395::t_11738a538b3e4e 846-847,861-862,925-926,935-936
+agents/src/voice/agent_session_stt_recovery.test.ts
+  s_64f4ed07eec395::t_3c6ae597d7eb18 281
+agents/src/voice/avatar/avatar_session.test.ts
+  s_64f4ed07eec395::t_4d818cbd75f034 205-206
+agents/src/voice/keyterm_detection.test.ts
+  s_64f4ed07eec395::t_ee98eca69e4978 5,8,12,340-341,343,363-366
+agents/src/voice/realtime_message_metrics.test.ts
+  s_64f4ed07eec395::t_eac8cda18186e1 132
+agents/src/voice/realtime_overlapping_speech.test.ts
+  s_64f4ed07eec395::t_54501a2a1869a1 391-392
+agents/src/voice/realtime_turn_detection.test.ts
+  s_64f4ed07eec395::t_3fe6201746f21e 131-134
+agents/src/voice/room_io/_input.test.ts
+  s_64f4ed07eec395::t_86588b49bbce5e 270-272
+agents/src/voice/room_io/room_io.test.ts
+  s_64f4ed07eec395::t_1a9aba274f5b40 134
+agents/src/voice/transcription/synchronizer.test.ts
+  s_64f4ed07eec395::t_1cc3fbe4e69e0f 326,328,349,355,373,379
+agents/src/voice/transcription/synchronizer.ts
+  s_64f4ed07eec395::t_7ac6df3475383b 254,259,269,290,299,328,342,355,373,383,828-829,840,1021-1022,1032
+plugins/baseten/src/stt.ts
+  s_64f4ed07eec395::t_ad049c2029a0df 247
+plugins/bey/src/avatar.ts
+  s_64f4ed07eec395::t_0116c94e3cfc93 11,22-23,243
+plugins/deepgram/src/stt.test.ts
+  s_64f4ed07eec395::t_547a46f07e1fae 181,256,282
+plugins/deepgram/src/stt_v2.test.ts
+  s_64f4ed07eec395::t_3080ba7198182d 72,111,126,175
+plugins/elevenlabs/src/stt.test.ts
+  s_64f4ed07eec395::t_dda462d1eab4dd 1003,1030,1033-1034
+plugins/google/src/beta/gemini_stt.ts
+  s_64f4ed07eec395::t_88471bd4b1af95 16,22-23,173,185,195,200,252,266,271
+plugins/inworld/src/stt.ts
+  s_64f4ed07eec395::t_389049401f6ba6 280
+plugins/krisp/src/viva_filter.ts
+  s_64f4ed07eec395::t_24d8c1773e731e 79,82
+plugins/liveavatar/src/avatar.ts
+  s_64f4ed07eec395::t_d668ade58c42d9 269,540-543,575
+plugins/neuphonic/src/tts.ts
+  s_64f4ed07eec395::t_e457b80da8016f 301,304
+plugins/openai/src/stt.test.ts
+  s_64f4ed07eec395::t_0cdc14d0a131e3 4,265,274-277,330,336-339
+plugins/openai/src/stt.ts
+  s_64f4ed07eec395::t_8e6dd659b56baa 18,242-249,255-257,390,392,550-552,593,595
+plugins/rime/src/tts.test.ts
+  s_64f4ed07eec395::t_fd3f7a31a94db0 170,177
+plugins/runway/src/avatar.ts
+  s_64f4ed07eec395::t_7f5366ef73b944 329
+plugins/silero/src/vad.test.ts
+  s_64f4ed07eec395::t_2be9a4f46375d4 162
+plugins/synthesia/src/avatar.ts
+  s_64f4ed07eec395::t_56d0cc6fca5a41 4,22-23,238,400
+plugins/tavus/src/api.test.ts
+  s_64f4ed07eec395::t_0771ec507d1c36 53-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "539c621b1f11f9b481609c7fb94fa867492950f7",
+  "prompts": {},
+  "sessions": {
+    "s_64f4ed07eec395": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9f7-b2d8-7663-a1e4-d6ecad76c415",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
