@@ -641,7 +641,7 @@ export class AudioRecognition {
               if (!this.warnedTurnDetectorPushFailure) {
                 this.warnedTurnDetectorPushFailure = true;
                 this.logger.warn(
-                  { err: err },
+                  { error: err },
                   'audio EOT stream pushAudio failed; dropping frames for this turn',
                 );
               }
@@ -2405,7 +2405,7 @@ export class AudioRecognition {
           eventReader.releaseLock();
           await stream.close();
         } catch (e) {
-          this.logger.debug({ error: e }, 'createInterruptionTask: error during cleanup:');
+          this.logger.debug({ error: e }, 'failed to close interruption detection stream');
         }
       };
 

@@ -312,7 +312,7 @@ export const runApp = (opts: ServerOptions) => {
             logger.info(`Finished downloading files for ${plugin.title}`);
           } catch (error) {
             failures.push({ plugin, error });
-            logger.error({ error: error }, `Failed to download files for ${plugin.title}`);
+            logger.error({ error, pluginName: plugin.title }, 'failed to download plugin files');
           }
         }
 
@@ -326,7 +326,7 @@ export const runApp = (opts: ServerOptions) => {
           process.exit(0);
         })
         .catch((error) => {
-          logger.fatal({ error: error }, 'Error during file downloads');
+          logger.fatal({ error }, 'failed to download plugin files');
           process.exit(1);
         });
     });

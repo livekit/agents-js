@@ -13,7 +13,6 @@
  * + no-arg constructor.
  */
 import { InferenceRunner } from '../../inference_runner.js';
-import { log } from '../../log.js';
 import { _getLocalInferenceModule, _shouldPreloadLocalInference } from '../_warmup.js';
 
 /** Inference method id used to register + dispatch the audio EOT runner. */
@@ -31,7 +30,6 @@ export interface EotInferenceOutput {
 }
 
 export default class EotRunner extends InferenceRunner<EotInferenceInput, EotInferenceOutput> {
-  #logger = log();
   #mod: ReturnType<typeof _getLocalInferenceModule>;
 
   async initialize(): Promise<void> {
@@ -59,13 +57,7 @@ export default class EotRunner extends InferenceRunner<EotInferenceInput, EotInf
     const bytes = Buffer.from(data.pcm, 'base64');
     const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
     const t0 = performance.now();
-    let probability: number;
-    try {
-      probability = await mod.predict(pcm, data.turnSamples);
-    } catch (err) {
-      this.#logger.error({ err: err }, 'local audio EOT prediction failed');
-      throw err;
-    }
+    const probability = await mod.predict(pcm, data.turnSamples);
     return { probability, inferenceDurationMs: performance.now() - t0 };
   }
 

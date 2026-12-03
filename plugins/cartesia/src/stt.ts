@@ -498,7 +498,7 @@ export class SpeechStream extends stt.SpeechStream {
         try {
           msg = JSON.parse(data.toString());
         } catch (error) {
-          this.#logger.error({ error: error }, 'Failed to parse Cartesia STT message');
+          this.#logger.debug({ error }, 'failed to parse Cartesia STT message');
           return;
         }
         try {
@@ -523,7 +523,7 @@ export class SpeechStream extends stt.SpeechStream {
             this.#processStreamEvent(msg);
           }
         } catch (error) {
-          this.#logger.error({ error: error }, 'Failed to process Cartesia STT message');
+          this.#logger.debug({ error }, 'failed to process Cartesia STT message');
         }
       });
 

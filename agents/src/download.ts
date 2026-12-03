@@ -148,7 +148,7 @@ export const main = async (cwd: string = process.cwd()): Promise<number> => {
       await import(pathToFileURL(entryAbs).href);
     } catch (error) {
       importFailures += 1;
-      logger.error({ error: error }, `failed to import ${pkg.name}`);
+      logger.error({ error, packageName: pkg.name }, 'failed to import plugin');
     }
   }
 
@@ -160,7 +160,7 @@ export const main = async (cwd: string = process.cwd()): Promise<number> => {
       logger.info(`Finished downloading files for ${plugin.title}`);
     } catch (error) {
       failures.push({ plugin, error });
-      logger.error({ error: error }, `Failed to download files for ${plugin.title}`);
+      logger.error({ error, pluginName: plugin.title }, 'failed to download plugin files');
     }
   }
 

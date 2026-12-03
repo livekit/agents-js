@@ -485,14 +485,14 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
 
           this.#logger.warn(
-            { error: e },
-            `failed to connect to AssemblyAI, retrying in ${retryDelaySeconds} seconds (${retries}/${maxRetry})`,
+            { error: e, retryDelaySeconds, retryCount: retries, maxRetry },
+            'AssemblyAI STT connection failed; retrying',
           );
           await delay(retryDelaySeconds * 1000);
         } else {
-          this.#logger.warn(
-            { error: e },
-            `AssemblyAI disconnected, connection is closed (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'AssemblyAI STT disconnected during shutdown',
           );
         }
       }

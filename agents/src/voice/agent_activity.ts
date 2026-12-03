@@ -6290,7 +6290,7 @@ export class AgentActivity implements RecognitionHooks {
         {
           error,
           ...(error instanceof TypeError || error instanceof RangeError
-            ? { error_message: error.message }
+            ? { errorMessage: error.message }
             : {}),
         },
         'could not instantiate AdaptiveInterruptionDetector',

@@ -2039,7 +2039,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
             gen.audioChannel.write(audioFrame);
           } catch (error) {
-            this.#logger.error({ error: error }, 'Error processing audio data:');
+            this.#logger.debug({ error }, 'failed to process Gemini audio frame');
           }
         }
       }

@@ -134,14 +134,14 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
 
           this.#logger.warn(
-            { error: e },
-            `failed to connect to Baseten, retrying in ${delay} seconds (${retries}/${maxRetry})`,
+            { error: e, retryDelaySeconds: delay, retryCount: retries, maxRetry },
+            'Baseten STT connection failed; retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {
-          this.#logger.warn(
-            { error: e },
-            `Baseten disconnected, connection is closed (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'Baseten STT disconnected during shutdown',
           );
         }
       }

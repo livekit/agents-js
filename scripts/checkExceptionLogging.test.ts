@@ -53,7 +53,7 @@ describe('exception log fields', () => {
 it('allows reviewed message and code fields without trusting the entire error', () => {
   expect(
     checkSource(
-      'task.catch(error => logger.error({ error_message: error.message, code: error.code, error }, "failed"))',
+      'task.catch(error => logger.error({ errorMessage: error.message, code: error.code, error }, "failed"))',
     ),
   ).toEqual([]);
   expect(checkSource('function status(error: string) { logger.info(error); }')).toEqual([]);
@@ -65,7 +65,7 @@ it('rejects whole exceptions under arbitrary fields but allows selected-field al
   ).not.toEqual([]);
   expect(
     checkSource(
-      'task.catch(error => { const diagnostic = error.message; logger.error({ error_message: diagnostic }, "failed"); })',
+      'task.catch(error => { const diagnostic = error.message; logger.error({ errorMessage: diagnostic }, "failed"); })',
     ),
   ).toEqual([]);
   expect(

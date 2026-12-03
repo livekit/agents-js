@@ -456,7 +456,12 @@ export class AvatarSession extends BaseAvatarSession {
           throw apiError;
         }
         retryAfterMs = (apiError as { retryAfterMs?: number }).retryAfterMs;
-        this.logger.warn({ provider: this.providerName, error: apiError }, `${label} failed`);
+        if (i < this.connOptions.maxRetry) {
+          this.logger.warn(
+            { provider: this.providerName, operation: label, error: apiError, attempt: i + 1 },
+            'avatar gateway request failed; retrying',
+          );
+        }
       }
 
       if (i < this.connOptions.maxRetry) {

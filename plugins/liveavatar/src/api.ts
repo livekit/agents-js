@@ -187,8 +187,8 @@ export class LiveAvatarAPI {
           throw e;
         }
         this.#logger.warn(
-          { error: e, url, attempt: i },
-          `API request to ${url} failed on attempt ${i}`,
+          { error: e, attempt: i + 1, maxAttempts: maxRetry + 1 },
+          'LiveAvatar API request failed',
         );
       }
 
