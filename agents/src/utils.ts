@@ -1411,17 +1411,38 @@ export async function* readStream<T>(
   const reader = stream.getReader();
   try {
     if (signal) {
-      const abortPromise = waitForAbort(signal);
-      while (true) {
-        const result = await ThrowsPromise.race([reader.read(), abortPromise]);
-        if (!result) {
-          break;
+      let resolveAbort: (() => void) | undefined;
+      const onAbort = () => {
+        const resolve = resolveAbort;
+        resolveAbort = undefined;
+        resolve?.();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (!signal.aborted) {
+          const result = await new Promise<Awaited<ReturnType<typeof reader.read>> | undefined>(
+            (resolve, reject) => {
+              resolveAbort = () => resolve(undefined);
+              reader.read().then(
+                (readResult) => {
+                  resolveAbort = undefined;
+                  resolve(readResult);
+                },
+                (err) => {
+                  resolveAbort = undefined;
+                  reject(err);
+                },
+              );
+            },
+          );
+          if (!result || result.done) {
+            break;
+          }
+          yield result.value;
         }
-        const { done, value } = result;
-        if (done) {
-          break;
-        }
-        yield value;
+      } finally {
+        resolveAbort = undefined;
+        signal.removeEventListener('abort', onAbort);
       }
     } else {
       while (true) {
