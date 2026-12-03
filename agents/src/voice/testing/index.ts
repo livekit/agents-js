@@ -30,6 +30,11 @@ export {
   MessageAssert,
   RunAssert,
   RunResult,
+  withMockTools,
+  type MockToolFn,
+  type MockToolsOptions,
+  type MockToolsMap,
+  type RunOutputOptions,
 } from './run_result.js';
 
 export {

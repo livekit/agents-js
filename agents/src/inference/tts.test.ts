@@ -1,13 +1,22 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
+import { APIConnectionError, APIStatusError } from '../_exceptions.js';
+import * as agents from '../index.js';
 import { normalizeLanguage } from '../language.js';
 import { initializeLogger } from '../log.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
+import { STT } from './stt.js';
+import { describeLiveKitInference } from './test_utils.js';
 import {
+  type FallbackActivatedEvent,
   TTS,
   type TTSFallbackModel,
+  type TTSFallbackModelType,
   hasAlignedTranscript,
   normalizeTTSFallback,
   parseTTSModelString,
@@ -27,6 +36,479 @@ function makeTts(overrides: Record<string, unknown> = {}) {
   };
   return new TTS({ ...defaults, ...overrides });
 }
+
+async function captureSessionCreate(overrides: Record<string, unknown> = {}) {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  let resolvePayload!: (payload: Record<string, unknown>) => void;
+  const payload = new Promise<Record<string, unknown>>((resolve) => {
+    resolvePayload = resolve;
+  });
+
+  server.on('connection', (socket) => {
+    socket.once('message', (raw) => {
+      resolvePayload(JSON.parse(raw.toString()) as Record<string, unknown>);
+    });
+  });
+
+  const tts = makeTts({ ...overrides, baseURL: `http://127.0.0.1:${port}` });
+  let socket: WebSocket | undefined;
+  try {
+    socket = await tts.connectWs(1_000);
+    return await payload;
+  } finally {
+    socket?.terminate();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function runGatewayEvents(events: Record<string, unknown>[]) {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as { type: string };
+      if (event.type !== 'session.flush') return;
+      for (const serverEvent of events) {
+        socket.send(JSON.stringify(serverEvent));
+      }
+    });
+  });
+
+  const tts = makeTts({
+    baseURL: `http://127.0.0.1:${port}`,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1_000 },
+  });
+  const fallbackEvents: FallbackActivatedEvent[] = [];
+  tts.on('fallback_activated', (event) => fallbackEvents.push(event));
+  const stream = tts.stream();
+
+  try {
+    stream.updateInputStream(
+      new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue('hello');
+          controller.close();
+        },
+      }),
+    );
+
+    const output = [];
+    for await (const event of stream) output.push(event);
+    return {
+      fallbackEvents,
+      audioEvents: output.filter((event) => typeof event !== 'symbol'),
+    };
+  } finally {
+    stream.close();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+describe('Inference TTS connection', () => {
+  it('includes the model in the dial URL', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address() as AddressInfo;
+    let resolveRequestUrl!: (url: string) => void;
+    const requestUrl = new Promise<string>((resolve) => {
+      resolveRequestUrl = resolve;
+    });
+
+    server.on('connection', (_socket, request) => {
+      resolveRequestUrl(request.url ?? '');
+    });
+
+    const tts = makeTts({
+      model: 'cartesia/sonic-3',
+      baseURL: `http://127.0.0.1:${address.port}`,
+    });
+    let socket: WebSocket | undefined;
+
+    try {
+      socket = await tts.connectWs(1_000);
+
+      expect(new URL(await requestUrl, 'ws://127.0.0.1').searchParams.get('model')).toBe(
+        'cartesia/sonic-3',
+      );
+    } finally {
+      socket?.terminate();
+      for (const client of server.clients) client.terminate();
+      await tts.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+type GatewayPacket = {
+  type: string;
+  transcript?: string;
+  extra?: Record<string, unknown>;
+};
+
+/** Feed text to a TTS stream backed by an in-process gateway and return its input packets. */
+async function captureInputTranscriptPackets(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+  modelOptions: Record<string, unknown> = {},
+): Promise<GatewayPacket[]> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const packets: GatewayPacket[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString()) as GatewayPacket;
+      packets.push(event);
+      if (event.type === 'session.create') {
+        socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+      } else if (event.type === 'session.flush') {
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      }
+    });
+  });
+  const tts = makeTts({
+    model,
+    modelOptions,
+    baseURL: `http://127.0.0.1:${port}`,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1_000 },
+  });
+  tts._setExpressive(expressive);
+  const stream = tts.stream();
+  let input!: ReadableStreamDefaultController<string>;
+  stream.updateInputStream(
+    new ReadableStream<string>({
+      start(controller) {
+        input = controller;
+      },
+    }),
+  );
+
+  try {
+    await feed(input, packets);
+    input.close();
+    for await (const _event of stream) {
+      // Drain the stream to completion.
+    }
+    return packets.filter(({ type }) => type === 'input_transcript');
+  } finally {
+    await stream.close();
+    await tts.close();
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+/** Feed text to a TTS stream backed by an in-process gateway and return the transcripts. */
+async function captureInputTranscripts(
+  model: string,
+  expressive: boolean,
+  feed: (input: ReadableStreamDefaultController<string>, packets: GatewayPacket[]) => Promise<void>,
+): Promise<Array<string | undefined>> {
+  return (await captureInputTranscriptPackets(model, expressive, feed)).map(
+    ({ transcript }) => transcript,
+  );
+}
+
+describe('Inference TTS input streaming', () => {
+  it.each([
+    ['gradium/default', false, true],
+    ['gradium/gradium-tts-beta', false, true],
+    ['gradium/default', true, false],
+    ['xai/tts-1', false, false],
+  ] as const)(
+    'streams words for plain Gradium speech: %s expressive=%s',
+    async (model, expressive, streamWords) => {
+      const transcripts = await captureInputTranscripts(
+        model,
+        expressive,
+        async (input, packets) => {
+          input.enqueue('Hel');
+          input.enqueue('lo, how are ');
+          if (streamWords) {
+            await vi.waitFor(() =>
+              expect(packets.some(({ type }) => type === 'input_transcript')).toBe(true),
+            );
+          }
+          input.enqueue('you?');
+        },
+      );
+      expect(transcripts).toEqual(
+        streamWords ? ['Hello, ', 'how ', 'are ', 'you? '] : ['Hello, how are you? '],
+      );
+    },
+  );
+
+  it('keeps no-break spaces inside a streamed Gradium word', async () => {
+    // "1 234,56 €" groups the digits with U+202F and keeps the currency attached with U+00A0;
+    // the input chunk ends right after a no-break space
+    const transcripts = await captureInputTranscripts('gradium/default', false, async (input) => {
+      input.enqueue('Votre solde est de 1\u202F');
+      input.enqueue('234,56\u00A0€.');
+    });
+    expect(transcripts).toEqual(['Votre ', 'solde ', 'est ', 'de ', '1\u202F234,56\u00A0€. ']);
+  });
+});
+
+describe('Inference TTS session.create fallback', () => {
+  const basePayload = {
+    type: 'session.create',
+    handoff_protocol: 1,
+    sample_rate: '16000',
+    encoding: 'pcm_s16le',
+    extra: {},
+    model: 'cartesia/sonic',
+    language: 'en',
+    connection: { timeout: 10, retries: 3 },
+  };
+
+  it.each([{}, { fallback: [] }])(
+    'omits fallback when no models and system fallback remains enabled',
+    async (overrides) => {
+      expect(await captureSessionCreate(overrides)).toEqual(basePayload);
+    },
+  );
+
+  it.each([
+    { disableSystemDefaultFallback: true },
+    { fallback: [], disableSystemDefaultFallback: true },
+  ])('can disable system fallback without customer fallback models', async (overrides) => {
+    expect(await captureSessionCreate(overrides)).toEqual({
+      ...basePayload,
+      fallback: {
+        models: [],
+        disable_system_default_fallback: true,
+      },
+    });
+  });
+
+  it.each([false, true])(
+    'maps customer fallback models exactly when opt-out is %s',
+    async (disableSystemDefaultFallback) => {
+      expect(
+        await captureSessionCreate({
+          fallback: [
+            'deepgram/aura-2:asteria',
+            {
+              model: 'rime/mistv3',
+              voice: 'speaker-1',
+              extraKwargs: { speed_alpha: 0.9 },
+            },
+          ],
+          disableSystemDefaultFallback,
+        }),
+      ).toEqual({
+        ...basePayload,
+        fallback: {
+          models: [
+            { model: 'deepgram/aura-2', voice: 'asteria', extra: {} },
+            {
+              model: 'rime/mistv3',
+              voice: 'speaker-1',
+              extra: { speed_alpha: 0.9 },
+            },
+          ],
+          ...(disableSystemDefaultFallback ? { disable_system_default_fallback: true } : {}),
+        },
+      });
+    },
+  );
+});
+
+describe('Inference Gemini TTS', () => {
+  it.each(['google/gemini-3.8-flash-tts', 'google/gemini-3.8-flash-lite-tts'] as const)(
+    'sends style as extra for %s',
+    async (model) => {
+      const payload = await captureSessionCreate({
+        model,
+        voice: 'Kore',
+        modelOptions: { style: 'calm and warm' },
+      });
+
+      expect(payload.model).toBe(model);
+      expect(payload.voice).toBe('Kore');
+      expect(payload.extra).toEqual({ style: 'calm and warm' });
+    },
+  );
+
+  it.each([
+    ['google/gemini-3.8-flash-tts', 'gemini'],
+    ['google/gemini-3.8-flash-lite-tts', 'gemini'],
+    ['google/some-future-tts', ''],
+  ] as const)('uses the Gemini markup for %s', (model, key) => {
+    expect(makeTts({ model }).markup.providerKey).toBe(key);
+  });
+
+  it('carries expression markers in each transcript style', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue(
+          '<expr type="expression" label="thoughtful"/> <expr type="sound" label="chuckle"/>' +
+            ' Sienna? Okay. Let me check. ' +
+            '<expr type="expression" label="wistful"/> What is on your mind?',
+        );
+      },
+      { style: 'warm' },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['<chuckle> Sienna? Okay. Let me check. ', { style: 'warm, thoughtful' }],
+      ['What is on your mind? ', { style: 'warm, wistful' }],
+    ]);
+  });
+
+  it('clears style on an unmarked span', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue('Hi. <expr type="expression" label="sad"/> Sorry.');
+      },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['Hi. ', { style: '' }],
+      ['Sorry. ', { style: 'sad' }],
+    ]);
+  });
+
+  it('keeps the base style when a marker would overflow', async () => {
+    const base = 'x'.repeat(995);
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      true,
+      async (input) => {
+        input.enqueue('<expr type="expression" label="cheerful"/> Hello.');
+      },
+      { style: base },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['Hello. ', { style: base }],
+    ]);
+  });
+
+  it('leaves literal <expr> tags unchanged when expressive mode is off', async () => {
+    const packets = await captureInputTranscriptPackets(
+      'google/gemini-3.8-flash-tts',
+      false,
+      async (input) => {
+        input.enqueue('The tag is <expr type="expression" label="sad"/> here.');
+      },
+    );
+
+    expect(packets.map(({ transcript, extra }) => [transcript, extra])).toEqual([
+      ['The tag is <expr type="expression" label="sad"/> here. ', { style: '' }],
+    ]);
+  });
+});
+
+describe('Inference TTS gateway notices', () => {
+  const audioEvent = {
+    type: 'output_audio',
+    session_id: 'session-1',
+    audio: Buffer.alloc(3200).toString('base64'),
+  };
+  const doneEvent = { type: 'done', session_id: 'session-1' };
+
+  it('emits fallback activation notices without interrupting audio', async () => {
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'fallback',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'quota_exceeded',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(result.fallbackEvents).toEqual([
+      {
+        sessionId: 'session-1',
+        fallbackType: 'fallback',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'quota_exceeded',
+      },
+    ]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+
+  it('ignores unrelated unknown gateway messages', async () => {
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      { type: 'future_message', session_id: 'session-1', data: 'ignored' },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(result.fallbackEvents).toEqual([]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+
+  it('drops malformed fallback activation notices without interrupting audio', async () => {
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'fallback',
+        model: 42,
+        cause: 'timeout',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(result.fallbackEvents).toEqual([]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+
+  it('normalizes unsupported fallback causes without interrupting audio', async () => {
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'future_type',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'future_cause',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(result.fallbackEvents).toEqual([
+      {
+        sessionId: 'session-1',
+        fallbackType: 'unknown',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'unknown',
+      },
+    ]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+});
 
 describe('parseTTSModelString', () => {
   it('simple model without voice', () => {
@@ -54,7 +536,7 @@ describe('parseTTSModelString', () => {
   });
 
   it.each([
-    ['elevenlabs/eleven_flash_v2:voice123', 'elevenlabs/eleven_flash_v2', 'voice123'],
+    ['deepgram/aura-2:voice123', 'deepgram/aura-2', 'voice123'],
     ['rime:speaker-a', 'rime', 'speaker-a'],
     ['rime/mist:narrator', 'rime/mist', 'narrator'],
     ['inworld/inworld-tts-1:character', 'inworld/inworld-tts-1', 'character'],
@@ -90,42 +572,42 @@ describe('normalizeTTSFallback', () => {
   });
 
   it('list of string models', () => {
-    const result = normalizeTTSFallback(['cartesia/sonic', 'elevenlabs/eleven_flash_v2']);
+    const result = normalizeTTSFallback(['cartesia/sonic', 'deepgram/aura-2']);
     expect(result).toEqual([
       { model: 'cartesia/sonic', voice: '' },
-      { model: 'elevenlabs/eleven_flash_v2', voice: '' },
+      { model: 'deepgram/aura-2', voice: '' },
     ]);
   });
 
   it('list of string models with voices', () => {
-    const result = normalizeTTSFallback(['cartesia/sonic:voice1', 'elevenlabs:voice2']);
+    const result = normalizeTTSFallback(['cartesia/sonic:voice1', 'deepgram/aura-2:voice2']);
     expect(result).toEqual([
       { model: 'cartesia/sonic', voice: 'voice1' },
-      { model: 'elevenlabs', voice: 'voice2' },
+      { model: 'deepgram/aura-2', voice: 'voice2' },
     ]);
   });
 
   it('list of FallbackModel dicts', () => {
     const fallbacks: TTSFallbackModel[] = [
       { model: 'cartesia/sonic', voice: 'narrator' },
-      { model: 'elevenlabs', voice: '' },
+      { model: 'deepgram/aura-2', voice: '' },
     ];
     const result = normalizeTTSFallback(fallbacks);
     expect(result).toEqual([
       { model: 'cartesia/sonic', voice: 'narrator' },
-      { model: 'elevenlabs', voice: '' },
+      { model: 'deepgram/aura-2', voice: '' },
     ]);
   });
 
   it('mixed list of strings and dicts', () => {
     const result = normalizeTTSFallback([
       'cartesia/sonic:voice1',
-      { model: 'elevenlabs/eleven_flash_v2', voice: 'custom' } as TTSFallbackModel,
+      { model: 'deepgram/aura-2', voice: 'custom' } as TTSFallbackModel,
       'rime/mist',
     ]);
     expect(result).toEqual([
       { model: 'cartesia/sonic', voice: 'voice1' },
-      { model: 'elevenlabs/eleven_flash_v2', voice: 'custom' },
+      { model: 'deepgram/aura-2', voice: 'custom' },
       { model: 'rime/mist', voice: '' },
     ]);
   });
@@ -149,12 +631,12 @@ describe('normalizeTTSFallback', () => {
   it('list with extraKwargs preserved', () => {
     const result = normalizeTTSFallback([
       { model: 'cartesia/sonic', voice: 'v1', extraKwargs: { speed: 'slow' } } as TTSFallbackModel,
-      'elevenlabs:voice2',
+      'deepgram/aura-2:voice2',
       { model: 'rime/mist', voice: '', extraKwargs: { custom: true } } as TTSFallbackModel,
     ]);
     expect(result).toEqual([
       { model: 'cartesia/sonic', voice: 'v1', extraKwargs: { speed: 'slow' } },
-      { model: 'elevenlabs', voice: 'voice2' },
+      { model: 'deepgram/aura-2', voice: 'voice2' },
       { model: 'rime/mist', voice: '', extraKwargs: { custom: true } },
     ]);
   });
@@ -186,11 +668,17 @@ describe('TTS constructor fallback and connOptions', () => {
   it('fallback not given defaults to undefined', () => {
     const tts = makeTts();
     expect(tts['opts'].fallback).toBeUndefined();
+    expect(tts['opts'].disableSystemDefaultFallback).toBe(false);
+  });
+
+  it('stores the system fallback opt-out', () => {
+    const tts = makeTts({ disableSystemDefaultFallback: true });
+    expect(tts['opts'].disableSystemDefaultFallback).toBe(true);
   });
 
   it('fallback single string is normalized', () => {
-    const tts = makeTts({ fallback: 'elevenlabs/eleven_flash_v2' });
-    expect(tts['opts'].fallback).toEqual([{ model: 'elevenlabs/eleven_flash_v2', voice: '' }]);
+    const tts = makeTts({ fallback: 'deepgram/aura-2' });
+    expect(tts['opts'].fallback).toEqual([{ model: 'deepgram/aura-2', voice: '' }]);
   });
 
   it('fallback single string with voice is normalized', () => {
@@ -199,10 +687,10 @@ describe('TTS constructor fallback and connOptions', () => {
   });
 
   it('fallback list of strings is normalized', () => {
-    const tts = makeTts({ fallback: ['cartesia/sonic', 'elevenlabs'] });
+    const tts = makeTts({ fallback: ['cartesia/sonic', 'deepgram/aura-2'] });
     expect(tts['opts'].fallback).toEqual([
       { model: 'cartesia/sonic', voice: '' },
-      { model: 'elevenlabs', voice: '' },
+      { model: 'deepgram/aura-2', voice: '' },
     ]);
   });
 
@@ -232,13 +720,13 @@ describe('TTS constructor fallback and connOptions', () => {
     const tts = makeTts({
       fallback: [
         'cartesia/sonic:voice1',
-        { model: 'elevenlabs', voice: 'custom', extraKwargs: { speed: 'slow' } },
+        { model: 'deepgram/aura-2', voice: 'custom', extraKwargs: { mip_opt_out: true } },
         'rime/mist',
       ],
     });
     expect(tts['opts'].fallback).toEqual([
       { model: 'cartesia/sonic', voice: 'voice1' },
-      { model: 'elevenlabs', voice: 'custom', extraKwargs: { speed: 'slow' } },
+      { model: 'deepgram/aura-2', voice: 'custom', extraKwargs: { mip_opt_out: true } },
       { model: 'rime/mist', voice: '' },
     ]);
   });
@@ -272,26 +760,7 @@ describe('TTS constructor fallback and connOptions', () => {
   });
 });
 
-describe('TTS provider modelOptions parity', () => {
-  it('preserves ElevenLabs inference model options', () => {
-    const modelOptions = {
-      speed: 1.2,
-      stability: 0.5,
-      similarity_boost: 0.8,
-      enable_logging: false,
-    };
-
-    const tts = new TTS({
-      model: 'elevenlabs/eleven_flash_v2_5' as const,
-      apiKey: 'test-key',
-      apiSecret: 'test-secret',
-      baseURL: 'https://example.livekit.cloud',
-      modelOptions,
-    });
-
-    expect(tts['opts'].modelOptions).toEqual(modelOptions);
-  });
-
+describe('TTS provider modelOptions', () => {
   it('accepts expanded Cartesia inference model options', () => {
     const modelOptions = {
       speed: 1.15,
@@ -362,25 +831,18 @@ describe('TTS provider modelOptions parity', () => {
 describe('hasAlignedTranscript', () => {
   it('returns false for unknown provider', () => {
     expect(hasAlignedTranscript('rime/mistv2', { add_timestamps: true })).toBe(false);
-    expect(hasAlignedTranscript('deepgram/aura-2', { sync_alignment: true })).toBe(false);
+    expect(hasAlignedTranscript('deepgram/aura-2', { timestamp_type: 'WORD' })).toBe(false);
   });
 
   it('returns false for an empty options payload', () => {
     expect(hasAlignedTranscript('cartesia/sonic', {})).toBe(false);
-    expect(hasAlignedTranscript('elevenlabs/eleven_flash_v2', undefined)).toBe(false);
+    expect(hasAlignedTranscript('inworld/inworld-tts-1', undefined)).toBe(false);
     expect(hasAlignedTranscript(undefined, { add_timestamps: true })).toBe(false);
   });
 
   it('detects Cartesia add_timestamps opt-in', () => {
     expect(hasAlignedTranscript('cartesia/sonic', { add_timestamps: true })).toBe(true);
     expect(hasAlignedTranscript('cartesia/sonic-3', { add_timestamps: false })).toBe(false);
-  });
-
-  it('detects ElevenLabs sync_alignment opt-in', () => {
-    expect(hasAlignedTranscript('elevenlabs/eleven_flash_v2', { sync_alignment: true })).toBe(true);
-    expect(
-      hasAlignedTranscript('elevenlabs/eleven_multilingual_v2', { sync_alignment: false }),
-    ).toBe(false);
   });
 
   it('detects Inworld WORD/CHARACTER timestamp types', () => {
@@ -410,20 +872,39 @@ describe('TTS alignedTranscript capability', () => {
     expect(tts.capabilities.alignedTranscript).toBe(true);
   });
 
-  it('reports alignedTranscript=true when ElevenLabs sync_alignment is set', () => {
-    const tts = makeTts({
-      model: 'elevenlabs/eleven_flash_v2',
-      modelOptions: { sync_alignment: true },
-    });
-    expect(tts.capabilities.alignedTranscript).toBe(true);
-  });
-
   it('reports alignedTranscript=true when Inworld timestamp_type is WORD', () => {
     const tts = makeTts({
       model: 'inworld/inworld-tts-1',
       modelOptions: { timestamp_type: 'WORD' },
     });
     expect(tts.capabilities.alignedTranscript).toBe(true);
+  });
+
+  it('reports AssemblyAI aligned transcripts by default unless explicitly disabled', () => {
+    const capabilities = (modelOptions?: Record<string, unknown>) =>
+      makeTts({
+        model: 'assemblyai/assemblyai-tts-1',
+        ...(modelOptions === undefined ? {} : { modelOptions }),
+      }).capabilities.alignedTranscript;
+
+    expect(capabilities()).toBe(true);
+    expect(capabilities({ word_timestamps: true })).toBe(true);
+    expect(capabilities({ word_timestamps: false })).toBe(false);
+    expect(capabilities({ word_timestamps: 'no' })).toBe(true);
+  });
+
+  it('drops alignedTranscript when a server-side fallback cannot emit alignment', () => {
+    const capabilities = (fallback: TTSFallbackModelType | TTSFallbackModelType[]) =>
+      makeTts({ model: 'assemblyai/assemblyai-tts-1', fallback }).capabilities.alignedTranscript;
+
+    expect(capabilities('deepgram/aura-2')).toBe(false);
+    expect(capabilities({ model: 'cartesia/sonic', voice: 'v' })).toBe(false);
+    expect(
+      capabilities([
+        { model: 'cartesia/sonic', voice: 'v', extraKwargs: { add_timestamps: true } },
+        'assemblyai/assemblyai-tts-1',
+      ]),
+    ).toBe(true);
   });
 
   it('recomputes alignedTranscript when updateOptions changes modelOptions', () => {
@@ -440,11 +921,11 @@ describe('TTS alignedTranscript capability', () => {
   it('recomputes alignedTranscript when updateOptions changes the model', () => {
     const tts = makeTts({
       model: 'cartesia/sonic',
-      modelOptions: { sync_alignment: true },
+      modelOptions: { timestamp_type: 'WORD' },
     });
     expect(tts.capabilities.alignedTranscript).toBe(false);
 
-    tts.updateOptions({ model: 'elevenlabs/eleven_flash_v2' });
+    tts.updateOptions({ model: 'inworld/inworld-tts-1' });
     expect(tts.capabilities.alignedTranscript).toBe(true);
   });
 
@@ -455,7 +936,7 @@ describe('TTS alignedTranscript capability', () => {
     tts.updateOptions({ modelOptions: { add_timestamps: true } });
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
 
-    tts.updateOptions({ model: 'elevenlabs/eleven_flash_v2' });
+    tts.updateOptions({ model: 'deepgram/aura-2' });
     expect(invalidateSpy).toHaveBeenCalledTimes(2);
 
     tts.updateOptions({ voice: 'narrator' });
@@ -468,4 +949,243 @@ describe('TTS alignedTranscript capability', () => {
     tts.updateOptions({});
     expect(invalidateSpy).toHaveBeenCalledTimes(4);
   });
+});
+
+describeLiveKitInference('LiveKit Inference TTS integration', agents, async (harness) => {
+  const models = [
+    {
+      model: 'cartesia/sonic-3',
+      voice: '9626c31c-bec5-4cca-baa8-f8ba9e84c8bc',
+    },
+    { model: 'inworld/inworld-tts-2', voice: 'Ashley' },
+    { model: 'rime/coda', voice: 'celeste' },
+  ] as const;
+
+  for (const options of models) {
+    describe(options.model, async () => {
+      await harness.tts(
+        new TTS(options),
+        new STT({
+          model: 'deepgram/nova-3',
+          modelOptions: { endpointing: 1000 },
+        }),
+        {
+          streamingValidationStt: true,
+        },
+      );
+    });
+  }
+});
+
+describe('Inference TTS releaseIdleConnections', () => {
+  it('closes pooled sockets and reconnects on the next use', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address() as AddressInfo;
+    const opened: WebSocket[] = [];
+    const closed: number[] = [];
+    server.on('connection', (socket) => {
+      opened.push(socket);
+      socket.on('close', (code) => closed.push(code));
+    });
+
+    const tts = makeTts({ baseURL: `http://127.0.0.1:${address.port}` });
+    try {
+      tts.prewarm();
+      await vi.waitFor(() => expect(opened).toHaveLength(1));
+
+      await tts.releaseIdleConnections();
+      await vi.waitFor(() => expect(closed).toHaveLength(1));
+      expect(closed[0]).not.toBe(1006);
+
+      // the pool is still usable
+      tts.prewarm();
+      await vi.waitFor(() => expect(opened).toHaveLength(2));
+    } finally {
+      for (const client of server.clients) client.terminate();
+      await tts.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('Inference TTS gateway drain', () => {
+  it.each(['close', 'socket error'])('reports %s during synthesis promptly', async (failure) => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.on('connection', (socket) => {
+      socket.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as { type: string };
+        if (event.type === 'session.create') {
+          socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+        } else if (event.type === 'session.flush' && failure === 'close') {
+          socket.close(1001);
+        }
+      });
+    });
+    const original = WebSocket.prototype.send;
+    const send = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      ...args: Parameters<WebSocket['send']>
+    ) {
+      const data = args[0];
+      if (
+        failure === 'socket error' &&
+        typeof data === 'string' &&
+        JSON.parse(data).type === 'session.flush'
+      ) {
+        queueMicrotask(() => this.emit('error', new Error('test transport error')));
+      }
+      return original.apply(this, args);
+    });
+    const tts = makeTts({
+      baseURL: `http://127.0.0.1:${port}`,
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 10_000 },
+    });
+    const errors: unknown[] = [];
+    tts.on('error', ({ error }) => errors.push(error));
+    const synth = tts.stream();
+    try {
+      synth.updateInputStream(
+        new ReadableStream<string>({
+          start(controller) {
+            controller.enqueue('Hello.');
+            controller.close();
+          },
+        }),
+      );
+      await vi.waitFor(
+        () =>
+          expect(errors[0]).toBeInstanceOf(
+            failure === 'close' ? APIStatusError : APIConnectionError,
+          ),
+        { timeout: 1_000 },
+      );
+    } finally {
+      send.mockRestore();
+      await synth.close();
+      await tts.close();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each(['idle', 'synthesizing', 'closed'])(
+    'gets the next turn off the %s pooled socket',
+    async (state) => {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const requests: Array<{ socket: WebSocket; event: Record<string, unknown> }> = [];
+      const tts = makeTts({
+        baseURL: `http://127.0.0.1:${port}`,
+        connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 2_000 },
+      });
+      server.on('connection', (socket) => {
+        socket.on('message', (raw) => {
+          const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+          requests.push({ socket, event });
+          if (event.type === 'session.create') {
+            socket.send(JSON.stringify({ type: 'session.created', session_id: 'session-1' }));
+          }
+        });
+      });
+      const synthesize = async () => {
+        const synth = tts.stream();
+        try {
+          synth.updateInputStream(
+            new ReadableStream<string>({
+              start(controller) {
+                controller.enqueue('Hello.');
+                controller.close();
+              },
+            }),
+          );
+          const output = [];
+          for await (const frame of synth) {
+            if (typeof frame !== 'symbol') output.push(frame);
+          }
+          return output;
+        } finally {
+          await synth.close();
+        }
+      };
+      const sendAudio = (socket: WebSocket) => {
+        socket.send(
+          JSON.stringify({
+            type: 'output_audio',
+            session_id: 'session-1',
+            audio: Buffer.alloc(640).toString('base64'),
+          }),
+        );
+        socket.send(JSON.stringify({ type: 'done', session_id: 'session-1' }));
+      };
+      try {
+        tts.prewarm();
+        await vi.waitFor(() => expect(requests[0]?.event.type).toBe('session.create'));
+        const first = requests[0]!.socket;
+        expect(requests[0]!.event.handoff_protocol).toBe(1);
+
+        const firstTurn = state === 'synthesizing' ? synthesize() : undefined;
+        if (firstTurn) {
+          void firstTurn.catch(() => {});
+          await vi.waitFor(() =>
+            expect(requests.some(({ event }) => event.type === 'session.flush')).toBe(true),
+          );
+        }
+
+        if (state === 'closed') {
+          const closed = once(first, 'close');
+          first.close();
+          await closed;
+        } else {
+          first.send(JSON.stringify({ type: 'session.handoff.request', handoff_id: 'tts-drain' }));
+        }
+        if (firstTurn) {
+          await new Promise((resolve) => setTimeout(resolve, 75));
+          expect(requests.filter(({ event }) => event.type === 'session.handoff.complete')).toEqual(
+            [],
+          );
+          sendAudio(first);
+          expect(await firstTurn).toHaveLength(1);
+        }
+
+        const expectedAck =
+          state === 'closed'
+            ? []
+            : [
+                {
+                  socket: first,
+                  event: { type: 'session.handoff.complete', handoff_id: 'tts-drain' },
+                },
+              ];
+        if (state !== 'closed') {
+          await vi.waitFor(() =>
+            expect(requests.filter(({ event }) => event.type === 'session.create')).toHaveLength(2),
+          );
+        }
+        expect(requests.filter(({ event }) => event.type === 'session.handoff.complete')).toEqual(
+          expectedAck,
+        );
+        const secondTurn = synthesize();
+        void secondTurn.catch(() => {});
+        await vi.waitFor(() =>
+          expect(requests.filter(({ event }) => event.type === 'session.create')).toHaveLength(2),
+        );
+        const next = requests.find(({ socket }) => socket !== first)!.socket;
+        await vi.waitFor(() =>
+          expect(
+            requests.some(({ socket, event }) => socket === next && event.type === 'session.flush'),
+          ).toBe(true),
+        );
+        sendAudio(next);
+        expect(await secondTurn).toHaveLength(1);
+      } finally {
+        await tts.close();
+        for (const client of server.clients) client.terminate();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
 });

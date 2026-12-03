@@ -26,7 +26,6 @@ export class BoundedCache<K, V extends object> {
 
   /**
    * Update existing value fields if present and defined.
-   * Mirrors python BoundedDict.update_value behavior.
    */
   updateValue(key: K, fields: Partial<V>): V | undefined {
     const value = this.cache.get(key);
@@ -34,7 +33,6 @@ export class BoundedCache<K, V extends object> {
 
     for (const [fieldName, fieldValue] of Object.entries(fields) as [keyof V, V[keyof V]][]) {
       if (fieldValue === undefined) continue;
-      // Runtime field update parity with python's hasattr + setattr.
       if (fieldName in (value as object)) {
         (value as Record<string, unknown>)[String(fieldName)] = fieldValue;
       }
@@ -117,9 +115,11 @@ export class BoundedCache<K, V extends object> {
 }
 
 /**
- * Estimate probability by finding the n-th maximum value in the probabilities array.
- * The n-th position is determined by the window size (25ms per frame).
- * Returns 0 if there are insufficient probabilities.
+ * Estimate the reported interruption probability from the returned frame scores.
+ *
+ * Return the nth-highest score across all frames. Divide `windowSizeInS` by the frame duration
+ * and round up to get n. Return 0 if there are fewer than n frames. The server determines the
+ * interruption verdict separately.
  */
 export function estimateProbability(
   probabilities: number[],

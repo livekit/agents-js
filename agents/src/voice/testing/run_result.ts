@@ -2,13 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { z } from 'zod';
+import { UnexpectedModelBehavior } from '../../_exceptions.js';
 import type { AgentHandoffItem, ChatItem, ChatRole } from '../../llm/chat_context.js';
 import { ChatContext } from '../../llm/chat_context.js';
 import type { LLM } from '../../llm/llm.js';
 import { tool } from '../../llm/tool_context.js';
+import { log } from '../../log.js';
 import type { Task } from '../../utils.js';
 import { Future } from '../../utils.js';
 import type { Agent } from '../agent.js';
+import type { AgentSession } from '../agent_session.js';
 import { type SpeechHandle, isSpeechHandle } from '../speech_handle.js';
 import {
   type AgentHandoffAssertOptions,
@@ -28,10 +31,29 @@ import {
 } from './types.js';
 
 // Type for agent constructor (used in assertions)
+/** @internal */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AgentConstructor = new (...args: any[]) => Agent;
+export type AgentConstructor = new (...args: any[]) => Agent;
 // In JS we use a zod schema so runtime validation and TS generic inference stay aligned.
 type OutputSchema<T> = z.ZodType<T>;
+
+const OUTPUT_RETRY_PROMPT =
+  'You have not provided the final output yet. Call the appropriate function ' +
+  'to do so; a plain text response alone is not enough.';
+
+/**
+ * Structured-output behavior for `AgentSession.run`.
+ *
+ * Pass `outputOptions: null` to `run()` to disable the retry behavior
+ * entirely (equivalent to `{ maxRetries: 0 }`); omitting the option uses the
+ * defaults below.
+ */
+export type RunOutputOptions = {
+  /** Re-prompts when a run ends without its output type. Defaults to 2. */
+  maxRetries?: number;
+  /** Override the built-in retry prompt. */
+  retryInstructions?: string;
+};
 
 // Environment variable for verbose output
 const evalsVerbose = parseInt(process.env.LIVEKIT_EVALS_VERBOSE || '0', 10);
@@ -51,6 +73,11 @@ export class RunResult<T = unknown> {
   private doneFut = new Future<void>();
   private userInput?: string;
   private outputType?: OutputSchema<T>;
+  private outputRetries: number;
+  private outputRetryInstructions: string;
+  private outputRetryError?: unknown;
+  private session?: AgentSession;
+  private cancellation?: Promise<void>;
   private finalOutputValue?: T;
   private hasFinalOutput = false;
 
@@ -62,9 +89,19 @@ export class RunResult<T = unknown> {
 
   private readonly itemAddedCallback = (item: ChatItem) => this._itemAdded(item);
 
-  constructor(options?: { userInput?: string; outputType?: OutputSchema<T> }) {
+  constructor(options?: {
+    userInput?: string;
+    outputType?: OutputSchema<T>;
+    outputOptions?: RunOutputOptions | null;
+    session?: AgentSession;
+  }) {
     this.userInput = options?.userInput;
     this.outputType = options?.outputType;
+    const outputOptions =
+      options?.outputOptions === null ? { maxRetries: 0 } : options?.outputOptions;
+    this.outputRetries = outputOptions?.maxRetries ?? 2;
+    this.outputRetryInstructions = outputOptions?.retryInstructions ?? OUTPUT_RETRY_PROMPT;
+    this.session = options?.session;
   }
 
   /**
@@ -136,6 +173,7 @@ export class RunResult<T = unknown> {
    * Records an agent handoff event.
    */
   _agentHandoff(params: { item: AgentHandoffItem; oldAgent?: Agent; newAgent: Agent }): void {
+    if (this.done()) return;
     const event: AgentHandoffEvent = {
       type: 'agent_handoff',
       item: params.item,
@@ -176,7 +214,7 @@ export class RunResult<T = unknown> {
    * Watch a speech handle or task for completion.
    */
   _watchHandle(handle: SpeechHandle | Task<void>): void {
-    if (this.handles.has(handle)) return;
+    if (this.done() || this.handles.has(handle)) return;
 
     this.handles.add(handle);
 
@@ -194,8 +232,8 @@ export class RunResult<T = unknown> {
    * @internal
    * Unwatch a handle.
    */
-  _unwatchHandle(handle: SpeechHandle | Task<void>): void {
-    this.handles.delete(handle);
+  _unwatchHandle(handle: SpeechHandle | Task<void>): boolean {
+    const wasWatched = this.handles.delete(handle);
     const doneCallback = this.doneCallbacks.get(handle);
 
     if (doneCallback) {
@@ -206,11 +244,62 @@ export class RunResult<T = unknown> {
     if (isSpeechHandle(handle)) {
       handle._removeItemAddedCallback(this.itemAddedCallback);
     }
+
+    return wasWatched;
   }
 
   /** @internal */
   _watchedHandleCount(): number {
     return this.handles.size;
+  }
+
+  /** @internal A rejected run remains active until its speech cleanup settles. */
+  _isActive(): boolean {
+    return !this.done() || (this.cancellation !== undefined && this.session !== undefined);
+  }
+
+  /** @internal Stop a remote run and join its interrupted speech cleanup. */
+  _cancel(): Promise<void> {
+    if (!this.cancellation) {
+      const cancellation = new Future<void>();
+      // Abort callbacks can re-enter the run before cancel() returns.
+      this.cancellation = cancellation.await;
+      void this.cancel().then(
+        () => cancellation.resolve(),
+        (error: Error) => cancellation.reject(error),
+      );
+    }
+    return this.cancellation;
+  }
+
+  /**
+   * Reject this run and cancel its owned speech tasks.
+   * Keep session run ownership until those tasks settle, without a timeout.
+   * Session-owned transition tasks are unwatched but are not cancelled.
+   */
+  private async cancel(): Promise<void> {
+    this._reject(new DOMException('Remote session run cancelled', 'AbortError'));
+    const speeches: SpeechHandle[] = [];
+    for (const handle of this.handles) {
+      this._unwatchHandle(handle);
+      if (isSpeechHandle(handle)) {
+        handle.interrupt(true);
+        for (const task of handle._tasks) task.cancel();
+        speeches.push(handle);
+      }
+      // Non-speech tasks (such as activity transitions) belong to the session.
+      // The run observes them but does not own their lifetime.
+    }
+    try {
+      // The playout watchdog can mark a handle done while its reply still runs.
+      // Keep the session busy until the actual speech tasks finish cleanup.
+      await Promise.allSettled(
+        speeches.flatMap((handle) => handle._tasks.map((task) => task.result)),
+      );
+    } finally {
+      if (this.session?._globalRunState === this) this.session._globalRunState = undefined;
+      this.session = undefined;
+    }
   }
 
   /** @internal – Reject the run with an error (e.g. when deferred generateReply fails). */
@@ -242,6 +331,16 @@ export class RunResult<T = unknown> {
       return;
     }
 
+    // Propagate speech-handle errors (e.g. LLM or realtime failures), matching
+    // Python RunResult which rejects on SpeechHandle._error before final output.
+    const handleError = this.lastSpeechHandle.exception();
+    if (handleError !== undefined && handleError !== null) {
+      this.doneFut.reject(
+        handleError instanceof Error ? handleError : new Error(String(handleError)),
+      );
+      return;
+    }
+
     const finalOutput = this.lastSpeechHandle._maybeRunFinalOutput;
     if (finalOutput instanceof Error) {
       this.doneFut.reject(finalOutput);
@@ -251,8 +350,18 @@ export class RunResult<T = unknown> {
     if (this.outputType) {
       const result = this.outputType.safeParse(finalOutput);
       if (!result.success) {
+        // Only a missing output is retryable. Unlike Python (where a task
+        // completed with None is indistinguishable from one that never
+        // completed), a task completed with null is one-shot — re-prompting
+        // cannot change its result, so it fails immediately.
+        if (finalOutput === undefined && this._maybeRetryOutput()) {
+          return;
+        }
         this.doneFut.reject(
-          new Error(`Expected output matching provided zod schema: ${result.error.message}`),
+          new UnexpectedModelBehavior(
+            `Expected output matching provided zod schema: ${result.error.message}`,
+            this.outputRetryError !== undefined ? { cause: this.outputRetryError } : undefined,
+          ),
         );
         return;
       }
@@ -267,6 +376,31 @@ export class RunResult<T = unknown> {
       this.hasFinalOutput = true;
     }
     this.doneFut.resolve();
+  }
+
+  private _maybeRetryOutput(): boolean {
+    if (this.outputRetries <= 0 || !this.session) {
+      return false;
+    }
+    this.outputRetries -= 1;
+
+    try {
+      this.session.generateReply({ instructions: this.outputRetryInstructions });
+    } catch (error) {
+      // Fall through to UnexpectedModelBehavior; surface the real failure
+      // (e.g. a closing session) as the rejection's cause instead of hiding
+      // it behind a schema-mismatch message.
+      this.outputRetryError = error;
+      return false;
+    }
+
+    // zod schemas have no name; description (via .describe()) is the most
+    // useful label, with the schema class name as fallback.
+    log().warn(
+      { outputType: this.outputType?.description ?? this.outputType?.constructor?.name },
+      'run ended without the expected output type, retrying',
+    );
+    return true;
   }
 
   /**
@@ -855,7 +989,7 @@ export class MessageAssert extends EventAssert {
     const stream = llm.chat({
       chatCtx,
       toolCtx: [checkIntentTool],
-      toolChoice: { type: 'function', function: { name: 'check_intent' } },
+      toolChoice: 'required',
       extraKwargs: { temperature: 0 },
     });
 
@@ -948,9 +1082,114 @@ export class AssertionError extends Error {
   }
 }
 
-// TODO: mockTools() utility for mocking tool implementations in tests
-// Will be implemented for test suites.
-// See Python run_result.py lines 1010-1031 for reference.
+/**
+ * A mock tool function. Can be sync or async. Receives the parsed tool arguments
+ * and tool options (matching the regular `execute` signature), but the mock is free
+ * to ignore them. Whatever the function returns becomes the tool output. Throwing
+ * produces a tool error event, just like a real tool execute.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type MockToolFn = (...args: any[]) => any;
+
+/** Map from agent constructor to a record of mocked tools by name. */
+export type MockToolsMap = Map<AgentConstructor, Record<string, MockToolFn>>;
+
+/** Options for scoping mocked tools. */
+export interface MockToolsOptions {
+  /** Restrict the mocks to tool calls from this session. */
+  session?: AgentSession;
+}
+
+/** @internal */
+export let activeMockTools: MockToolsMap | undefined;
+
+interface SessionMockTools {
+  agent: AgentConstructor;
+  mocks: Record<string, MockToolFn>;
+}
+
+// Each registration is kept separately so scopes can be disposed in any order.
+const sessionMockTools = new WeakMap<AgentSession, SessionMockTools[]>();
+
+/** @internal */
+export function getMockTool(
+  agent: Agent,
+  toolName: string,
+  session?: AgentSession,
+): MockToolFn | undefined {
+  // Block-scoped mocks take precedence over session-scoped ones, matching Python.
+  const blockMocks = activeMockTools?.get(agent.constructor as AgentConstructor);
+  if (blockMocks && Object.hasOwn(blockMocks, toolName)) return blockMocks[toolName];
+
+  const scoped = session ? sessionMockTools.get(session) : undefined;
+  for (let i = (scoped?.length ?? 0) - 1; i >= 0; i--) {
+    const { agent: agentConstructor, mocks } = scoped![i]!;
+    if (agent.constructor === agentConstructor && Object.hasOwn(mocks, toolName)) {
+      return mocks[toolName];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Temporarily assign a set of mock tool callables to a specific Agent type. Returns
+ * a {@link Disposable} for use with a `using` declaration. While the binding is in
+ * scope, tool calls for the matching agent type and tool name are routed to the
+ * supplied mock instead of the real `execute` implementation, and are restored when
+ * the enclosing block exits.
+ *
+ * Mirrors the Python `mock_tools` context manager, adapted to JS via the explicit
+ * resource management `using` syntax (Python uses `with`).
+ *
+ * @param agent - The Agent constructor whose tools should be mocked.
+ * @param mocks - A record mapping tool name to a mock implementation.
+ * @param options - Optional scope for the mocks. With `session`, the mocks apply only to
+ *   tool calls from that session; mocks registered without a session take precedence.
+ *
+ * @example
+ * ```typescript
+ * {
+ *   using _mock = withMockTools(DriveThruAgent, {
+ *     orderRegularItem: () => new Error('test failure'),
+ *     getWeather: () => 'sunny',
+ *   });
+ *
+ *   const result = await session.run({ userInput: 'Order a burger' });
+ *   result.expect.containsFunctionCall({ name: 'orderRegularItem' });
+ * }
+ * ```
+ */
+export function withMockTools(
+  agent: AgentConstructor,
+  mocks: Record<string, MockToolFn>,
+  options: MockToolsOptions = {},
+): Disposable {
+  const { session } = options;
+  if (session) {
+    const registration: SessionMockTools = { agent, mocks };
+    const registrations = sessionMockTools.get(session) ?? [];
+    registrations.push(registration);
+    sessionMockTools.set(session, registrations);
+
+    return {
+      [Symbol.dispose]() {
+        const index = registrations.indexOf(registration);
+        if (index !== -1) registrations.splice(index, 1);
+      },
+    };
+  }
+
+  const previous = activeMockTools;
+  const updated: MockToolsMap = new Map(previous ?? []);
+  updated.set(agent, mocks);
+  activeMockTools = updated;
+
+  return {
+    [Symbol.dispose]() {
+      activeMockTools = previous;
+    },
+  };
+}
 
 /**
  * Format events for debug output, optionally marking a selected index.

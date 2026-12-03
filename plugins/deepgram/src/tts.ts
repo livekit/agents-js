@@ -26,7 +26,9 @@ export interface TTSOptions {
   model: TTSModels | string;
   encoding: TTSEncoding;
   sampleRate: number;
+  bitRate?: number | null;
   speed?: number;
+  mipOptOut: boolean;
   apiKey?: string;
   baseUrl?: string;
   sentenceTokenizer: tokenize.SentenceTokenizer;
@@ -34,9 +36,11 @@ export interface TTSOptions {
 }
 
 const defaultTTSOptions: TTSOptions = {
-  model: 'aura-asteria-en',
+  model: 'aura-2-andromeda-en',
   encoding: 'linear16',
   sampleRate: 24000,
+  bitRate: null,
+  mipOptOut: false,
   apiKey: process.env.DEEPGRAM_API_KEY,
   baseUrl: 'https://api.deepgram.com',
   capabilities: {
@@ -57,6 +61,10 @@ export class TTS extends tts.TTS {
 
   get provider(): string {
     return 'Deepgram';
+  }
+
+  override get sampleRate(): number {
+    return this.opts.sampleRate;
   }
 
   constructor(opts: Partial<TTSOptions> = {}) {
@@ -91,6 +99,17 @@ export class TTS extends tts.TTS {
   stream(options?: { connOptions?: APIConnectOptions }): tts.SynthesizeStream {
     return new SynthesizeStream(this, this.opts, options?.connOptions);
   }
+
+  updateOptions(
+    opts: Partial<
+      Pick<TTSOptions, 'model' | 'encoding' | 'sampleRate' | 'bitRate' | 'speed' | 'mipOptOut'>
+    >,
+  ) {
+    this.opts = {
+      ...this.opts,
+      ...opts,
+    };
+  }
 }
 
 export class ChunkedStream extends tts.ChunkedStream {
@@ -119,6 +138,11 @@ export class ChunkedStream extends tts.ChunkedStream {
     url.searchParams.append('sample_rate', this.opts.sampleRate.toString());
     url.searchParams.append('model', this.opts.model);
     url.searchParams.append('encoding', this.opts.encoding);
+    url.searchParams.append('container', 'none');
+    url.searchParams.append('mip_opt_out', String(this.opts.mipOptOut));
+    if (this.opts.bitRate !== undefined && this.opts.bitRate !== null) {
+      url.searchParams.append('bit_rate', this.opts.bitRate.toString());
+    }
     if (this.opts.speed !== undefined) {
       url.searchParams.append('speed', this.opts.speed.toString());
     }
@@ -209,7 +233,6 @@ export class ChunkedStream extends tts.ChunkedStream {
 
 export class SynthesizeStream extends tts.SynthesizeStream {
   private opts: TTSOptions;
-  private tokenizer: tokenize.SentenceStream;
   #logger = log();
   label = 'deepgram.SynthesizeStream';
 
@@ -219,7 +242,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   constructor(tts: TTS, opts: TTSOptions, connOptions?: APIConnectOptions) {
     super(tts, connOptions);
     this.opts = opts;
-    this.tokenizer = opts.sentenceTokenizer.stream();
   }
 
   private async closeWebSocket(ws: WebSocket): Promise<void> {
@@ -269,12 +291,17 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   protected async run() {
     const requestId = shortuuid();
     const segmentId = shortuuid();
+    const tokenizer = this.opts.sentenceTokenizer.stream();
 
     const wsUrl = this.opts.baseUrl!.replace(/^http/, 'ws');
     const url = new URL(`${wsUrl}/v1/speak`);
     url.searchParams.append('sample_rate', this.opts.sampleRate.toString());
     url.searchParams.append('model', this.opts.model);
     url.searchParams.append('encoding', this.opts.encoding);
+    url.searchParams.append('mip_opt_out', String(this.opts.mipOptOut));
+    if (this.opts.bitRate !== undefined && this.opts.bitRate !== null) {
+      url.searchParams.append('bit_rate', this.opts.bitRate.toString());
+    }
     if (this.opts.speed !== undefined) {
       url.searchParams.append('speed', this.opts.speed.toString());
     }
@@ -294,13 +321,13 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const inputTask = async () => {
       for await (const data of this.input) {
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          this.tokenizer.flush();
+          tokenizer.flush();
           continue;
         }
-        this.tokenizer.pushText(data);
+        tokenizer.pushText(data);
       }
-      this.tokenizer.endInput();
-      this.tokenizer.close();
+      tokenizer.endInput();
+      tokenizer.close();
     };
 
     let markInputSent: () => void = () => {};
@@ -310,7 +337,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
     const sendTask = async () => {
       try {
-        for await (const event of this.tokenizer) {
+        for await (const event of tokenizer) {
           if (this.abortController.signal.aborted) break;
 
           let text = event.token;
@@ -323,6 +350,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             text: text,
           });
 
+          this.markStarted();
           ws.send(message);
           markInputSent();
         }
@@ -393,7 +421,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
               reject(new APIError('Deepgram TTS returned error', { body: message }));
               return;
             } else if (message.type !== 'Metadata') {
-              this.#logger.warn({ message }, 'Unknown Deepgram message type');
+              this.#logger.warn({ 'lk.pii.message': message }, 'Unknown Deepgram message type');
             }
 
             resetMessageTimeout(reject);
@@ -435,15 +463,26 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       });
     };
 
+    const tasks = [inputTask(), sendTask(), recvTask()];
     try {
-      await Promise.all([inputTask(), sendTask(), recvTask()]);
+      await Promise.all(tasks);
     } catch (e) {
+      // A failed attempt must fully release its one-shot input and socket
+      // resources before the base class replays text into the next attempt.
+      if (!this.input.closed) this.input.close();
+      tokenizer.close();
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+      await Promise.allSettled(tasks);
+
       if (this.abortController.signal.aborted) return;
       if (e instanceof APIError) throw e;
       throw new APIConnectionError({
         message: `Deepgram TTS WebSocket failed: ${(e as Error).message ?? 'unknown error'}`,
       });
     } finally {
+      tokenizer.close();
       await this.closeWebSocket(ws);
     }
   }

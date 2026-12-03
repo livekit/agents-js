@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { AudioFrame } from '@livekit/rtc-node';
-import type { ReadableStream } from 'node:stream/web';
+import { ReadableStream } from 'node:stream/web';
 import type { Instructions, ReadonlyChatContext } from '../llm/chat_context.js';
 import type {
   ChatChunk,
@@ -19,6 +19,7 @@ import { readStream, toStream } from '../utils.js';
 import type { VAD } from '../vad.js';
 import type { Agent, AgentOptions, AgentTask, AgentTaskOptions, ModelSettings } from './agent.js';
 import type { AgentSession } from './agent_session.js';
+import type { TimedString } from './io.js';
 import type { TurnHandlingOptions } from './turn_config/turn_handling.js';
 
 /** Context passed to hooks created with `Agent.create()`. */
@@ -93,6 +94,12 @@ export interface AgentHooks<
     audio: AsyncIterable<AudioFrame>,
     modelSettings: ModelSettings,
   ) => AgentHookNodeResult<AudioFrame>;
+  /** Transforms the agent's output transcript before it is forwarded. */
+  transcriptionNode?: (
+    ctx: ContextT,
+    text: AsyncIterable<string | TimedString>,
+    modelSettings: ModelSettings,
+  ) => AgentHookNodeResult<string | TimedString>;
 }
 
 export interface AgentCreateOptions<UserData = any>
@@ -134,6 +141,7 @@ export function createAgentV2<UserData>(
       llmNode,
       ttsNode,
       realtimeAudioOutputNode,
+      transcriptionNode,
       ...agentOptions
     }: AgentCreateOptions<UserData>) {
       super({
@@ -150,6 +158,7 @@ export function createAgentV2<UserData>(
           llmNode,
           ttsNode,
           realtimeAudioOutputNode,
+          transcriptionNode,
         },
         new AgentHookContext(this),
       );
@@ -173,12 +182,18 @@ export function createAgentV2<UserData>(
     }
 
     override async sttNode(
-      audio: ReadableStream<AudioFrame>,
+      audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<SpeechEvent | string> | null> {
       return this.hookAdapter.sttNode(audio, modelSettings, () =>
         super.sttNode(audio, modelSettings),
       );
+    }
+
+    // the override above always exists; without an sttNode hook it is the default node, so the
+    // STT pipeline must still be reusable across a handoff
+    override _usesDefaultSttNode(): boolean {
+      return !this.hookAdapter.hasSttNodeHook;
     }
 
     override async llmNode(
@@ -192,7 +207,7 @@ export function createAgentV2<UserData>(
     }
 
     override async ttsNode(
-      text: ReadableStream<string>,
+      text: ReadableStream<string> | AsyncIterable<string>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<AudioFrame> | null> {
       return this.hookAdapter.ttsNode(text, modelSettings, () =>
@@ -201,11 +216,20 @@ export function createAgentV2<UserData>(
     }
 
     override async realtimeAudioOutputNode(
-      audio: ReadableStream<AudioFrame>,
+      audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<AudioFrame> | null> {
       return this.hookAdapter.realtimeAudioOutputNode(audio, modelSettings, () =>
         super.realtimeAudioOutputNode(audio, modelSettings),
+      );
+    }
+
+    override async transcriptionNode(
+      text: ReadableStream<string | TimedString> | AsyncIterable<string | TimedString>,
+      modelSettings: ModelSettings,
+    ): Promise<ReadableStream<string | TimedString> | null> {
+      return this.hookAdapter.transcriptionNode(text, modelSettings, () =>
+        super.transcriptionNode(text, modelSettings),
       );
     }
   }
@@ -228,6 +252,7 @@ export function createAgentTaskV2<ResultT, UserData>(
       llmNode,
       ttsNode,
       realtimeAudioOutputNode,
+      transcriptionNode,
       ...taskOptions
     }: AgentTaskCreateOptions<ResultT, UserData>) {
       super({
@@ -244,6 +269,7 @@ export function createAgentTaskV2<ResultT, UserData>(
           llmNode,
           ttsNode,
           realtimeAudioOutputNode,
+          transcriptionNode,
         },
         new AgentTaskHookContext(this),
       );
@@ -267,12 +293,18 @@ export function createAgentTaskV2<ResultT, UserData>(
     }
 
     override async sttNode(
-      audio: ReadableStream<AudioFrame>,
+      audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<SpeechEvent | string> | null> {
       return this.hookAdapter.sttNode(audio, modelSettings, () =>
         super.sttNode(audio, modelSettings),
       );
+    }
+
+    // the override above always exists; without an sttNode hook it is the default node, so the
+    // STT pipeline must still be reusable across a handoff
+    override _usesDefaultSttNode(): boolean {
+      return !this.hookAdapter.hasSttNodeHook;
     }
 
     override async llmNode(
@@ -286,7 +318,7 @@ export function createAgentTaskV2<ResultT, UserData>(
     }
 
     override async ttsNode(
-      text: ReadableStream<string>,
+      text: ReadableStream<string> | AsyncIterable<string>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<AudioFrame> | null> {
       return this.hookAdapter.ttsNode(text, modelSettings, () =>
@@ -295,11 +327,20 @@ export function createAgentTaskV2<ResultT, UserData>(
     }
 
     override async realtimeAudioOutputNode(
-      audio: ReadableStream<AudioFrame>,
+      audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
       modelSettings: ModelSettings,
     ): Promise<ReadableStream<AudioFrame> | null> {
       return this.hookAdapter.realtimeAudioOutputNode(audio, modelSettings, () =>
         super.realtimeAudioOutputNode(audio, modelSettings),
+      );
+    }
+
+    override async transcriptionNode(
+      text: ReadableStream<string | TimedString> | AsyncIterable<string | TimedString>,
+      modelSettings: ModelSettings,
+    ): Promise<ReadableStream<string | TimedString> | null> {
+      return this.hookAdapter.transcriptionNode(text, modelSettings, () =>
+        super.transcriptionNode(text, modelSettings),
       );
     }
   }
@@ -312,6 +353,10 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
     private readonly hooks: AgentHooks<UserData, ContextT>,
     private readonly context: ContextT,
   ) {}
+
+  get hasSttNodeHook(): boolean {
+    return this.hooks.sttNode !== undefined;
+  }
 
   async onEnter(fallback: () => Promise<void>): Promise<void> {
     if (!this.hooks.onEnter) {
@@ -342,7 +387,7 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
   }
 
   async sttNode(
-    audio: ReadableStream<AudioFrame>,
+    audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
     modelSettings: ModelSettings,
     fallback: () => Promise<ReadableStream<SpeechEvent | string> | null>,
   ): Promise<ReadableStream<SpeechEvent | string> | null> {
@@ -350,7 +395,8 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
       return fallback();
     }
 
-    const result = await this.hooks.sttNode(this.context, readStream(audio), modelSettings);
+    const input = audio instanceof ReadableStream ? readStream(audio) : audio;
+    const result = await this.hooks.sttNode(this.context, input, modelSettings);
     return result === null ? null : toStream(result);
   }
 
@@ -374,7 +420,7 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
   }
 
   async ttsNode(
-    text: ReadableStream<string>,
+    text: ReadableStream<string> | AsyncIterable<string>,
     modelSettings: ModelSettings,
     fallback: () => Promise<ReadableStream<AudioFrame> | null>,
   ): Promise<ReadableStream<AudioFrame> | null> {
@@ -382,12 +428,13 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
       return fallback();
     }
 
-    const result = await this.hooks.ttsNode(this.context, readStream(text), modelSettings);
+    const input = text instanceof ReadableStream ? readStream(text) : text;
+    const result = await this.hooks.ttsNode(this.context, input, modelSettings);
     return result === null ? null : toStream(result);
   }
 
   async realtimeAudioOutputNode(
-    audio: ReadableStream<AudioFrame>,
+    audio: ReadableStream<AudioFrame> | AsyncIterable<AudioFrame>,
     modelSettings: ModelSettings,
     fallback: () => Promise<ReadableStream<AudioFrame> | null>,
   ): Promise<ReadableStream<AudioFrame> | null> {
@@ -395,12 +442,79 @@ class AgentHookAdapter<UserData, ContextT extends AgentContext<UserData>> {
       return fallback();
     }
 
-    const result = await this.hooks.realtimeAudioOutputNode(
-      this.context,
-      readStream(audio),
-      modelSettings,
-    );
+    const input = audio instanceof ReadableStream ? readStream(audio) : audio;
+    const result = await this.hooks.realtimeAudioOutputNode(this.context, input, modelSettings);
     return result === null ? null : toStream(result);
+  }
+
+  async transcriptionNode(
+    text: ReadableStream<string | TimedString> | AsyncIterable<string | TimedString>,
+    modelSettings: ModelSettings,
+    fallback: () => Promise<ReadableStream<string | TimedString> | null>,
+  ): Promise<ReadableStream<string | TimedString> | null> {
+    if (!this.hooks.transcriptionNode) {
+      return fallback();
+    }
+
+    if (!(text instanceof ReadableStream)) {
+      const result = await this.hooks.transcriptionNode(this.context, text, modelSettings);
+      return result === null ? null : toStream(result);
+    }
+
+    const inputAbort = new AbortController();
+    const input = readStream(text, inputAbort.signal);
+    let inputClosed: Promise<IteratorResult<string | TimedString>> | undefined;
+    const closeInput = () => {
+      // Release the SDK reader before joining the hook's pending next()/return().
+      // The activity owns source cancellation, including the native tee sibling.
+      inputAbort.abort();
+      return (inputClosed ??= input.return(undefined));
+    };
+    let iterator: AsyncIterator<string | TimedString>;
+    try {
+      const result = await this.hooks.transcriptionNode(this.context, input, modelSettings);
+      if (result === null) {
+        await closeInput();
+        return null;
+      }
+      iterator = result[Symbol.asyncIterator]();
+    } catch (error) {
+      await closeInput();
+      throw error;
+    }
+
+    let cancelled = false;
+    let forwarding: Promise<void>;
+    return new ReadableStream({
+      start(controller) {
+        forwarding = (async () => {
+          try {
+            try {
+              while (!cancelled) {
+                const { done, value } = await iterator.next();
+                if (done || cancelled) break;
+                controller.enqueue(value);
+              }
+            } finally {
+              await closeInput();
+            }
+            if (!cancelled) controller.close();
+          } catch (error) {
+            if (!cancelled) controller.error(error);
+          }
+        })();
+      },
+      async cancel(reason) {
+        cancelled = true;
+        const cleanup = await Promise.allSettled([
+          closeInput(),
+          Promise.resolve().then(() => iterator.return?.(reason)),
+          forwarding,
+        ]);
+        const failed = cleanup.find((result) => result.status === 'rejected');
+        if (failed?.status === 'rejected') throw failed.reason;
+      },
+    });
   }
 }
 
@@ -408,19 +522,19 @@ class AgentHookContext<UserData> implements AgentContext<UserData> {
   constructor(readonly agent: Agent<UserData>) {}
 
   get vad(): VAD | undefined {
-    return this.agent.vad;
+    return this.agent.vad ?? undefined;
   }
 
   get stt(): STT | undefined {
-    return this.agent.stt;
+    return this.agent.stt ?? undefined;
   }
 
   get llm(): LLM | RealtimeModel | undefined {
-    return this.agent.llm;
+    return this.agent.llm ?? undefined;
   }
 
   get tts(): TTS | undefined {
-    return this.agent.tts;
+    return this.agent.tts ?? undefined;
   }
 
   get useTtsAlignedTranscript(): boolean | undefined {

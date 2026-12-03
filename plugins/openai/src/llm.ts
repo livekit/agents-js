@@ -12,10 +12,12 @@ import type {
   MetaChatModels,
   OctoChatModels,
   PerplexityChatModels,
+  ReasoningEffort,
   TelnyxChatModels,
   TogetherChatModels,
   XAIChatModels,
 } from './models.js';
+import { defaultReasoningEffort } from './models.js';
 
 export interface LLMOptions {
   model: string | ChatModels;
@@ -31,6 +33,9 @@ export interface LLMOptions {
   maxCompletionTokens?: number;
   serviceTier?: string;
   store?: boolean;
+  reasoningEffort?: ReasoningEffort | 'xhigh' | 'max';
+  safetyIdentifier?: string;
+  promptCacheKey?: string;
   strictToolSchema?: boolean;
 }
 
@@ -66,6 +71,7 @@ export class LLM extends llm.LLM {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
+    this.#opts.reasoningEffort ??= defaultReasoningEffort(this.#opts.model);
     this.#providerFmt = providerFmt;
     if (this.#opts.apiKey === undefined && !this.#opts.client) {
       throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
@@ -75,6 +81,7 @@ export class LLM extends llm.LLM {
       this.#opts.client ||
       new OpenAI({
         baseURL: this.#opts.baseURL,
+        maxRetries: 0,
         apiKey: this.#opts.apiKey,
       });
   }
@@ -94,6 +101,10 @@ export class LLM extends llm.LLM {
     } catch {
       return 'api.openai.com';
     }
+  }
+
+  protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
+    await this.#client.models.list({ signal });
   }
 
   /**
@@ -132,7 +143,7 @@ export class LLM extends llm.LLM {
     return new LLM({
       temperature: opts.temperature,
       user: opts.user,
-      client: new AzureOpenAI(opts),
+      client: new AzureOpenAI({ ...opts, maxRetries: 0 }),
     });
   }
 
@@ -161,7 +172,7 @@ export class LLM extends llm.LLM {
     }
 
     return new LLM({
-      model: 'llama3.1-8b',
+      model: 'gpt-oss-120b',
       baseURL: 'https://api.cerebras.ai/v1',
       ...opts,
     });
@@ -467,6 +478,58 @@ export class LLM extends llm.LLM {
     });
   }
 
+  /**
+   * Create a new instance of a Modal LLM.
+   *
+   * @remarks
+   * `model` is the endpoint hostname, e.g. `my-endpoint.us-west.modal.direct`.
+   * `baseURL` defaults to the shared inference gateway in the hostname's region and can be set to
+   * a dedicated Endpoint or self-hosted server URL.
+   *
+   * For authenticated Modal endpoints, pass your proxy token as `apiKey`, or set
+   * `MODAL_PROXY_TOKEN` or the `MODAL_PROXY_TOKEN_ID` and `MODAL_PROXY_TOKEN_SECRET` pair.
+   * A supplied `client` uses its own URL and credentials.
+   */
+  static withModal(opts: {
+    model: string;
+    apiKey?: string;
+    baseURL?: string;
+    client?: OpenAI;
+    user?: string;
+    temperature?: number;
+    parallelToolCalls?: boolean;
+    toolChoice?: llm.ToolChoice;
+    reasoningEffort?: LLMOptions['reasoningEffort'];
+    safetyIdentifier?: string;
+    promptCacheKey?: string;
+    topP?: number;
+  }): LLM {
+    let apiKey = opts.apiKey || process.env.MODAL_PROXY_TOKEN;
+    if (!apiKey) {
+      const tokenId = process.env.MODAL_PROXY_TOKEN_ID;
+      const tokenSecret = process.env.MODAL_PROXY_TOKEN_SECRET;
+      if (tokenId && tokenSecret) {
+        apiKey = `${tokenId}.${tokenSecret}`;
+      }
+    }
+
+    let baseURL = opts.baseURL;
+    if (baseURL === undefined) {
+      const region = opts.model.endsWith('.modal.direct')
+        ? opts.model.split('.').at(-3)
+        : 'us-west';
+      baseURL = `https://inference.${region}.modal.direct/v1`;
+    }
+
+    return new LLM({
+      parallelToolCalls: undefined,
+      ...opts,
+      apiKey: apiKey || 'modal',
+      baseURL,
+      toolChoice: opts.toolChoice ?? 'auto',
+    });
+  }
+
   chat({
     chatCtx,
     toolCtx: toolCtxInput,
@@ -476,7 +539,7 @@ export class LLM extends llm.LLM {
     extraKwargs,
   }: {
     chatCtx: llm.ChatContext;
-    toolCtx?: llm.ToolCtxInput;
+    toolCtx?: llm.ToolContextLike;
     connOptions?: APIConnectOptions;
     parallelToolCalls?: boolean;
     toolChoice?: llm.ToolChoice;
@@ -497,7 +560,7 @@ export class LLM extends llm.LLM {
       extras.max_completion_tokens = this.#opts.maxCompletionTokens;
     }
 
-    if (this.#opts.temperature) {
+    if (this.#opts.temperature !== undefined) {
       extras.temperature = this.#opts.temperature;
     }
 
@@ -511,6 +574,18 @@ export class LLM extends llm.LLM {
 
     if (this.#opts.store !== undefined) {
       extras.store = this.#opts.store;
+    }
+
+    if (this.#opts.reasoningEffort !== undefined) {
+      extras.reasoning_effort = this.#opts.reasoningEffort;
+    }
+
+    if (this.#opts.safetyIdentifier !== undefined) {
+      extras.safety_identifier = this.#opts.safetyIdentifier;
+    }
+
+    if (this.#opts.promptCacheKey !== undefined) {
+      extras.prompt_cache_key = this.#opts.promptCacheKey;
     }
 
     parallelToolCalls =

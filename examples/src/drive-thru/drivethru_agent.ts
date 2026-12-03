@@ -1,20 +1,10 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import {
-  type JobContext,
-  type JobProcess,
-  ServerOptions,
-  cli,
-  defineAgent,
-  llm,
-  voice,
-} from '@livekit/agents';
+import { type JobContext, ServerOptions, cli, defineAgent, llm, voice } from '@livekit/agents';
 import * as deepgram from '@livekit/agents-plugin-deepgram';
 import * as elevenlabs from '@livekit/agents-plugin-elevenlabs';
-import * as livekit from '@livekit/agents-plugin-livekit';
 import * as openai from '@livekit/agents-plugin-openai';
-import * as silero from '@livekit/agents-plugin-silero';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
@@ -30,6 +20,7 @@ import {
   createOrderedHappy,
   createOrderedRegular,
 } from './order.js';
+import { onSimulationEnd, setupSimulation } from './simulation.js';
 
 export interface UserData {
   order: OrderState;
@@ -381,30 +372,30 @@ export async function newUserData(): Promise<UserData> {
 }
 
 export default defineAgent({
-  prewarm: async (proc: JobProcess) => {
-    proc.userData.vad = await silero.VAD.load();
-  },
   entry: async (ctx: JobContext) => {
     const userdata = await newUserData();
 
-    const vad = ctx.proc.userData.vad! as silero.VAD;
     const session = new voice.AgentSession({
-      vad,
       stt: new deepgram.STT(),
       llm: new openai.LLM({ model: 'gpt-4.1', temperature: 0.45 }),
       tts: new elevenlabs.TTS(),
-      turnDetection: new livekit.turnDetector.MultilingualModel(),
       userData: userdata,
       voiceOptions: {
         maxToolSteps: 10,
       },
     });
 
+    const simulation = ctx.simulationContext();
+    if (simulation) {
+      setupSimulation(simulation, session, DriveThruAgent);
+    }
+
     await session.start({
       agent: new DriveThruAgent(userdata),
       room: ctx.room,
     });
   },
+  onSimulationEnd,
 });
 
 // Only run CLI when executed directly, not when imported for testing

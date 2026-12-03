@@ -37,6 +37,34 @@ const swallowExpectedRejection = (reason: unknown) => {
 beforeAll(() => process.on('unhandledRejection', swallowExpectedRejection));
 afterAll(() => void process.off('unhandledRejection', swallowExpectedRejection));
 
+describe('STT options', () => {
+  it.each([0, 1, 2, 3])(
+    'accepts supported endpoint latency adjustment level %i',
+    (endpointLatencyAdjustmentLevel) => {
+      expect(() => new STT({ apiKey: 'test-key', endpointLatencyAdjustmentLevel })).not.toThrow();
+    },
+  );
+
+  it.each([-1, 0, 0.5, 1])('accepts endpoint sensitivity %d', (endpointSensitivity) => {
+    expect(() => new STT({ apiKey: 'test-key', endpointSensitivity })).not.toThrow();
+  });
+
+  it.each([-1.5, 1.5])('rejects endpoint sensitivity %d', (endpointSensitivity) => {
+    expect(() => new STT({ apiKey: 'test-key', endpointSensitivity })).toThrow(
+      'endpointSensitivity must be between -1.0 and 1.0',
+    );
+  });
+
+  it.each([-1, 4])(
+    'rejects unsupported endpoint latency adjustment level %i',
+    (endpointLatencyAdjustmentLevel) => {
+      expect(() => new STT({ apiKey: 'test-key', endpointLatencyAdjustmentLevel })).toThrow(
+        'endpointLatencyAdjustmentLevel must be between 0 and 3',
+      );
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // TokenAccumulator: language-segment coalescing
 // ---------------------------------------------------------------------------
@@ -68,6 +96,72 @@ describe('TokenAccumulator', () => {
   it('starts with no lang segments', () => {
     const accumulator = new TokenAccumulator();
     expect(accumulator.langSegments).toEqual([]);
+  });
+
+  it('covers all timed tokens when timing arrives late', () => {
+    const accumulator = new TokenAccumulator();
+    accumulator.update({ text: " He's", language: 'en', is_final: true });
+    accumulator.update({ text: ' trying', language: 'en', is_final: true });
+    accumulator.update({
+      text: '.',
+      language: 'en',
+      is_final: true,
+      start_ms: 43663,
+      end_ms: 43843,
+    });
+
+    expect(accumulator.text).toBe(" He's trying.");
+    expect(accumulator.startTime).toBe(43663);
+    expect(accumulator.endTime).toBe(43843);
+  });
+
+  it('never regresses end time', () => {
+    const accumulator = new TokenAccumulator();
+    accumulator.update({
+      text: " He's",
+      language: 'en',
+      is_final: true,
+      start_ms: 41000,
+      end_ms: 41400,
+    });
+    accumulator.update({
+      text: ' trying',
+      language: 'en',
+      is_final: true,
+      start_ms: 41400,
+      end_ms: 43843,
+    });
+    accumulator.update({
+      text: '.',
+      language: 'en',
+      is_final: true,
+      start_ms: 43663,
+      end_ms: 43700,
+    });
+
+    expect(accumulator.startTime).toBe(41000);
+    expect(accumulator.endTime).toBe(43843);
+  });
+
+  it('takes the earliest start time', () => {
+    const accumulator = new TokenAccumulator();
+    accumulator.update({
+      text: " He's",
+      language: 'en',
+      is_final: true,
+      start_ms: 41000,
+      end_ms: 41400,
+    });
+    accumulator.update({
+      text: ' trying',
+      language: 'en',
+      is_final: true,
+      start_ms: 40000,
+      end_ms: 43843,
+    });
+
+    expect(accumulator.startTime).toBe(40000);
+    expect(accumulator.endTime).toBe(43843);
   });
 
   it('resets all state via reset()', () => {
@@ -333,6 +427,126 @@ describe('processMessage', () => {
     expect(sd.targetTexts).toBeUndefined();
     expect(sd.sourceTexts!.join('')).toBe(sd.text);
   });
+
+  it('reports recognition usage for silent frames', () => {
+    const events = runProcess([{ tokens: [], total_audio_proc_ms: 3000 }]);
+
+    expect(events.map((event) => event.type)).toEqual([stt.SpeechEventType.RECOGNITION_USAGE]);
+    expect(events[0]?.recognitionUsage?.audioDuration).toBeCloseTo(3);
+  });
+
+  it('reports recognition usage without an endpoint token after transcript events', () => {
+    const events = runProcess([
+      { tokens: [nonfinalToken('hola', 'es')], total_audio_proc_ms: 2500 },
+    ]);
+
+    expect(events.map((event) => event.type)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.RECOGNITION_USAGE,
+    ]);
+    expect(events.at(-1)?.recognitionUsage?.audioDuration).toBeCloseTo(2.5);
+  });
+
+  it('reports recognition usage deltas and skips unchanged totals', () => {
+    const events = runProcess([
+      { tokens: [], total_audio_proc_ms: 3000 },
+      { tokens: [], total_audio_proc_ms: 3000 },
+      { tokens: [], total_audio_proc_ms: 5000 },
+    ]);
+
+    expect(events.map((event) => event.type)).toEqual([
+      stt.SpeechEventType.RECOGNITION_USAGE,
+      stt.SpeechEventType.RECOGNITION_USAGE,
+    ]);
+    const durations = events.map((event) => event.recognitionUsage?.audioDuration);
+    expect(durations).toEqual([3, 2]);
+    expect(durations.reduce<number>((sum, duration) => sum + (duration ?? 0), 0)).toBeCloseTo(5);
+  });
+
+  it('still reports recognition usage on endpoint frames after transcript events', () => {
+    const events = runProcess([
+      {
+        tokens: [finalToken('Hello world.', 'en'), END_TOKEN_FINAL],
+        total_audio_proc_ms: 1500,
+      },
+    ]);
+
+    expect(events.map((event) => event.type)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.RECOGNITION_USAGE,
+    ]);
+    expect(events.at(-1)?.recognitionUsage?.audioDuration).toBeCloseTo(1.5);
+  });
+
+  it('reports final transcription tokens as output tokens and excludes control tokens', () => {
+    const events = runProcess([
+      {
+        tokens: [finalToken('Hello', 'en'), finalToken(' world.', 'en'), END_TOKEN_FINAL],
+        total_audio_proc_ms: 500,
+      },
+    ]);
+    const usage = events.find((event) => event.type === stt.SpeechEventType.RECOGNITION_USAGE)!;
+
+    expect(usage.recognitionUsage?.audioDuration).toBeCloseTo(0.5);
+    expect(usage.recognitionUsage?.outputTokens).toBe(2);
+  });
+
+  it('excludes non-final tokens from output token usage', () => {
+    const events = runProcess([
+      {
+        tokens: [nonfinalToken('Hel', 'en'), nonfinalToken('lo', 'en')],
+        total_audio_proc_ms: 300,
+      },
+      {
+        tokens: [finalToken('Hello', 'en'), finalToken(' world.', 'en'), END_TOKEN_FINAL],
+        total_audio_proc_ms: 800,
+      },
+    ]);
+    const usages = events.filter((event) => event.type === stt.SpeechEventType.RECOGNITION_USAGE);
+
+    expect(usages[0]?.recognitionUsage?.outputTokens).toBe(0);
+    expect(usages[1]?.recognitionUsage?.outputTokens).toBe(2);
+  });
+
+  it('reports output token usage incrementally across endpoints', () => {
+    const events = runProcess([
+      {
+        tokens: [finalToken('First.', 'en'), END_TOKEN_FINAL],
+        total_audio_proc_ms: 1000,
+      },
+      {
+        tokens: [finalToken('Second', 'en'), finalToken(' utterance.', 'en'), END_TOKEN_FINAL],
+        total_audio_proc_ms: 2500,
+      },
+    ]);
+    const usages = events.filter((event) => event.type === stt.SpeechEventType.RECOGNITION_USAGE);
+
+    expect(usages).toHaveLength(2);
+    expect(usages[0]?.recognitionUsage).toMatchObject({ audioDuration: 1, outputTokens: 1 });
+    expect(usages[1]?.recognitionUsage).toMatchObject({ audioDuration: 1.5, outputTokens: 2 });
+  });
+
+  it('counts original and translated final tokens as output token usage', () => {
+    const events = runProcess(
+      [
+        {
+          tokens: [
+            finalToken('Hello world.', 'en', 'original'),
+            finalToken('Hola mundo.', 'es', 'translation'),
+            END_TOKEN_FINAL,
+          ],
+          total_audio_proc_ms: 500,
+        },
+      ],
+      { isTranslationMode: true },
+    );
+    const usage = events.find((event) => event.type === stt.SpeechEventType.RECOGNITION_USAGE)!;
+
+    expect(usage.recognitionUsage?.outputTokens).toBe(2);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -350,6 +564,93 @@ async function startWebSocketServer(): Promise<{ wss: WebSocketServer; baseUrl: 
 
 async function closeWebSocketServer(wss: WebSocketServer): Promise<void> {
   await new Promise<void>((resolve) => wss.close(() => resolve()));
+}
+
+describe('SpeechStream config', () => {
+  it('authenticates the WebSocket with a bearer header', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const requestPromise = new Promise<{
+      authorization: string | undefined;
+      config: Record<string, unknown>;
+    }>((resolve) => {
+      wss.on('connection', (ws, request) => {
+        ws.once('message', (data) => {
+          resolve({
+            authorization: request.headers.authorization,
+            config: JSON.parse(data.toString()) as Record<string, unknown>,
+          });
+          ws.send(JSON.stringify({ finished: true }));
+        });
+      });
+    });
+
+    try {
+      const soniox = new STT({ apiKey: 'test-key', baseUrl });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+
+      const { authorization, config } = await requestPromise;
+      expect(authorization).toBe('Bearer test-key');
+      expect(config).not.toHaveProperty('api_key');
+      expect(config.model).toBe('stt-rt-v4');
+
+      stream.close();
+      await drain.catch(() => {});
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it.each([undefined, 0, 2])(
+    'serializes endpoint latency adjustment level %s',
+    async (endpointLatencyAdjustmentLevel) => {
+      const { wss, baseUrl } = await startWebSocketServer();
+      const configPromise = new Promise<Record<string, unknown>>((resolve) => {
+        wss.on('connection', (ws) => {
+          ws.once('message', (data) => {
+            resolve(JSON.parse(data.toString()) as Record<string, unknown>);
+            ws.send(JSON.stringify({ finished: true }));
+          });
+        });
+      });
+
+      try {
+        const soniox = new STT({
+          apiKey: 'test-key',
+          baseUrl,
+          endpointLatencyAdjustmentLevel,
+        });
+        const stream = soniox.stream({
+          connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+        });
+        const drain = (async () => {
+          for await (const _ of stream) {
+            /* discard events */
+          }
+        })();
+
+        const config = await configPromise;
+        if (endpointLatencyAdjustmentLevel === undefined) {
+          expect(config).not.toHaveProperty('endpoint_latency_adjustment_level');
+        } else {
+          expect(config.endpoint_latency_adjustment_level).toBe(endpointLatencyAdjustmentLevel);
+        }
+
+        stream.close();
+        await drain.catch(() => {});
+      } finally {
+        await closeWebSocketServer(wss);
+      }
+    },
+  );
+});
+
+async function consumeSpeechStream(stream: AsyncIterable<stt.SpeechEvent>): Promise<void> {
+  for await (const _ of stream) {
+    // Consume all events.
+  }
 }
 
 describe('SpeechStream server errors', () => {
@@ -491,6 +792,194 @@ describe('SpeechStream graceful close', () => {
       const final = events.find((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT);
       expect(final?.alternatives?.[0]?.text).toBe('Hello world.');
       expect(events.some((e) => e.type === stt.SpeechEventType.END_OF_SPEECH)).toBe(true);
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+});
+
+describe('SpeechStream agent text input', () => {
+  it('sends the agent text input options in the start request', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const configPromise = new Promise<Record<string, unknown>>((resolve) => {
+      wss.on('connection', (ws) => {
+        ws.once('message', (data) => {
+          resolve(JSON.parse(data.toString()) as Record<string, unknown>);
+          ws.send(JSON.stringify({ finished: true }));
+        });
+      });
+    });
+
+    try {
+      const soniox = new STT({
+        apiKey: 'test-key',
+        baseUrl,
+        model: 'stt-rt-v6',
+        enableAgentTextInput: true,
+        endpointSensitivity: 0.3,
+      });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+
+      const config = await configPromise;
+      expect(config.enable_agent_text_input).toBe(true);
+      expect(config.endpoint_sensitivity).toBe(0.3);
+
+      stream.close();
+      await drain.catch(() => {});
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('leaves both options out of the start request by default', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const configPromise = new Promise<Record<string, unknown>>((resolve) => {
+      wss.on('connection', (ws) => {
+        ws.once('message', (data) => {
+          resolve(JSON.parse(data.toString()) as Record<string, unknown>);
+          ws.send(JSON.stringify({ finished: true }));
+        });
+      });
+    });
+
+    try {
+      const soniox = new STT({ apiKey: 'test-key', baseUrl });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+
+      const config = await configPromise;
+      expect(config).not.toHaveProperty('enable_agent_text_input');
+      expect(config).not.toHaveProperty('endpoint_sensitivity');
+
+      stream.close();
+      await drain.catch(() => {});
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('sends the agent text as it is pushed, then the end of the segment', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const received: Record<string, unknown>[] = [];
+    const connected = new Promise<void>((resolve) => {
+      wss.on('connection', (ws) => {
+        ws.on('message', (data, isBinary) => {
+          if (isBinary) return;
+          const message = JSON.parse(data.toString()) as Record<string, unknown>;
+          if (message.type === 'agent_text') {
+            received.push(message);
+          } else if (message.model) {
+            resolve();
+          }
+        });
+      });
+    });
+
+    try {
+      const soniox = new STT({ apiKey: 'test-key', baseUrl, enableAgentTextInput: true });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+      await connected;
+
+      stream.pushAgentText('Is it ');
+      stream.pushAgentText('four?');
+      stream.pushAgentText('', { endOfSegment: true });
+
+      await expect.poll(() => received.length).toBe(3);
+      expect(received).toEqual([
+        { type: 'agent_text', text: 'Is it ' },
+        { type: 'agent_text', text: 'four?' },
+        { type: 'agent_text', text: '', end_of_segment: true },
+      ]);
+
+      stream.close();
+      await drain.catch(() => {});
+    } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('drops agent text pushed before the connection is open', () => {
+    const soniox = new STT({
+      apiKey: 'test-key',
+      baseUrl: 'ws://127.0.0.1:9',
+      enableAgentTextInput: true,
+    });
+    const stream = soniox.stream({
+      connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    expect(() => stream.pushAgentText('hello')).not.toThrow();
+    stream.close();
+  });
+
+  it('refuses agent text when the input is not enabled', () => {
+    const soniox = new STT({ apiKey: 'test-key', baseUrl: 'ws://127.0.0.1:9' });
+    const stream = soniox.stream({
+      connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    expect(() => stream.pushAgentText('hello')).toThrow(
+      'pushAgentText requires enableAgentTextInput',
+    );
+    stream.close();
+  });
+});
+
+describe('SpeechStream reconnect', () => {
+  it('sends every frame to the new socket after a reconnect', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    let connections = 0;
+    const received: number[] = [];
+    let reconnected: () => void = () => {};
+    const reconnectedPromise = new Promise<void>((resolve) => {
+      reconnected = resolve;
+    });
+    wss.on('connection', (ws) => {
+      connections += 1;
+      const connection = connections;
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          if (connection === 2) reconnected();
+          return;
+        }
+        if (connection === 1) {
+          // A transient server reset after the first frame.
+          ws.close(1011, 'server reset');
+          return;
+        }
+        const bytes = data as Buffer;
+        received.push(new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2)[0]!);
+      });
+    });
+
+    try {
+      const soniox = new STT({ apiKey: 'test-key', baseUrl });
+      const stream = soniox.stream({
+        connOptions: { maxRetry: 3, retryIntervalMs: 1, timeoutMs: 1000 },
+      });
+      const drain = consumeSpeechStream(stream);
+      const frame = (id: number) => {
+        const data = new Int16Array(160);
+        data[0] = id;
+        return new AudioFrame(data, 16000, 1, 160);
+      };
+
+      stream.pushFrame(frame(1));
+      await reconnectedPromise;
+      for (let id = 2; id <= 21; id += 1) {
+        stream.pushFrame(frame(id));
+      }
+      await expect.poll(() => received.length).toBe(20);
+      expect(received).toEqual(Array.from({ length: 20 }, (_, i) => i + 2));
+
+      stream.close();
+      await drain.catch(() => {});
     } finally {
       await closeWebSocketServer(wss);
     }

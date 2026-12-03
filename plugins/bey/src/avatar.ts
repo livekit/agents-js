@@ -9,6 +9,8 @@ import {
   getJobContext,
   intervalForRetry,
   voice,
+  waitForParticipant,
+  waitForTrackPublication,
 } from '@livekit/agents';
 import type { Room } from '@livekit/rtc-node';
 import { TrackKind } from '@livekit/rtc-node';
@@ -18,6 +20,8 @@ import { log } from './log.js';
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 
+const AVATAR_JOIN_WAIT_MAX_ATTEMPTS = 5;
+const AVATAR_JOIN_RETRY_DELAY_MS = 2000;
 const STOCK_AVATAR_ID = '694c83e2-8895-4a98-bd16-56332ca3f449';
 const DEFAULT_API_URL = 'https://api.bey.dev';
 const AVATAR_AGENT_IDENTITY = 'bey-avatar-agent';
@@ -162,7 +166,9 @@ export class AvatarSession extends voice.AvatarSession {
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
 
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new BeyException(
         'livekitUrl, livekitApiKey, and livekitApiSecret must be set ' +
           'by arguments or environment variables',
@@ -170,39 +176,75 @@ export class AvatarSession extends voice.AvatarSession {
     }
 
     let localParticipantIdentity: string;
-    try {
-      const jobCtx = getJobContext();
-      localParticipantIdentity = jobCtx.job.participant?.identity || '';
-      if (!localParticipantIdentity && room.localParticipant) {
-        localParticipantIdentity = room.localParticipant.identity;
-      }
-    } catch (e) {
+    if (jobCtx) {
+      localParticipantIdentity = jobCtx.localParticipantIdentity;
+    } else {
       if (!room.isConnected || !room.localParticipant) {
         throw new BeyException('failed to get local participant identity');
       }
       localParticipantIdentity = room.localParticipant.identity;
     }
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarParticipantIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: { roomJoin: true, room: room.name },
+        // allow the avatar agent to publish audio and video on behalf of your local agent
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
 
-    at.addGrant({
-      roomJoin: true,
-      room: room.name,
-    } as VideoGrant);
+      at.addGrant({
+        roomJoin: true,
+        room: room.name,
+      } as VideoGrant);
 
-    // allow the avatar agent to publish audio and video on behalf of your local agent
-    at.attributes = {
-      [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
-    };
+      // allow the avatar agent to publish audio and video on behalf of your local agent
+      at.attributes = {
+        [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
+      };
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     this.#logger.debug('starting avatar session');
     await this.startAgent(livekitUrl, livekitToken);
+
+    for (let attempt = 1; attempt <= AVATAR_JOIN_WAIT_MAX_ATTEMPTS; attempt++) {
+      try {
+        await waitForParticipant({
+          room,
+          identity: this.avatarParticipantIdentity,
+        });
+        await waitForTrackPublication({
+          room,
+          identity: this.avatarParticipantIdentity,
+          kind: TrackKind.KIND_VIDEO,
+        });
+        break;
+      } catch (err) {
+        if (attempt === AVATAR_JOIN_WAIT_MAX_ATTEMPTS) throw err;
+        this.#logger.warn(
+          {
+            destinationIdentity: this.avatarParticipantIdentity,
+            'lk.pii.error': String(err),
+            attempt,
+          },
+          'avatar participant join wait failed, retrying (transient disconnect/reconnect is expected during avatar startup)',
+        );
+        await new Promise((resolve) => setTimeout(resolve, AVATAR_JOIN_RETRY_DELAY_MS));
+      }
+    }
 
     agentSession.output.audio = new voice.DataStreamAudioOutput({
       room,
