@@ -40,6 +40,7 @@
     "@livekit/agents-plugins-test": "workspace:*",
     "@livekit/rtc-node": "catalog:",
     "@microsoft/api-extractor": "^7.58.12",
+    "@rimelabs/sdk": "0.1.0-alpha.28",
     "@types/ws": "catalog:",
     "tsup": "^8.3.5",
     "typescript": "^5.0.0"
@@ -47,11 +48,17 @@
   "dependencies": {
     "@bufbuild/protobuf": "^2.14.1",
     "@livekit/av": "^10.0.0",
-    "@rimelabs/api": "0.0.1",
+    "@rimelabs/api": "0.4.0",
     "ws": "catalog:"
   },
   "peerDependencies": {
     "@livekit/agents": "workspace:*",
-    "@livekit/rtc-node": "catalog:"
+    "@livekit/rtc-node": "catalog:",
+    "@rimelabs/sdk": "0.1.0-alpha.28"
+  },
+  "peerDependenciesMeta": {
+    "@rimelabs/sdk": {
+      "optional": true
+    }
   }
 }
