@@ -589,7 +589,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           // task_failed denotes a permanent server-side failure (invalid
           // params, unsupported voice, etc.); don't retry.
           const errorMessage = `MiniMax task failed (trace_id: ${currentTraceId})`;
-          this.#logger.error({ 'lk.pii.data': data }, errorMessage);
+          this.#logger.error(
+            { 'lk.pii.data': data, traceId: currentTraceId },
+            'MiniMax task failed',
+          );
           throw new APIError(errorMessage, { retryable: false });
         }
         this.#logger.warn({ 'lk.pii.data': data }, 'unexpected MiniMax WS event');

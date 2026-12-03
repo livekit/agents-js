@@ -457,9 +457,7 @@ function installPIIRedaction(
     // fallback: OpenTelemetry 2.x removed it, and attaching to an integrator's provider
     // without being handed a registrar is not ours to do
     console.warn(
-      'Unable to install LiveKit PII redaction on the custom tracer provider, so its ' +
-        'exporters may receive conversational content. Pass registerSpanProcessor to ' +
-        'setTracerProvider, or set OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false.',
+      'unable to install LiveKit PII redaction on the custom tracer provider, so its exporters may receive conversational content. Pass registerSpanProcessor to setTracerProvider, or set OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false',
     );
     return;
   }
@@ -547,17 +545,14 @@ export function setTracerProvider(
       registerSpanProcessor(new MetadataSpanProcessor(options.metadata));
     } else {
       console.warn(
-        'Unable to register LiveKit span metadata on the custom tracer provider. ' +
-          'Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x.',
+        'unable to register LiveKit span metadata on the custom tracer provider. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
       );
     }
   }
 
   if (options?.createCloudSpanProcessor && !registerSpanProcessor) {
     console.warn(
-      'Ignoring createCloudSpanProcessor because the custom tracer provider has no way to ' +
-        'register span processors. Pass registerSpanProcessor to setTracerProvider when using ' +
-        'OpenTelemetry 2.x.',
+      'ignoring createCloudSpanProcessor because the custom tracer provider has no way to register span processors. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
     );
   }
 
@@ -842,9 +837,7 @@ export async function setupCloudTracer(
 
         if (!config) {
           console.warn(
-            'LiveKit Cloud tracing is disabled because the custom tracer provider cannot register ' +
-              'additional span processors. Pass registerSpanProcessor to setTracerProvider when ' +
-              'using OpenTelemetry 2.x.',
+            'LiveKit Cloud tracing is disabled because the custom tracer provider cannot register additional span processors. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
           );
         } else {
           const cloudExporterOptions: CloudSpanProcessorOptions = {
@@ -1223,10 +1216,8 @@ export async function uploadSessionReport(
     try {
       audioBytes = await fs.readFile(report.audioRecordingPath);
     } catch (error) {
-      log().warn(
-        { error, path: report.audioRecordingPath },
-        'failed to read audio recording for session report upload, uploading without the audio part',
-      );
+      log().warn('failed to read audio recording; uploading the session report without audio');
+      log().debug({ error, path: report.audioRecordingPath }, 'failed to read audio recording');
     }
   }
 

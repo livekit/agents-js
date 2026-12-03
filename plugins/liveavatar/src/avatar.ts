@@ -266,7 +266,7 @@ export class AvatarSession extends voice.AvatarSession {
     // protocol failure does not surface as an unhandled rejection. The main task
     // itself handles its own cleanup in finally.
     this.mainTaskPromise = this.mainTask().catch((e) => {
-      this.#logger.warn({ error: String(e) }, 'LiveAvatar main task failed');
+      this.#logger.warn({ error: e }, 'LiveAvatar connection failed; avatar output ended');
     });
   }
 
@@ -537,7 +537,10 @@ export class AvatarSession extends voice.AvatarSession {
           if (msg === null) {
             if (this.closing) return;
             if (this.isSandbox) {
-              this.#logger.warn('The LiveAvatar Sandbox connection surpassed the 1 minute limit');
+              this.#logger.info(
+                { durationMs: 60_000 },
+                'LiveAvatar sandbox reached its session time limit',
+              );
               return;
             }
             throw new APIConnectionError({
@@ -569,7 +572,7 @@ export class AvatarSession extends voice.AvatarSession {
               this.handleAgentSpeakStarted();
               break;
             default:
-              this.#logger.debug({ type: parsed.type }, 'Unhandled LiveAvatar event');
+              this.#logger.debug({ type: parsed.type }, 'unhandled LiveAvatar event');
           }
         }
       };

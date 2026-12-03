@@ -687,7 +687,7 @@ export class _Connection {
 
     const stream = this.#streams.get(streamId);
     if (stream === undefined) {
-      this.#logger.debug(`Ignoring message for unknown Soniox TTS stream ${streamId}`);
+      this.#logger.debug({ streamId }, 'ignoring message for unknown Soniox TTS stream');
       return;
     }
 

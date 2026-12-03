@@ -66,9 +66,9 @@ function observabilityUrl(livekitUrl: string): string | undefined {
     try {
       new URL(override);
       return override.replace(/\/+$/, '');
-    } catch (error) {
+    } catch {
       log().warn(
-        { error, url: override },
+        { hint: 'set LIVEKIT_OBSERVABILITY_URL to a valid URL' },
         'invalid LIVEKIT_OBSERVABILITY_URL, falling back to the job URL',
       );
     }
@@ -763,10 +763,10 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
               jobId: report.jobId,
               roomId: report.roomId,
             },
-            'Session report uploaded to LiveKit Cloud',
+            'session report uploaded to LiveKit Cloud',
           );
         } catch (error) {
-          this.#logger.error({ error }, 'Failed to upload session report');
+          this.#logger.error({ error }, 'failed to upload session report');
         }
       }
     }
@@ -777,7 +777,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
         roomId: report.roomId,
         eventsCount: report.events.length,
       },
-      'Session ended, report generated',
+      'session ended, report generated',
     );
 
     // Explicitly clear the recorded events to avoid leaking memory
@@ -877,7 +877,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
 
     this.#logger.debug(
       { url: observabilityBaseUrl },
-      'Configuring session recording (cloud tracer)',
+      'configuring session recording (cloud tracer)',
     );
     this._recordingInitialized = true;
     await setupCloudTracer({

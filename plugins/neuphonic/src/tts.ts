@@ -298,10 +298,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             if (err.message.includes('Queue is closed')) {
               this.#logger.warn(
                 { err },
-                'Queue closed during transcript processing (expected during disconnect)',
+                'queue closed during transcript processing (expected during disconnect)',
               );
             } else {
-              this.#logger.error({ err }, 'Error in recvTask from Neuphonic WebSocket');
+              this.#logger.error({ err }, 'error in recvTask from Neuphonic WebSocket');
             }
           }
           break;

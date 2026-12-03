@@ -11,6 +11,7 @@
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import { AccessToken } from 'livekit-server-sdk';
 import { pino } from 'pino';
+import { APIStatusError } from '../_exceptions.js';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
@@ -18,7 +19,18 @@ import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
 
 // Export failures must not be sent back into the exporter that just failed.
-const exporterLogger = pino({ serializers: { error: pino.stdSerializers.err } }, process.stderr);
+const exporterLogger = pino({}, process.stderr);
+
+function logFlushError(error: unknown): void {
+  // This logger writes directly to stderr to avoid exporting its own records.
+  exporterLogger.error(
+    {
+      errorType: error instanceof Error ? error.name : typeof error,
+      statusCode: error instanceof APIStatusError ? error.statusCode : undefined,
+    },
+    'failed to export cloud logs; retained the records for retry',
+  );
+}
 
 export interface PinoLogObject {
   level: number;
@@ -166,12 +178,12 @@ export class PinoCloudExporter {
 
     if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => {
-        this.flush().catch(console.error);
+        this.flush().catch(logFlushError);
       }, this.flushIntervalMs);
     }
 
     if (this.pendingLogs.length >= this.batchSize) {
-      this.flush().catch(console.error);
+      this.flush().catch(logFlushError);
     }
   }
 
@@ -240,7 +252,7 @@ export class PinoCloudExporter {
         await this.sendLogs(logs);
       } catch (error) {
         this.pendingLogs = [...logs, ...this.pendingLogs];
-        exporterLogger.error({ error }, 'failed to export cloud logs');
+        logFlushError(error);
         return;
       }
     }
@@ -294,7 +306,7 @@ export class PinoCloudExporter {
 
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      throw new Error(`Log export failed: status ${response.status}`);
+      throw new APIStatusError({ options: { statusCode: response.status } });
     }
   }
 

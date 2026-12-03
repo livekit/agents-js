@@ -290,7 +290,8 @@ export class STT extends stt.STT {
     const supportsCarryover = isU3ProModel(rawModel) || rawModel === 'u3-pro';
     if (opts.agentContextCarryover && !supportsCarryover) {
       log().warn(
-        `agentContextCarryover is enabled but model '${rawModel}' does not support it; ignoring`,
+        { model: rawModel },
+        'agentContextCarryover is not supported by this model; ignoring',
       );
     }
     super({
@@ -303,7 +304,7 @@ export class STT extends stt.STT {
     });
 
     if (opts.speechModel === 'u3-pro') {
-      log().warn("'u3-pro' is deprecated, use 'assemblyai-stt-3-7-realtime-agent' instead.");
+      log().warn("'u3-pro' is deprecated, use 'assemblyai-stt-3-7-realtime-agent' instead");
       opts.speechModel = 'assemblyai-stt-3-7-realtime-agent';
     }
 
@@ -736,7 +737,8 @@ export class SpeechStream extends stt.SpeechStream {
       this.#sessionId = data.id ?? null;
       this.#expiresAt = data.expires_at ?? null;
       this.#logger.info(
-        `AssemblyAI session started id=${this.#sessionId} expires_at=${this.#expiresAt}`,
+        { sessionId: this.#sessionId, expiresAt: this.#expiresAt },
+        'AssemblyAI session started',
       );
       return;
     }
@@ -748,7 +750,11 @@ export class SpeechStream extends stt.SpeechStream {
 
     if (messageType === 'Termination') {
       this.#logger.debug(
-        `AssemblyAI session terminated audio_duration=${data.audio_duration_seconds}s session_duration=${data.session_duration_seconds}s`,
+        {
+          audioDurationSeconds: data.audio_duration_seconds,
+          sessionDurationSeconds: data.session_duration_seconds,
+        },
+        'AssemblyAI session terminated',
       );
       return;
     }

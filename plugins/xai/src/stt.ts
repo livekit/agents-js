@@ -258,7 +258,7 @@ export class SpeechStream extends stt.SpeechStream {
 
           this.#logger.warn(
             { error: e, retryDelayMs: delay * 1000, attempt: retries, maxRetry },
-            'Failed to connect to xAI STT, retrying',
+            'failed to connect to xAI STT, retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {
@@ -484,7 +484,7 @@ export class SpeechStream extends stt.SpeechStream {
         options: { body: data },
       });
     } else {
-      this.#logger.warn(`received unexpected message from xAI: ${msgType}`);
+      this.#logger.warn({ messageType: msgType }, 'received unexpected xAI message type');
     }
   }
 }

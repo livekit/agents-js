@@ -91,7 +91,10 @@ class KrispLicenseSdkManager {
       log().debug('Krisp Audio SDK (license) initialized');
     }
     this.referenceCount += 1;
-    log().debug(`Krisp SDK (license) reference count: ${this.referenceCount}`);
+    log().debug(
+      { referenceCount: this.referenceCount },
+      'Krisp SDK license reference count changed',
+    );
     // Non-null once refCount > 0: release() only nulls the module at refCount 0.
     return this.module!;
   }
@@ -102,7 +105,10 @@ class KrispLicenseSdkManager {
       return;
     }
     this.referenceCount -= 1;
-    log().debug(`Krisp SDK (license) reference count: ${this.referenceCount}`);
+    log().debug(
+      { referenceCount: this.referenceCount },
+      'Krisp SDK license reference count changed',
+    );
     if (this.referenceCount === 0 && this.module !== null) {
       try {
         this.module.globalDestroy();
@@ -212,7 +218,7 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       );
     }
 
-    log().info(`Creating Krisp session for sample rate: ${sampleRate}Hz`);
+    log().info({ sampleRateHz: sampleRate }, 'creating Krisp session');
 
     // Free the previous session (if any) before replacing it on a rate change.
     if (this.session !== null) {
@@ -276,9 +282,9 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
 
     if (frame.channels !== 1) {
       if (!this.warnedChannels) {
-        log().warn(
-          `Krisp filter not applied: expected mono audio but got ${frame.channels} ` +
-            'channels; frames are passed through unprocessed.',
+        log().debug(
+          { channelCount: frame.channels, expectedChannelCount: 1 },
+          'Krisp filter skipped because audio is not mono; passing frames through unprocessed',
         );
         this.warnedChannels = true;
       }

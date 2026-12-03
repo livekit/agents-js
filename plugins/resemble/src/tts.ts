@@ -302,9 +302,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 } else if ('success' in json && json.success === false) {
                   const errorName = json.error_name || 'Unknown';
                   const explanation = json.error_params?.explanation || 'No details provided';
-                  this.#logger
-                    .child({ error: errorName })
-                    .error(`Resemble API error: ${explanation}`);
+                  this.#logger.error(
+                    { errorName, 'lk.pii.explanation': explanation },
+                    'Resemble API returned an error',
+                  );
 
                   closing = true;
                   ws.close();

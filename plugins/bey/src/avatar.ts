@@ -8,6 +8,7 @@ import {
   DEFAULT_API_CONNECT_OPTIONS,
   getJobContext,
   intervalForRetry,
+  telemetry,
   voice,
   waitForParticipant,
   waitForTrackPublication,
@@ -17,6 +18,8 @@ import { TrackKind } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
 import { AccessToken } from 'livekit-server-sdk';
 import { log } from './log.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 
@@ -237,7 +240,7 @@ export class AvatarSession extends voice.AvatarSession {
         this.#logger.warn(
           {
             destinationIdentity: this.avatarParticipantIdentity,
-            'lk.pii.error': String(err),
+            [ATTR_LK_ERROR]: String(err),
             attempt,
           },
           'avatar participant join wait failed, retrying (transient disconnect/reconnect is expected during avatar startup)',

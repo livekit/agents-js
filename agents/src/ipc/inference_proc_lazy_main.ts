@@ -63,7 +63,7 @@ const ORPHANED_TIMEOUT = 15 * 1000;
     process.send({ case: 'initializeResponse' });
 
     const orphanedTimeout = setTimeout(() => {
-      logger.warn('inference process orphaned, shutting down.');
+      logger.warn('inference process orphaned, shutting down');
       process.exit();
     }, ORPHANED_TIMEOUT);
 
@@ -104,7 +104,7 @@ const ORPHANED_TIMEOUT = 15 * 1000;
           process.off('message', messageHandler);
           ThrowsPromise.all(Object.values(runners).map((r) => r.close()))
             .then(() => {
-              logger.debug('Inference runners closed');
+              logger.debug('inference runners closed');
               process.send!({ case: 'done' });
               join.resolve();
             })
@@ -121,7 +121,7 @@ const ORPHANED_TIMEOUT = 15 * 1000;
 
     await join.await;
 
-    logger.debug('Inference process shutdown');
+    logger.debug('inference process shutdown');
 
     return process.exitCode;
   }

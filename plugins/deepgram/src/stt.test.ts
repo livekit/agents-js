@@ -178,7 +178,7 @@ describe('Deepgram streaming language hints', () => {
       expect(urls[0]).not.toContain('language_hint');
       expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
         { model: 'nova-3', language: 'en-US' },
-        'Ignoring `languageHint`: it only applies to nova-3 with language "multi"',
+        'ignoring `languageHint`: it only applies to nova-3 with language "multi"',
       );
     } finally {
       stream.close();
@@ -253,7 +253,7 @@ describe('Deepgram streaming language hints', () => {
       expect(urls[0]).not.toContain('language_hint');
       expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
         { model: 'nova-2-general', language: 'multi' },
-        'Ignoring `languageHint`: it only applies to nova-3 with language "multi"',
+        'ignoring `languageHint`: it only applies to nova-3 with language "multi"',
       );
     } finally {
       stream.close();
@@ -279,7 +279,7 @@ describe('Deepgram streaming language hints', () => {
       expect(urls[0]).not.toContain('language_hint');
       expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
         { model: 'nova-3-medical', language: 'multi' },
-        'Ignoring `languageHint`: it only applies to nova-3 with language "multi"',
+        'ignoring `languageHint`: it only applies to nova-3 with language "multi"',
       );
     } finally {
       stream.close();

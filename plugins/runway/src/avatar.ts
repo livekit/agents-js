@@ -227,7 +227,6 @@ export class AvatarSession extends voice.AvatarSession {
           this.realtimeSessionId = payload.id;
         } else {
           this.#logger.warn(
-            { payload: JSON.stringify(payload) },
             'Runway API response missing session id; API cancellation fallback will be unavailable',
           );
         }
@@ -327,7 +326,7 @@ export class AvatarSession extends voice.AvatarSession {
         this.#logger.debug({ sessionId }, 'cancelled Runway realtime session');
       } else {
         this.#logger.warn(
-          { sessionId, status: response.status, body: await response.text() },
+          { sessionId, statusCode: response.status, 'lk.pii.body': await response.text() },
           'could not cancel Runway realtime session',
         );
       }

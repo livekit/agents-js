@@ -452,8 +452,8 @@ export class RealtimeModel extends llm.RealtimeModel {
 
     if (options.forbidSpeechAfterToolCall) {
       log().warn(
-        '`forbidSpeechAfterToolCall` is deprecated and will be removed in a future release; ' +
-          'set `forbid_speech_after_tool_call` per tool via `configsForTools` instead.',
+        { hint: 'set forbid_speech_after_tool_call per tool via configsForTools' },
+        'forbidSpeechAfterToolCall is deprecated',
       );
     }
   }
@@ -586,7 +586,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   async updateInstructions(instructions: string): Promise<void> {
     if (this.configSent) {
       this.#logger.warn(
-        'updateInstructions called after config was already sent. Phonic does not support updating instructions mid-session.',
+        'updateInstructions called after config was already sent. Phonic does not support updating instructions mid-session',
       );
       return;
     }
@@ -600,7 +600,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         const turnHistory = this.buildTurnHistory(chatCtx);
         if (turnHistory) {
           this.#logger.debug(
-            'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions.',
+            'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions',
           );
           this.systemPromptPostfix = CONVERSATION_HISTORY_PREFIX + turnHistory;
         }
@@ -621,7 +621,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       const item = chatCtx.getById(itemId);
       if (item?.type === 'function_call_output' && this.pendingToolCallIds.has(item.callId)) {
         this.pendingToolCallIds.delete(item.callId);
-        this.#logger.info(`Sending tool call output for ${item.name} (call_id: ${item.callId})`);
+        this.#logger.info({ toolName: item.name, callId: item.callId }, 'sending tool call output');
         this.socket?.sendToolCallOutput({
           type: 'tool_call_output',
           tool_call_id: item.callId,
@@ -661,7 +661,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     if (!sentToolCallOutput && !sentAddSystemMessage && !bufferedUserText) {
       this.#logger.warn(
-        'updateChatCtx called but no new tool call outputs to send. Phonic does not support general chat context updates.',
+        'updateChatCtx called but no new tool call outputs to send. Phonic does not support general chat context updates',
       );
     }
     // Skip opening a new assistant turn when the tool forbids speech after its call:
@@ -675,7 +675,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   async updateTools(tools: llm.ToolContext): Promise<void> {
     if (this.configSent) {
       this.#logger.warn(
-        'updateTools called after config was already sent. Phonic does not support updating tools mid-session.',
+        'updateTools called after config was already sent. Phonic does not support updating tools mid-session',
       );
       return;
     }
@@ -800,7 +800,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     ];
 
     if (this.socket) {
-      this.#logger.info('Sending mid-session reset to Phonic');
+      this.#logger.info('sending mid-session reset to Phonic');
       this.socket.sendReset({
         type: 'reset',
         config: this.buildConfigOptions({ systemPrompt, toolsPayload }),
@@ -974,20 +974,20 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   async commitAudio(): Promise<void> {
-    this.#logger.warn('commitAudio is not supported by the Phonic realtime model.');
+    this.#logger.warn('commitAudio is not supported by the Phonic realtime model');
   }
   async clearAudio(): Promise<void> {
-    this.#logger.warn('clearAudio is not supported by the Phonic realtime model.');
+    this.#logger.warn('clearAudio is not supported by the Phonic realtime model');
   }
 
   async interrupt(): Promise<void> {
     this.#logger.warn(
-      'interrupt() is not supported by Phonic realtime model. User interruptions are automatically handled by Phonic.',
+      'interrupt() is not supported by Phonic realtime model. User interruptions are automatically handled by Phonic',
     );
   }
 
   async truncate(_options: { messageId: string; audioEndMs: number; audioTranscript?: string }) {
-    this.#logger.warn('truncate is not supported by the Phonic realtime model.');
+    this.#logger.warn('truncate is not supported by the Phonic realtime model');
   }
 
   async close(): Promise<void> {
@@ -1107,7 +1107,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         break;
       case 'conversation_created':
         this.conversationId = message.conversation_id;
-        this.#logger.info(`Phonic Conversation began with ID: ${this.conversationId}`);
+        this.#logger.info({ conversationId: this.conversationId }, 'Phonic conversation started');
         this.options.onConversationCreated?.(this.conversationId);
         break;
       case 'tool_call_interrupted':
@@ -1131,7 +1131,7 @@ export class RealtimeSession extends llm.RealtimeSession {
      * we only process the chunks when the assistant is speaking to align with the generations model, whereby new streams are created for each turn.
      */
     if (this.currentGeneration === undefined && message.text) {
-      this.#logger.debug('Starting new generation due to text in audio chunk');
+      this.#logger.debug('starting new generation due to text in audio chunk');
       this.startNewAssistantTurn({ userInitiated: false });
     }
 
@@ -1197,7 +1197,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.pendingToolCallIds.add(message.tool_call_id);
 
     if (this.currentGeneration === undefined) {
-      this.#logger.warn('Encountered tool call but no active generation. Starting new turn.');
+      this.#logger.warn('encountered tool call but no active generation. Starting new turn');
       this.startNewAssistantTurn({ userInitiated: false });
     }
 
@@ -1215,8 +1215,9 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   private handleToolCallInterrupted(message: Phonic.ToolCallInterruptedPayload): void {
     this.pendingToolCallIds.delete(message.tool_call_id);
-    this.#logger.warn(
-      `Tool call for ${message.tool_name} (call_id: ${message.tool_call_id}) was cancelled due to user interruption.`,
+    this.#logger.info(
+      { toolName: message.tool_name, callId: message.tool_call_id },
+      'tool call was cancelled after user interruption',
     );
   }
 

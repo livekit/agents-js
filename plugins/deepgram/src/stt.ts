@@ -269,7 +269,8 @@ export class STT extends stt.STT {
       ].includes(model)
     ) {
       this.#logger.warn(
-        `${model} does not support language ${language}, falling back to nova-2-general`,
+        { model, language },
+        'Deepgram model does not support language; falling back to nova-2-general',
       );
       return 'nova-2-general';
     }
@@ -289,7 +290,7 @@ export class STT extends stt.STT {
     this.#languageHintWarned = true;
     this.#logger.warn(
       { model: this.#opts.model, language: this.#opts.language },
-      'Ignoring `languageHint`: it only applies to nova-3 with language "multi"',
+      'ignoring `languageHint`: it only applies to nova-3 with language "multi"',
     );
   }
 

@@ -218,7 +218,7 @@ export class STTPipeline {
     });
     this._pumpTask.addDoneCallback(() => {
       this._eventChannel.close().catch((error) => {
-        log().error(error, 'Error closing STT event channel');
+        log().error(error, 'error closing STT event channel');
       });
     });
   }
@@ -1650,9 +1650,8 @@ export class AudioRecognition {
       if (!this.turnDetectorLatePredictionWarned) {
         this.turnDetectorLatePredictionWarned = true;
         this.logger.warn(
-          'transcript arrives after turn has been committed. consider raising `minDelay` in the ' +
-            'endpointing options to accommodate a slow stt. subsequent ' +
-            'occurrences will log at debug level.',
+          { hint: 'increase the endpointing minDelay for a slow STT' },
+          'transcript arrived after the turn committed',
         );
       } else {
         this.logger.debug('stt transcript arrived after a turn flush, skipping eot prediction');
@@ -1665,7 +1664,8 @@ export class AudioRecognition {
   private runEOUDetection(chatCtx: ChatContext, trigger: 'vad' | 'stt' | 'manual' = 'vad') {
     this.logger.debug(
       {
-        stt: this.stt,
+        sttModel: this.sttModel,
+        sttProvider: this.sttProvider,
         'lk.pii.audio_transcript': this.audioTranscript,
         turnDetectionMode: this.turnDetectionMode,
       },
@@ -1751,7 +1751,10 @@ export class AudioRecognition {
           if (controller.signal.aborted || this.eouWaitSpan !== eouWaitSpan) return;
           if (!supported) {
             // Unsupported language: produce no span and emit no prediction event.
-            this.logger.debug(`Turn detector does not support language ${this.lastLanguage}`);
+            this.logger.debug(
+              { language: this.lastLanguage },
+              'turn detector does not support the detected language',
+            );
           } else {
             const eouModelAttributes = {
               [traceTypes.ATTR_EOU_MODEL]: turnDetector.model,
@@ -1762,7 +1765,7 @@ export class AudioRecognition {
                 // ended explicitly: endEouWaitSpan closes it early if the user resumes
                 this.eouDetectionSpan = span;
                 try {
-                  this.logger.debug('Running turn detector model');
+                  this.logger.debug('running turn detector model');
 
                   // undefined => the prediction never resolved (e.g. timed out
                   // or inference threw); gates the span attributes and the emit
@@ -1828,7 +1831,7 @@ export class AudioRecognition {
                       endOfTurnProbability = await turnDetector.predictEndOfTurn(chatCtx);
                       unlikelyThreshold = await turnDetector.unlikelyThreshold(this.lastLanguage);
                     } catch (error) {
-                      this.logger.error(error, 'Error predicting end of turn');
+                      this.logger.error(error, 'error predicting end of turn');
                     }
                     // See the streaming-branch note: bail if a newer trigger
                     // superseded this bounce while it awaited.
@@ -2114,7 +2117,7 @@ export class AudioRecognition {
           return;
         }
         if (this.closed) return;
-        this.logger.error(err, 'Error in EOU detection task:');
+        this.logger.error(err, 'error in EOU detection task:');
       });
   }
 
@@ -2368,7 +2371,7 @@ export class AudioRecognition {
         }
       }
     } catch (e) {
-      this.logger.error(e, 'Error in VAD task');
+      this.logger.error(e, 'error in VAD task');
     } finally {
       this.logger.debug('VAD task closed');
       if (this.vadStream === vadStream) {
@@ -2491,8 +2494,12 @@ export class AudioRecognition {
               ),
             );
             this.logger.warn(
-              { model: interruptionDetection.label, attempt: numRetries },
-              `failed to detect interruption, retrying in ${retryInterval}ms`,
+              {
+                model: interruptionDetection.label,
+                attempt: numRetries,
+                retryIntervalMs: retryInterval,
+              },
+              'failed to detect interruption; retrying',
             );
             numRetries++;
             await delay(retryInterval, { signal });
@@ -2502,7 +2509,7 @@ export class AudioRecognition {
           interruptionDetection.emitError(
             new InterruptionDetectionError(msg, Date.now(), interruptionDetection.label, false),
           );
-          this.logger.error(e, 'Error in interruption task');
+          this.logger.error(e, 'error in interruption task');
           break;
         }
       } finally {
@@ -2513,7 +2520,7 @@ export class AudioRecognition {
       }
     }
     this.flushHeldTranscripts();
-    this.logger.debug('Interruption task closed');
+    this.logger.debug('interruption task closed');
   }
 
   setInputAudioStream(audioStream: ReadableStream<AudioFrame>) {
@@ -2648,15 +2655,15 @@ export class AudioRecognition {
 
     this.commitUserTurnTask.result
       .then(() => {
-        this.logger.debug('User turn committed');
+        this.logger.debug('user turn committed');
       })
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === 'AbortError') {
-          this.logger.debug('User turn commit task cancelled');
+          this.logger.debug('user turn commit task cancelled');
           return;
         }
         if (this.closed) return;
-        this.logger.error(err, 'Error in user turn commit task:');
+        this.logger.error(err, 'error in user turn commit task:');
       });
   }
 
