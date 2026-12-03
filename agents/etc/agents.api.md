@@ -2374,7 +2374,7 @@ export class ChatContext {
     // Warning: (ae-forgotten-export) The symbol "MistralFormatData" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
-    toProviderFormat(format: ProviderFormat, injectDummyUserMessage?: boolean): Promise<Record<string, any>[] | [Record<string, unknown>[], GoogleFormatData] | [Record<string, unknown>[], MistralFormatData]>;
+    toProviderFormat(format: ProviderFormat, injectDummyUserMessage?: boolean, options?: ProviderFormatOptions): Promise<Record<string, any>[] | [Record<string, unknown>[], GoogleFormatData] | [Record<string, unknown>[], MistralFormatData]>;
     // (undocumented)
     truncate(maxItems: number): ChatContext;
 }
@@ -5336,6 +5336,7 @@ declare namespace llm {
         ImageContent,
         MetricsReport,
         ProviderFormat,
+        ProviderFormatOptions,
         LLM,
         LLMStream,
         hasResponse,
@@ -6460,7 +6461,12 @@ export class ProbabilityResult {
 }
 
 // @public (undocumented)
-export type ProviderFormat = 'openai' | 'openai.responses' | 'google' | 'mistralai';
+export type ProviderFormat = 'openai' | 'openai.responses' | 'google' | 'mistralai' | 'aws';
+
+// @public
+export interface ProviderFormatOptions {
+    cacheMessages?: boolean;
+}
 
 // @internal
 const _providerTables: {
@@ -10320,7 +10326,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
 // src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
-// src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
+// src/llm/chat_context.ts:84:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
