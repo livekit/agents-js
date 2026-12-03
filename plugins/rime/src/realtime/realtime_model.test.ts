@@ -504,6 +504,33 @@ describe('Prism SDK adapter', () => {
     expect(errors).toEqual([]);
     expect(session.isClosed).toBe(false);
   });
+  it.each(['failed', 'unknown', 'cancelled'])(
+    'keeps delivered output playable when a reply ends as %s',
+    async (status) => {
+      const { peer, session, errors } = await setup();
+      const pending = session.generateReply();
+      peer.accepted(await request(peer));
+      peer.message();
+      const generation = await pending;
+      // Prism delivers the whole reply before playback reads it, then reports the status.
+      for (let i = 0; i < 50; i++) {
+        peer.text(`${i} `);
+        peer.audio();
+      }
+      peer.ended('reply-1', status);
+      const [message] = await collect(generation.messageStream);
+      const [text, audio] = await Promise.all([
+        collect(message!.textStream),
+        collect(message!.audioStream),
+      ]);
+      expect(text).toHaveLength(50);
+      expect(audio).toHaveLength(50);
+      expect(errors.map((e) => [e.error.message, e.recoverable])).toEqual(
+        status === 'failed' ? [['Prism response failed', true]] : [],
+      );
+      expect(session.isClosed).toBe(false);
+    },
+  );
   it('drops unread output of a long reply when it is truncated', async () => {
     const { peer, session, errors } = await setup();
     const pending = session.generateReply();

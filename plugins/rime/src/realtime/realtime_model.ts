@@ -1171,7 +1171,9 @@ export class RealtimeSession extends llm.RealtimeSession {
         break;
       case 'response.ended': {
         const generation = this.generations.get(payload.response.responseId);
-        if (generation) this.end(generation, payload.status !== 'completed');
+        // Output already delivered stays playable, as in Python and the OpenAI realtime model.
+        // Interruption and truncation discard unread output through their own paths.
+        if (generation) this.end(generation);
         this.playback!.end(payload.response, payload.status !== 'completed');
         if (this.active?.responseId === payload.response.responseId) this.active = undefined;
         if (payload.status === 'failed')
