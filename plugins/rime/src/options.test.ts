@@ -215,18 +215,21 @@ it('copies Coda HTTP lexicons and rejects unsupported transports', () => {
   ).toThrow('HTTP or WebSocket v1');
 });
 
-it('clears an empty Coda lexicon so the model can change', () => {
+it('keeps a saved Coda lexicon across model changes and sends it only for Coda', () => {
   const lexicon = [{ spelling: 'Rime', pronunciation: '" r\\ aI m' }];
   const withLexicon = resolveOptions({ apiKey: 'test', customLexicon: lexicon });
-  // A saved lexicon still pins the model until it is cleared.
-  expect(() => resolveOptions({ modelId: 'arcana' }, withLexicon)).toThrow('coda');
+  const mist = resolveOptions({ modelId: 'mistv3' }, withLexicon);
+  expect(mist.modelId).toBe('mistv3');
+  expect(fetchPayload(mist, 'hi')).not.toHaveProperty('customLexicon');
+  // Switching back to Coda sends the saved lexicon again.
+  const coda = resolveOptions({ modelId: 'coda' }, mist);
+  expect(fetchPayload(coda, 'hi').customLexicon).toEqual(lexicon);
+  // A new nonempty lexicon still requires Coda.
+  expect(() => resolveOptions({ customLexicon: lexicon }, mist)).toThrow('coda');
   const cleared = resolveOptions({ customLexicon: [] }, withLexicon);
   expect(cleared.customLexicon).toBeUndefined();
   expect(fetchPayload(cleared, 'hi')).not.toHaveProperty('customLexicon');
-  expect(resolveOptions({ modelId: 'arcana' }, cleared).modelId).toBe('arcana');
-  expect(resolveOptions({ modelId: 'arcana', customLexicon: [] }, withLexicon).modelId).toBe(
-    'arcana',
-  );
+  expect(resolveOptions({ customLexicon: [] }, mist).customLexicon).toBeUndefined();
   expect(
     resolveOptions({ apiKey: 'test', useWebsocket: true, customLexicon: [] }).customLexicon,
   ).toBeUndefined();

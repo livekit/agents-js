@@ -222,7 +222,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             if (v1) {
               const start = create(SynthesisRequestSchema, {
                 text: '',
-                customLexicon: this.opts.customLexicon?.map((entry) => ({ ...entry })),
+                customLexicon:
+                  this.opts.modelId === 'coda'
+                    ? this.opts.customLexicon?.map((entry) => ({ ...entry }))
+                    : undefined,
                 speaker: this.opts.speaker,
                 language: this.opts.lang,
                 audioParameters: {

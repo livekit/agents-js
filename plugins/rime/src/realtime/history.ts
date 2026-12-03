@@ -10,12 +10,15 @@ export class PrismHistoryUpdateError extends Error {
   readonly code: string;
   readonly recoverable: boolean;
   needsReconciliation = true;
+  /** Conversation content, so it is not enumerable and stays out of serialized logs. */
+  declare readonly confirmedChatCtx: llm.ChatContext | null;
   constructor(
     message: string,
     readonly status: 'rejected' | 'partial' | 'uncertain' = 'rejected',
-    readonly confirmedChatCtx: llm.ChatContext | null = null,
+    confirmedChatCtx: llm.ChatContext | null = null,
   ) {
     super(message);
+    Object.defineProperty(this, 'confirmedChatCtx', { value: confirmedChatCtx });
     this.name = 'PrismHistoryUpdateError';
     this.code = 'history_update_' + status;
     this.recoverable = status !== 'uncertain';

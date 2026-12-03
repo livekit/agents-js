@@ -273,7 +273,8 @@ it('snapshots client ownership before loading the SDK', async () => {
   expect(second.close).not.toHaveBeenCalled();
 });
 
-it('drains a last speech-start window and reuses the detector across flushes', async () => {
+// Emits INFERENCE_DONE per 20 ms window and START_OF_SPEECH on the first one after a flush.
+function windowedDetector() {
   const events = new Queue<VADEvent>();
   let pending = 0,
     speaking = false;
@@ -310,6 +311,10 @@ it('drains a last speech-start window and reuses the detector across flushes', a
     close: () => events.close(),
   };
   const vad = { capabilities: { updateInterval: 20 }, stream: vi.fn(() => detector) };
+  return { vad, flush, endInput };
+}
+it('drains a last speech-start window and reuses the detector across flushes', async () => {
+  const { vad, flush, endInput } = windowedDetector();
   const uploads: number[] = [];
   const streamRequest = vi.fn((source: AsyncIterable<Uint8Array>) => ({
     async *[Symbol.asyncIterator]() {
@@ -336,6 +341,103 @@ it('drains a last speech-start window and reuses the detector across flushes', a
   expect(flush).toHaveBeenCalledTimes(2);
   expect(uploads).toEqual([640, 640]);
   expect(output.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)).toHaveLength(2);
+});
+
+it('finalizes open speech on a manual flush without an utterance deadline', async () => {
+  const { vad } = windowedDetector();
+  const streamRequest = vi.fn((source: AsyncIterable<Uint8Array>, _options?: object) => ({
+    async *[Symbol.asyncIterator]() {
+      for await (const _chunk of source);
+      yield { kind: 'final', text: 'confirmed', language: 'en' };
+    },
+    cancel: async () => undefined,
+  }));
+  expect(model({ stt: { transcribe: vi.fn() } }).capabilities.manualFlush).toBe(false);
+  const owner = model(
+    { stt: { stream: streamRequest } },
+    { vad: vad as unknown as VAD, connOptions: { timeoutMs: 50 } },
+  );
+  expect(owner.capabilities.manualFlush).toBe(true);
+  const stream = owner.stream();
+  const events = stream[Symbol.asyncIterator]();
+  // Speech starts and never ends with silence, as when push-to-talk is released mid-sentence.
+  // It lasts longer than the timeout, which limits only the wait after the audio ends.
+  stream.pushFrame(frame());
+  await vi.waitFor(() => expect(streamRequest).toHaveBeenCalledOnce());
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  stream.flush();
+  let event = await events.next();
+  while (!event.done && event.value.type !== stt.SpeechEventType.FINAL_TRANSCRIPT)
+    event = await events.next();
+  expect(event.value).toMatchObject({ alternatives: [{ text: 'confirmed' }] });
+  expect(streamRequest.mock.calls[0]?.[1]).not.toHaveProperty('timeout');
+  stream.endInput();
+  while (!(await events.next()).done);
+});
+
+it('times out an utterance whose final transcript never arrives', async () => {
+  const { vad } = windowedDetector();
+  const streamRequest = vi.fn(
+    (source: AsyncIterable<Uint8Array>, options: r.TranscriptionOptions) => {
+      const events = new Queue<r.TranscriptionUpdate>();
+      void (async () => {
+        for await (const _chunk of source);
+      })();
+      options.signal?.addEventListener('abort', () => events.close(), { once: true });
+      return {
+        [Symbol.asyncIterator]: () => events[Symbol.asyncIterator](),
+        cancel: async () => undefined,
+      };
+    },
+  );
+  const owner = model(
+    { stt: { stream: streamRequest } },
+    { vad: vad as unknown as VAD, connOptions: { timeoutMs: 50 } },
+  );
+  const errors: { error: unknown }[] = [];
+  owner.on('error', (error) => errors.push(error));
+  const stream = owner.stream();
+  const reading = (async () => {
+    for await (const _event of stream);
+  })();
+  stream.pushFrame(frame());
+  stream.flush();
+  await reading;
+  expect(errors).toHaveLength(1);
+  expect(errors[0]!.error).toMatchObject({
+    message: 'Rime transcription timed out',
+    retryable: false,
+  });
+});
+
+it('reports the provider failure when a flush ends a failed utterance', async () => {
+  const { vad } = windowedDetector();
+  let failed = false,
+    release!: () => void;
+  const cancelled = new Promise<void>((resolve) => (release = resolve));
+  const streamRequest = vi.fn(() => ({
+    async *[Symbol.asyncIterator]() {
+      failed = true;
+      throw new Error('provider failure');
+    },
+    // Cancellation is still pending when the flush arrives.
+    cancel: () => cancelled,
+  }));
+  const owner = model({ stt: { stream: streamRequest } }, { vad: vad as unknown as VAD });
+  const errors: { error: unknown }[] = [];
+  owner.on('error', (error) => errors.push(error));
+  const stream = owner.stream();
+  const reading = (async () => {
+    for await (const _event of stream);
+  })();
+  stream.pushFrame(frame());
+  await vi.waitFor(() => expect(failed).toBe(true));
+  stream.flush();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await reading;
+  expect(errors).toHaveLength(1);
+  expect(errors[0]!.error).toMatchObject({ message: 'Rime STT request failed' });
 });
 
 it('drains queued final-window speech events through the real VAD stream interface', async () => {

@@ -209,6 +209,20 @@ describe.each(['binary', 'json'] as const)('Rime v1 %s', (protocol) => {
     });
     expect(errors).toEqual([]);
   });
+  it('keeps a saved lexicon out of Mist requests', async () => {
+    const coda = await server();
+    const mist = await server();
+    const lexicon = [{ spelling: 'Rime', pronunciation: '" r\\ aI m' }];
+    const { value, errors } = client(coda.url, protocol, { customLexicon: lexicon });
+    value.updateOptions({ websocketURL: mist.url, modelId: 'mistv3', speaker: 'cove' });
+    const stream = value.stream({ connOptions: options });
+    stream.pushText('Rime.');
+    stream.endInput();
+    expect((await collect(stream)).length).toBeGreaterThan(0);
+    const start = mist.requests.find((r) => r.payload.case === 'start')!;
+    expect(start.payload.case === 'start' && start.payload.value.customLexicon).toEqual([]);
+    expect(errors).toEqual([]);
+  });
   it('connects to the supplied custom path', async () => {
     const peer = await server();
     const { value, errors } = client(peer.url + '?deployment=custom', protocol);

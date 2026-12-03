@@ -5,6 +5,7 @@ import {
   type APIConnectOptions,
   APIError,
   APIStatusError,
+  APITimeoutError,
   type AudioBuffer,
   DEFAULT_API_CONNECT_OPTIONS,
   type LanguageCode,
@@ -27,7 +28,10 @@ export interface STTOptions {
   contextTerms?: readonly string[];
   vad?: VAD;
   outputContract?: r.TranscriptionOutputContract;
-  /** Whole-recording requests use these retries and timeout, in milliseconds. */
+  /**
+   * Whole-recording requests use these retries and timeout, in milliseconds. Streaming uses the
+   * timeout only to drain the VAD, never as a deadline for an utterance.
+   */
   connOptions?: Partial<APIConnectOptions>;
 }
 interface Settings {
@@ -52,6 +56,8 @@ export class STT extends stt.STT {
     super({
       streaming: Boolean(options.vad),
       interimResults: Boolean(options.vad),
+      // Lets a manual turn commit finalize the open utterance before trailing silence arrives.
+      manualFlush: Boolean(options.vad),
       keyterms: true,
     });
     if (options.apiKey && options.client) throw new Error('Provide either a client or an API key');
@@ -318,6 +324,10 @@ interface Utterance {
   error?: Error;
   duration: number;
   work?: Promise<void>;
+  /** Aborted when no final transcript arrives in time after the audio ends. */
+  expired: AbortController;
+  responseTimer?: ReturnType<typeof setTimeout>;
+  settled?: boolean;
 }
 class RimeSpeechStream extends stt.SpeechStream {
   label = 'rime.SpeechStream';
@@ -393,6 +403,7 @@ class RimeSpeechStream extends stt.SpeechStream {
       started: Date.now() - (event.speechDuration ?? 0) - (event.inferenceDuration ?? 0),
       emittedStart: false,
       duration: 0,
+      expired: new AbortController(),
     };
     this.utterances.push(u);
     this.active = u;
@@ -406,10 +417,11 @@ class RimeSpeechStream extends stt.SpeechStream {
     try {
       const { client, types } = await this.owner.sdk();
       try {
+        // The SDK timeout is an overall deadline that includes the live upload, so it would end
+        // any utterance longer than the timeout. The response timer starts when the audio ends.
         stream = client.stt.stream(u.audio, {
           ...u.settings,
-          timeout: this.options.timeoutMs / 1000,
-          signal: AbortSignal.any([this.abortSignal, this.uploads.signal]),
+          signal: AbortSignal.any([this.abortSignal, this.uploads.signal, u.expired.signal]),
         });
         let text = '',
           completed = false;
@@ -431,12 +443,19 @@ class RimeSpeechStream extends stt.SpeechStream {
         if (!completed && !this.abortSignal.aborted)
           throw new APIError('Rime transcription ended without confirmation', { retryable: false });
       } catch (error) {
-        throw recognitionError(error, types, true);
+        throw u.expired.signal.aborted
+          ? new APITimeoutError({
+              message: 'Rime transcription timed out',
+              options: { retryable: false },
+            })
+          : recognitionError(error, types, true);
       }
     } catch (error) {
       if (!this.closed && !this.abortSignal.aborted)
         u.error = error instanceof Error ? error : new Error('Rime transcription failed');
     } finally {
+      clearTimeout(u.responseTimer);
+      u.settled = true;
       try {
         await stream?.cancel();
       } finally {
@@ -446,9 +465,11 @@ class RimeSpeechStream extends stt.SpeechStream {
     }
   }
   private finish(end = Date.now()): void {
-    if (!this.active) return;
-    this.active.ended = end;
-    this.active.audio.end();
+    const u = this.active;
+    if (!u) return;
+    u.ended = end;
+    u.audio.end();
+    if (!u.settled) u.responseTimer = setTimeout(() => u.expired.abort(), this.options.timeoutMs);
     this.active = undefined;
     this.publish();
   }
@@ -549,6 +570,8 @@ class RimeSpeechStream extends stt.SpeechStream {
         if (input === RimeSpeechStream.FLUSH_SENTINEL) {
           await this.drainDetector();
           this.finish();
+          // A failed utterance stops the detector while publishing; report that failure instead.
+          if (this.failure) break;
           this.detector!.flush();
           this.inputSamples = this.processedSamples = 0;
         } else {

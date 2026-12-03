@@ -9,6 +9,7 @@ import { ReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PrismHistoryUpdateError } from './history.js';
 import {
   PrismIdleTimeoutError,
   RealtimeModel,
@@ -1098,10 +1099,18 @@ describe('Prism history', () => {
     const ctx = session.chatCtx;
     ctx.addMessage({ role: 'user', content: 'First' });
     ctx.addMessage({ role: 'user', content: 'Second' });
-    await expect(session.updateChatCtx(ctx)).rejects.toMatchObject({
-      code: 'history_update_partial',
-      recoverable: true,
-    });
+    const failure = await session.updateChatCtx(ctx).then(
+      () => undefined,
+      (error: unknown) => error as PrismHistoryUpdateError,
+    );
+    expect(failure).toMatchObject({ code: 'history_update_partial', recoverable: true });
+    // The confirmed history stays readable but out of serialized logs.
+    expect(failure?.confirmedChatCtx?.items.at(-1)).toMatchObject({ content: ['First'] });
+    const logged: Record<string, unknown> = {};
+    for (const key in failure) logged[key] = failure[key as keyof PrismHistoryUpdateError];
+    expect(logged).toHaveProperty('code', 'history_update_partial');
+    expect(logged).not.toHaveProperty('confirmedChatCtx');
+    expect(JSON.stringify(failure)).not.toContain('First');
     expect(session.chatCtx.items.at(-1)).toMatchObject({ content: ['First'] });
     expect(errors.filter((error) => !error.recoverable)).toHaveLength(0);
     await session.updateChatCtx(ctx);

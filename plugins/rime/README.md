@@ -262,8 +262,9 @@ included in returned errors. Safe status codes and provider request IDs remain a
 Coda accepts `customLexicon: [{ spelling: 'Rime', pronunciation: '" r\\ aI m' }]`
 on HTTP and WebSocket v1. Pronunciations use space-separated X-SAMPA; the JavaScript string
 above is the value `" r\ aI m`. The plugin copies entries when it snapshots options.
-Mist and legacy WS3 reject a nonempty lexicon. Pass `customLexicon: []` to clear it,
-for example before switching models. The default speakers are `lyra` for Coda
+Mist and legacy WS3 reject a nonempty lexicon. A saved lexicon is kept when you switch
+models and is sent only while the model is Coda. Pass `customLexicon: []` to clear it.
+The default speakers are `lyra` for Coda
 and `cove` for Mist; an explicit speaker takes precedence.
 
 ## Existing HTTP and WS3 interfaces

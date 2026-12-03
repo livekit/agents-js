@@ -87,7 +87,6 @@ class PrismHistoryUpdateError extends Error {
     constructor(message: string, status?: 'rejected' | 'partial' | 'uncertain', confirmedChatCtx?: llm.ChatContext | null);
     // (undocumented)
     readonly code: string;
-    // (undocumented)
     readonly confirmedChatCtx: llm.ChatContext | null;
     // (undocumented)
     needsReconciliation: boolean;
