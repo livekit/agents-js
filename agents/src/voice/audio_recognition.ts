@@ -165,7 +165,7 @@ export interface RecognitionHooks {
   onBackchannelConfirmed: () => void;
   onStartOfSpeech: (ev: VADEvent) => void;
   onVADInferenceDone: (ev: VADEvent) => void;
-  onEndOfSpeech: (ev?: VADEvent) => void;
+  onEndOfSpeech: (ev: VADEvent | undefined, speechEndTime: number) => void;
   onInterimTranscript: (ev: SpeechEvent, speaking: boolean | undefined) => void;
   onFinalTranscript: (ev: SpeechEvent, speaking: boolean | undefined) => void;
   onTranscriptionTimeout: (speechDuration: number, turnStart: number) => void;
@@ -300,7 +300,8 @@ export class STTPipeline {
 
   /** Whether the open STT stream finalizes a segment only when it is flushed. */
   get manualFlush(): boolean {
-    return this.activeStream?.stt.capabilities.manualFlush === true;
+    const active = this.activeStream;
+    return (active?.stream.manualFlush ?? active?.stt.capabilities.manualFlush) === true;
   }
 
   /** Ask the open STT stream to finalize, after the audio already queued. */
@@ -529,18 +530,6 @@ export class AudioRecognition {
 
   private vadInputStream: ReadableStream<AudioFrame>;
   private sttInputStream: ReadableStream<AudioFrame>;
-  /**
-   * Active subscriber writers fed from {@link subscribersBroadcast}. Each
-   * {@link subscribeAudioStream} call appends one entry; entries are dropped
-   * (and their stream closed) on {@link close}.
-   *
-   * The broadcast pattern replaces an earlier `tee()`-based approach where
-   * the second branch grew without bound for sessions that never called
-   * `subscribeAudioStream()` (every voice session that doesn't use AMD).
-   * With this design no extra buffering happens until at least one
-   * subscriber is registered.
-   */
-  private subscriberWriters: WritableStreamDefaultWriter<AudioFrame>[] = [];
   private silenceAudioTransform = new IdentityTransform<AudioFrame>();
   private silenceAudioWriter: WritableStreamDefaultWriter<AudioFrame>;
   private sttOwnershipTransferred = false;
@@ -632,12 +621,8 @@ export class AudioRecognition {
       this.backchannelBoundary = [start, end];
     }
 
-    // Pipe the deferred input stream through a broadcast transform. The
-    // transform is a no-op identity until something calls `subscribeAudioStream()`
-    // — at which point each frame is forwarded to the registered subscriber
-    // writers in addition to flowing downstream to VAD/STT. This avoids the
-    // unbounded queue growth of a pre-emptive `tee()` for sessions that
-    // never subscribe (i.e. anything not using AMD).
+    // Pipe the deferred input stream through a broadcast transform that also feeds the
+    // audio EOT detector stream when one is attached.
     const broadcast = new TransformStream<AudioFrame, AudioFrame>(
       {
         transform: (chunk, controller) => {
@@ -661,12 +646,6 @@ export class AudioRecognition {
                 );
               }
             }
-          }
-          if (this.subscriberWriters.length === 0) return;
-          for (const writer of this.subscriberWriters) {
-            writer.write(chunk).catch(() => {
-              // Subscriber stream closed or backpressure exceeded; drop.
-            });
           }
         },
       },
@@ -831,6 +810,10 @@ export class AudioRecognition {
     // The adopting recognition starts a fresh request on its next VAD event,
     // superseding any request that survived the handoff.
     this.turnDetectorPredictionFut = undefined;
+    // The adopting recognition never sees this agent speech end.
+    if (stream !== undefined && this.isAgentSpeaking) {
+      stream.onEndOfAgentSpeech(Date.now());
+    }
     return stream;
   }
 
@@ -1010,6 +993,7 @@ export class AudioRecognition {
     this.isAgentSpeaking = true;
     this.agentSpeechStartedAt = startedAt;
     this.endpointing.onStartOfAgentSpeech(startedAt);
+    this.turnDetectorStream?.onStartOfAgentSpeech(startedAt);
     this.userTurnTracker = { words: 0, transcript: '' };
 
     if (this.backchannelBoundary && this.backchannelBoundary[0] > 0) {
@@ -1043,6 +1027,7 @@ export class AudioRecognition {
     const wasAgentSpeaking = this.isAgentSpeaking;
     if (wasAgentSpeaking) {
       this.endpointing.onEndOfAgentSpeech(endedAt);
+      this.turnDetectorStream?.onEndOfAgentSpeech(endedAt);
     }
     // Replayed STT events must observe the post-playout state.
     this.isAgentSpeaking = false;
@@ -1288,7 +1273,7 @@ export class AudioRecognition {
   private startUserTurn(startTime: number): void {
     if (this.userTurnStart !== undefined) return;
     this.userTurnStart = startTime;
-    this.turnDetectorStream?.onStartOfTurn(startTime);
+    this.turnDetectorStream?.onStartOfUserSpeech(startTime, { newTurn: true });
   }
 
   /** Name the STT on a user turn; read live, so a failover during the turn shows through. */
@@ -1576,26 +1561,28 @@ export class AudioRecognition {
       case SpeechEventType.END_OF_SPEECH:
         if (this.turnDetectionMode !== 'stt') break;
         {
-          const speechEndTime = Date.now();
           const span = this.ensureUserTurnSpan();
           const ctx = this.userTurnContext(span);
           if (this.speaking) {
-            this.endpointing.onEndOfSpeech(speechEndTime, this.interruptionDetected);
+            this.endpointing.onEndOfSpeech(Date.now(), this.interruptionDetected);
           }
           otelContext.with(ctx, () => {
-            this.hooks.onEndOfSpeech({
-              type: VADEventType.END_OF_SPEECH,
-              samplesIndex: 0,
-              timestamp: Date.now(),
-              speechDuration: 0,
-              silenceDuration: 0,
-              frames: [],
-              probability: 0,
-              inferenceDuration: 0,
-              speaking: false,
-              rawAccumulatedSilence: 0,
-              rawAccumulatedSpeech: 0,
-            });
+            this.hooks.onEndOfSpeech(
+              {
+                type: VADEventType.END_OF_SPEECH,
+                samplesIndex: 0,
+                timestamp: Date.now(),
+                speechDuration: 0,
+                silenceDuration: 0,
+                frames: [],
+                probability: 0,
+                inferenceDuration: 0,
+                speaking: false,
+                rawAccumulatedSilence: 0,
+                rawAccumulatedSpeech: 0,
+              },
+              sttLastSpeakingTime,
+            );
           });
         }
         // STT EOT changes user state from speaking to listening without updating VAD internal states.
@@ -1620,13 +1607,9 @@ export class AudioRecognition {
         }
         this.speaking = false;
         this.userTurnCommitted = true;
-        if (ev.speechEndTime !== undefined) {
-          // Clamp provider clock skew so endpointing sleep cannot be extended
-          // by an anchor that lies in the future.
-          this.lastSpeakingTime = Math.min(ev.speechEndTime, Date.now());
-        } else if (useSTTSpeakingTime) {
-          this.lastSpeakingTime = sttLastSpeakingTime;
-        }
+        // sttLastSpeakingTime clamps a provider speechEndTime to now, so a clock running
+        // ahead cannot extend endpointing sleep
+        this.lastSpeakingTime = sttLastSpeakingTime;
 
         if (!this.speaking) {
           const chatCtx = this.hooks.retrieveChatCtx();
@@ -2278,12 +2261,16 @@ export class AudioRecognition {
                 this.vadSpeechStarted = true;
               }
               this.endEouWaitSpan('user_resumed', startTime);
+              const resumesTurn = this.userTurnStart !== undefined;
               const span = this.ensureUserTurnSpan(startTime);
               const ctx = this.userTurnContext(span);
               this.endpointing.onStartOfSpeech(startTime, this.isAgentSpeaking);
               this.turnBackchannelOverAgent = false;
               this.overlapInCurrentTurn = this.isAgentSpeaking;
               otelContext.with(ctx, () => this.hooks.onStartOfSpeech(ev));
+              if (resumesTurn) {
+                this.turnDetectorStream?.onStartOfUserSpeech(startTime, { newTurn: false });
+              }
             }
             this.speaking = true;
             this.cancelTranscriptionTimeout();
@@ -2341,21 +2328,22 @@ export class AudioRecognition {
           case VADEventType.END_OF_SPEECH:
             this.logger.debug('VAD task: END_OF_SPEECH');
             const vadSpeechStarted = this.vadSpeechStarted;
+            // when VAD fires END_OF_SPEECH, it already waited for the silence_duration
+            const speechEndTime = Date.now() - ev.silenceDuration - ev.inferenceDuration;
             {
-              const endTime = Date.now() - ev.silenceDuration - ev.inferenceDuration;
               const span = this.ensureUserTurnSpan();
               const ctx = this.userTurnContext(span);
               if (this.speaking) {
-                this.endpointing.onEndOfSpeech(endTime, this.interruptionDetected);
+                this.endpointing.onEndOfSpeech(speechEndTime, this.interruptionDetected);
               }
-              otelContext.with(ctx, () => this.hooks.onEndOfSpeech(ev));
+              otelContext.with(ctx, () => this.hooks.onEndOfSpeech(ev, speechEndTime));
             }
 
-            // when VAD fires END_OF_SPEECH, it already waited for the silence_duration
             this.activeVadSpeechStartedAt = undefined;
             this.vadSpeechStarted = false;
             this.speaking = false;
-            this.lastSpeakingTime = Date.now() - ev.silenceDuration - ev.inferenceDuration;
+            this.lastSpeakingTime = speechEndTime;
+            this.turnDetectorStream?.onEndOfUserSpeech(speechEndTime);
 
             // A committed turn clears vadSpeechStarted before its late VAD EOS arrives.
             if (this.sttPipeline !== undefined && vadSpeechStarted) {
@@ -2390,7 +2378,7 @@ export class AudioRecognition {
       if (this.speaking) {
         const span = this.ensureUserTurnSpan();
         const ctx = this.userTurnContext(span);
-        otelContext.with(ctx, () => this.hooks.onEndOfSpeech(undefined));
+        otelContext.with(ctx, () => this.hooks.onEndOfSpeech(undefined, Date.now()));
         this.speaking = false;
         this.vadSpeechStarted = false;
       }
@@ -2536,37 +2524,6 @@ export class AudioRecognition {
     this.deferredInputStream.detachSource();
   }
 
-  /**
-   * Returns an independent ReadableStream of input audio frames. Each call
-   * returns a fresh branch fed by the broadcast transform inserted into the
-   * deferred input pipeline — frames written after the subscription point
-   * will be delivered, but earlier frames are not replayed.
-   *
-   * Used by AMD when its private STT needs the same participant audio that
-   * the pipeline is processing without consuming it (see python AMD
-   * detector pushing audio into `_AMDClassifier.push_audio`).
-   */
-  subscribeAudioStream(): ReadableStream<AudioFrame> {
-    const transform = new IdentityTransform<AudioFrame>();
-    const writer = transform.writable.getWriter();
-    this.subscriberWriters.push(writer);
-    // Auto-prune the entry once the subscriber's readable side is cancelled
-    // or its writer otherwise errors. Without this, a subscriber that hands
-    // back its stream (e.g. AMD's STT pump after `aclose()`) leaves a writer
-    // in `subscriberWriters` that the broadcast transform keeps writing into
-    // — frames pile up in the IdentityTransform queue until
-    // `AudioRecognition.close()` runs, leaking ~16-32 KB/s.
-    writer.closed
-      .catch(() => {
-        // closed/errored — fall through to the prune below
-      })
-      .finally(() => {
-        const idx = this.subscriberWriters.indexOf(writer);
-        if (idx >= 0) this.subscriberWriters.splice(idx, 1);
-      });
-    return transform.readable;
-  }
-
   clearUserTurn() {
     this.bounceEOUTask?.cancel();
     this.sttFlushRequested = false;
@@ -2658,7 +2615,8 @@ export class AudioRecognition {
       (delayDuration: number = 500) =>
       async (controller: AbortController) => {
         const canFlush = this.sttPipeline?.manualFlush === true;
-        if (canFlush || Date.now() - this.lastFinalTranscriptTime > delayDuration) {
+        // turn hooks may use transcripts from a separate STT stream, so commit without one
+        if (this.stt && (canFlush || Date.now() - this.lastFinalTranscriptTime > delayDuration)) {
           if (canFlush) {
             // a manual-flush STT finalizes on request instead of on trailing silence
             this.sttFlushRequested = this.sttPipeline?.flush() ?? false;
@@ -2728,17 +2686,6 @@ export class AudioRecognition {
       await this.sttPipeline.close();
       this.sttPipeline = undefined;
     }
-
-    // Close any outstanding broadcast subscribers so their consumers see EOF
-    // and don't keep the IdentityTransform queues pinned in memory.
-    for (const writer of this.subscriberWriters) {
-      try {
-        await writer.close();
-      } catch {
-        // already closed / aborted
-      }
-    }
-    this.subscriberWriters = [];
 
     await this.vadTask?.cancelAndWait();
     if (this.bounceEOUTask) {

@@ -9,7 +9,6 @@
     "build:agents": "turbo run build --filter=@livekit/agents...",
     "build:plugins": "turbo run build --filter=@livekit/agents-plugin-*...",
     "agents:download-files": "pnpm --filter livekit-agents-examples exec livekit-agents download-files",
-    "ci:publish": "pnpm build && changeset publish",
     "api:check": "turbo run api:check",
     "api:update": "turbo run api:update",
     "format:check": "prettier --check \"**/src/**/*.{ts,tsx,md,json}\"",
@@ -24,8 +23,6 @@
     "doc": "typedoc && mkdir -p docs/assets/github && cp .github/*.png docs/assets/github/ && find docs -name '*.html' -type f -exec sed -i.bak 's|=\"/.github/|=\"assets/github/|g' {} + && find docs -name '*.bak' -delete"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.30.0",
-    "@livekit/changesets-changelog-github": "^0.2.0",
     "@rushstack/heft": "^1.2.21",
     "@trivago/prettier-plugin-sort-imports": "^4.3.0",
     "@types/node": "^22.13.10",
