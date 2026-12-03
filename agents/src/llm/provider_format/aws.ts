@@ -24,11 +24,14 @@ export interface AWSFormatData {
  * A reasoning block a model produced before a tool call, kept as opaque data in
  * `FunctionCall.extra.aws.reasoning` so it can be sent back unchanged. Bedrock rejects the
  * follow-up of a tool call on models that require their signed reasoning to be replayed.
- * Redacted content is base64 encoded to keep the chat history JSON-safe.
+ * Redacted content is base64 encoded to keep the chat history JSON-safe. `leading` is true for a
+ * block the model produced before any text or tool call of its response, which goes at the start
+ * of the turn; any other block goes directly before the tool call it is stored on. A missing flag
+ * counts as leading.
  */
 type AWSStoredReasoning =
-  | { reasoningText: { text: string; signature: string } }
-  | { redactedContent: string };
+  | { reasoningText: { text: string; signature: string }; leading?: boolean }
+  | { redactedContent: string; leading?: boolean };
 
 export interface AWSFormatOptions {
   /**
@@ -76,9 +79,10 @@ export async function toChatCtx(
   const items = groupToolCalls(chatCtx).flatMap((group) =>
     group.flatten().map((msg, i) => ({ msg, groupStart: i === 0 })),
   );
-  // where the current group's blocks start in `currentContent`, and whether it carries reasoning
+  // where the current group's blocks start in `currentContent`, and how many leading reasoning
+  // blocks were placed there so far
   let turnStart = 0;
-  let turnHasReasoning = false;
+  let turnLeadingCount = 0;
 
   for (const { msg, groupStart } of items) {
     if (
@@ -112,7 +116,7 @@ export async function toChatCtx(
     const blocksBefore = currentContent.length;
     if (groupStart) {
       turnStart = blocksBefore;
-      turnHasReasoning = false;
+      turnLeadingCount = 0;
     }
     if (msg.type === 'message') {
       for (const content of msg.content) {
@@ -126,12 +130,14 @@ export async function toChatCtx(
         // audio content has no Bedrock Converse representation
       }
     } else if (msg.type === 'function_call') {
-      const reasoning = toReasoningBlocks(msg);
-      if (reasoning.length > 0) {
-        // the first reasoning of a turn goes before the turn's text, as the model produced it
-        const at = turnHasReasoning ? currentContent.length : turnStart;
-        currentContent.splice(at, 0, ...reasoning);
-        turnHasReasoning = true;
+      for (const { block, leading } of toReasoningBlocks(msg)) {
+        if (leading) {
+          // produced before the turn's text and tool calls
+          currentContent.splice(turnStart + turnLeadingCount, 0, block);
+          turnLeadingCount += 1;
+        } else {
+          currentContent.push(block);
+        }
       }
       currentContent.push({
         toolUse: {
@@ -199,16 +205,21 @@ function parseToolCallArguments(call: FunctionCall): Record<string, unknown> {
   return {};
 }
 
-function toReasoningBlocks(call: FunctionCall): Record<string, unknown>[] {
+function toReasoningBlocks(
+  call: FunctionCall,
+): { block: Record<string, unknown>; leading: boolean }[] {
   const stored = (call.extra.aws as { reasoning?: AWSStoredReasoning[] } | undefined)?.reasoning;
   if (!Array.isArray(stored)) {
     return [];
   }
   return stored.map((block) => ({
-    reasoningContent:
-      'redactedContent' in block
-        ? { redactedContent: Buffer.from(block.redactedContent, 'base64') }
-        : { reasoningText: { ...block.reasoningText } },
+    block: {
+      reasoningContent:
+        'redactedContent' in block
+          ? { redactedContent: Buffer.from(block.redactedContent, 'base64') }
+          : { reasoningText: { ...block.reasoningText } },
+    },
+    leading: block.leading !== false,
   }));
 }
 

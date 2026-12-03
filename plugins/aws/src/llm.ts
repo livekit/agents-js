@@ -61,12 +61,14 @@ const MODELS_REJECTING_FORCED_TOOL_CHOICE = [
 
 /**
  * A signed reasoning block, kept on the tool call it precedes so the follow-up request can send
- * it back unchanged. Redacted content is base64 encoded to keep the chat history JSON-safe. The
- * `aws` provider format reads this shape from `FunctionCall.extra.aws.reasoning`.
+ * it back unchanged. Redacted content is base64 encoded to keep the chat history JSON-safe.
+ * `leading` is true when the model produced it before any text or tool call of the response, and
+ * false when it came after some, which the replay needs to keep the original order. The `aws`
+ * provider format reads this shape from `FunctionCall.extra.aws.reasoning`.
  */
 type StoredReasoning =
-  | { reasoningText: { text: string; signature: string } }
-  | { redactedContent: string };
+  | { reasoningText: { text: string; signature: string }; leading: boolean }
+  | { redactedContent: string; leading: boolean };
 
 /** A reasoning content block being assembled from its stream deltas. */
 interface PendingReasoning {
@@ -367,6 +369,7 @@ export class LLMStream extends llm.LLMStream {
   #fncRawArgs?: string;
   #pendingReasoning = new Map<number, PendingReasoning>();
   #completedReasoning: StoredReasoning[] = [];
+  #hasOutput = false;
 
   constructor(
     llmInstance: LLM,
@@ -403,6 +406,7 @@ export class LLMStream extends llm.LLMStream {
     this.#fncRawArgs = undefined;
     this.#pendingReasoning.clear();
     this.#completedReasoning = [];
+    this.#hasOutput = false;
 
     const timeoutController = new AbortController();
     const timer = setTimeout(() => timeoutController.abort(), this.connOptions.timeoutMs);
@@ -515,13 +519,16 @@ export class LLMStream extends llm.LLMStream {
       return;
     }
     this.#pendingReasoning.delete(index);
+    const leading = !this.#hasOutput;
     if (block.redactedContent.length > 0) {
       this.#completedReasoning.push({
         redactedContent: Buffer.concat(block.redactedContent).toString('base64'),
+        leading,
       });
     } else if (block.signature) {
       this.#completedReasoning.push({
         reasoningText: { text: block.text, signature: block.signature },
+        leading,
       });
     }
   }
@@ -552,6 +559,9 @@ export class LLMStream extends llm.LLMStream {
       if (delta?.toolUse) {
         this.#fncRawArgs = (this.#fncRawArgs ?? '') + (delta.toolUse.input ?? '');
       } else if (delta?.text !== undefined) {
+        if (delta.text) {
+          this.#hasOutput = true;
+        }
         return { id: requestId, delta: { role: 'assistant', content: delta.text } };
       } else if (delta?.reasoningContent) {
         // Reasoning is never surfaced as output; it is kept for the tool call it precedes.
@@ -607,6 +617,7 @@ export class LLMStream extends llm.LLMStream {
         },
       };
       this.#toolCallId = this.#fncName = this.#fncRawArgs = undefined;
+      this.#hasOutput = true;
       return chunk;
     }
 

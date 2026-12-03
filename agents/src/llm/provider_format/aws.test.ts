@@ -266,7 +266,7 @@ describe('AWS Provider Format - toChatCtx', () => {
           callId: 'c2',
           name: 'get_weather',
           args: '{}',
-          extra: { aws: { reasoning: [reasoning[1]] } },
+          extra: { aws: { reasoning: [{ ...reasoning[1]!, leading: false }] } },
         }),
         toolOutput('c1'),
         toolOutput('c2'),
@@ -279,6 +279,84 @@ describe('AWS Provider Format - toChatCtx', () => {
         { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
         reasoningBlocks[1],
         { toolUse: { toolUseId: 'c2', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('keeps reasoning that came between two tool calls between them', async () => {
+      // the model emitted tool A, then a signed reasoning block, then tool B
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather in two cities?' });
+      chatCtx.insert([
+        FunctionCall.create({
+          id: 'turn/fnc_0',
+          callId: 'c1',
+          name: 'get_weather',
+          args: '{}',
+        }),
+        FunctionCall.create({
+          id: 'turn/fnc_1',
+          callId: 'c2',
+          name: 'get_weather',
+          args: '{}',
+          extra: { aws: { reasoning: [{ ...reasoning[0]!, leading: false }] } },
+        }),
+        toolOutput('c1'),
+        toolOutput('c2'),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+        reasoningBlocks[0],
+        { toolUse: { toolUseId: 'c2', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('keeps reasoning that followed the turn text after that text', async () => {
+      // the model emitted text, then a signed reasoning block, then a tool call
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      const reply = chatCtx.addMessage({ role: 'assistant', content: 'Checking.' });
+      chatCtx.insert([
+        toolCall(`${reply.id}/fnc_0`, 'c1', {
+          aws: { reasoning: [{ ...reasoning[0]!, leading: false }] },
+        }),
+        toolOutput('c1'),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        { text: 'Checking.' },
+        reasoningBlocks[0],
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
+      ]);
+    });
+
+    it('keeps several leading reasoning blocks in their original order', async () => {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Weather?' });
+      const reply = chatCtx.addMessage({ role: 'assistant', content: 'Checking.' });
+      chatCtx.insert([
+        toolCall(`${reply.id}/fnc_0`, 'c1', {
+          aws: {
+            reasoning: [
+              { ...reasoning[0]!, leading: true },
+              { ...reasoning[1]!, leading: true },
+            ],
+          },
+        }),
+        toolOutput('c1'),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx);
+
+      expect((messages as Message[])[1]!.content).toEqual([
+        reasoningBlocks[0],
+        reasoningBlocks[1],
+        { text: 'Checking.' },
+        { toolUse: { toolUseId: 'c1', name: 'get_weather', input: {} } },
       ]);
     });
 

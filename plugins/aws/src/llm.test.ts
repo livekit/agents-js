@@ -402,12 +402,15 @@ describe('AWS Bedrock LLM', () => {
       contentBlockStop: { contentBlockIndex },
     });
 
-    function toolUseEvents(contentBlockIndex: number): ConverseStreamOutput[] {
+    function toolUseEvents(
+      contentBlockIndex: number,
+      toolUseId = 'call-1',
+    ): ConverseStreamOutput[] {
       return [
         {
           contentBlockStart: {
             contentBlockIndex,
-            start: { toolUse: { toolUseId: 'call-1', name: 'getWeather' } },
+            start: { toolUse: { toolUseId, name: 'getWeather' } },
           },
         },
         {
@@ -436,8 +439,8 @@ describe('AWS Bedrock LLM', () => {
     ];
 
     const storedReasoning = [
-      { reasoningText: { text: 'Let me think.', signature: 'sig-1' } },
-      { redactedContent: Buffer.from(REDACTED).toString('base64') },
+      { reasoningText: { text: 'Let me think.', signature: 'sig-1' }, leading: true },
+      { redactedContent: Buffer.from(REDACTED).toString('base64'), leading: true },
     ];
 
     it('keeps signed reasoning on the tool call, in order, and out of the output', async () => {
@@ -473,7 +476,60 @@ describe('AWS Bedrock LLM', () => {
       );
 
       expect(chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!.extra).toEqual({
-        aws: { reasoning: [{ reasoningText: { text: 'Weather.', signature: 'sig-1' } }] },
+        aws: {
+          reasoning: [{ reasoningText: { text: 'Weather.', signature: 'sig-1' }, leading: true }],
+        },
+      });
+    });
+
+    it('marks reasoning that came between two tool calls as not leading', async () => {
+      const { client } = fakeClient(() => [
+        ...toolUseEvents(0),
+        reasoningDelta(1, { text: 'Next.' }),
+        reasoningDelta(1, { signature: 'sig-2' }),
+        stop(1),
+        ...toolUseEvents(2, 'call-2'),
+      ]);
+
+      const chunks = await collect(
+        new LLM({ client }).chat({
+          chatCtx: userChatCtx(),
+          toolCtx: { getWeather },
+          connOptions: NO_RETRY,
+        }),
+      );
+
+      const [first, second] = chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? []);
+      expect(first!.extra).toEqual({});
+      expect(second!.extra).toEqual({
+        aws: {
+          reasoning: [{ reasoningText: { text: 'Next.', signature: 'sig-2' }, leading: false }],
+        },
+      });
+    });
+
+    it('marks reasoning that came after text as not leading', async () => {
+      const { client } = fakeClient(() => [
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'Checking.' } } },
+        stop(0),
+        reasoningDelta(1, { text: 'Hmm.' }),
+        reasoningDelta(1, { signature: 'sig-1' }),
+        stop(1),
+        ...toolUseEvents(2),
+      ]);
+
+      const chunks = await collect(
+        new LLM({ client }).chat({
+          chatCtx: userChatCtx(),
+          toolCtx: { getWeather },
+          connOptions: NO_RETRY,
+        }),
+      );
+
+      expect(chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? [])[0]!.extra).toEqual({
+        aws: {
+          reasoning: [{ reasoningText: { text: 'Hmm.', signature: 'sig-1' }, leading: false }],
+        },
       });
     });
 
@@ -524,6 +580,60 @@ describe('AWS Bedrock LLM', () => {
           },
           { reasoningContent: { redactedContent: Buffer.from(REDACTED) } },
           { toolUse: { toolUseId: 'call-1', name: 'getWeather', input: { city: 'Paris' } } },
+        ],
+      });
+    });
+
+    it('keeps reasoning between two tool calls in place in the follow-up', async () => {
+      // tool A, a signed reasoning block, tool B: the replay must keep that order
+      let turn = 0;
+      const { client, requests } = fakeClient(() =>
+        turn++ === 0
+          ? [
+              ...toolUseEvents(0),
+              reasoningDelta(1, { text: 'Next.' }),
+              reasoningDelta(1, { signature: 'sig-2' }),
+              stop(1),
+              ...toolUseEvents(2, 'call-2'),
+            ]
+          : [],
+      );
+      const bedrock = new LLM({ client });
+      const toolCtx = { getWeather };
+      const chatCtx = userChatCtx('Weather in two cities?');
+
+      const first = await collect(bedrock.chat({ chatCtx, toolCtx, connOptions: NO_RETRY }));
+      // the voice pipeline gives the calls of one reply a shared id prefix, so they are one group
+      const calls = first
+        .flatMap((chunk) => chunk.delta?.toolCalls ?? [])
+        .map((call, i) =>
+          llm.FunctionCall.create({
+            id: `turn/fnc_${i}`,
+            callId: call.callId,
+            name: call.name,
+            args: call.args,
+            extra: call.extra,
+          }),
+        );
+      chatCtx.insert([
+        ...calls,
+        ...calls.map((call) =>
+          llm.FunctionCallOutput.create({
+            callId: call.callId,
+            name: call.name,
+            output: 'sunny',
+            isError: false,
+          }),
+        ),
+      ]);
+      await collect(bedrock.chat({ chatCtx, toolCtx, connOptions: NO_RETRY }));
+
+      expect(requests[1]!.messages![1]).toEqual({
+        role: 'assistant',
+        content: [
+          { toolUse: { toolUseId: 'call-1', name: 'getWeather', input: { city: 'Paris' } } },
+          { reasoningContent: { reasoningText: { text: 'Next.', signature: 'sig-2' } } },
+          { toolUse: { toolUseId: 'call-2', name: 'getWeather', input: { city: 'Paris' } } },
         ],
       });
     });
