@@ -173,6 +173,17 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
       ...(info.job.agentName && { agent_name: info.job.agentName }),
     });
 
-    this.proc!.send({ case: 'startJobRequest', value: { runningJob: info } });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.proc!.send({ case: 'startJobRequest', value: { runningJob: info } }, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    } catch (error) {
+      this.#runningJob = undefined;
+      this.#jobStatus = undefined;
+      throw error;
+    }
   }
 }

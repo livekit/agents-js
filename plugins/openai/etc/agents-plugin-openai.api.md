@@ -892,6 +892,20 @@ export class LLM extends llm.LLM {
         temperature?: number;
         user?: string;
     }>): LLM;
+    static withModal(opts: {
+        model: string;
+        apiKey?: string;
+        baseURL?: string;
+        client?: OpenAI;
+        user?: string;
+        temperature?: number;
+        parallelToolCalls?: boolean;
+        toolChoice?: llm.ToolChoice;
+        reasoningEffort?: LLMOptions['reasoningEffort'];
+        safetyIdentifier?: string;
+        promptCacheKey?: string;
+        topP?: number;
+    }): LLM;
     static withOcto(opts?: Partial<{
         model: string | OctoChatModels;
         apiKey?: string;
@@ -986,7 +1000,11 @@ export interface LLMOptions {
     // (undocumented)
     parallelToolCalls?: boolean;
     // (undocumented)
-    reasoningEffort?: ReasoningEffort;
+    promptCacheKey?: string;
+    // (undocumented)
+    reasoningEffort?: ReasoningEffort | 'xhigh' | 'max';
+    // (undocumented)
+    safetyIdentifier?: string;
     // (undocumented)
     serviceTier?: string;
     // (undocumented)

@@ -10,9 +10,11 @@ import { ConnectionPool } from '../connection_pool.js';
 import { type LanguageCode, normalizeLanguage } from '../language.js';
 import { log } from '../log.js';
 import { createStreamChannel } from '../stream/stream_channel.js';
+import type { SentenceStream, WordStream } from '../tokenize/index.js';
+import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
-import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
+import { dropBracketCues, sentenceTokenizer, splitExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import {
   Event,
@@ -67,9 +69,19 @@ export type FishAudioModels =
   | 'fishaudio'
   | 'fishaudio/s2.1-pro'
   | 'fishaudio/s2.1-pro-free'
-  | 'fishaudio/s2-pro';
+  | 'fishaudio/s2-pro'
+  | 'fishaudio/s3-pro';
 
 export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+
+export type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+const GEMINI_STYLE_MODELS = new Set<GoogleTTSModels>([
+  'google/gemini-3.8-flash-lite-tts',
+  'google/gemini-3.8-flash-tts',
+]);
+const GEMINI_MAX_STYLE_CHARS = 1000;
+const GEMINI_EXPRESSION_MARKER_RE = /<expr\b(?=[^>]*type="expression")[^>]*?\/\s*>/g;
 
 export interface CartesiaOptions {
   emotion?: string;
@@ -160,6 +172,12 @@ export interface AssemblyAIOptions {
   word_timestamps?: boolean;
 }
 
+/** See https://ai.google.dev/gemini-api/docs/speech-generation#controllable */
+export interface GoogleTTSOptions {
+  /** Natural-language delivery direction, for example "calm and warm"; up to 1000 characters. */
+  style?: string;
+}
+
 type _TTSModels =
   | CartesiaModels
   | DeepgramTTSModels
@@ -167,7 +185,8 @@ type _TTSModels =
   | InworldModels
   | XaiTTSModels
   | FishAudioModels
-  | AssemblyAIModels;
+  | AssemblyAIModels
+  | GoogleTTSModels;
 
 export type TTSModels =
   | CartesiaModels
@@ -177,6 +196,7 @@ export type TTSModels =
   | XaiTTSModels
   | FishAudioModels
   | AssemblyAIModels
+  | GoogleTTSModels
   | AnyString;
 
 export type ModelWithVoice = `${_TTSModels}:${string}` | TTSModels;
@@ -195,7 +215,9 @@ export type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels
             ? FishAudioOptions
             : TModel extends AssemblyAIModels
               ? AssemblyAIOptions
-              : Record<string, unknown>;
+              : TModel extends GoogleTTSModels
+                ? GoogleTTSOptions
+                : Record<string, unknown>;
 
 /** Parse a model string into [model, voice]. Voice is undefined if not specified. */
 export function parseTTSModelString(model: string): [string, string | undefined] {
@@ -289,6 +311,47 @@ const DEFAULT_ENCODING: TTSEncoding = 'pcm_s16le';
 const DEFAULT_SAMPLE_RATE = 16000;
 const NUM_CHANNELS = 1;
 const DEFAULT_LANGUAGE = 'en';
+
+// A no-break space joins the parts of one word, as in the amount "1\u202F234,56\u00A0€".
+const PLAIN_WORD_RE = /\S+(?:[\u00A0\u2007\u202F]+\S+)*/g;
+
+/**
+ * Split text into words at breaking whitespace, keeping punctuation and any no-break
+ * spaces inside a word exactly as written.
+ */
+function splitPlainWords(text: string): [string, number, number][] {
+  return Array.from(text.matchAll(PLAIN_WORD_RE), (match): [string, number, number] => [
+    match[0],
+    match.index!,
+    match.index! + match[0].length,
+  ]);
+}
+
+function geminiPackets(
+  text: string,
+  extra: Record<string, unknown>,
+): Array<[string, Record<string, unknown>]> {
+  const base = String(extra.style || '');
+  const bounds = [
+    0,
+    ...Array.from(text.matchAll(GEMINI_EXPRESSION_MARKER_RE), (match) => match.index),
+    text.length,
+  ];
+  const packets: Array<[string, Record<string, unknown>]> = [];
+
+  for (let i = 0; i < bounds.length - 1; i++) {
+    const [words, markers] = splitExprMarkup(text.slice(bounds[i]!, bounds[i + 1]!));
+    const transcript = words.trim();
+    if (!transcript) continue;
+
+    const marker = markers.find(({ type }) => type === 'expression')?.value ?? '';
+    let style = [base, marker].filter(Boolean).join(', ');
+    if (style.length > GEMINI_MAX_STYLE_CHARS) style = base;
+    packets.push([transcript, { ...extra, style }]);
+  }
+
+  return packets;
+}
 
 interface TtsSocketState {
   inUse: boolean;
@@ -459,6 +522,9 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       return 'inworld';
     } else if (provider === 'inworld') {
       return ''; // older inworld models don't support markup
+    } else if (provider === 'google') {
+      // Delivery markers ride each transcript's extra.style in geminiPackets.
+      return GEMINI_STYLE_MODELS.has(model as GoogleTTSModels) ? 'gemini' : '';
     }
     return provider;
   }
@@ -696,11 +762,11 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     // Python side.
     let pendingTimedTranscripts: TimedString[] = [];
 
-    // chunking defaults (cap + expressive batch size) live in provider_format
     const provider = (this.opts.model ?? '').split('/')[0] ?? '';
-    const sendTokenizerStream = sentenceTokenizer(provider, {
-      expressive: this.expressive,
-    }).stream();
+    const textStream: WordStream | SentenceStream =
+      provider === 'gradium' && !this.expressive
+        ? new BufferedWordStream(splitPlainWords, 1, 1)
+        : sentenceTokenizer(provider, { expressive: this.expressive }).stream();
     const eventChannel = createStreamChannel<TtsServerEvent>();
     const requestId = shortuuid('tts_request_');
     const inputSentEvent = new Event();
@@ -711,7 +777,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     const resourceCleanup = async () => {
       if (closing) return;
       closing = true;
-      sendTokenizerStream.close();
+      textStream.close();
       // close() returns a promise; don't leak it
       await eventChannel.close();
     };
@@ -747,21 +813,21 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
       for await (const data of this.input) {
         if (signal.aborted || closing) break;
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          sendTokenizerStream.flush();
+          textStream.flush();
           continue;
         }
         // only expressive turns can carry markup; without it the text is a plain
         // utterance and must reach the provider byte-for-byte
-        sendTokenizerStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
+        textStream.pushText(this.expressive ? this.tts.markup.normalize(data) : data);
       }
       // Only call endInput if the stream hasn't been closed by cleanup
       if (!closing) {
-        sendTokenizerStream.endInput();
+        textStream.endInput();
       }
     };
 
-    const createSentenceStreamTask = async (ws: WebSocket, signal: AbortSignal) => {
-      for await (const ev of sendTokenizerStream) {
+    const createSendTextTask = async (ws: WebSocket, signal: AbortSignal) => {
+      for await (const ev of textStream) {
         if (signal.aborted || closing) break;
 
         // Carry per-utterance generation config so mid-stream voice/model/language
@@ -772,24 +838,36 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         if (this.opts.model) generationConfig.model = this.opts.model;
         if (this.opts.language) generationConfig.language = this.opts.language;
 
-        // re-normalize at sentence level: tags split across input chunks aren't caught by
-        // the per-chunk normalize in the input task
+        // Re-normalize the emitted text: tags split across input chunks aren't caught by
+        // the per-chunk normalize in the input task.
         const converted = this.expressive
           ? this.tts.markup.convert(this.tts.markup.normalize(ev.token))
           : ev.token;
 
-        this.markStarted();
-        await sendClientEvent(
-          {
-            type: 'input_transcript',
-            transcript: converted + ' ',
-            generation_config: generationConfig,
-            extra: (this.opts.modelOptions as Record<string, unknown>) ?? {},
-          },
-          ws,
-          signal,
-        );
-        inputSentEvent.set();
+        const extra = (this.opts.modelOptions as Record<string, unknown>) ?? {};
+        const packets =
+          this.tts.markup.providerKey === 'gemini'
+            ? this.expressive
+              ? geminiPackets(converted, extra)
+              : ([[converted, { ...extra, style: String(extra.style || '') }]] as Array<
+                  [string, Record<string, unknown>]
+                >)
+            : ([[converted, extra]] as Array<[string, Record<string, unknown>]>);
+
+        for (const [transcript, packetExtra] of packets) {
+          this.markStarted();
+          await sendClientEvent(
+            {
+              type: 'input_transcript',
+              transcript: transcript + ' ',
+              generation_config: generationConfig,
+              extra: packetExtra,
+            },
+            ws,
+            signal,
+          );
+          inputSentEvent.set();
+        }
       }
 
       await sendClientEvent({ type: 'session.flush' }, ws, signal);
@@ -1005,7 +1083,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               Task.from(
                 async (controller) => {
                   const combined = combineSignals(runController.signal, controller.signal);
-                  await createSentenceStreamTask(ws, combined);
+                  await createSendTextTask(ws, combined);
                 },
                 undefined,
                 'inference-tts-sentence',

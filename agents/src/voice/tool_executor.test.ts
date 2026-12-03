@@ -103,8 +103,8 @@ describe('ToolExecutor', () => {
   it('drops the deferred reply while amd runs', async () => {
     const executor = new ToolExecutor();
     const { runCtx, agent } = buildRunContext();
-    // AMD rejects direct replies; its next reply sees the updates in the chat context
-    (runCtx.session as unknown as { amd: unknown }).amd = {};
+    // Gated AMD rejects direct replies; its next reply sees the updates in the chat context.
+    runCtx.session._turnHooks = { gatesReplies: true } as never;
     const reply = vi.spyOn(runCtx.session, 'generateReply');
     const release = new Future<void>();
     const lookup = tool({

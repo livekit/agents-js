@@ -929,6 +929,7 @@ export interface AMDMenuObservedEvent {
 
 // @public (undocumented)
 export interface AMDOptions {
+    gateReplies?: boolean;
     humanInstructions?: string | null;
     idleTimeout?: number;
     inferenceTimeout?: number;
@@ -1070,7 +1071,8 @@ interface AssemblyAIOptions {
     language_detection?: boolean;
     max_turn_silence?: number;
     min_end_of_turn_silence_when_confident?: number;
-    mode?: 'min_latency' | 'balanced' | 'max_accuracy';
+    min_turn_silence?: number;
+    mode?: 'min_latency' | 'balanced' | 'max_accuracy' | 'manual';
     previous_context_n_turns?: number;
     prompt?: string;
     speaker_labels?: boolean;
@@ -4102,7 +4104,7 @@ function finishReasonFor(params: {
 }): string;
 
 // @public (undocumented)
-type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro';
+type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro' | 'fishaudio/s3-pro';
 
 // @public
 interface FishAudioOptions {
@@ -4484,6 +4486,14 @@ interface GoogleSTTOptions {
 }
 
 // @public (undocumented)
+type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+// @public
+interface GoogleTTSOptions {
+    style?: string;
+}
+
+// @public (undocumented)
 export function handoff(options: {
     agent: Agent;
     returns?: any;
@@ -4599,6 +4609,8 @@ declare namespace inference {
         parseTTSModelString,
         TTS_2 as TTS,
         FallbackActivatedEvent,
+        GoogleTTSModels,
+        GoogleTTSOptions,
         TTSFallbackModel,
         TTSFallbackModelType,
         TTSModels,
@@ -4680,6 +4692,8 @@ interface InferenceSTTOptions<TModel extends STTModels> {
     connOptions?: APIConnectOptions;
     // (undocumented)
     encoding: STTEncoding;
+    // (undocumented)
+    externalEndpointing: boolean;
     // (undocumented)
     fallback?: STTFallbackModel[];
     // (undocumented)
@@ -7947,6 +7961,7 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected input: AsyncIterableQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
     // (undocumented)
     abstract label: string;
+    get manualFlush(): boolean;
     protected markProviderProgress(): void;
     // (undocumented)
     protected monitorMetrics(): Promise<void>;
@@ -7983,9 +7998,17 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
 class SpeechStream_2<TModel extends STTModels> extends SpeechStream {
     constructor(sttImpl: STT_2<TModel>, opts: InferenceSTTOptions<TModel>, connOptions: APIConnectOptions, extraHeaders?: Record<string, string>);
     // (undocumented)
+    endInput(): void;
+    // (undocumented)
+    flush(): void;
+    // (undocumented)
     get label(): string;
+    // (undocumented)
+    get manualFlush(): boolean;
     // @internal (undocumented)
     _pendingExtra?: Record<string, unknown>;
+    // (undocumented)
+    pushFrame(frame: AudioFrame): void;
     // (undocumented)
     protected run(): Promise<void>;
     // @internal (undocumented)
@@ -8243,6 +8266,7 @@ class STT_2<TModel extends STTModels> extends STT {
         fallback?: STTFallbackModelType | STTFallbackModelType[];
         connOptions?: APIConnectOptions;
         vad?: VAD;
+        externalEndpointing?: boolean;
     });
     // (undocumented)
     connectWs(timeout: number, opts?: InferenceSTTOptions<TModel>, sessionKeyterms?: string[], handoffProbeId?: string, extraHeaders?: Record<string, string>): Promise<WebSocket_2>;
@@ -9405,6 +9429,7 @@ declare namespace tts_2 {
         XaiTTSModels,
         FishAudioModels,
         AssemblyAIModels,
+        GoogleTTSModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
         RimeOptions,
@@ -9412,6 +9437,7 @@ declare namespace tts_2 {
         XaiTTSOptions,
         FishAudioOptions,
         AssemblyAIOptions_2 as AssemblyAIOptions,
+        GoogleTTSOptions,
         TTSModels,
         ModelWithVoice,
         TTSOptions,
@@ -9489,7 +9515,7 @@ export type TTSMetrics = {
 };
 
 // @public (undocumented)
-type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | AnyString;
+type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | GoogleTTSModels | AnyString;
 
 // @public (undocumented)
 export type TTSModelUsage = {
@@ -9503,7 +9529,7 @@ export type TTSModelUsage = {
 };
 
 // @public (undocumented)
-type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : Record<string, unknown>;
+type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : TModel extends GoogleTTSModels ? GoogleTTSOptions : Record<string, unknown>;
 
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
@@ -10299,7 +10325,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:354:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:84:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
