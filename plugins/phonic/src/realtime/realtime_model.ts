@@ -596,16 +596,14 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   async updateChatCtx(chatCtx: llm.ChatContext): Promise<void> {
     if (!this.configSent) {
-      if (chatCtx.items.length > 0) {
-        const turnHistory = this.buildTurnHistory(chatCtx);
-        if (turnHistory) {
-          this.#logger.debug(
-            'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions.',
-          );
-          this.systemPromptPostfix = CONVERSATION_HISTORY_PREFIX + turnHistory;
-        }
-        this._chatCtx = chatCtx.copy();
+      const turnHistory = this.buildTurnHistory(chatCtx);
+      this.systemPromptPostfix = turnHistory ? CONVERSATION_HISTORY_PREFIX + turnHistory : '';
+      if (turnHistory) {
+        this.#logger.debug(
+          'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions.',
+        );
       }
+      this._chatCtx = chatCtx.copy();
       return;
     }
 

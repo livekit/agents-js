@@ -60,6 +60,26 @@ describe('Phonic initial session options', () => {
     expect((sentConfigs[0] as SentConfig).system_prompt).toBe('be brief');
   });
 
+  it.each(['empty', 'whitespace-only'])(
+    'replaces staged history when the new chat context is %s',
+    async (replacement) => {
+      const oldContext = llm.ChatContext.empty();
+      oldContext.addMessage({ role: 'user', content: 'superseded conversation' });
+      const newContext = llm.ChatContext.empty();
+      if (replacement === 'whitespace-only') {
+        newContext.addMessage({ role: 'user', content: ' ' });
+      }
+
+      session = new RealtimeModel({ apiKey: 'test-key' }).session({ chatCtx: oldContext });
+      await session.updateChatCtx(newContext);
+      await session.updateInstructions('be brief');
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+
+      expect.soft((sentConfigs[0] as SentConfig).system_prompt).toBe('be brief');
+      expect(session.chatCtx.items).toEqual(newContext.items);
+    },
+  );
+
   it('waits for instructions that the options leave out', async () => {
     session = new RealtimeModel({ apiKey: 'test-key' }).session({
       tools: new llm.ToolContext([lookup]),
