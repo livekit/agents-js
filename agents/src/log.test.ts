@@ -253,6 +253,119 @@ describe('OTEL logging', () => {
   );
 });
 
+describe('PII redaction on stdout', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    resetOtelLoggingState();
+  });
+
+  function captureStdout(): { lines: () => string[]; restore: () => void } {
+    const chunks: string[] = [];
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    const spy = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: unknown, ...args: unknown[]) => {
+        chunks.push(typeof chunk === 'string' ? chunk : (chunk as Buffer).toString());
+        return true;
+      });
+    return {
+      lines: () =>
+        chunks
+          .flatMap((c) => c.split('\n'))
+          .map((l) => l.trim())
+          .filter(Boolean),
+      restore: () => spy.mockRestore(),
+    };
+  }
+
+  it('strips lk.pii.* fields from stdout by default', () => {
+    initializeLogger({ pretty: false, level: 'info' });
+    const capture = captureStdout();
+    try {
+      log().info({ 'lk.pii.new_transcript': 'secret', component: 'test' }, 'preemptive generation');
+      log().child({ 'lk.pii.response': 'also secret' }).warn('child binding pii');
+    } finally {
+      capture.restore();
+    }
+
+    for (const line of capture.lines()) {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(parsed).not.toHaveProperty('lk.pii.new_transcript');
+      expect(parsed).not.toHaveProperty('lk.pii.response');
+    }
+    expect(capture.lines()).toHaveLength(2);
+  });
+
+  it('passes lk.pii.* fields through when allowPii is true', () => {
+    initializeLogger({ pretty: false, level: 'info', allowPii: true });
+    const capture = captureStdout();
+    try {
+      log().info({ 'lk.pii.user_input': 'transcript', component: 'test' }, 'user spoke');
+    } finally {
+      capture.restore();
+    }
+
+    const [line] = capture.lines();
+    expect(line).toBeDefined();
+    const parsed = JSON.parse(line!) as Record<string, unknown>;
+    expect(parsed).toHaveProperty('lk.pii.user_input', 'transcript');
+  });
+
+  it('strips pii by default and respects LIVEKIT_LOG_ALLOW_PII env var', () => {
+    vi.stubEnv('LIVEKIT_LOG_ALLOW_PII', '1');
+    initializeLogger({ pretty: false, level: 'info' });
+    const capture = captureStdout();
+    try {
+      log().info({ 'lk.pii.arguments': 'tool args' }, 'executing tool');
+    } finally {
+      capture.restore();
+    }
+
+    const [line] = capture.lines();
+    expect(line).toBeDefined();
+    const parsed = JSON.parse(line!) as Record<string, unknown>;
+    expect(parsed).toHaveProperty('lk.pii.arguments', 'tool args');
+  });
+
+  it('LIVEKIT_LOG_ALLOW_PII=false keeps pii stripped', () => {
+    vi.stubEnv('LIVEKIT_LOG_ALLOW_PII', 'false');
+    initializeLogger({ pretty: false, level: 'info' });
+    const capture = captureStdout();
+    try {
+      log().info({ 'lk.pii.message': 'playout text' }, 'playout completed');
+    } finally {
+      capture.restore();
+    }
+
+    const [line] = capture.lines();
+    expect(line).toBeDefined();
+    const parsed = JSON.parse(line!) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty('lk.pii.message');
+  });
+
+  it('preserves non-pii fields alongside pii stripping', () => {
+    initializeLogger({ pretty: false, level: 'info' });
+    const capture = captureStdout();
+    try {
+      log().info(
+        { 'lk.pii.user_input': 'secret', component: 'tts', roomId: 'RM_1' },
+        'tts started',
+      );
+    } finally {
+      capture.restore();
+    }
+
+    const [line] = capture.lines();
+    expect(line).toBeDefined();
+    const parsed = JSON.parse(line!) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty('lk.pii.user_input');
+    expect(parsed).toHaveProperty('component', 'tts');
+    expect(parsed).toHaveProperty('roomId', 'RM_1');
+    expect(parsed).toHaveProperty('msg', 'tts started');
+  });
+});
+
 describe('log metadata', () => {
   beforeEach(() => {
     initPinoCloudExporter({

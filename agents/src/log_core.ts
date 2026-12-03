@@ -7,6 +7,15 @@ import type { Logger } from 'pino';
 export type LoggerOptions = {
   pretty: boolean;
   level?: string;
+  /**
+   * When `false` (the default), `lk.pii.*` fields are stripped from every log
+   * line written to stdout so that user transcripts and tool-call arguments never
+   * reach the container log sink in self-hosted deployments.
+   *
+   * Set to `true`, or set the `LIVEKIT_LOG_ALLOW_PII` environment variable to a
+   * truthy value (`1`, `true`, `yes`, `on`), to let the raw fields through.
+   */
+  allowPii?: boolean;
 };
 
 // Use Symbol.for() + globalThis to create process-wide singletons.

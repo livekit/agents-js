@@ -8,6 +8,7 @@ import { multistream, pino } from 'pino';
 import { build as pinoPretty } from 'pino-pretty';
 import { type LoggerOptions, log, loggerOptions, setLoggerState } from './log_core.js';
 import { type PinoLogObject, emitToOtel } from './telemetry/pino_otel_transport.js';
+import { isPIIAttribute } from './telemetry/redaction.js';
 
 const OTEL_ENABLED_KEY = Symbol.for('@livekit/agents:otelEnabled');
 
@@ -71,18 +72,68 @@ function logMixin(_mergeObject: object, _level: number, logger = log()): Record<
   return logFields(logger, codeAttributes());
 }
 
-const createLogger = ({ pretty, level }: LoggerOptions): Logger => {
+const LOG_ALLOW_PII_ENV = 'LIVEKIT_LOG_ALLOW_PII';
+const FALSY = new Set(['0', 'false', 'no', 'off']);
+
+function stdoutStream(pretty: boolean): DestinationStream {
+  if (pretty) {
+    return pinoPretty({
+      colorize: true,
+      ...(process.platform === 'win32' && process.stdout.isTTY
+        ? { destination: process.stdout }
+        : {}),
+    });
+  }
+  return process.stdout;
+}
+
+/**
+ * Wraps a destination stream and strips `lk.pii.*` keys from each
+ * newline-delimited JSON log line before forwarding it.  Non-JSON lines
+ * (e.g. pretty-print output) are forwarded unchanged.
+ */
+class PiiRedactingStream extends Writable {
+  constructor(private readonly destination: DestinationStream) {
+    super();
+  }
+
+  _write(chunk: Buffer, _encoding: string, callback: (error?: Error | null) => void): void {
+    try {
+      const line = chunk.toString();
+      const trimmed = line.trim();
+      if (trimmed.startsWith('{')) {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        for (const key of Object.keys(parsed)) {
+          if (isPIIAttribute(key)) delete parsed[key];
+        }
+        this.destination.write(JSON.stringify(parsed) + '\n');
+        callback();
+        return;
+      }
+    } catch {
+      // fall through and forward the original line
+    }
+    this.destination.write(chunk);
+    callback();
+  }
+}
+
+const createLogger = ({ pretty, level, allowPii }: LoggerOptions): Logger => {
   const logLevel = level || 'info';
+
+  // Resolve whether PII is allowed: explicit option > env var > default (false).
+  const envRaw = process.env[LOG_ALLOW_PII_ENV];
+  const piiAllowed =
+    allowPii !== undefined
+      ? allowPii
+      : envRaw !== undefined
+        ? !FALSY.has(envRaw.trim().toLowerCase())
+        : false;
+
+  const stdout = stdoutStream(pretty);
   const streams: { stream: DestinationStream; level: string }[] = [
     {
-      stream: pretty
-        ? pinoPretty({
-            colorize: true,
-            ...(process.platform === 'win32' && process.stdout.isTTY
-              ? { destination: process.stdout }
-              : {}),
-          })
-        : process.stdout,
+      stream: piiAllowed ? stdout : new PiiRedactingStream(stdout),
       level: logLevel,
     },
     { stream: new OtelDestination(), level: 'debug' },
@@ -99,8 +150,8 @@ const createLogger = ({ pretty, level }: LoggerOptions): Logger => {
 };
 
 /** @internal */
-export const initializeLogger = ({ pretty, level }: LoggerOptions) => {
-  const options = { pretty, level };
+export const initializeLogger = ({ pretty, level, allowPii }: LoggerOptions) => {
+  const options = { pretty, level, allowPii };
   setLoggerState(createLogger(options), options);
 };
 
