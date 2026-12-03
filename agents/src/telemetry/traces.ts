@@ -430,8 +430,8 @@ function setupCloudMetrics(
       // the pending export keeps the loop alive, so the shutdown completes before exit
       void ownedProvider?.shutdown({ timeoutMillis: 10_000 }).catch((error: unknown) => {
         const logger = tryLog();
-        if (logger) logger.error({ error }, 'Failed to shut down cloud metrics');
-        else console.error('Failed to shut down cloud metrics');
+        if (logger) logger.error({ error }, 'failed to shut down cloud metrics');
+        else console.error('failed to shut down cloud metrics');
       });
     });
   }
@@ -881,8 +881,8 @@ export async function setupCloudTracer(
     }
   } catch (error) {
     const logger = tryLog();
-    if (logger) logger.error({ error }, 'Failed to setup cloud tracer');
-    else console.error('Failed to setup cloud tracer');
+    if (logger) logger.error({ error }, 'failed to set up cloud tracing');
+    else console.error('failed to set up cloud tracing');
     throw error;
   }
 }

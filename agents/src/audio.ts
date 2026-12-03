@@ -186,7 +186,7 @@ export function audioFramesFromFile(
   });
 
   outputStream.on('error', (err: Error) => {
-    logger.error({ error: err }, 'Audio output stream failed');
+    logger.error({ error: err }, 'audio output stream failed');
     commandRunning = false;
     onClose();
   });

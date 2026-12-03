@@ -1275,7 +1275,7 @@ export class RealtimeSession extends llm.RealtimeSession {
             // onerror is called for network-level errors (connection refused, DNS failure, TLS errors).
             // Application-level errors (e.g., invalid model name) come through onclose with error codes.
             onerror: (error: ErrorEvent) => {
-              this.#logger.error({ error: error }, 'Gemini Live session error:');
+              this.#logger.error({ error: error }, 'Gemini Live session failed');
               if (!connected.stale && !this.#closed && !this.sessionShouldClose.isSet) {
                 this.#sessionError = new APIConnectionError({
                   message: error.message || 'Gemini Live connection error',
@@ -1568,7 +1568,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     } catch (e) {
       if (!this.sessionShouldClose.isSet) {
-        this.#logger.error({ error: e }, 'Error in send task');
+        this.#logger.error({ error: e }, 'failed to send Gemini realtime data');
         this.#sessionError = e instanceof Error ? e : new Error(String(e), { cause: e });
         this.markRestartNeeded(true);
       }
@@ -1692,7 +1692,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     } catch (e) {
       if (!this.sessionShouldClose.isSet) {
-        this.#logger.error({ error: e }, 'Error in onReceiveMessage');
+        this.#logger.error({ error: e }, 'failed to receive Gemini realtime data');
         this.#sessionError = e instanceof Error ? e : new Error(String(e), { cause: e });
         this.markRestartNeeded(true);
       }

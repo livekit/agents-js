@@ -930,7 +930,7 @@ export class AudioRecognition {
       this.createInterruptionTask(this.interruptionDetection, signal),
     );
     this.interruptionTask.result.catch((err) => {
-      this.logger.error({ error: err }, 'Error running interruption task');
+      this.logger.error({ error: err }, 'interruption detection failed');
     });
 
     // Open (or adopt) the audio EOT detector stream now that the activity is
@@ -2179,12 +2179,12 @@ export class AudioRecognition {
 
     this.sttForwardTask = Task.from(({ signal }) => this.forwardInputAudioToStt(pipeline, signal));
     this.sttForwardTask.result.catch((err) => {
-      this.logger.error({ error: err }, 'Error forwarding audio to STT pipeline');
+      this.logger.error({ error: err }, 'failed to forward audio to STT');
     });
 
     this.sttConsumerTask = Task.from(({ signal }) => this.consumeSttEvents(pipeline, signal));
     this.sttConsumerTask.result.catch((err) => {
-      this.logger.error({ error: err }, 'Error running STT task');
+      this.logger.error({ error: err }, 'STT stream failed');
     });
   }
 
@@ -2575,7 +2575,7 @@ export class AudioRecognition {
     };
 
     void restartStt().catch((err) => {
-      this.logger.error({ error: err }, 'Error resetting STT task');
+      this.logger.error({ error: err }, 'failed to reset STT stream');
     });
   }
 
@@ -2586,7 +2586,7 @@ export class AudioRecognition {
    */
   private resetVad() {
     void this.resetVadTask().catch((err) => {
-      this.logger.error({ error: err }, 'Error resetting VAD task');
+      this.logger.error({ error: err }, 'failed to reset VAD stream');
     });
   }
 
@@ -2606,7 +2606,7 @@ export class AudioRecognition {
   private startVadTask(vad: VAD): void {
     this.vadTask = Task.from(({ signal }) => this.createVadTask(vad, signal));
     this.vadTask.result.catch((err) => {
-      this.logger.error({ error: err }, 'Error running VAD task');
+      this.logger.error({ error: err }, 'VAD stream failed');
     });
   }
 

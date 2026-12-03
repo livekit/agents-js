@@ -609,8 +609,13 @@ export class AgentServer {
           const delay = Math.min(retries * 2, 10);
 
           this.#logger.warn(
-            { error: e, retry_count: retries, max_retry: this.#opts.maxRetry },
-            `failed to connect to LiveKit server (${this.#opts.wsURL}), retrying in ${delay} seconds: (${retries}/${this.#opts.maxRetry})`,
+            {
+              error: e,
+              retryCount: retries,
+              maxRetries: this.#opts.maxRetry,
+              retryDelayMs: delay * 1000,
+            },
+            'failed to connect to LiveKit; retrying',
           );
 
           await new ThrowsPromise<void, never>((resolve) => setTimeout(resolve, delay * 1000));

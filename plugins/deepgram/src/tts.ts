@@ -280,7 +280,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         }
       }
     } catch (e) {
-      log().warn({ error: e }, 'Error during WebSocket close sequence');
+      log().warn({ error: e }, 'failed to complete WebSocket close handshake');
     } finally {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         ws.close();

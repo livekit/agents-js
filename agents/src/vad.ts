@@ -150,7 +150,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
         await this.inputWriter.write(value);
       }
     } catch (e) {
-      this.logger.error({ error: e }, 'Error pumping deferred stream');
+      this.logger.error({ error: e }, 'failed to forward deferred audio');
       throw e;
     } finally {
       reader.releaseLock();

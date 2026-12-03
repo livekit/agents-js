@@ -1559,7 +1559,7 @@ export function performToolExecutions({
             speech_id: speechHandle.id,
             ...exceptionLogFields(error),
           },
-          `tried to call AI function ${toolCall.name} with invalid arguments`,
+          'invalid arguments for AI function',
         );
         if (!argumentsParsed) {
           toolCall.args = '{}';
