@@ -12,6 +12,7 @@ import { AudioFrame, AudioResampler } from '@livekit/rtc-node';
 import type * as r from '@rimelabs/sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateEndpoint } from '../options.js';
+import { RimeSDKLoadError, loadRimeSDK } from '../sdk.js';
 import { HistoryUpdateError, PrismHistory } from './history.js';
 import { Playback, type PlaybackMode } from './playback.js';
 import { OutputQueue, SerialQueue } from './streams.js';
@@ -305,8 +306,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private async connect(): Promise<void> {
-    // Native import remains asynchronous in the CommonJS build. SDK has no require export.
-    this.sdkTypes = await import('@rimelabs/sdk');
+    this.sdkTypes = await loadRimeSDK('Prism realtime');
     this.lifetime.signal.throwIfAborted();
     this.client = this.options.client ?? new this.sdkTypes.Rime({ apiKey: this.options.apiKey });
     const sdk = await this.openConnection();
@@ -404,6 +404,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private normalize(error: unknown): Error {
     if (error instanceof HistoryUpdateError) return error;
     if (error instanceof llm.RealtimeError) return error;
+    if (error instanceof RimeSDKLoadError) return error;
     if (this.sdkTypes && error instanceof this.sdkTypes.RealtimeIdleTimeout)
       return new PrismIdleTimeoutError(error.idleTimeoutS);
     if (this.sdkTypes && error instanceof this.sdkTypes.RimeRealtimeError)

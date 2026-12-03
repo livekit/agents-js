@@ -15,10 +15,25 @@ See the [LiveKit documentation](https://docs.livekit.io/agents/overview/),
 [API reference](https://docs.livekit.io/agents-js/modules/plugins_agents_plugin_rime.html),
 and [framework source](https://github.com/livekit/agents-js).
 
+## Installation
+
+Text-to-speech needs only this plugin. Speech recognition and Prism realtime also need
+the optional `@rimelabs/sdk` peer dependency and Node.js 22 or later:
+
+```sh
+pnpm add @livekit/agents-plugin-rime @rimelabs/sdk@0.1.0-alpha.28
+```
+
+Without the SDK, or on an older Node.js, `STT` and `realtime.RealtimeModel` report an
+error that names what is missing. ESM and CommonJS are supported.
+
+The SDK comes from public npm. If your machine routes `@rimelabs` to GitHub Packages,
+add `--@rimelabs:registry=https://registry.npmjs.org` to the install command.
+
 ## Prism realtime
 
 Prism handles speech input and output through `voice.AgentSession`. It requires
-server turn detection and Node.js 22 or later. ESM and CommonJS are supported.
+server turn detection, the `@rimelabs/sdk` package, and Node.js 22 or later.
 
 Set `RIME_API_KEY`. In your agent entrypoint, use the room from your job context:
 
@@ -162,10 +177,6 @@ Initial connection retries use `connOptions` and the overall `startupTimeout`
 budget. Only explicit transient upgrade statuses are retried. Cancellation,
 acknowledgment uncertainty, and established-session failures are not retried.
 The plugin does not provide a custom fallback session.
-
-The plugin pins `@rimelabs/sdk` to `0.1.0-alpha.28` from public npm. If your machine
-routes `@rimelabs` to GitHub Packages, install with
-`pnpm install --@rimelabs:registry=https://registry.npmjs.org`.
 
 ## Speech recognition
 

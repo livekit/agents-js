@@ -18,6 +18,7 @@ import {
 import { AudioFrame, AudioResampler } from '@livekit/rtc-node';
 import type * as r from '@rimelabs/sdk';
 import { setTimeout as delay, setImmediate as nextTurn } from 'node:timers/promises';
+import { loadRimeSDK } from './sdk.js';
 
 /** Recognition settings. An injected SDK client and VAD remain caller-owned. */
 export interface STTOptions {
@@ -81,7 +82,7 @@ export class STT extends stt.STT {
     this.options = { ...options, connOptions: connection };
     if (!options.vad && this.settings.outputContract === 'append_fragments')
       throw new Error('append_fragments requires a VAD');
-    this.initialized = import('@rimelabs/sdk').then((sdk) => {
+    this.initialized = loadRimeSDK('speech recognition').then((sdk) => {
       this.client = this.options.client ?? new sdk.Rime({ apiKey: this.options.apiKey });
       return sdk;
     });

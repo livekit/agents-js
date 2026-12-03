@@ -1343,9 +1343,6 @@ importers:
       '@rimelabs/api':
         specifier: 0.4.0
         version: 0.4.0
-      '@rimelabs/sdk':
-        specifier: 0.1.0-alpha.28
-        version: 0.1.0-alpha.28
       ws:
         specifier: 'catalog:'
         version: 8.21.3
@@ -1368,6 +1365,9 @@ importers:
       '@microsoft/api-extractor':
         specifier: ^7.58.12
         version: 7.58.12(@types/node@25.6.0)
+      '@rimelabs/sdk':
+        specifier: 0.1.0-alpha.28
+        version: 0.1.0-alpha.28
       '@types/ws':
         specifier: 'catalog:'
         version: 8.18.1
