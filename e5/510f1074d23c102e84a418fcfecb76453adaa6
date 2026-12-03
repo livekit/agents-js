@@ -1,0 +1,702 @@
+agents/src/voice/events.ts
+  s_64f4ed07eec395::t_43407ebb95139c 59-64,69-71,79,84,230-231,237-240,252-253,259-264,268-270,274-276
+agents/src/voice/agent_session_text_only.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 154,172,175-225
+agents/src/voice/amd/detector_lifecycle.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-1928
+plugins/openai/src/llm.ts
+  s_64f4ed07eec395::t_43407ebb95139c 36-38,481-532,563,583-589
+  s_64f4ed07eec395::t_5b5fac402b26cd 590
+agents/src/llm/utils.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 16,565-589
+  s_64f4ed07eec395::t_8fd9cd69843bbf 590
+agents/src/telemetry/hosted_logs.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-352
+plugins/assemblyai/src/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 33,110-112,260,306-307
+agents/src/voice/session_host_lifecycle.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 332
+agents/src/voice/agent_session.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 10,211-220
+  s_64f4ed07eec395::t_cca26557c133b6 221-223
+plugins/elevenlabs/src/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 15,29,43-62,82,86-93,108-109,114,131,169,263,267-284,288,324-326,329,334,341,347-348,355,364-379,381-382,592,597-603,611-618,626,630,649,675,678-679,696-704,713,718-721,769,771,774-775,777,807-814,832,851,864,878-886,888-892,915-920,926-931,934-937,953-954,956-962,969,1108-1114,1116-1120,1122,1142-1145,1161-1167,1178-1190
+agents/src/inference/vad.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 8-11,162-244
+  s_64f4ed07eec395::t_91e964de5044e4 245-247
+plugins/rime/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,57
+plugins/mistralai/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,58
+plugins/tavus/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 140-142,150,155,166-189,191-192,211-228
+  s_64f4ed07eec395::t_d8621e7d641d94 229-230
+.github/workflows/release-pr.yml
+  s_64f4ed07eec395::t_43407ebb95139c 1-33
+agents/src/stt/fallback_adapter.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 13-18,335-373
+  s_64f4ed07eec395::t_45c620a8d3672a 374-375
+agents/src/inference/llm.ts
+  s_64f4ed07eec395::t_43407ebb95139c 23,57,102,270-275,351-354,356-359,503-506,511-529
+agents/src/inference/vad.ts
+  s_64f4ed07eec395::t_43407ebb95139c 342-344,348-351,357,373
+examples/src/connectors/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 120
+plugins/did/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/google/src/llm.ts
+  s_64f4ed07eec395::t_43407ebb95139c 62-63
+plugins/openai/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,55
+agents/src/inference/llm.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 412-419
+agents/src/voice/speech_handle.ts
+  s_64f4ed07eec395::t_43407ebb95139c 165-167
+agents/src/beta/tools/send_dtmf.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,101-104,118-120,123,142-144
+agents/src/telemetry/hosted_logs.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-351
+agents/src/llm/chat_context.ts
+  s_64f4ed07eec395::t_43407ebb95139c 564-569
+plugins/inworld/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+plugins/protoface/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+agents/src/inference/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,13-14,17,32,37-43,72-73,77-85,175-180,188-189,199,218-220,315-380,454,525-527,616,648-684,756,766-769,780,816,821,825,829-830,841-842,847-870,880-888,890-891,893-903,920-922,924,930-931,1068-1069,1089,1097,1121-1123,1130-1131
+plugins/trugen/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 130-132,140-142,149-176
+AGENTS.md
+  s_64f4ed07eec395::t_43407ebb95139c 20,156
+agents/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-81
+plugins/elevenlabs/etc/agents-plugin-elevenlabs.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 32-36,40,72,107,137,163-164
+plugins/assemblyai/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+plugins/cerebras/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-24
+agents/src/voice/realtime_overlapping_speech.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 250,368
+plugins/deepgram/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 294,324,327,329-330,340,466,468,470-478,485
+plugins/anam/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+agents/src/llm/utils.ts
+  s_64f4ed07eec395::t_43407ebb95139c 22,617-619,622,624
+agents/src/job.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,10,23-24,109-205,409-421,423,425-441,453-487,489-491,493-518,653-746
+plugins/krisp/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+agents/src/llm/tool_context.ts
+  s_64f4ed07eec395::t_43407ebb95139c 19,94-123,149,932-935
+  s_64f4ed07eec395::t_ab9fd05e15ef28 936
+agents/src/telemetry/pino_otel_transport.ts
+  s_64f4ed07eec395::t_43407ebb95139c 14,302-306
+plugins/baseten/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+agents/src/llm/duplex_adapter.ts
+  s_64f4ed07eec395::t_43407ebb95139c 529,536-539
+.github/workflows/release-gate.yml
+  s_64f4ed07eec395::t_43407ebb95139c 35,40
+agents/src/voice/input_delta_session.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 90
+plugins/google/src/models.ts
+  s_64f4ed07eec395::t_43407ebb95139c 105
+agents/src/inference/interruption/defaults.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7
+agents/src/inference/eot/base.ts
+  s_64f4ed07eec395::t_43407ebb95139c 26-27,239-242,381-393,395-397,399-401,403,405,408,412-421
+  s_64f4ed07eec395::t_8ef50dfc6160d9 422
+agents/src/voice/amd/corrections.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-169
+agents/src/inference/interruption/ws_transport.ts
+  s_64f4ed07eec395::t_43407ebb95139c 91-112,118,127-129,131,144-145,154-155,158-167,171-172,250-260,275,470-473
+plugins/rime/src/stream.ts
+  s_64f4ed07eec395::t_43407ebb95139c 35-36
+plugins/xai/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-34
+plugins/google/src/realtime/realtime_api.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 21,44,114-166,365-440,835
+plugins/speechify/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+agents/src/voice/agent.ts
+  s_64f4ed07eec395::t_43407ebb95139c 337-353
+agents/src/telemetry/startup_spans.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 21-27,31,62,65,96-110
+  s_64f4ed07eec395::t_d11ce4cc803ac5 111
+plugins/google/src/llm_long_decode.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 153,255-260,262,269-277
+plugins/inworld/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/soniox/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-27
+examples/src/telephony/amd_twilio_connector.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-174
+plugins/meta/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/google/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,47,58
+agents/src/voice/amd/detector.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-1971
+agents/src/workflows/warm_transfer.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,8,10-11,29,128-129,606-607,628-788
+  s_64f4ed07eec395::t_fa709820985d2c 789-790
+plugins/baseten/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,68
+plugins/speechify/etc/agents-plugin-speechify.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 32-33
+plugins/silero/src/vad.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,264-337
+  s_64f4ed07eec395::t_06839bbac6fbe4 338-341
+agents/src/voice/agent_activity.ts
+  s_64f4ed07eec395::t_43407ebb95139c 185,1870-1883,1885,1891,1893,2248,2583-2585,2671-2727,2848,2852,2855,2892-2895,2908,2911-2914,3071,3229-3230,3246,3285-3311,3339,3357,3483-3487,3489,3495-3499,3530,3626-3662,3666,3701,3729,3736-3737,3980-3985,3988-3993,3995,3998,4016,4022,4729-4732,4740,4847-4848,4862-4863,4880-4881,4890-4893,4945,5420-5423,5431,5518-5526,5558-5559,5640-5641,5689-5692,5703,5711,5742,5758-5768,5770-5771,5774-5776,5781-5786,5788-5791,5799-5802,5818-5820,5824-5825,5832
+agents/src/voice/amd/silence.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-1264
+plugins/phonic/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 118-119,123-141
+  s_64f4ed07eec395::t_a7043d4f5149c0 142
+plugins/assemblyai/src/models.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12
+agents/src/inference/decision_model.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-288
+agents/src/llm/openai_realtime/realtime_model.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,144-194,1227-1270
+  s_64f4ed07eec395::t_3ecffdf7d0d6f5 1271
+agents/src/inference/interruption/utils.ts
+  s_64f4ed07eec395::t_43407ebb95139c 118-122
+agents/src/voice/amd/detector_context.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-1480
+agents/src/ipc/proc_pool.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,7,9-10,17-28,40-41,44-94,105-107,110,115-119,131,144,155-301,303-328,331-378,380-384,399,413-415,417,419-421,424-425,429-432,468,478-479,487-491
+plugins/azure/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,50
+agents/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,72,96,116
+plugins/resemble/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6-7,14,72-73,203-204,210-213,220-222,236-237,239,242,244-246,253,261-263,295,311-314,328,333-338,345-347,349-350,355,362,364,366-367,369-380
+plugins/cartesia/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 432-434,440,465,468,470-471,712-723,733-734
+plugins/assemblyai/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 34-37,52
+agents/src/workflows/twilio_connector_warm_transfer.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 103-104
+agents/src/inference/utils.ts
+  s_64f4ed07eec395::t_43407ebb95139c 10,27-31,55-67,72-73,89-93,99-110,120,123-126,143
+agents/src/voice/amd/inference.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-360
+plugins/elevenlabs/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,42,55
+plugins/nvidia/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+agents/src/job.ts
+  s_64f4ed07eec395::t_43407ebb95139c 16-21,30,155-174,238-243,262-271,329,429-435,482-487,645-650,658-687,839-849,853,855-857,859-860,863-865
+agents/src/index.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12-13
+agents/src/cli.ts
+  s_64f4ed07eec395::t_43407ebb95139c 46-47,49-51,156-161,194,224,248
+agents/src/telemetry/utils.ts
+  s_64f4ed07eec395::t_43407ebb95139c 19-21
+plugins/anthropic/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/anthropic/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,52
+plugins/bey/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/fishaudio/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+plugins/google/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-36
+plugins/silero/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+plugins/synthesia/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/tavus/src/api.ts
+  s_64f4ed07eec395::t_43407ebb95139c 17-18,123,128-129,132-133,139,144,191-200,234-235
+  s_64f4ed07eec395::t_80b2e757321538 236-237
+plugins/nvidia/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 158-159,163,165,216-217
+plugins/trugen/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/tavus/etc/agents-plugin-tavus.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 45,123
+plugins/cerebras/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,55
+plugins/rime/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+agents/src/voice/remote_session.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 20-28,288-445
+  s_64f4ed07eec395::t_7e55edab43fa0e 446
+plugins/anam/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/bey/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 169-171,179-181,188-218
+plugins/sarvam/src/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,7-8,10,26-232
+plugins/google/src/realtime/api_proto.ts
+  s_64f4ed07eec395::t_43407ebb95139c 25,74-76
+  s_64f4ed07eec395::t_05f5a163e24e61 77
+agents/src/inference/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7-8,150-260,264,326-415,1011-1191
+agents/src/voice/amd/fsm.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-130
+agents/src/telemetry/pii.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12,41-46,58,120-148,226-239
+  s_64f4ed07eec395::t_e22f12fe213e48 240
+agents/src/workflows/twilio_connector_warm_transfer_lifecycle.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 55-56
+plugins/sarvam/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 8,508,552,555,557-558,562,575-578,580-586,588-595,597-602,604-612,614-617,619-622,626-627,629-630,632-642,645-672,674,676-684,689-691
+agents/src/voice/transcription/synchronizer.ts
+  s_64f4ed07eec395::t_43407ebb95139c 161,401-403,415-416
+agents/src/beta/tools/send_dtmf.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,50,58,69,71-75,79-81
+agents/src/inference/stt.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,8-9,14,17-18,68-69,479-485,487-506,576-579,658-1884,1886-1907,1910-1931,1933-1960,1962-1971,1974-2033,2036-2066,2069-2116,2119-2203,3220-3378
+  s_64f4ed07eec395::t_444a0e654c31f1 3379
+plugins/tavus/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-27
+plugins/did/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/assemblyai/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-26
+plugins/openai/src/llm.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,79-185
+  s_64f4ed07eec395::t_3afed4940de040 186-187
+plugins/soniox/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/phonic/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-34
+agents/src/telemetry/hosted_logs_startup.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-6
+agents/src/voice/generation_telemetry.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 5,8,13,18,30,33,45-56,123,127-128,229-303
+RELEASING.md
+  s_64f4ed07eec395::t_43407ebb95139c 1-78
+agents/src/voice/agent_activity_interrupted_commit.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12,14,89,109-115,254-422
+  s_64f4ed07eec395::t_648fde5c1ed301 423
+plugins/google/src/realtime/realtime_goaway.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 5,48
+agents/src/inference/eot/base.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 18,26,124-268,371,381
+plugins/elevenlabs/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-33
+agents/src/voice/tool_executor.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,103-127,212-280
+  s_64f4ed07eec395::t_c452ee4de62fb0 281
+agents/src/telemetry/trace_types.ts
+  s_64f4ed07eec395::t_43407ebb95139c 246
+plugins/liveavatar/etc/agents-plugin-liveavatar.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 184
+agents/src/inference/interruption/interruption_detector.ts
+  s_64f4ed07eec395::t_43407ebb95139c 10,53-55,63
+plugins/google/src/realtime/realtime_session_options.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,20,55-67
+  s_64f4ed07eec395::t_aefe2dd6c66bb2 68
+agents/src/voice/room_io/room_io.ts
+  s_64f4ed07eec395::t_43407ebb95139c 511-515
+examples/src/telephony/amd.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-424
+plugins/tavus/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+.github/workflows/changeset-check.yml
+  s_64f4ed07eec395::t_43407ebb95139c 1-37
+agents/src/workflows/warm_transfer.ts
+  s_64f4ed07eec395::t_43407ebb95139c 15,371-376,498-505,544-563,801-816,850-852,970-975
+agents/etc/agents.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 61,71,137-138,159-160,453-454,523,528-529,549-550,554-555,598-603,647-650,826-830,832-845,847-849,851-853,855-864,870-871,881-882,886-894,896-927,932-942,944,946-949,955-956,958-960,964-965,969-985,1062,1074-1075,1328-1330,1863-1864,2277,2897,2937-2938,2969-2976,3007,3010,3038-3053,3059-3118,4107,4330,4332-4333,4474,4488-4495,4542-4544,4612-4613,4696-4697,5003-5005,5009-5011,5036-5045,5068,5070-5081,5091-5092,5099-5103,5126-5130,5286,5360-5363,5443-5444,6258-6272,6693-6694,6735-6736,6748,6767-6768,6881,6890,6998-6999,7243,7345,7400,7421-7422,7787-7788,7958,7993-7997,8000-8001,8005-8006,8263,8266,8284,8402-8403,8421,8438,8478,8982-8992,9181,9426,9434,9512,9526,9703,9708,9947-9949,9951-9953,9955-9958,10322,10324-10325,10328,10330-10335
+agents/src/telemetry/traces.ts
+  s_64f4ed07eec395::t_43407ebb95139c 43,58,402,589-598,600-602,670-671,675,767-768,809,871,1176-1180,1182-1184,1186-1189
+agents/src/vad.ts
+  s_64f4ed07eec395::t_43407ebb95139c 261-264
+agents/src/voice/report.ts
+  s_64f4ed07eec395::t_43407ebb95139c 184,187-189
+agents/src/llm/decisions.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4-7,10,21,69-71,156,176,541-911
+  s_64f4ed07eec395::t_1006d48cca6238 912
+plugins/azure/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/neuphonic/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/protoface/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 109-110,170-171,174-176,188-203
+  s_64f4ed07eec395::t_e05b1f279ca98a 204-205
+plugins/synthesia/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 131-137,158,316,333-349
+  s_64f4ed07eec395::t_43daf723a2b523 350
+examples/src/telephony/amd.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-146
+examples/src/drive-thru/database.ts
+  s_64f4ed07eec395::t_43407ebb95139c 21,24,26-28
+plugins/liveavatar/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 163-165,171,176,186-223
+agents/src/voice/agent_activity.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 48-52,1051-1116,1522-1523,1527-1545,1628,1643
+plugins/phonic/src/realtime/realtime_model.ts
+  s_64f4ed07eec395::t_43407ebb95139c 75-76,88-90,95-102,327-338,379-390,443-444,521-523,879,891-892,902,904-906,999,1062-1065,1379-1380
+agents/src/inference/decision_model.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-423
+plugins/rime/etc/agents-plugin-rime.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 46-47
+plugins/phonic/etc/agents-plugin-phonic.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 40,117-118,168-169,179-180,250
+agents/src/voice/transcription/synchronizer.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,245-283
+plugins/krisp/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+agents/src/inference/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 22,143-145,155
+plugins/protoface/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/hume/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,49
+agents/src/voice/amd/detector_turns.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-950
+agents/src/ipc/job_proc_executor.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 50-53,67-86
+  s_64f4ed07eec395::t_df049f4bb62fc5 87
+agents/src/llm/openai_realtime/api_proto.ts
+  s_64f4ed07eec395::t_43407ebb95139c 16-17
+agents/src/voice/generation_tools.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,138-207
+  s_64f4ed07eec395::t_2d810880a81b73 208
+agents/src/voice/audio_recognition_turn_detection.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 25,29,31,33,36,58,155-158,168-224,410,415-537,794,802,805-809,824
+agents/src/voice/eou_wait_span.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 39,766-767,769-784
+plugins/soniox/src/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 80-90,126-131,164,182,192,197-218,269-270
+.github/workflows/pre-release.yml
+  s_64f4ed07eec395::t_43407ebb95139c 1-30
+agents/src/inference/index.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12-14,101-102
+plugins/elevenlabs/src/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4-17,20,24,153-154,289-488,901-1148
+  s_64f4ed07eec395::t_8acd3810a22d2f 1149
+agents/src/voice/tool_output_per_call.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 13,21-25,28,103-213
+agents/src/inference/eot/detector.ts
+  s_64f4ed07eec395::t_43407ebb95139c 15,96-97,100-101
+plugins/elevenlabs/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 135,386,469-489,513-519,575-580,1224-1225,1261-1266,1276-1285,1289-1300,1312,1319,1335,1338,1340,1349,1371,1375,1385,1387,1401,1450,1452,1454-1462,1473,1475
+examples/src/telephony/amd_twilio_connector.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-213
+plugins/mistralai/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-24
+.github/workflows/release.yml
+  s_64f4ed07eec395::t_43407ebb95139c 1,5-6,10-16,19-26,29-30,33-34,36-37,39-42,46-65,68,72-125,127-133,135-141,143-172,174-207,215-216,218,224,226
+plugins/runway/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/soniox/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 354,392-398,410,426-432,435-437
+agents/src/voice/amd/amd_test_utils.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-736
+agents/src/voice/amd/audio.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-171
+plugins/xai/src/realtime/realtime_model.ts
+  s_64f4ed07eec395::t_43407ebb95139c 95
+agents/src/voice/realtime_message_metrics.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 137,139
+plugins/mistral/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-24
+plugins/rime/src/websocket.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 285-335
+agents/src/inference/interruption/ws_transport.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-285
+agents/src/cli_client.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-67
+agents/src/inference/realtime.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,17,71-73,143,178-182,377-480,489-491
+agents/src/llm/decision_fallback_adapter.type.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-24
+plugins/resemble/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+plugins/tavus/src/avatar.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 60-104
+plugins/google/src/realtime/realtime_api.ts
+  s_64f4ed07eec395::t_43407ebb95139c 60-62,74,82-86,92-104,438-439,500,534,616,622-624,639,675,677-688,702,708-712,742,747,862-871,989-994,996-1031,1080,1082-1084,1244-1249,1266,1283,1314,1348-1350,1357-1389,1505-1516,1573,1662,1697
+agents/src/voice/audio_recognition.ts
+  s_64f4ed07eec395::t_43407ebb95139c 168,303-304,624-625,813-816,996,1030,1276,1567,1570-1585,1610-1612,2264,2271-2273,2331-2332,2337,2339,2345-2346,2381,2618-2619
+agents/src/stt/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 39-40,550-552
+  s_64f4ed07eec395::t_dea23f37a4c851 553-554
+agents/src/voice/amd/index.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-16
+agents/src/voice/io.ts
+  s_64f4ed07eec395::t_43407ebb95139c 173-177
+agents/src/llm/llm.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4-11,14,81-98,100-130,163-293
+README.md
+  s_64f4ed07eec395::t_43407ebb95139c 383
+plugins/speechify/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 226-227
+examples/src/telephony/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 1-474
+plugins/lemonslice/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 297-299,308-309,331-358,360-361,728,732,738-761
+plugins/deepgram/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+agents/src/llm/index.ts
+  s_64f4ed07eec395::t_43407ebb95139c 18,111-116
+  s_64f4ed07eec395::t_dbc9d82e071dc0 117
+agents/src/voice/turn_hooks.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-62
+plugins/openai/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+agents/src/voice/amd/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-257
+plugins/did/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 108-110,118,123,134-160
+agents/src/ipc/job_proc_lazy_main.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 8-9,13,162-332
+  s_64f4ed07eec395::t_0c5b81c5697f1b 333
+agents/src/ipc/message.ts
+  s_64f4ed07eec395::t_43407ebb95139c 55-64
+agents/src/voice/amd/detector_events.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-116
+plugins/assemblyai/src/stt-options.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 239,313
+plugins/elevenlabs/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 19-67
+agents/src/llm/decisions.ts
+  s_64f4ed07eec395::t_43407ebb95139c 220-223,229-230,358-361,368-370,495
+plugins/cartesia/src/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 92,94,98,103,105-107,126,409-440
+  s_64f4ed07eec395::t_fa0f0716b023b4 441-446
+turbo.json
+  s_64f4ed07eec395::t_43407ebb95139c 57,90,116,138-140
+agents/src/llm/decision_fallback_adapter.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-278
+plugins/sarvam/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+plugins/fishaudio/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+agents/src/voice/agent_session.ts
+  s_64f4ed07eec395::t_43407ebb95139c 95,149,165-168,234-248,674,677-679,1130-1133,1153-1156,1160,1203-1205,1277-1295,1353,1363-1367,1388-1390,1392-1393,1469-1474,1482-1493,1627-1629,2053,2071,2274-2278
+  s_64f4ed07eec395::t_45fbc89b6027b9 2279
+agents/src/voice/audio_recognition_push_audio.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 127,134,177
+plugins/anam/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,92-94,113-130
+agents/src/voice/amd/chat_context.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-177
+plugins/runway/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/xai/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,56
+plugins/livekit/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+plugins/resemble/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+plugins/perplexity/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-24
+plugins/test/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-16
+agents/src/voice/generate_reply_tools.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-337
+plugins/liveavatar/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+agents/src/tts/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 41-42,166-177,371-380,387-401,427-429,458,505,524-525,538-544,548,556,558,584-604,771-772,818,828,833-836,838-839,841-846,851-878
+plugins/elevenlabs/src/_turn_detection.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-338
+plugins/liveavatar/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+agents/src/telemetry/prepared_tracer.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 18-19,21,350-396
+  s_64f4ed07eec395::t_aa924a75be4279 397
+agents/src/telemetry/trace_types.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 253
+plugins/minimax/src/tts.ts
+  s_64f4ed07eec395::t_43407ebb95139c 453,468,471,473,496,599,602-603,605-618,626
+plugins/sarvam/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+plugins/resemble/etc/agents-plugin-resemble.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 45,62-64
+agents/src/inference/realtime.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,264-284,564-786
+  s_64f4ed07eec395::t_2e03b8cc8fe7e9 787
+agents/src/voice/avatar/avatar_session.ts
+  s_64f4ed07eec395::t_43407ebb95139c 136-141
+plugins/silero/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+agents/src/inference/stt.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6-7,31-38,41-45,66-67,153-154,178-179,288,360,451-460,525-543,553,584-589,600-601,609-610,626,645-646,659,709-713,722-725,799-804,808,810-814,820,842-848,851-854,858-859,863,865-866,872-875,878-879,882,884,891,893-894,898,903-909,929,931,933-1005,1013,1018,1020-1026,1033-1052,1061-1067,1069,1071,1075-1087,1089-1111,1124-1129,1141-1155,1158,1170-1220,1226-1241,1243-1245,1284-1291,1301-1322,1325-1330,1332-1336,1338,1340,1342-1350,1354-1360,1383-1407,1410,1414,1419-1427,1431-1439,1442,1450-1526,1539-1714,1799-1806,1808-1815,1818-1821,1823-1828,1834,1836,1844,1857-1858,1887-1895,1922-1923,1931-1933
+verwalter.toml
+  s_64f4ed07eec395::t_43407ebb95139c 1-28
+plugins/google/etc/agents-plugin-google.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 139,147-149,255,587
+agents/src/voice/agent_activity_say_stream.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 8,233,243,246
+agents/src/worker.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 5-7,9,12,16,20,24,26-27,31-33,60-89,241-316,476,489-490,510-714,716-742,744,751-1403
+plugins/hume/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-22
+agents/src/voice/realtime_error_logging.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-260
+plugins/trugen/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+agents/src/voice/remote_session.ts
+  s_64f4ed07eec395::t_43407ebb95139c 36,78,95,589,593,596-609,976,1004-1005,1134-1141,1143-1144,1147-1149,1598-1599
+  s_64f4ed07eec395::t_4269b59772fc7b 1600
+plugins/perplexity/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+agents/src/voice/amd/fsm.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-95
+plugins/resemble/src/stream.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-259
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_64f4ed07eec395::t_43407ebb95139c 20-29,146-148,151,191,193,264,854,881-886,979,992-993,1361,1399,1404,1410-1416,1418-1434,1437-1440,1588-1590,1593-1596,1612,1620,1628,1630-1635,1646-1647,1838-1845,1847-1848,1853-1854,1857,1859,1862,1865,2398-2399,2404-2405,2431-2432
+plugins/synthesia/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/minimax/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,52
+plugins/cartesia/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,55
+agents/src/ipc/job_proc_executor.ts
+  s_64f4ed07eec395::t_43407ebb95139c 9,11,28,34,40-41,47,85-89,97-101,106-130,176-187
+plugins/assemblyai/etc/agents-plugin-assemblyai.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 83
+plugins/elevenlabs/src/stt.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4-13,19-21,91-137,281-353,370-440,444-2137,2189,2270-2296
+  s_64f4ed07eec395::t_2dfc3a97087a16 2297
+agents/src/voice/generation.ts
+  s_64f4ed07eec395::t_43407ebb95139c 28,227-231,349-354,381,485-491,520,730-742,847-860,883-894,953,956,999
+agents/src/worker.ts
+  s_64f4ed07eec395::t_43407ebb95139c 35,39,53-55,65-67,253-254,283,332-339,384,415-416,428-437,444-445,451,455,460-464,506,569,572-580,600-601,646-665,733-746,749,764,816-828,830-835,839-842,899-911,932-935,941,947-949,955-969,971,1061-1063,1098-1099,1124-1132,1135-1139,1141-1173,1177-1183,1193,1201,1215-1216,1225-1235,1237,1240-1243,1246-1267,1282-1284
+.gitignore
+  s_64f4ed07eec395::t_43407ebb95139c 198
+agents/src/telemetry/input_delta.ts
+  s_64f4ed07eec395::t_43407ebb95139c 190-191
+plugins/deepgram/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,54
+plugins/lemonslice/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+plugins/meta/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,62
+agents/src/ipc/job_proc_lazy_main.ts
+  s_64f4ed07eec395::t_43407ebb95139c 27-35,39,133-178,190-202,236-244,262,264-267,380,485
+agents/src/voice/avatar/datastream_io.ts
+  s_64f4ed07eec395::t_43407ebb95139c 163-167
+agents/src/cli_client.ts
+  s_64f4ed07eec395::t_43407ebb95139c 11-14,16-18,24,27-33,37,65-69,75-88,105-110,112-117
+  s_64f4ed07eec395::t_992b8c0f7c07e4 111
+  s_64f4ed07eec395::t_b34540cec55703 118-119
+plugins/minimax/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+agents/src/tts/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 5-6,11,15,233-582
+  s_64f4ed07eec395::t_cb402f8942bd7e 583
+agents/src/stt/fallback_adapter.ts
+  s_64f4ed07eec395::t_43407ebb95139c 367,376-379,607,659
+plugins/xai/src/realtime/realtime_model.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 32-39
+agents/src/voice/agent_activity_handoff.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 317
+agents/src/voice/avatar/avatar_session.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 9,265-285
+  s_64f4ed07eec395::t_bbc233f767850b 286
+plugins/tavus/src/api.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 104,110,123,133-150
+  s_64f4ed07eec395::t_5e3171fd893f55 151-152
+agents/src/telemetry/otel_http_exporter.ts
+  s_64f4ed07eec395::t_43407ebb95139c 13,113-117
+agents/src/job_token.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-429
+agents/src/voice/tool_executor.ts
+  s_64f4ed07eec395::t_43407ebb95139c 20,558-562,565,631-635
+  s_64f4ed07eec395::t_17a27cdf9783e5 636
+agents/src/telemetry/utils.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 83,86-88,93-106
+plugins/speechify/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,49
+pnpm-workspace.yaml
+  s_64f4ed07eec395::t_43407ebb95139c 17-18
+agents/src/ipc/job_proc_lazy_main_test_agent.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,8,54-77
+plugins/mistral/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 2-11,13-15,17-50
+plugins/runway/src/avatar.ts
+  s_64f4ed07eec395::t_43407ebb95139c 9,129-131,145-166
+agents/src/ipc/proc_pool.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 5,7,45-51,89-132,149,187-188,300,317,325-845
+  s_64f4ed07eec395::t_bca378e161b672 846
+agents/src/voice/amd/stt.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-326
+plugins/soniox/src/stt.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 48-57,801-931
+  s_64f4ed07eec395::t_2200593c965c25 932-933
+agents/src/ipc/supervised_proc.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 163,171,205
+agents/src/voice/amd/realtime.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-1485
+agents/src/voice/avatar/datastream_io.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 12,35,42,49,60,65-106
+plugins/phonic/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,50
+plugins/neuphonic/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,53
+agents/src/voice/realtime_tool_output_commit.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 15,396-495
+agents/src/voice/generation_reader_abort.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 7,52-104,112-134
+  s_64f4ed07eec395::t_3a95055dbef686 135-136
+plugins/nvidia/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+plugins/assemblyai/src/stt.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 4,9,127-243,250,273
+agents/src/voice/amd/inference.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-308
+agents/src/job_token.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-231
+agents/src/voice/amd/models.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-874
+plugins/google/README.md
+  s_64f4ed07eec395::t_43407ebb95139c 73
+plugins/cartesia/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-25
+plugins/test/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3
+agents/src/voice/index.ts
+  s_64f4ed07eec395::t_43407ebb95139c 18
+agents/src/llm/llm.ts
+  s_64f4ed07eec395::t_43407ebb95139c 200,288,306-307,357-361,413,469-481
+agents/src/llm/realtime.ts
+  s_64f4ed07eec395::t_43407ebb95139c 195-197,202
+agents/src/vad.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-74
+plugins/lemonslice/CHANGELOG.md
+  s_64f4ed07eec395::t_43407ebb95139c 3-23
+plugins/bey/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/livekit/package.json
+  s_64f4ed07eec395::t_43407ebb95139c 3,51
+plugins/nvidia/src/tts.test.ts
+  s_64f4ed07eec395::t_43407ebb95139c 6,9,106,110,126-170
+  s_64f4ed07eec395::t_181c35b1301537 171
+plugins/openai/etc/agents-plugin-openai.api.md
+  s_64f4ed07eec395::t_43407ebb95139c 895-908,1003-1007,1420,1427-1428,1440-1441,1459-1460,1484-1485,1488-1494,1514-1515
+agents/src/voice/amd/events.ts
+  s_64f4ed07eec395::t_43407ebb95139c 1-197
+plugins/silero/src/vad.ts
+  s_64f4ed07eec395::t_43407ebb95139c 297,304-307,314,358,402,414
+pnpm-lock.yaml
+  s_64f4ed07eec395::t_4ffa80ee464313 137-138,209-210,400,425,580,710,755-757,805-806,941,972,1280,1379,1521,1546,1602,2082-2083,2507-2508,2510-2511,4703-4704,4806-4808,6296,6638,6642,9052,9145,9148-9149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e5510f1074d23c102e84a418fcfecb76453adaa6",
+  "prompts": {},
+  "sessions": {
+    "s_64f4ed07eec395": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e9f7-b2d8-7663-a1e4-d6ecad76c415",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
