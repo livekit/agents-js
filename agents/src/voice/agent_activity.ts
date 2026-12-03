@@ -2095,7 +2095,7 @@ export class AgentActivity implements RecognitionHooks {
     } catch (error) {
       this.logger.error(
         { error: error },
-        'RealtimeAPI input_speech_started, but current speech is not interruptable, this should never happen!',
+        'failed to interrupt current speech after realtime input started',
       );
     }
   }

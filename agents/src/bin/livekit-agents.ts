@@ -25,6 +25,6 @@ program
 
 program.parseAsync(process.argv).catch((error) => {
   if (!loggerOptions()) initializeLogger({ pretty: false });
-  log().fatal({ error }, 'Fatal error');
+  log().fatal({ error }, 'fatal error');
   process.exit(1);
 });

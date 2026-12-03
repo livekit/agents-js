@@ -240,7 +240,7 @@ export class PinoCloudExporter {
         await this.sendLogs(logs);
       } catch (error) {
         this.pendingLogs = [...logs, ...this.pendingLogs];
-        exporterLogger.error({ error }, '[PinoCloudExporter] Failed to flush logs');
+        exporterLogger.error({ error }, 'failed to export cloud logs');
         return;
       }
     }

@@ -164,7 +164,7 @@ export class ChunkedStream extends tts.ChunkedStream {
             this.queue.close();
             doneFut.resolve();
           } catch (error) {
-            this.#logger.error({ error: error }, 'Error processing Resemble API response:');
+            this.#logger.error({ error: error }, 'failed to process Resemble API response');
             this.queue.close();
             doneFut.resolve();
           }

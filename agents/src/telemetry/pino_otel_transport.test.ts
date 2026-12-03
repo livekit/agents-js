@@ -75,7 +75,7 @@ describe('PinoCloudExporter flush', () => {
     await exporter.flush();
 
     const record = JSON.parse(String(stderr.mock.calls[0]?.[0]));
-    expect(record.msg).toBe('[PinoCloudExporter] Failed to flush logs');
+    expect(record.msg).toBe('failed to export cloud logs');
     expect(record.error.message).toBe('Log export failed: status 500');
     expect(JSON.stringify(stderr.mock.calls)).not.toContain('secret customer response');
   });

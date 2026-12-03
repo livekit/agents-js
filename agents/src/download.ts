@@ -167,7 +167,7 @@ export const main = async (cwd: string = process.cwd()): Promise<number> => {
   if (failures.length > 0) {
     logger.fatal(
       { error: new Error(formatDownloadFailureMessage(failures)) },
-      'Failed to download plugin files',
+      'failed to download plugin files',
     );
   }
   return failures.length > 0 || importFailures > 0 ? 1 : 0;

@@ -109,7 +109,7 @@ const ORPHANED_TIMEOUT = 15 * 1000;
               join.resolve();
             })
             .catch((err) => {
-              logger.error({ error: err }, 'Error closing inference runners:');
+              logger.error({ error: err }, 'failed to close inference runners');
             });
           break;
         case 'inferenceRequest':

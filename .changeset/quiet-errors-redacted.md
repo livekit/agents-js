@@ -19,6 +19,7 @@
 '@livekit/agents-plugin-resemble': patch
 '@livekit/agents-plugin-runway': patch
 '@livekit/agents-plugin-sarvam': patch
+'@livekit/agents-plugin-soniox': patch
 '@livekit/agents-plugin-tavus': patch
 '@livekit/agents-plugin-trugen': patch
 ---

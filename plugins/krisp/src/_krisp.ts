@@ -108,7 +108,7 @@ class KrispLicenseSdkManager {
         this.module.globalDestroy();
         log().debug('Krisp Audio SDK (license) destroyed');
       } catch (e) {
-        log().error({ error: e }, 'Error during Krisp SDK cleanup');
+        log().error({ error: e }, 'failed to clean up Krisp SDK');
       } finally {
         this.module = null;
       }
@@ -219,7 +219,7 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       try {
         this.session.destroy();
       } catch (e) {
-        log().error({ error: e }, 'Error destroying Krisp session');
+        log().error({ error: e }, 'failed to close Krisp session');
       }
       this.session = null;
     }
@@ -313,12 +313,13 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
           const outputBuf = this.session!.process(inputBuf, this.level);
           chunkOut = bufferToInt16(outputBuf);
         } catch (e) {
-          log().error({ error: e }, 'Error processing frame');
+          log().debug({ error: e }, 'failed to process Krisp audio chunk; using original audio');
           chunkOut = chunkIn;
         }
         if (chunkOut.length !== chunk) {
-          log().warn(
-            `Krisp returned ${chunkOut.length} samples, expected ${chunk}; using original audio`,
+          log().debug(
+            { actualSamples: chunkOut.length, expectedSamples: chunk },
+            'Krisp returned an unexpected sample count; using original audio',
           );
           chunkOut = chunkIn;
         }
@@ -347,7 +348,7 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       try {
         this.session.destroy();
       } catch (e) {
-        log().error({ error: e }, 'Error destroying Krisp session');
+        log().error({ error: e }, 'failed to close Krisp session');
       }
       this.session = null;
     }

@@ -479,7 +479,7 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
         }
       }
     } catch (error) {
-      this.logger.error({ error: error }, 'Error in STTStream mainTask:');
+      this.logger.error({ error: error }, 'failed to process STT stream');
     } finally {
       reader.releaseLock();
     }
