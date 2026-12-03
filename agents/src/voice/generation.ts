@@ -356,7 +356,7 @@ export class _JsOutput {
     if (!isValidToolOutput(toolOutput)) {
       this.#logger.error(
         { callId: this.toolCall.callId, function: this.toolCall.name },
-        'AI function returned an invalid output',
+        'tool returned an invalid output',
       );
       return _SanitizedOutput.create({
         toolCall: FunctionCall.create({ ...this.toolCall }),
@@ -449,7 +449,7 @@ export function createToolOutput(params: {
     if (handoffs.length > 1) {
       logger.error(
         { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
-        'AI function returned more than one agent',
+        'tool returned more than one agent',
       );
       return ToolExecutionOutput.create({
         toolCall: FunctionCall.create({ ...toolCall }),
@@ -490,7 +490,7 @@ export function createToolOutput(params: {
   if (!isValidToolOutput(toolOutput)) {
     logger.error(
       { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
-      'AI function returned an invalid output',
+      'tool returned an invalid output',
     );
     return ToolExecutionOutput.create({
       toolCall: FunctionCall.create({ ...toolCall }),
@@ -1490,7 +1490,7 @@ export function performToolExecutions({
         const message = `Unknown function: ${toolCall.name} - available tools: ${availableTools}`;
         logger.warn(
           { function: toolCall.name, speech_id: speechHandle.id },
-          'ignoring call to an unknown AI function',
+          'ignoring call to an unknown tool',
         );
         try {
           toolCall.args = JSON.stringify(parseFunctionArguments(toolCall.args || '{}'));
@@ -1510,7 +1510,7 @@ export function performToolExecutions({
       if (!isFunctionTool(tool)) {
         logger.error(
           { function: toolCall.name, speech_id: speechHandle.id, toolType: typeof tool },
-          'received an unsupported AI tool type',
+          'received an unsupported tool type',
         );
         continue;
       }
@@ -1547,7 +1547,7 @@ export function performToolExecutions({
             speech_id: speechHandle.id,
             ...exceptionLogFields(error),
           },
-          'invalid arguments for AI function',
+          'invalid tool arguments',
         );
         if (!argumentsParsed) {
           toolCall.args = '{}';

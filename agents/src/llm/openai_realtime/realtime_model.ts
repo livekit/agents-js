@@ -15,7 +15,7 @@ import { AudioByteStream } from '../../audio.js';
 import { log } from '../../log.js';
 import type * as metrics from '../../metrics/index.js';
 import * as stream from '../../stream/index.js';
-import { ATTR_LK_ERROR, ATTR_LK_ERRORS } from '../../telemetry/trace_types.js';
+import { ATTR_ERROR_TYPE, ATTR_LK_ERROR, ATTR_LK_ERRORS } from '../../telemetry/trace_types.js';
 import type { APIConnectOptions } from '../../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import {
@@ -1930,7 +1930,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.#logger.error(
       {
         errorCode: event.error.code,
-        errorType: event.error.type,
+        [ATTR_ERROR_TYPE]: event.error.type,
         [ATTR_LK_ERROR]: event.error.message,
       },
       'OpenAI Realtime API failed to transcribe input audio',
@@ -2320,7 +2320,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.#logger.error(
       {
         errorCode: event.error.code,
-        errorType: event.error.type,
+        [ATTR_ERROR_TYPE]: event.error.type,
         [ATTR_LK_ERROR]: event.error.message,
       },
       'OpenAI Realtime API returned an error',

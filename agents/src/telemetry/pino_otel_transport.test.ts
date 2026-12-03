@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIStatusError } from '../_exceptions.js';
 import { exceptionLogFields } from '../log_core.js';
 import { PinoCloudExporter } from './pino_otel_transport.js';
-import { ATTR_LK_ERROR, ATTR_LK_ERRORS } from './trace_types.js';
+import { ATTR_ERROR_TYPE, ATTR_LK_ERROR, ATTR_LK_ERRORS } from './trace_types.js';
 import { uploadGate } from './upload_gate.js';
 
 describe('PinoCloudExporter flush', () => {
@@ -77,7 +77,7 @@ describe('PinoCloudExporter flush', () => {
     const record = JSON.parse(String(stderr.mock.calls[0]?.[0]));
     expect(record).toMatchObject({
       msg: 'failed to export cloud logs; retained the records for retry',
-      errorType: 'APIStatusError',
+      [ATTR_ERROR_TYPE]: 'APIStatusError',
       statusCode: 500,
     });
     expect(JSON.stringify(stderr.mock.calls)).not.toContain('secret customer response');
@@ -96,7 +96,7 @@ describe('PinoCloudExporter flush', () => {
     await exporter.flush();
 
     const record = JSON.parse(String(stderr.mock.calls[0]?.[0]));
-    expect(record.errorType).toBe('Error');
+    expect(record[ATTR_ERROR_TYPE]).toBe('Error');
     expect(JSON.stringify(stderr.mock.calls)).not.toContain('synthetic credential');
   });
 });
@@ -149,7 +149,7 @@ describe('exception log redaction', () => {
       const batch = records[4];
       expect(batch.body.stringValue).toBe('provider batch failed');
       expect(batch.attributes).toContainEqual({
-        key: 'errorType',
+        key: ATTR_ERROR_TYPE,
         value: { stringValue: 'TypeError' },
       });
       for (const key of [ATTR_LK_ERROR, ATTR_LK_ERRORS]) {
