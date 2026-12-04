@@ -4,7 +4,11 @@
 import { log } from '@livekit/agents';
 import { VAD } from '@livekit/agents-plugin-silero';
 import { stt } from '@livekit/agents-plugins-test';
+import { AudioFrame } from '@livekit/rtc-node';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
 import { STTv2, type STTv2Options } from './stt_v2.js';
 
 type TestSpeechStream = {
@@ -177,6 +181,96 @@ describe('Deepgram STTv2 language hints', () => {
 
     stream.close();
     newStream.close();
+  });
+});
+
+async function runFluxUsageStream({
+  audioSeconds,
+  endInput,
+  closeDelayMs = 0,
+}: {
+  audioSeconds: number;
+  endInput: boolean;
+  closeDelayMs?: number;
+}): Promise<number> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address() as AddressInfo;
+  let audioChunks = 0;
+  let closeStreamReceived = false;
+  server.on('connection', (socket) => {
+    socket.on('message', (data, isBinary) => {
+      if (isBinary) {
+        audioChunks++;
+      } else if (data.toString().includes('CloseStream')) {
+        closeStreamReceived = true;
+        socket.close();
+      }
+    });
+  });
+
+  const provider = new STTv2({
+    apiKey: 'test-key',
+    sampleRate: 16_000,
+    endpointUrl: `ws://127.0.0.1:${address.port}`,
+  });
+  const reported: number[] = [];
+  provider.on('metrics_collected', (metrics) => reported.push(metrics.audioDurationMs / 1000));
+  const stream = provider.stream();
+
+  const originalClose = WebSocket.prototype.close;
+  if (closeDelayMs > 0) {
+    vi.spyOn(WebSocket.prototype, 'close').mockImplementation(function (
+      this: WebSocket,
+      code?: number,
+      data?: string | Buffer,
+    ) {
+      setTimeout(() => originalClose.call(this, code, data), closeDelayMs);
+    });
+  }
+
+  const samplesPerFrame = 160;
+  const totalFrames = Math.floor(audioSeconds * 100);
+  try {
+    for (let i = 0; i < totalFrames; i++) {
+      stream.pushFrame(new AudioFrame(new Int16Array(samplesPerFrame), 16_000, 1, samplesPerFrame));
+    }
+    const expectedChunks = Math.floor((audioSeconds * 1000) / 50);
+    if (endInput) {
+      stream.endInput();
+      await vi.waitFor(() => expect(closeStreamReceived).toBe(true));
+    } else {
+      await vi.waitFor(() => expect(audioChunks).toBe(expectedChunks));
+    }
+  } finally {
+    stream.close();
+    if (closeDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, closeDelayMs + 50));
+    await vi.waitFor(() => expect(reported.length).toBeGreaterThan(0));
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  return reported.reduce((total, duration) => total + duration, 0);
+}
+
+describe('Deepgram STTv2 usage', () => {
+  it('reports unflushed audio when closed', async () => {
+    const reported = await runFluxUsageStream({ audioSeconds: 3, endInput: false });
+    expect(reported).toBeCloseTo(3, 1);
+  });
+
+  it('does not double count usage after endInput', async () => {
+    const reported = await runFluxUsageStream({ audioSeconds: 3, endInput: true });
+    expect(reported).toBeCloseTo(3, 1);
+  });
+
+  it('does not add audio during a slow close', async () => {
+    const reported = await runFluxUsageStream({
+      audioSeconds: 0.5,
+      endInput: false,
+      closeDelayMs: 1_000,
+    });
+    expect(reported).toBeCloseTo(0.5, 1);
   });
 });
 

@@ -6587,7 +6587,8 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (this.stt instanceof STT) {
-      this.stt.off('metrics_collected', this.onMetricsCollected);
+      // metrics_collected is removed after audio recognition closes below, so final
+      // usage a provider reports while closing is still counted.
       this.stt.off('error', this.onModelError);
       this.agentSession.off(
         AgentSessionEventTypes.ConversationItemAdded,
@@ -6621,7 +6622,13 @@ export class AgentActivity implements RecognitionHooks {
       this.realtimeSession?.off('error', this.onModelError);
       this.realtimeSpans?.clear();
     }
-    await this.audioRecognition?.close();
+    try {
+      await this.audioRecognition?.close();
+    } finally {
+      if (this.stt instanceof STT) {
+        this.stt.off('metrics_collected', this.onMetricsCollected);
+      }
+    }
     await this.closeToolsets();
     this.realtimeSession = undefined;
     this.audioRecognition = undefined;
