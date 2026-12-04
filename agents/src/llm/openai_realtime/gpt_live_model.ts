@@ -16,6 +16,7 @@ import {
   intervalForRetry,
 } from '../../types.js';
 import { Future, shortuuid } from '../../utils.js';
+import { _DelegatedResponse } from '../delegation.js';
 import * as llm from '../index.js';
 import type {
   ClientEvent,
@@ -121,6 +122,10 @@ export interface GPTLiveModelOptions {
   decisionsOptions?: DecisionsOptions;
   /** Decisions configurations evaluated on transcript events, in any mode. */
   triggers?: DecisionsTrigger[];
+  /**
+   * Resend results the caller did not hear as commentary. Off by default.
+   */
+  resendUnheardResults?: boolean;
   /** Falls back to OPENAI_API_KEY. */
   apiKey?: string;
   /** Falls back to OPENAI_BASE_URL, then https://api.openai.com/v1. */
@@ -171,6 +176,7 @@ export class GPTLiveModel extends llm.DuplexModel {
           ...trigger,
           decisions: { ...trigger.decisions },
         })) ?? [],
+      resendUnheardResults: options.resendUnheardResults ?? false,
       apiKey,
       baseURL: options.baseURL ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
       maxSessionDuration: options.maxSessionDuration ?? null,
@@ -242,8 +248,10 @@ export class GPTLiveSession extends llm.DuplexSession<{
   // call ids move to the open set, and stay there until each output is sent to the backend.
   // backendResponsePending is set once an output is sent and cleared by the response.create
   private readonly backendRunningResponses = new Map<string | null, Set<string>>();
+  private readonly backendResponses = new Map<string | null, _DelegatedResponse>();
   private readonly backendOpenCalls = new Set<string>();
   private backendResponsePending = false;
+  private backendContinuationRequestId?: string;
   private readonly delegationIds = new Set<string>();
   private readonly bstream = new AudioByteStream(SAMPLE_RATE, 1, SAMPLE_RATE / 10);
   private inputResampler?: AudioResampler;
@@ -459,9 +467,11 @@ export class GPTLiveSession extends llm.DuplexSession<{
                 this.resetInputAudio();
                 this.endSpeech('user');
                 this.speech.clear();
+                this.endAllBackendResponses('session_reconnected');
                 this.backendRunningResponses.clear();
                 this.backendOpenCalls.clear();
                 this.backendResponsePending = false;
+                this.backendContinuationRequestId = undefined;
                 this.delegationIds.clear();
                 this.usageSeconds = 0;
                 this._sessionId = undefined;
@@ -691,6 +701,9 @@ export class GPTLiveSession extends llm.DuplexSession<{
         break;
       case 'error': {
         const error = event.error ?? {};
+        if (error.client_event_id === this.backendContinuationRequestId) {
+          this.backendContinuationRequestId = undefined;
+        }
         const recoverable = !this.isFatalError(error);
         this.logger.error({ 'lk.pii.error': error }, 'GPT-Live returned an error');
         const apiError = new APIError('GPT-Live returned an error', {
@@ -772,10 +785,33 @@ export class GPTLiveSession extends llm.DuplexSession<{
     switch (event.type) {
       case 'response.created':
         this.backendRunningResponses.set(delegationId, new Set());
+        this.backendContinuationRequestId = undefined;
+        this.endBackendResponse(delegationId, { error: 'superseded' });
+        this.backendResponses.set(
+          delegationId,
+          new _DelegatedResponse({
+            delegationId,
+            provider: this.liveModel.provider,
+            model: this.opts.responsesOptions.model ?? DEFAULT_BACKEND_MODEL,
+            instructions: this.opts.responsesOptions.instructions,
+            startedAt: Date.now(),
+            endedAt: 0,
+          }),
+        );
         break;
       case 'response.output_item.done': {
         const item = event.item;
+        if (item?.type === 'message' && item.status === 'completed') {
+          const response = this.backendResponses.get(delegationId);
+          if (response) {
+            for (const part of item.content ?? []) response.text += part.text ?? part.refusal ?? '';
+          }
+        }
         if (!item || item.type !== 'function_call') return;
+        if (item.status !== 'completed') {
+          this.logger.debug({ status: item.status }, 'GPT-Live ignoring incomplete function call');
+          return;
+        }
         if (!item.call_id || !item.name || item.arguments == null) {
           this.logger.warn(
             { 'lk.pii.call_id': item.call_id, 'lk.pii.name': item.name },
@@ -791,6 +827,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
           );
           calls = this.backendOpenCalls;
         }
+        if (calls.has(item.call_id)) return;
         calls.add(item.call_id);
         const call = new llm.FunctionCall({
           id: item.id ?? shortuuid('fc_'),
@@ -799,22 +836,24 @@ export class GPTLiveSession extends llm.DuplexSession<{
           args: item.arguments,
         });
         this.history.insert(call);
+        this.backendResponses.get(delegationId)?.functionCalls.push(call);
         this.emit('function_call', call);
         break;
       }
       case 'response.completed': {
-        this.handleResponseUsage(event.response);
+        const metric = this.handleResponseUsage(delegationId, event.response);
         const calls = this.backendRunningResponses.get(delegationId);
         if (calls) {
           this.backendRunningResponses.delete(delegationId);
           for (const callId of calls) this.backendOpenCalls.add(callId);
         }
         this.maybeContinueResponse();
+        this.endBackendResponse(delegationId, { response: event.response, metrics: metric });
         break;
       }
       case 'response.failed':
       case 'response.incomplete': {
-        this.handleResponseUsage(event.response);
+        const metric = this.handleResponseUsage(delegationId, event.response);
         this.logger.warn(
           {
             type: event.type,
@@ -828,12 +867,25 @@ export class GPTLiveSession extends llm.DuplexSession<{
         // goes to the voice model as context instead
         this.backendRunningResponses.delete(delegationId);
         this.maybeContinueResponse();
+        const error = event.response?.error ?? {};
+        const incomplete = event.response?.incomplete_details ?? {};
+        this.endBackendResponse(delegationId, {
+          response: event.response,
+          metrics: metric,
+          error:
+            (typeof error.code === 'string' ? error.code : undefined) ??
+            (typeof incomplete.reason === 'string' ? incomplete.reason : undefined) ??
+            event.type,
+        });
         break;
       }
     }
   }
 
-  private handleResponseUsage(response: ResponsesEvent['response']): void {
+  private handleResponseUsage(
+    delegationId: string | null,
+    response: ResponsesEvent['response'],
+  ): metrics.LLMMetrics | undefined {
     const usage = response?.usage;
     if (usage) {
       const metric: metrics.LLMMetrics = {
@@ -841,7 +893,10 @@ export class GPTLiveSession extends llm.DuplexSession<{
         label: this.duplexModel.label(),
         requestId: response?.id ?? '',
         timestamp: Date.now(),
-        durationMs: 0,
+        durationMs: Math.max(
+          0,
+          Date.now() - (this.backendResponses.get(delegationId)?.startedAt ?? Date.now()),
+        ),
         ttftMs: -1,
         cancelled: false,
         tokensPerSecond: 0,
@@ -857,6 +912,40 @@ export class GPTLiveSession extends llm.DuplexSession<{
         },
       };
       this.emit('metrics_collected', metric);
+      return metric;
+    }
+    return undefined;
+  }
+
+  private endBackendResponse(
+    delegationId: string | null,
+    options: {
+      response?: ResponsesEvent['response'];
+      metrics?: metrics.LLMMetrics;
+      error?: string;
+    },
+  ): void {
+    const backend = this.backendResponses.get(delegationId);
+    if (!backend) return;
+    this.backendResponses.delete(delegationId);
+    backend.endedAt = Date.now();
+    backend.metrics = options.metrics;
+    backend.error = options.error;
+    backend.final =
+      !this.backendRunningResponses.has(delegationId) &&
+      this.backendOpenCalls.size === 0 &&
+      !this.backendResponsePending &&
+      this.backendContinuationRequestId === undefined;
+    if (options.response) {
+      backend.responseId = options.response.id ?? undefined;
+      backend.responseModel = options.response.model ?? undefined;
+    }
+    this.emit('_delegated_response', backend);
+  }
+
+  private endAllBackendResponses(error: string): void {
+    for (const delegationId of [...this.backendResponses.keys()]) {
+      this.endBackendResponse(delegationId, { error });
     }
   }
 
@@ -870,10 +959,12 @@ export class GPTLiveSession extends llm.DuplexSession<{
     )
       return;
     this.backendResponsePending = false;
+    const eventId = shortuuid('response_create_');
+    this.backendContinuationRequestId = eventId;
     this.queueEvent(
       {
         type: 'response.create',
-        event_id: shortuuid('response_create_'),
+        event_id: eventId,
       } satisfies ClientEvent,
       false,
     );
@@ -1038,6 +1129,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
       this.requestConnectionClose?.();
     }
     await this.mainTask;
+    this.endAllBackendResponses('session_closed');
   }
 
   /** Set the initial voice instructions. Changes after session.start are rejected. */
@@ -1106,6 +1198,12 @@ export class GPTLiveSession extends llm.DuplexSession<{
       this.backendResponsePending = true;
       this.maybeContinueResponse();
     }
+  }
+  /** Resend unheard results as one-time commentary when enabled. */
+  override _sendUnheardResultsNote(note: string): void {
+    if (!this.opts.resendUnheardResults) return;
+    this.logger.info({ 'lk.pii.text': note }, 'gpt-live resending results the caller did not hear');
+    this.appendCommentary(note);
   }
   /** Prompt an immediate spoken reply to instructions or the newest typed user message. */
   _generateReply(instructions?: string): void {

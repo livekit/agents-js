@@ -3284,6 +3284,51 @@ type DelayOptions_2 = {
 };
 export { DelayOptions_2 as DelayOptions }
 
+// @internal
+export class _DelegatedResponse {
+    constructor(params: {
+        delegationId: string | null;
+        provider: string;
+        model: string;
+        startedAt: number;
+        endedAt: number;
+        responseId?: string;
+        responseModel?: string;
+        metrics?: LLMMetrics;
+        instructions?: string;
+        text?: string;
+        functionCalls?: FunctionCall[];
+        error?: string;
+        final?: boolean;
+    });
+    // (undocumented)
+    readonly delegationId: string | null;
+    // (undocumented)
+    endedAt: number;
+    // (undocumented)
+    error?: string;
+    // (undocumented)
+    final: boolean;
+    // (undocumented)
+    readonly functionCalls: FunctionCall[];
+    // (undocumented)
+    readonly instructions?: string;
+    // (undocumented)
+    metrics?: LLMMetrics;
+    // (undocumented)
+    readonly model: string;
+    // (undocumented)
+    readonly provider: string;
+    // (undocumented)
+    responseId?: string;
+    // (undocumented)
+    responseModel?: string;
+    // (undocumented)
+    readonly startedAt: number;
+    // (undocumented)
+    text: string;
+}
+
 // @public
 interface DescribesOptions {
     describeOptions(): Readonly<Record<string, unknown>>;
@@ -3440,6 +3485,7 @@ export abstract class DuplexSession<Events extends EventMap = Record<never, neve
     abstract pushAudio(frame: AudioFrame): void;
     pushVideo(_frame: VideoFrame_2): void;
     protected _reportConnectionAcquired(acquireTimeMs: number): void;
+    _sendUnheardResultsNote(_note: string): void;
     abstract get tools(): ToolContext;
     abstract _updateInstructions(instructions: string): Promise<void>;
     abstract _updateOptions(options: {
@@ -3477,6 +3523,7 @@ export type DuplexSessionCallbacks = {
     session_reconnected: (event: RealtimeSessionReconnectedEvent) => void;
     metrics_collected: (event: RealtimeModelMetrics | LLMMetrics) => void;
     error: (event: RealtimeModelError) => void;
+    _delegated_response: (event: _DelegatedResponse) => void;
 };
 
 // @public (undocumented)
@@ -5302,6 +5349,7 @@ declare namespace llm {
         ToolType,
         AsyncToolset,
         AsyncToolsetCreateOptions,
+        _DelegatedResponse,
         DuplexModel,
         DuplexSession,
         DuplexAudioFrame,
@@ -6150,6 +6198,7 @@ type OpenAIDuplexModels = 'openai/gpt-live-1';
 interface OpenAIDuplexOptions {
     decisionsOptions?: DecisionsOptions;
     delegation?: 'responses' | 'client' | 'decisions';
+    resendUnheardResults?: boolean;
     responsesOptions?: OpenAIResponsesOptions;
     triggers?: DecisionsTrigger[];
 }
@@ -6702,6 +6751,7 @@ export abstract class RealtimeSession extends EventEmitter {
     get realtimeModel(): RealtimeModel;
     // (undocumented)
     protected _realtimeModel: RealtimeModel;
+    _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void>;
     // (undocumented)
     setInputAudioStream(audioStream: ReadableStream_2<AudioFrame>): void;
     startUserActivity(): void;

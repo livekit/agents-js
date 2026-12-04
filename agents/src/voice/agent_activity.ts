@@ -28,6 +28,7 @@ import {
   instructionsEqual,
   renderInstructions,
 } from '../llm/chat_context.js';
+import type { _DelegatedResponse } from '../llm/delegation.js';
 import { DuplexRealtimeAdapter, DuplexRealtimeSession } from '../llm/duplex_adapter.js';
 import { AsyncToolset, type Toolset } from '../llm/index.js';
 import {
@@ -143,8 +144,10 @@ import {
 } from './events.js';
 import type { ToolExecutionOutput, ToolOutput, _TTSGenerationData } from './generation.js';
 import {
+  UNHEARD_RESULTS_NOTE_ID,
   type _AudioOut,
   type _TextOut,
+  _UnheardResults,
   _injectRunningToolCalls,
   _stripRunningToolCalls,
   applyInstructionsModality,
@@ -640,6 +643,10 @@ export class AgentActivity implements RecognitionHooks {
   // model to auto-generate a tool reply (autoToolReplyGeneration=true).
   private pendingAutoToolReplyFut?: Future<void, never>;
   private autoToolReplyTurn = new AutoToolReplyTurnHold();
+  private rtUserTurnCount = 0;
+  private rtChatCtxLock?: Mutex;
+  /** @internal Results that must be carried into a reply the user hears. */
+  readonly _unheardResults = new _UnheardResults();
   private lock = new Mutex();
   private inlineTaskLock = new Mutex();
   private audioStream = new MultiInputStream<AudioFrame>();
@@ -693,6 +700,10 @@ export class AgentActivity implements RecognitionHooks {
   private readonly onRealtimeInputAudioTranscriptionCompleted = (
     ev: InputTranscriptionCompleted,
   ): void => this.onInputAudioTranscriptionCompleted(ev);
+
+  private readonly onDelegatedResponse = (ev: _DelegatedResponse): void => {
+    this._unheardResults.add([ev]);
+  };
 
   private readonly onModelError = (ev: RealtimeModelError | STTError | TTSError | LLMError): void =>
     this.onError(ev);
@@ -986,6 +997,7 @@ export class AgentActivity implements RecognitionHooks {
       );
       this.realtimeSession!.on('metrics_collected', this.onMetricsCollected);
       this.realtimeSession!.on('error', this.onModelError);
+      this.realtimeSession!.on('_delegated_response', this.onDelegatedResponse);
 
       // skip the update if the session is reused and no mid-session update is supported
       // this means the content is the same as the previous session
@@ -1239,6 +1251,7 @@ export class AgentActivity implements RecognitionHooks {
           );
           this.realtimeSession.off('metrics_collected', this.onMetricsCollected);
           this.realtimeSession.off('error', this.onModelError);
+          this.realtimeSession.off('_delegated_response', this.onDelegatedResponse);
           resources.rtSession = this.realtimeSession;
           this.realtimeSession = undefined; // prevent _closeSessionResources from closing it
         }
@@ -1399,20 +1412,21 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
-    chatCtx = chatCtx.copy({ toolCtx: this.toolCtx });
+    await this.withRealtimeChatCtxLock(async () => {
+      chatCtx = chatCtx.copy({ toolCtx: this.toolCtx });
+      this.agent._chatCtx = chatCtx;
 
-    this.agent._chatCtx = chatCtx;
-
-    if (this.realtimeSession) {
-      removeInstructions(chatCtx);
-      await this.realtimeSession.updateChatCtx(chatCtx);
-    } else {
-      updateInstructions({
-        chatCtx,
-        instructions: this.agent.instructions,
-        addIfMissing: true,
-      });
-    }
+      if (this.realtimeSession) {
+        removeInstructions(chatCtx);
+        await this.realtimeSession.updateChatCtx(chatCtx);
+      } else {
+        updateInstructions({
+          chatCtx,
+          instructions: this.agent.instructions,
+          addIfMissing: true,
+        });
+      }
+    });
   }
 
   async updateInstructions(instructions: string | Instructions): Promise<void> {
@@ -2067,6 +2081,7 @@ export class AgentActivity implements RecognitionHooks {
   // -- Realtime Session events --
 
   onInputSpeechStarted(_ev: InputSpeechStartedEvent): void {
+    this.rtUserTurnCount += 1;
     this.logger.info('onInputSpeechStarted');
 
     // Bundled-default VAD is treated as absent here so the realtime
@@ -2150,6 +2165,42 @@ export class AgentActivity implements RecognitionHooks {
       // answered it, and the turn it belongs to began before that reply
       this.agent._chatCtx.insert(message);
       this.agentSession._conversationItemAdded(message);
+    }
+  }
+
+  /** @internal */
+  _trackUnheardResults(items: Iterable<ChatItem>): void {
+    this._unheardResults.add(items);
+  }
+
+  private async onRealtimeReplyEnded(options: {
+    generatedAt: number;
+    text: string;
+    interrupted: boolean;
+  }): Promise<void> {
+    if (!this._unheardResults.hasResults || !this.realtimeSession) return;
+    const note = this._unheardResults.onReplyEnded({
+      ...options,
+      duplex: this.rtOverlappingSpeechEnabled,
+    });
+    if (note === undefined) return;
+    const realtimeSession = this.realtimeSession;
+
+    try {
+      await this.withRealtimeChatCtxLock(async () => {
+        await realtimeSession._sendUnheardResultsNote(this.agent._chatCtx, note);
+      });
+    } catch (error) {
+      this.logger.warn({ error }, 'failed to note unheard results');
+    }
+  }
+
+  private async withRealtimeChatCtxLock<T>(callback: () => Promise<T>): Promise<T> {
+    const unlock = await (this.rtChatCtxLock ??= new Mutex()).lock();
+    try {
+      return await callback();
+    } finally {
+      unlock();
     }
   }
 
@@ -4109,6 +4160,13 @@ export class AgentActivity implements RecognitionHooks {
 
     chatCtx = chatCtx.copy();
 
+    // A reply can only tell results that were in its request when generation began.
+    let newestOutputAt = chatCtx.items.reduce(
+      (latest, item) =>
+        item.type === 'function_call_output' ? Math.max(latest, item.createdAt) : latest,
+      0,
+    );
+
     // Insert new message into temporary chat context for LLM inference
     if (newMessage) {
       chatCtx.insert(newMessage);
@@ -4162,6 +4220,17 @@ export class AgentActivity implements RecognitionHooks {
 
     const runningCalls = getRunningTasks(this.agentSession);
     _injectRunningToolCalls(chatCtx, runningCalls);
+    if (newMessage) this._unheardResults.onUserMessage(newMessage);
+    const unheardNote = this._unheardResults.note();
+    if (unheardNote !== undefined) {
+      chatCtx.addMessage({
+        id: UNHEARD_RESULTS_NOTE_ID,
+        role: 'system',
+        content: unheardNote,
+      });
+      // The note carries every tracked result, including outputs absent from this snapshot.
+      newestOutputAt = Date.now();
+    }
     const tasks: Array<Task<void>> = [];
     const deltaScope = this.agentSession.sessionOptions.recordingOptions.inputDelta
       ? this.inputDeltaTracker.begin()
@@ -4314,6 +4383,15 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      // An unscheduled preemptive attempt was never a reply to the user.
+      if (speechHandle.scheduled) {
+        this._unheardResults.onReplyEnded({
+          generatedAt: newestOutputAt,
+          text: '',
+          interrupted: true,
+          duplex: false,
+        });
+      }
       replyAbortController.abort();
       await cancelAndWait(tasks);
       return;
@@ -4337,6 +4415,18 @@ export class AgentActivity implements RecognitionHooks {
     await speechHandle.waitIfNotInterrupted(authorizationTasks);
     speechHandle._clearAuthorization();
     recordQueueWait(speechHandle);
+
+    if (speechHandle.interrupted) {
+      this._unheardResults.onReplyEnded({
+        generatedAt: newestOutputAt,
+        text: '',
+        interrupted: true,
+        duplex: false,
+      });
+      replyAbortController.abort();
+      await cancelAndWait(tasks);
+      return;
+    }
 
     const replyStartedAt = Date.now();
 
@@ -4620,6 +4710,13 @@ export class AgentActivity implements RecognitionHooks {
 
       const forwardedText = segmentOutputs.map(forwardedTextFor).join('');
 
+      this._unheardResults.onReplyEnded({
+        generatedAt: newestOutputAt,
+        text: forwardedText,
+        interrupted: true,
+        duplex: false,
+      });
+
       if (forwardedText) {
         hasSpeechMessage = true;
         const message = ChatMessage.create({
@@ -4661,6 +4758,12 @@ export class AgentActivity implements RecognitionHooks {
 
     const forwardedText = segmentOutputs.map(forwardedTextFor).join('');
     const ttsFailed = segmentOutputs.some((output) => output.ttsFailed);
+    this._unheardResults.onReplyEnded({
+      generatedAt: newestOutputAt,
+      text: forwardedText,
+      interrupted: ttsFailed,
+      duplex: false,
+    });
     if (forwardedText) {
       hasSpeechMessage = true;
       const message = ChatMessage.create({
@@ -4757,6 +4860,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (functionToolsExecutedEvent.hasToolReply && !this.agentSession._closing) {
       _stripRunningToolCalls(chatCtx);
+      chatCtx.items = chatCtx.items.filter((item) => item.id !== UNHEARD_RESULTS_NOTE_ID);
       chatCtx.insert(toolMessages);
 
       // Increment step count on the existing handle.
@@ -4895,6 +4999,9 @@ export class AgentActivity implements RecognitionHooks {
     inferenceSpan: Span;
   }): Promise<void> {
     const { speechHandle } = stateLease;
+    const rtUserTurnCount = this.rtUserTurnCount;
+    // This generation is about the results the model held now, not when playout ends.
+    const generatedAt = Date.now();
 
     // the turn's id, not this step's handle: a model-generated tool reply continues its parent
     span.setAttribute(traceTypes.ATTR_SPEECH_ID, speechHandle._turnSpeechId);
@@ -4954,6 +5061,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      await this.onRealtimeReplyEnded({ generatedAt, text: '', interrupted: true });
       return;
     }
 
@@ -5163,6 +5271,7 @@ export class AgentActivity implements RecognitionHooks {
       }
     };
 
+    let messagesLeftOut = false;
     const processMessages = async (abortController: AbortController, outputs: MessageOutput[]) => {
       const abortMessages = () => abortController.abort();
       replyAbortController.signal.addEventListener('abort', abortMessages, {
@@ -5173,6 +5282,7 @@ export class AgentActivity implements RecognitionHooks {
       try {
         for await (const msg of input.stream) {
           if (speechHandle.interrupted) {
+            messagesLeftOut = true;
             break;
           }
           const output = await processOneMessage(msg, abortController);
@@ -5199,10 +5309,19 @@ export class AgentActivity implements RecognitionHooks {
 
     const addRealtimeMessageOutputs = (outputs: MessageOutput[]) => {
       const traceTextParts: string[] = [];
+      const cutOff =
+        this.rtOverlappingSpeechEnabled &&
+        (this.rtUserTurnCount > rtUserTurnCount || this.agentSession.userState === 'speaking');
+      let anySkipped = messagesLeftOut;
+      let anyCut = false;
       for (const output of outputs) {
-        if (output.played === 'skipped') continue;
+        if (output.played === 'skipped') {
+          anySkipped = true;
+          continue;
+        }
 
-        const interrupted = output.played === 'partial';
+        const interrupted = output.played === 'partial' || cutOff;
+        anyCut ||= interrupted;
         const forwardedText = forwardedTextFor(output);
 
         if (interrupted && realtimeModel.capabilities.messageTruncation) {
@@ -5250,6 +5369,11 @@ export class AgentActivity implements RecognitionHooks {
       if (traceTextParts.length > 0) {
         span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, traceTextParts.join('\n'));
       }
+      return {
+        text: traceTextParts.join(' '),
+        interrupted:
+          anyCut || anySkipped || (speechHandle.interrupted && traceTextParts.length === 0),
+      };
     };
 
     const toolCallInput = createActivityInput(ev.functionStream, replyAbortController.signal);
@@ -5324,12 +5448,16 @@ export class AgentActivity implements RecognitionHooks {
       );
       replyAbortController.abort();
       await cancelAndWait(tasks);
-      addRealtimeMessageOutputs(messageOutputs);
+      const completion = addRealtimeMessageOutputs(messageOutputs);
+      await this.onRealtimeReplyEnded({ generatedAt, ...completion });
 
-      const anySkipped = messageOutputs.some((output) => output.played === 'skipped');
+      const anySkipped =
+        messagesLeftOut || messageOutputs.some((output) => output.played === 'skipped');
       if (anySkipped && realtimeModel.capabilities.midSessionChatCtxUpdate) {
         try {
-          await realtimeSession.updateChatCtx(this.agent._chatCtx);
+          await this.withRealtimeChatCtxLock(() =>
+            realtimeSession.updateChatCtx(this.agent._chatCtx),
+          );
         } catch (error) {
           this.logger.warn(
             { error },
@@ -5346,10 +5474,12 @@ export class AgentActivity implements RecognitionHooks {
 
       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
       if (interruptedOutputs.length > 0) {
-        const chatCtx = realtimeSession.chatCtx.copy();
-        chatCtx.items.push(...interruptedOutputs);
         try {
-          await realtimeSession.updateChatCtx(chatCtx);
+          await this.withRealtimeChatCtxLock(async () => {
+            const chatCtx = realtimeSession.chatCtx.copy();
+            chatCtx.items.push(...interruptedOutputs);
+            await realtimeSession.updateChatCtx(chatCtx);
+          });
         } catch (error) {
           this.logger.warn(
             { error },
@@ -5362,7 +5492,8 @@ export class AgentActivity implements RecognitionHooks {
       return;
     }
 
-    addRealtimeMessageOutputs(messageOutputs);
+    const completion = addRealtimeMessageOutputs(messageOutputs);
+    await this.onRealtimeReplyEnded({ generatedAt, ...completion });
 
     let endedAgentSpeechBeforeTool = false;
     const toolBusy = !executeToolsTask.done || toolOutput.output.length > 0;
@@ -5448,9 +5579,6 @@ export class AgentActivity implements RecognitionHooks {
           await new ThrowsPromise<void, never>((resolve) => setImmediate(resolve));
         }
       }
-      const chatCtx = realtimeSession.chatCtx.copy();
-      chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
-
       // Also commit the outputs to the agent's own chat context. The FunctionCall items were
       // added by onToolExecutionStarted, so without this the agent ctx keeps dangling calls with
       // no results — breaking history summarization (which distills tool results) and agent
@@ -5500,7 +5628,11 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       try {
-        await realtimeSession.updateChatCtx(chatCtx);
+        await this.withRealtimeChatCtxLock(async () => {
+          const chatCtx = realtimeSession.chatCtx.copy();
+          chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
+          await realtimeSession.updateChatCtx(chatCtx);
+        });
       } catch (error) {
         this.logger.warn(
           { error },
@@ -5729,13 +5861,16 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (userInput) {
-      const chatCtx = this.realtimeSession.chatCtx.copy();
-      const message = chatCtx.addMessage({
-        role: 'user',
-        content: userInput,
-      });
+      let message: ChatMessage | undefined;
       try {
-        await this.realtimeSession.updateChatCtx(chatCtx);
+        await this.withRealtimeChatCtxLock(async () => {
+          const chatCtx = this.realtimeSession!.chatCtx.copy();
+          message = chatCtx.addMessage({
+            role: 'user',
+            content: userInput,
+          });
+          await this.realtimeSession!.updateChatCtx(chatCtx);
+        });
       } catch (error) {
         if (error instanceof RealtimeError) {
           this.logger.warn(
@@ -5751,8 +5886,10 @@ export class AgentActivity implements RecognitionHooks {
           return;
         }
       }
-      this.agent._chatCtx.insert(message);
-      this.agentSession._conversationItemAdded(message);
+      if (message) {
+        this.agent._chatCtx.insert(message);
+        this.agentSession._conversationItemAdded(message);
+      }
     }
 
     // inside onEnter, hide flagged tools even when no tools were passed (fall back to this.tools)
@@ -5792,6 +5929,7 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       const generateReplyAbortController = new AbortController();
+      const requestedAt = Date.now();
       const generationPromise = this.realtimeSession.generateReply(
         instructions !== undefined
           ? renderInstructions(instructions, speechHandle.inputDetails.modality)
@@ -5806,6 +5944,11 @@ export class AgentActivity implements RecognitionHooks {
       await speechHandle.waitIfNotInterrupted([generationPromise]);
       if (speechHandle.interrupted) {
         generateReplyAbortController.abort();
+        await this.onRealtimeReplyEnded({
+          generatedAt: requestedAt,
+          text: '',
+          interrupted: true,
+        });
         return;
       }
 
@@ -6584,6 +6727,7 @@ export class AgentActivity implements RecognitionHooks {
         'input_audio_transcription_completed',
         this.onRealtimeInputAudioTranscriptionCompleted,
       );
+      this.realtimeSession.off('_delegated_response', this.onDelegatedResponse);
     }
 
     if (this.stt instanceof STT) {

@@ -599,6 +599,7 @@ interface GPTLiveModelOptions {
     delegation?: DelegationTarget;
     maxSessionDuration?: number | null;
     model?: string;
+    resendUnheardResults?: boolean;
     responsesOptions?: ResponsesDelegationOptions;
     triggers?: DecisionsTrigger[];
     voice?: GPTLiveVoices | (string & NonNullable<unknown>) | Record<string, unknown>;
@@ -636,6 +637,7 @@ class GPTLiveSession extends llm_2.DuplexSession<{
     muteInput(): void;
     pushAudio(frame: AudioFrame): void;
     sendEvent(event: ClientEvent_2 | Record<string, unknown>): void;
+    _sendUnheardResultsNote(note: string): void;
     get sessionId(): string | undefined;
     get tools(): llm_2.ToolContext;
     unmuteInput(): void;
@@ -1485,6 +1487,8 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     protected resolveDeletedItemId(itemId: string): string;
     // (undocumented)
     sendEvent(command: api_proto.ClientEvent): void;
+    // (undocumented)
+    _sendUnheardResultsNote(chatCtx: llm_2.ChatContext, note: string): Promise<void>;
     // @internal (undocumented)
     protected get socketHandoffState(): {
         canObserveTurns: boolean;
@@ -1840,6 +1844,12 @@ interface ResponsesEvent {
         call_id?: string | null;
         name?: string | null;
         arguments?: string | null;
+        status?: string | null;
+        content?: Array<{
+            type?: string | null;
+            text?: string | null;
+            refusal?: string | null;
+        }> | null;
     } | null;
     // (undocumented)
     response?: {

@@ -1214,6 +1214,46 @@ describe('RealtimeSession chat context update events', () => {
   });
 });
 
+describe('RealtimeSession unheard results note', () => {
+  type UnheardResultsSession = {
+    chatCtx: llm.ChatContext;
+    updateChatCtx: ReturnType<typeof vi.fn>;
+    _sendUnheardResultsNote: RealtimeSession['_sendUnheardResultsNote'];
+  };
+
+  function createUnheardResultsSession(chatCtx: llm.ChatContext): UnheardResultsSession {
+    const session = Object.create(RealtimeSession.prototype) as UnheardResultsSession;
+    Object.defineProperty(session, 'chatCtx', { value: chatCtx });
+    session.updateChatCtx = vi.fn().mockResolvedValue(undefined);
+    return session;
+  }
+
+  it('replaces the note before it', async () => {
+    const session = createUnheardResultsSession(llm.ChatContext.empty());
+    const chatCtx = new llm.ChatContext([
+      new llm.ChatMessage({ role: 'user', content: 'Cancel it.' }),
+    ]);
+    await session._sendUnheardResultsNote(chatCtx, 'first');
+    chatCtx.addMessage({ role: 'user', content: 'Reschedule.' });
+    await session._sendUnheardResultsNote(chatCtx, 'again');
+
+    const texts = chatCtx.items.map((item) =>
+      item.type === 'message' ? item.textContent : undefined,
+    );
+    expect(texts).toEqual(['Cancel it.', 'Reschedule.', 'again']);
+  });
+
+  it('keeps items only the model has', async () => {
+    const callerTurn = new llm.ChatMessage({ role: 'user', content: [] });
+    const session = createUnheardResultsSession(new llm.ChatContext([callerTurn]));
+    await session._sendUnheardResultsNote(llm.ChatContext.empty(), 'note');
+
+    const synced = session.updateChatCtx.mock.calls[0]![0] as llm.ChatContext;
+    expect(synced.items[0]!.id).toBe(callerTurn.id);
+    expect((synced.items.at(-1) as llm.ChatMessage).textContent).toBe('note');
+  });
+});
+
 describe('RealtimeSession initial session options', () => {
   afterEach(() => {
     vi.restoreAllMocks();
