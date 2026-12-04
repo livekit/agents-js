@@ -16,7 +16,8 @@ pnpm add @livekit/agents-plugin-nvidia
 
 ## Prerequisites
 
-Use an NVIDIA API key through `NVIDIA_API_KEY`, or connect to a self-hosted
+Use an NVIDIA API key through `NVIDIA_API_KEY`, supply `metadataCallback` for custom
+authentication, or connect to a self-hosted
 [NIM](https://developer.nvidia.com/nim) server with `useSsl: false`.
 
 ## Usage
@@ -51,7 +52,61 @@ Sortformer-based model, such as the default model, to label final transcripts wi
 speaker ID (`S<tag>`). Each word also carries its own speaker ID, so mixed-speaker
 transcripts keep word-level attribution. `maxSpeakerCount` limits the number of speakers.
 
-Authentication metadata is sent only over TLS, matching the Python Riva client.
+Built-in `apiKey` and `functionId` metadata is sent only over TLS, matching the Python
+Riva client.
+
+## Custom gRPC metadata
+
+Both STT and TTS accept an async `metadataCallback` returning `grpc.Metadata` for
+endpoints with custom authentication or routing headers. For example, SAP AI Core
+uses `authorization`, `deployment-id`, and `ai-resource-group` metadata.
+
+The application resolves the deployment endpoints and IDs and supplies `getToken()`,
+an async function that returns a valid cached OAuth access token and renews it when
+needed. Replace the example hosts, deployment IDs, and resource group with your
+deployment settings. Pass `server` as `host:port` from the deployment URL, omitting
+the HTTPS scheme and path, and enable TLS with `useSsl: true`.
+
+```typescript
+import { Metadata } from '@grpc/grpc-js';
+import * as nvidia from '@livekit/agents-plugin-nvidia';
+
+// getToken() is supplied by your application's OAuth token cache.
+async function metadataFor(deploymentId: string): Promise<Metadata> {
+  const metadata = new Metadata();
+  metadata.set('authorization', `Bearer ${await getToken()}`);
+  metadata.set('deployment-id', deploymentId);
+  metadata.set('ai-resource-group', 'default');
+  return metadata;
+}
+
+const stt = new nvidia.STT({
+  server: 'your-stt-grpc-host:443',
+  useSsl: true,
+  model: '',
+  metadataCallback: () => metadataFor('your-stt-deployment-id'),
+});
+
+const tts = new nvidia.TTS({
+  server: 'your-tts-grpc-host:443',
+  useSsl: true,
+  metadataCallback: () => metadataFor('your-tts-deployment-id'),
+});
+```
+
+The callback supplies the complete outgoing metadata. When it is configured, an
+NVIDIA API key is not required and the plugin does not add its default
+`authorization` or `function-id` headers.
+
+The plugin awaits the callback before every new gRPC call, including STT
+reconnections, model and voice discovery, and each TTS sentence request. Metadata
+is supplied when a streaming RPC starts; it is not updated for individual audio
+chunks within that RPC. Token caching and renewal remain with the application.
+
+When constructing `Metadata`, the application and plugin must share the same
+installed copy of `@grpc/grpc-js`. Align and deduplicate this dependency so both
+use the same `Metadata` constructor; matching versions alone does not guarantee
+that separately loaded copies share the same class.
 
 ## Protocol definitions
 
