@@ -8,11 +8,14 @@ import {
   AudioByteStream,
   ConnectionPool,
   Future,
+  type TimedString,
+  createTimedString,
   log,
   shortuuid,
   tokenize,
   tts,
 } from '@livekit/agents';
+import type { AudioFrame } from '@livekit/rtc-node';
 import { decode, encode } from '@msgpack/msgpack';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
@@ -90,6 +93,20 @@ export interface TTSOptions {
   /** Early stopping threshold for batch processing (0-1). */
   earlyStopThreshold?: number;
   tokenizer?: tokenize.SentenceTokenizer;
+  /**
+   * Connect to Fish's `/v1/tts/live/with-timestamp` socket and hand the word-level
+   * alignment of each reply to the framework, so transcript synchronization follows the
+   * words as they are spoken instead of an assumed speaking rate. Defaults to false.
+   *
+   * The audio is the same as on `/v1/tts/live`. The TTS reports `alignedTranscript`, so
+   * with the session's `useTtsAlignedTranscript` on (its default) the transcript is
+   * built from the words Fish read, which are Fish's normalization of the text (`Dr.`
+   * comes back as `Dr`, `$1,250.99` as `1`, `250`, `99`), and the text of a chunk
+   * Fish returned no alignment for is missing from it. Set `useTtsAlignedTranscript` to
+   * false to keep the text the LLM wrote. The option is fixed when the TTS is
+   * constructed.
+   */
+  wordTimestamps?: boolean;
 }
 
 interface ResolvedTTSOptions {
@@ -113,6 +130,7 @@ interface ResolvedTTSOptions {
   conditionOnPreviousChunks?: boolean;
   earlyStopThreshold?: number;
   tokenizer: tokenize.SentenceTokenizer;
+  wordTimestamps: boolean;
 }
 
 const DEFAULT_OPTS: Omit<ResolvedTTSOptions, 'apiKey' | 'tokenizer'> = {
@@ -127,7 +145,75 @@ const DEFAULT_OPTS: Omit<ResolvedTTSOptions, 'apiKey' | 'tokenizer'> = {
   mp3Bitrate: 64,
   opusBitrate: 64000,
   normalize: true,
+  wordTimestamps: false,
 };
+
+/** One entry of `alignment.segments` in a `/v1/tts/live/with-timestamp` audio event. */
+interface FishAlignmentSegment {
+  text: string;
+  /** Seconds from the start of the chunk. */
+  start: number;
+  /** Seconds from the start of the chunk. */
+  end: number;
+}
+
+// Hangul, kana and Han: the scripts that are written without a space between words.
+const UNSPACED_SCRIPT_END = /[\u1100-\u11ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/u;
+
+/**
+ * Keeps track of the cumulative alignment snapshots of `/v1/tts/live/with-timestamp` and
+ * turns them into words that are handed out once.
+ *
+ * Every audio event carries the alignment of one text chunk (`chunk_seq`) as it stands,
+ * and a non-null snapshot replaces the earlier one, so the same words arrive again with
+ * each event of the chunk. The framework appends what it is given, so only the words
+ * beyond the ones already handed out are returned. A later correction of the time of a
+ * word that went out is not passed on.
+ */
+class WordTimestampTracker {
+  #chunkSeq = -1;
+  #handedOut = 0;
+
+  /** The new words of an audio event, with times from the start of the reply's audio. */
+  take(event: Record<string, unknown>): TimedString[] {
+    const chunkSeq = event.chunk_seq;
+    const offsetSec = event.chunk_audio_offset_sec;
+    const alignment = event.alignment as { segments?: FishAlignmentSegment[] } | null | undefined;
+    if (typeof chunkSeq !== 'number' || !Number.isInteger(chunkSeq)) return [];
+    if (typeof offsetSec !== 'number' || !Number.isFinite(offsetSec)) return [];
+    // `chunk_seq` never goes down, so a larger one means the chunks before it are finished.
+    if (chunkSeq > this.#chunkSeq) {
+      this.#chunkSeq = chunkSeq;
+      this.#handedOut = 0;
+    } else if (chunkSeq < this.#chunkSeq) {
+      return [];
+    }
+    const segments = alignment?.segments;
+    if (!Array.isArray(segments)) return [];
+
+    const words: TimedString[] = [];
+    for (const segment of segments.slice(this.#handedOut)) {
+      if (
+        typeof segment?.text !== 'string' ||
+        !Number.isFinite(segment.start) ||
+        !Number.isFinite(segment.end)
+      ) {
+        continue;
+      }
+      // Fish's segments carry no whitespace; keep the words of a spaced script apart.
+      const spaced = /\s$/u.test(segment.text) || UNSPACED_SCRIPT_END.test(segment.text);
+      words.push(
+        createTimedString({
+          text: spaced ? segment.text : `${segment.text} `,
+          startTime: offsetSec + segment.start,
+          endTime: offsetSec + segment.end,
+        }),
+      );
+    }
+    this.#handedOut = Math.max(this.#handedOut, segments.length);
+    return words;
+  }
+}
 
 const validateChunkLength = (chunkLength: number) => {
   if (!Number.isFinite(chunkLength) || chunkLength < 100 || chunkLength > 300) {
@@ -235,7 +321,8 @@ export class TTS extends tts.TTS {
       normalizeLoudness = undefined;
     }
 
-    super(sampleRate, NUM_CHANNELS, { streaming: true });
+    const wordTimestamps = opts.wordTimestamps ?? DEFAULT_OPTS.wordTimestamps;
+    super(sampleRate, NUM_CHANNELS, { streaming: true, alignedTranscript: wordTimestamps });
 
     // min_sentence_len=1 emits each sentence as soon as the next one starts,
     // rather than batching short sentences together — minimizes TTFB on the
@@ -264,6 +351,7 @@ export class TTS extends tts.TTS {
       conditionOnPreviousChunks: opts.conditionOnPreviousChunks,
       earlyStopThreshold: opts.earlyStopThreshold,
       tokenizer,
+      wordTimestamps,
     };
 
     this.#pool = new ConnectionPool<WebSocket>({
@@ -382,7 +470,8 @@ export class TTS extends tts.TTS {
   }
 
   async #connectWebSocket(timeoutMs: number): Promise<WebSocket> {
-    const wsUrl = `${this.#opts.baseURL.replace(/^http/, 'ws')}/v1/tts/live`;
+    const path = this.#opts.wordTimestamps ? '/v1/tts/live/with-timestamp' : '/v1/tts/live';
+    const wsUrl = `${this.#opts.baseURL.replace(/^http/, 'ws')}${path}`;
     const model = this.#opts.model;
     const ws = await connectWebSocket({
       url: wsUrl,
@@ -601,6 +690,16 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     };
 
     const recvTask = async (ws: WebSocket) => {
+      // Words of the alignment that no audio frame has carried yet. They ride on the next
+      // frame; a word that arrives after the last frame has none to ride on and is dropped.
+      const wordTimestamps = this.#opts.wordTimestamps ? new WordTimestampTracker() : undefined;
+      let pendingWords: TimedString[] = [];
+      const putFrame = (frame: AudioFrame, final: boolean) => {
+        const timedTranscripts = pendingWords.length > 0 ? pendingWords : undefined;
+        pendingWords = [];
+        this.queue.put({ requestId, segmentId: requestId, frame, final, timedTranscripts });
+      };
+
       // No per-receive timeout: Fish has natural inter-sentence gaps that can
       // exceed connOptions.timeoutMs when the LLM is slow.
       const onMessage = (raw: RawData) => {
@@ -623,10 +722,11 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
         const event = parsed.event as string | undefined;
         if (event === 'audio') {
+          if (wordTimestamps) pendingWords.push(...wordTimestamps.take(parsed));
           const audio = parsed.audio as Uint8Array | undefined;
           if (audio && audio.byteLength > 0) {
             for (const frame of bstream.write(audio)) {
-              this.queue.put({ requestId, segmentId: requestId, frame, final: false });
+              putFrame(frame, false);
             }
           }
         } else if (event === 'finish') {
@@ -642,12 +742,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           }
           const remainingFrames = [...bstream.flush()];
           for (const [idx, frame] of remainingFrames.entries()) {
-            this.queue.put({
-              requestId,
-              segmentId: requestId,
-              frame,
-              final: idx === remainingFrames.length - 1,
-            });
+            putFrame(frame, idx === remainingFrames.length - 1);
           }
           if (!this.queue.closed) {
             this.queue.put(SynthesizeStream.END_OF_STREAM);

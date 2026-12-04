@@ -756,3 +756,189 @@ describe('FishAudio streaming', () => {
     }
   });
 });
+
+describe('FishAudio word timestamps', () => {
+  // 100 ms of 24 kHz mono PCM, which is exactly one frame.
+  const FRAME_BYTES = 4800;
+
+  const audioEvent = (
+    fields: {
+      frames?: number;
+      chunkSeq: number;
+      offsetSec: number;
+      segments?: { text: string; start: number; end: number }[] | null;
+    } = { chunkSeq: 0, offsetSec: 0 },
+  ) =>
+    encode({
+      event: 'audio',
+      audio: Buffer.alloc((fields.frames ?? 0) * FRAME_BYTES),
+      content: 'unused',
+      alignment: fields.segments ? { segments: fields.segments, audio_duration: 1 } : null,
+      chunk_seq: fields.chunkSeq,
+      chunk_audio_offset_sec: fields.offsetSec,
+    });
+
+  /** Serve one turn: the events go out when the client has sent `stop`, then `finish`. */
+  async function runTurn(events: Uint8Array[], opts: ConstructorParameters<typeof TTS>[0] = {}) {
+    const { wss, baseURL } = await startWebSocketServer();
+    const paths: (string | undefined)[] = [];
+    wss.on('connection', (ws, req) => {
+      paths.push(req.url);
+      ws.on('message', (raw) => {
+        const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+        if (message.event !== 'stop') return;
+        for (const event of events) ws.send(event);
+        ws.send(encode({ event: 'finish', reason: 'stop' }));
+      });
+    });
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL, ...opts });
+    try {
+      const audio = await synthesizeTurn(fishAudio, 'hello world.');
+      return { audio, paths, capabilities: fishAudio.capabilities };
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  }
+
+  const words = (audio: tts.SynthesizedAudio[]) =>
+    audio.flatMap((event) =>
+      (event.timedTranscripts ?? []).map((word) => [word.text, word.startTime, word.endTime]),
+    );
+
+  it('stays on /v1/tts/live and reports no aligned transcript by default', async () => {
+    const { audio, paths, capabilities } = await runTurn([
+      audioEvent({
+        frames: 1,
+        chunkSeq: 0,
+        offsetSec: 0,
+        segments: [{ text: 'Hello', start: 0, end: 0.4 }],
+      }),
+    ]);
+
+    expect(paths).toEqual(['/v1/tts/live']);
+    expect(capabilities.alignedTranscript).toBeFalsy();
+    expect(audio.length).toBeGreaterThan(0);
+    expect(words(audio)).toEqual([]);
+  });
+
+  it('connects to /v1/tts/live/with-timestamp and reports an aligned transcript when asked', async () => {
+    const { paths, capabilities } = await runTurn([], { wordTimestamps: true });
+
+    expect(paths).toEqual(['/v1/tts/live/with-timestamp']);
+    expect(capabilities.alignedTranscript).toBe(true);
+  });
+
+  it('hands out each word once with times from the start of the reply', async () => {
+    const { audio } = await runTurn(
+      [
+        // Cumulative snapshots of chunk 0: the second repeats "Hello" and adds "there.".
+        audioEvent({
+          frames: 1,
+          chunkSeq: 0,
+          offsetSec: 0,
+          segments: [{ text: 'Hello', start: 0, end: 0.4 }],
+        }),
+        audioEvent({
+          frames: 1,
+          chunkSeq: 0,
+          offsetSec: 0,
+          segments: [
+            { text: 'Hello', start: 0, end: 0.45 },
+            { text: 'there.', start: 0.45, end: 0.9 },
+          ],
+        }),
+        // Chunk 1 starts 1.2 s into the audio; its times are relative to that.
+        audioEvent({
+          frames: 1,
+          chunkSeq: 1,
+          offsetSec: 1.2,
+          segments: [{ text: 'Bye.', start: 0.1, end: 0.5 }],
+        }),
+      ],
+      { wordTimestamps: true },
+    );
+
+    // The corrected end of "Hello" (0.45) is not passed on: the word went out with 0.4.
+    expect(words(audio)).toEqual([
+      ['Hello ', 0, 0.4],
+      ['there. ', 0.45, 0.9],
+      ['Bye. ', 1.3, 1.7],
+    ]);
+  });
+
+  it('rides the words on the next frame, and the last ones on the frame the finish releases', async () => {
+    const { audio } = await runTurn(
+      [
+        // Alignment before any audio of its own: nothing to carry it yet.
+        audioEvent({
+          chunkSeq: 0,
+          offsetSec: 0,
+          segments: [{ text: 'One', start: 0, end: 0.3 }],
+        }),
+        // A null snapshot takes nothing away and adds nothing; the audio comes with it.
+        audioEvent({ frames: 1, chunkSeq: 0, offsetSec: 0, segments: null }),
+        // Audio that is not a whole frame stays in the buffer until the finish flushes it.
+        encode({
+          event: 'audio',
+          audio: Buffer.alloc(100),
+          content: 'unused',
+          alignment: {
+            segments: [
+              { text: 'One', start: 0, end: 0.3 },
+              { text: 'two', start: 0.3, end: 0.6 },
+            ],
+            audio_duration: 1,
+          },
+          chunk_seq: 0,
+          chunk_audio_offset_sec: 0,
+        }),
+      ],
+      { wordTimestamps: true },
+    );
+
+    expect(audio.map((event) => event.timedTranscripts?.map((word) => word.text))).toEqual([
+      ['One '],
+      ['two '],
+    ]);
+    expect(audio.at(-1)?.final).toBe(true);
+  });
+
+  it('does not put a space after a word of a script written without spaces', async () => {
+    const { audio } = await runTurn(
+      [
+        audioEvent({
+          frames: 1,
+          chunkSeq: 0,
+          offsetSec: 0,
+          segments: [
+            { text: '你好', start: 0, end: 0.4 },
+            { text: 'ok', start: 0.4, end: 0.8 },
+            { text: 'done ', start: 0.8, end: 1.2 },
+          ],
+        }),
+      ],
+      { wordTimestamps: true },
+    );
+
+    expect(words(audio).map(([text]) => text)).toEqual(['你好', 'ok ', 'done ']);
+  });
+
+  it('ignores alignment it cannot read and keeps the audio flowing', async () => {
+    const { audio } = await runTurn(
+      [
+        encode({ event: 'audio', audio: Buffer.alloc(FRAME_BYTES), alignment: { segments: 'x' } }),
+        audioEvent({
+          frames: 1,
+          chunkSeq: 0,
+          offsetSec: 0,
+          segments: [{ text: 'ok', start: Number.NaN, end: 1 }],
+        }),
+      ],
+      { wordTimestamps: true },
+    );
+
+    expect(audio.length).toBe(2);
+    expect(words(audio)).toEqual([]);
+  });
+});

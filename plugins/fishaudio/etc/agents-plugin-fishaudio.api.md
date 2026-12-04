@@ -250,6 +250,7 @@ export interface TTSOptions {
     // (undocumented)
     voiceId?: string;
     volume?: number;
+    wordTimestamps?: boolean;
 }
 
 // (No @packageDocumentation comment for this package)
