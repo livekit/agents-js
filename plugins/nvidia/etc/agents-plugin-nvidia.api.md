@@ -6,7 +6,9 @@
 
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
+import type * as grpc from '@grpc/grpc-js';
 import { Logger } from 'pino';
+import type { Metadata } from '@grpc/grpc-js';
 import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
 import type { Span } from '@opentelemetry/api';
@@ -74,6 +76,7 @@ export interface STTOptions {
     functionId: string;
     languageCode: string;
     maxSpeakerCount: number;
+    metadataCallback?: () => Promise<Metadata>;
     model: string;
     punctuate: boolean;
     sampleRate: number;
@@ -126,6 +129,7 @@ export interface TTSOptions {
     apiKey?: string;
     functionId: string;
     languageCode: string;
+    metadataCallback?: () => Promise<grpc.Metadata>;
     sampleRate: number;
     server: string;
     useSsl: boolean;
