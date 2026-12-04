@@ -35,6 +35,7 @@ export {
 } from './tool_context.js';
 
 export { AsyncToolset, type AsyncToolsetCreateOptions } from './async_toolset.js';
+export { _DelegatedResponse } from './delegation.js';
 
 export {
   DuplexModel,

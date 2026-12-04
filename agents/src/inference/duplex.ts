@@ -63,6 +63,8 @@ export interface OpenAIDuplexOptions {
   decisionsOptions?: DecisionsOptions;
   /** Decisions configurations evaluated on transcript events, in any mode. */
   triggers?: DecisionsTrigger[];
+  /** Resend results the caller did not hear, as in `GPTLiveModel`. */
+  resendUnheardResults?: boolean;
 }
 
 const OPENAI_DUPLEX_OPTIONS: ReadonlySet<string> = new Set<keyof OpenAIDuplexOptions>([
@@ -70,6 +72,7 @@ const OPENAI_DUPLEX_OPTIONS: ReadonlySet<string> = new Set<keyof OpenAIDuplexOpt
   'responsesOptions',
   'decisionsOptions',
   'triggers',
+  'resendUnheardResults',
 ]);
 
 export type DuplexOptions<TModel extends DuplexModels | AnyString> =
@@ -123,7 +126,8 @@ export class DuplexModel<
     if (unknown.length) {
       throw new Error(`unsupported modelOptions for ${model}: ${unknown.join(', ')}`);
     }
-    const { delegation, responsesOptions, decisionsOptions, triggers } = modelOptions;
+    const { delegation, responsesOptions, decisionsOptions, triggers, resendUnheardResults } =
+      modelOptions;
     const serviceTier = (responsesOptions as ResponsesDelegationOptions | undefined)?.serviceTier;
     if (serviceTier !== undefined && serviceTier !== 'default') {
       throw new Error('LiveKit Inference runs GPT-Live delegation on the default tier only');
@@ -137,6 +141,7 @@ export class DuplexModel<
       ...(responsesOptions !== undefined ? { responsesOptions } : {}),
       ...(decisionsOptions !== undefined ? { decisionsOptions } : {}),
       ...(triggers !== undefined ? { triggers } : {}),
+      ...(resendUnheardResults !== undefined ? { resendUnheardResults } : {}),
       ...(options.maxSessionDuration !== undefined
         ? { maxSessionDuration: options.maxSessionDuration }
         : {}),

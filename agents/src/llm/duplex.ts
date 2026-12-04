@@ -8,6 +8,7 @@ import type { ReadableStream } from 'node:stream/web';
 import type { LLMMetrics, RealtimeModelMetrics } from '../metrics/base.js';
 import { Event } from '../utils.js';
 import type { ChatContext, ChatItem, FunctionCall } from './chat_context.js';
+import type { _DelegatedResponse } from './delegation.js';
 import type { AudioGate } from './duplex_adapter.js';
 import {
   type InputSpeechStartedEvent,
@@ -109,6 +110,8 @@ export type DuplexSessionCallbacks = {
   metrics_collected: (event: RealtimeModelMetrics | LLMMetrics) => void;
   /** The provider reported an error and whether the session can recover. */
   error: (event: RealtimeModelError) => void;
+  /** A delegated model response completed. @internal */
+  _delegated_response: (event: _DelegatedResponse) => void;
 };
 
 /**
@@ -182,6 +185,9 @@ export abstract class DuplexSession<
   ): void {
     throw new RealtimeError(`${this.constructor.name} decides for itself when to speak`);
   }
+
+  /** Tell the model about results the user did not hear in full. */
+  _sendUnheardResultsNote(_note: string): void {}
 
   /** Apply the complete startup configuration before releasing a waiting provider connection. */
   async _updateSession(
