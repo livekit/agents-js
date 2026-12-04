@@ -101,6 +101,18 @@ export interface DeepgramTTSOptions {
   mip_opt_out?: boolean;
 }
 
+/**
+ * A Rime Coda pronunciation override, matched as a whole word or phrase, ignoring case.
+ *
+ * @see {@link https://docs.rime.ai/platform/phoneme-control}
+ */
+export interface RimeCustomLexiconEntry {
+  /** The word or phrase as Coda reads it, e.g. `Doctor` rather than `Dr.`. */
+  spelling: string;
+  /** X-SAMPA phonemes separated by spaces, e.g. `h E . " l oU`. */
+  pronunciation: string;
+}
+
 export interface RimeOptions {
   /** Maximum number of tokens to generate. */
   max_tokens?: number;
@@ -116,6 +128,8 @@ export interface RimeOptions {
   inline_speed_alpha?: string;
   /** Default false. */
   no_text_normalization?: boolean;
+  /** Coda only, up to 500 entries. */
+  custom_lexicon?: RimeCustomLexiconEntry[];
 }
 
 export interface InworldOptions {
