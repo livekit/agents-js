@@ -25,7 +25,10 @@ let instance: TTS | undefined;
 let stream: tts.SynthesizeStream | undefined;
 const sessions: AgentSession[] = [];
 
-async function startServer(synthesizeOnline: (call: SynthesizeCall) => void): Promise<TTS> {
+async function startServer(
+  synthesizeOnline: (call: SynthesizeCall) => void,
+  metadataCallback?: () => Promise<grpc.Metadata>,
+): Promise<TTS> {
   server = new grpc.Server();
   const { service } = RivaSpeechSynthesis as unknown as grpc.ServiceClientConstructor;
   server.addService(service, { SynthesizeOnline: synthesizeOnline });
@@ -34,7 +37,12 @@ async function startServer(synthesizeOnline: (call: SynthesizeCall) => void): Pr
       error ? reject(error) : resolve(port),
     ),
   );
-  instance = new TTS({ server: `127.0.0.1:${port}`, useSsl: false, apiKey: 'test-key' });
+  instance = new TTS({
+    server: `127.0.0.1:${port}`,
+    useSsl: false,
+    apiKey: 'test-key',
+    metadataCallback,
+  });
   return instance;
 }
 
@@ -101,6 +109,47 @@ describe('NVIDIA TTS', () => {
     expect(collected.map((value) => value.charactersCount)).toEqual([26]);
     expect(collected.map((value) => value.audioDurationMs)).toEqual([213]);
     expect(DEFAULT_API_CONNECT_OPTIONS.maxRetry).toBe(defaultMaxRetry);
+  });
+
+  it('sends updated callback metadata for each sentence RPC', async () => {
+    let token = 'token-1';
+    const received: grpc.Metadata[] = [];
+
+    const metadataCallback = vi.fn(async () => {
+      const metadata = new grpc.Metadata();
+      metadata.set('authorization', `Bearer ${token}`);
+      metadata.set('deployment-id', 'test-deployment');
+      metadata.set('ai-resource-group', 'default');
+      return metadata;
+    });
+
+    const provider = await startServer((call) => {
+      received.push(call.metadata);
+      token = 'token-2';
+      call.write({ audio: Buffer.alloc(3200) });
+      call.end();
+    }, metadataCallback);
+
+    stream = provider.stream();
+    stream.pushText('Hello there.');
+    stream.flush();
+    stream.pushText('See you later.');
+    stream.endInput();
+
+    const audio = await collect(stream);
+
+    expect(received).toHaveLength(2);
+    expect(received[0]!.get('authorization')).toEqual(['Bearer token-1']);
+    expect(received[1]!.get('authorization')).toEqual(['Bearer token-2']);
+
+    for (const metadata of received) {
+      expect(metadata.get('deployment-id')).toEqual(['test-deployment']);
+      expect(metadata.get('ai-resource-group')).toEqual(['default']);
+      expect(metadata.get('function-id')).toEqual([]);
+    }
+
+    expect(metadataCallback).toHaveBeenCalledTimes(2);
+    expect(audio.length).toBeGreaterThan(0);
   });
 
   it('does not replay input when NVIDIA rejects it with a fatal status', async () => {

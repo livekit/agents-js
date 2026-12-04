@@ -27,6 +27,10 @@ export function toAPIConnectionError(
 interface ConnectionOptions {
   apiKey?: string;
   functionId: string;
+
+  /** Supplies complete gRPC metadata for each call. */
+  metadataCallback?: () => Promise<grpc.Metadata>;
+
   server: string;
   useSsl: boolean;
 }
@@ -35,14 +39,15 @@ interface ConnectionOptions {
 export class RivaConnection<T extends grpc.Client> {
   readonly metadata = new grpc.Metadata();
   readonly pool: ConnectionPool<T>;
+  #metadataCallback?: () => Promise<grpc.Metadata>;
 
   constructor(options: ConnectionOptions, Client: RivaClientConstructor<T>) {
-    if (options.useSsl && !options.apiKey) {
+    if (options.useSsl && !options.apiKey && !options.metadataCallback) {
       throw new Error(
-        'NVIDIA API key is required when using SSL. Pass apiKey, set NVIDIA_API_KEY, or disable SSL for a locally hosted Riva NIM service.',
+        'NVIDIA API key is required when using SSL without metadataCallback. Pass apiKey, set NVIDIA_API_KEY, provide metadataCallback or disable SSL for a locally hosted Riva NIM service.',
       );
     }
-    if (options.useSsl) {
+    if (options.useSsl && !options.metadataCallback) {
       if (options.apiKey) this.metadata.set('authorization', `Bearer ${options.apiKey}`);
       this.metadata.set('function-id', options.functionId);
     }
@@ -53,5 +58,15 @@ export class RivaConnection<T extends grpc.Client> {
       connectCb: async () => new Client(options.server, credentials),
       closeCb: async (client) => client.close(),
     });
+    this.#metadataCallback = options.metadataCallback;
+  }
+
+  /** Returns custom per-call metadata or the default NVIDIA metadata. */
+  async getMetadata(): Promise<grpc.Metadata> {
+    if (this.#metadataCallback) {
+      return await this.#metadataCallback();
+    }
+
+    return this.metadata;
   }
 }

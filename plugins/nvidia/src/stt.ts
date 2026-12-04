@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { ServiceError } from '@grpc/grpc-js';
+import type { Metadata, ServiceError } from '@grpc/grpc-js';
 import {
   type APIConnectOptions,
   APIConnectionError,
@@ -29,12 +29,14 @@ const USAGE_REPORT_INTERVAL_IN_S = 5;
 
 /** Options for NVIDIA Riva speech-to-text. */
 export interface STTOptions {
-  /** NVIDIA API key. Defaults to `NVIDIA_API_KEY`; required when `useSsl` is true. */
+  /** NVIDIA API key. Defaults to `NVIDIA_API_KEY`; required when `useSsl` is true and no `metadataCallback` is provided. */
   apiKey?: string;
   /** Riva streaming ASR model name. */
   model: string;
   /** NVIDIA Cloud Functions ID sent as the `function-id` metadata. */
   functionId: string;
+  /** Supplies complete gRPC metadata before each call. */
+  metadataCallback?: () => Promise<Metadata>;
   /** Whether Riva adds punctuation to transcripts. */
   punctuate: boolean;
   /** BCP-47 language code, such as `en-US`. */
@@ -81,7 +83,7 @@ export class STT extends stt.STT {
   /**
    * Create a Riva STT client.
    *
-   * @throws Error when `useSsl` is true and no API key is available.
+   * @throws Error when `useSsl` is true, no `metadataCallback` is provided and no API key is available.
    */
   constructor(opts: Partial<STTOptions> = {}) {
     const resolvedOpts = {
@@ -124,8 +126,9 @@ export class STT extends stt.STT {
     const session = connections.get(this)!;
     const client = await session.pool.get();
     try {
+      const metadata = await session.getMetadata();
       const response = await new Promise<ModelConfigResponse>((resolve, reject) => {
-        client.GetRivaSpeechRecognitionConfig({}, session.metadata, (error, value) =>
+        client.GetRivaSpeechRecognitionConfig({}, metadata, (error, value) =>
           error ? reject(error) : resolve(value),
         );
       });
@@ -181,7 +184,9 @@ export class SpeechStream extends stt.SpeechStream {
     if (this.abortSignal.aborted) return;
     // Like the Python plugin, an utterance open when a call fails stays open: the next call's
     // final transcript ends it, so START_OF_SPEECH is never emitted twice in a row.
-    const call = client.StreamingRecognize(this.#connection.metadata);
+    const metadata = await this.#connection.getMetadata();
+    if (this.abortSignal.aborted) return
+    const call = client.StreamingRecognize(metadata);
     let inputEnded = false;
     const cancel = () => call.cancel();
     this.abortSignal.addEventListener('abort', cancel, { once: true });

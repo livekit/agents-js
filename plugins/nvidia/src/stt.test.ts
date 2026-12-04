@@ -211,6 +211,63 @@ describe('NVIDIA STT', () => {
     expect(usage.map((e) => e.recognitionUsage!.audioDuration)).toEqual([0.1, 0.3]);
   });
 
+  it('uses updated callback metadata when recognition reconnects', async () => {
+    let token = 'token-1';
+    const received: grpc.Metadata[] = [];
+
+    const metadataCallback = vi.fn(async () => {
+      const metadata = new grpc.Metadata();
+      metadata.set('authorization', `Bearer ${token}`);
+      metadata.set('deployment-id', 'test-deployment');
+      metadata.set('ai-resource-group', 'default');
+      return metadata;
+    });
+
+    const provider = await startServer(
+      (call) => {
+        received.push(call.metadata);
+
+        if (received.length === 1) {
+          token = 'token-2';
+          call.emit('error', {
+            code: grpc.status.UNAVAILABLE,
+            details: 'test reconnect',
+          });
+          return;
+        }
+
+        call.on('end', () => {
+          call.write(result('hello', true));
+          call.end();
+        });
+        call.resume();
+      },
+      { metadataCallback },
+    );
+
+    stream = provider.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    stream.pushFrame(frame());
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+
+    stream.pushFrame(frame());
+    stream.endInput();
+    await collect(stream);
+
+    expect(received[0]!.get('authorization')).toEqual(['Bearer token-1']);
+    expect(received[1]!.get('authorization')).toEqual(['Bearer token-2']);
+
+    for (const metadata of received) {
+      expect(metadata.get('deployment-id')).toEqual(['test-deployment']);
+      expect(metadata.get('ai-resource-group')).toEqual(['default']);
+      expect(metadata.get('function-id')).toEqual([]);
+    }
+
+    expect(metadataCallback).toHaveBeenCalledTimes(2);
+  });
+
   it('does not retry authorization failures', async () => {
     let calls = 0;
     const provider = await startServer((call) => {

@@ -28,12 +28,14 @@ const NUM_CHANNELS = 1;
 
 /** Options for NVIDIA Riva text-to-speech. */
 export interface TTSOptions {
-  /** NVIDIA API key. Defaults to `NVIDIA_API_KEY`; required when `useSsl` is true. */
+  /** NVIDIA API key. Defaults to `NVIDIA_API_KEY`; required when `useSsl` is true and no `metadataCallback` is provided. */
   apiKey?: string;
   /** Riva voice name, such as `Magpie-Multilingual.EN-US.Leo`. */
   voice: string;
   /** NVIDIA Cloud Functions ID sent as the `function-id` metadata. */
   functionId: string;
+  /** Supplies complete gRPC metadata before each call. */
+  metadataCallback?: () => Promise<grpc.Metadata>;
   /** BCP-47 language code, such as `en-US`. */
   languageCode: string;
   /** Sample rate of the synthesized audio, in Hz. */
@@ -71,7 +73,7 @@ export class TTS extends tts.TTS {
   /**
    * Create a Riva TTS client.
    *
-   * @throws Error when `useSsl` is true and no API key is available.
+   * @throws Error when `useSsl` is true, no `metadataCallback` is provided and no API key is available.
    */
   constructor(opts: Partial<TTSOptions> = {}) {
     const resolvedOpts = {
@@ -103,8 +105,9 @@ export class TTS extends tts.TTS {
     const session = connections.get(this)!;
     const client = await session.pool.get();
     try {
+      const metadata = await session.getMetadata()
       const response = await new Promise<ModelConfigResponse>((resolve, reject) => {
-        client.GetRivaSynthesisConfig({}, session.metadata, (error, value) =>
+        client.GetRivaSynthesisConfig({}, metadata, (error, value) =>
           error ? reject(error) : resolve(value),
         );
       });
@@ -199,7 +202,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     };
     const synthesizeTask = synthesizeSentences(sentences(), {
       client,
-      metadata: this.#connection.metadata,
+      getMetadata: () => this.#connection.getMetadata(),
       opts: this.#opts,
       output,
       // Text still buffered when the stream closes must not start new requests.
@@ -260,7 +263,7 @@ export class ChunkedStream extends tts.ChunkedStream {
         new tokenize.blingfire.SentenceTokenizer().tokenize(this.inputText),
         {
           client,
-          metadata: this.#connection.metadata,
+          getMetadata: () => this.#connection.getMetadata(),
           opts: this.#opts,
           output,
           stopSignal: this.abortSignal,
@@ -321,7 +324,7 @@ class SegmentWriter {
 /** Shared state for synthesizing a sequence of sentences into one segment. */
 interface SentenceContext {
   client: RivaSpeechSynthesisClient;
-  metadata: grpc.Metadata;
+  getMetadata: () => Promise<grpc.Metadata>;
   opts: TTSOptions;
   output: SegmentWriter;
   /** Once aborted, no further sentence starts. */
@@ -347,9 +350,11 @@ async function synthesizeSentences(
     if (ctx.stopSignal.aborted) break;
     ctx.onSentence?.();
     try {
+      const metadata = await ctx.getMetadata();
+      if (ctx.callSignal.aborted) break;
       await synthesizeSentence(
         ctx.client,
-        ctx.metadata,
+        metadata,
         ctx.opts,
         sentence,
         ctx.callSignal,
