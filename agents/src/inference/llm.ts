@@ -20,6 +20,7 @@ import {
   INFERENCE_PRIORITY_HEADER,
   INFERENCE_PROVIDER_HEADER,
   type InferenceClass,
+  accessTokenAvailable,
   buildMetadataHeaders,
   createAccessToken,
   getDefaultInferenceUrl,
@@ -266,6 +267,12 @@ export class LLM extends llm.LLM {
     return 'livekit';
   }
 
+  override prewarm(): void {
+    // prewarm runs once: without a token yet (token mode, before the job) leave it for the
+    // call that the job makes
+    if (accessTokenAvailable(this.opts.apiKey, this.opts.apiSecret)) super.prewarm();
+  }
+
   protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
     this.client.apiKey = await createAccessToken(this.opts.apiKey, this.opts.apiSecret);
     await this.client.models.list({ signal });
@@ -472,10 +479,6 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      if (!tools) {
-        delete requestOptions.tool_choice;
-      }
-
       // Dynamically set the access token for the LiveKit Agent Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
@@ -497,28 +500,33 @@ export class LLMStream extends llm.LLMStream {
       }
       // Job metadata is merged last so a job's own assertions (e.g. a text
       // simulation forcing low priority) outrank the model's configured class.
-      Object.assign(extraHeaders, buildMetadataHeaders());
+      Object.assign(
+        extraHeaders,
+        buildMetadataHeaders(undefined, { includeWorkerToken: Boolean(this.gatewayOptions) }),
+      );
       delete requestOptions.extra_headers;
       delete requestOptions.extra_body;
       delete requestOptions.extra_query;
 
-      const stream = await this.client.chat.completions.create(
-        {
-          model: this.model,
-          messages,
-          tools,
-          stream: true,
-          stream_options: { include_usage: true },
-          ...requestOptions,
-          ...extraBody,
-        },
-        {
-          headers: extraHeaders,
-          query: extraQuery,
-          timeout: this.connOptions.timeoutMs,
-          signal: this.abortController.signal,
-        },
-      );
+      const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
+        model: this.model,
+        messages,
+        tools,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...requestOptions,
+        ...extraBody,
+      };
+      if (!requestBody.tools?.length) {
+        delete requestBody.tools;
+        delete requestBody.tool_choice;
+      }
+      const stream = await this.client.chat.completions.create(requestBody, {
+        headers: extraHeaders,
+        query: extraQuery,
+        timeout: this.connOptions.timeoutMs,
+        signal: this.abortController.signal,
+      });
 
       if (this.abortController.signal.aborted) {
         return;

@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-silero
 
+## 1.11.1
+
+### Patch Changes
+
+- Exclude trailing VAD silence from speech duration when evaluating interruptions. - [#3078](https://github.com/livekit/agents-js/pull/3078) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

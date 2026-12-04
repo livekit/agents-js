@@ -1200,7 +1200,7 @@ export class AgentSession<
   }
 
   updateAgent(agent: Agent): void {
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       throw new Error('agent handoffs are not supported while AMD is running');
     }
     this.agent = agent;
@@ -1274,7 +1274,7 @@ export class AgentSession<
     if (!this.activity) {
       throw new Error('AgentSession is not running');
     }
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       // AMD would hold the speech and play it after detection
       throw new Error('say() is not supported while AMD is running');
     }
@@ -1479,7 +1479,7 @@ export class AgentSession<
     if (!this.activity) {
       throw new Error('AgentSession is not running');
     }
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       // AMD would hold the reply and play it after detection
       throw new Error('generateReply() is not supported while AMD is running');
     }
@@ -1624,7 +1624,7 @@ export class AgentSession<
       let handoffCtx: Context | undefined;
 
       try {
-        if (this._amd) {
+        if (this._turnHooks?.gatesReplies) {
           throw new Error('agent handoffs are not supported while AMD is running');
         }
         if (this.closing && newActivity === 'start') {

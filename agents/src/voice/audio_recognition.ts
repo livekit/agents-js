@@ -300,7 +300,8 @@ export class STTPipeline {
 
   /** Whether the open STT stream finalizes a segment only when it is flushed. */
   get manualFlush(): boolean {
-    return this.activeStream?.stt.capabilities.manualFlush === true;
+    const active = this.activeStream;
+    return (active?.stream.manualFlush ?? active?.stt.capabilities.manualFlush) === true;
   }
 
   /** Ask the open STT stream to finalize, after the audio already queued. */
@@ -809,6 +810,10 @@ export class AudioRecognition {
     // The adopting recognition starts a fresh request on its next VAD event,
     // superseding any request that survived the handoff.
     this.turnDetectorPredictionFut = undefined;
+    // The adopting recognition never sees this agent speech end.
+    if (stream !== undefined && this.isAgentSpeaking) {
+      stream.onEndOfAgentSpeech(Date.now());
+    }
     return stream;
   }
 
@@ -988,6 +993,7 @@ export class AudioRecognition {
     this.isAgentSpeaking = true;
     this.agentSpeechStartedAt = startedAt;
     this.endpointing.onStartOfAgentSpeech(startedAt);
+    this.turnDetectorStream?.onStartOfAgentSpeech(startedAt);
     this.userTurnTracker = { words: 0, transcript: '' };
 
     if (this.backchannelBoundary && this.backchannelBoundary[0] > 0) {
@@ -1021,6 +1027,7 @@ export class AudioRecognition {
     const wasAgentSpeaking = this.isAgentSpeaking;
     if (wasAgentSpeaking) {
       this.endpointing.onEndOfAgentSpeech(endedAt);
+      this.turnDetectorStream?.onEndOfAgentSpeech(endedAt);
     }
     // Replayed STT events must observe the post-playout state.
     this.isAgentSpeaking = false;
@@ -1268,7 +1275,7 @@ export class AudioRecognition {
   private startUserTurn(startTime: number): void {
     if (this.userTurnStart !== undefined) return;
     this.userTurnStart = startTime;
-    this.turnDetectorStream?.onStartOfTurn(startTime);
+    this.turnDetectorStream?.onStartOfUserSpeech(startTime, { newTurn: true });
   }
 
   /** Name the STT on a user turn; read live, so a failover during the turn shows through. */
@@ -2256,12 +2263,16 @@ export class AudioRecognition {
                 this.vadSpeechStarted = true;
               }
               this.endEouWaitSpan('user_resumed', startTime);
+              const resumesTurn = this.userTurnStart !== undefined;
               const span = this.ensureUserTurnSpan(startTime);
               const ctx = this.userTurnContext(span);
               this.endpointing.onStartOfSpeech(startTime, this.isAgentSpeaking);
               this.turnBackchannelOverAgent = false;
               this.overlapInCurrentTurn = this.isAgentSpeaking;
               otelContext.with(ctx, () => this.hooks.onStartOfSpeech(ev));
+              if (resumesTurn) {
+                this.turnDetectorStream?.onStartOfUserSpeech(startTime, { newTurn: false });
+              }
             }
             this.speaking = true;
             this.cancelTranscriptionTimeout();
@@ -2334,6 +2345,7 @@ export class AudioRecognition {
             this.vadSpeechStarted = false;
             this.speaking = false;
             this.lastSpeakingTime = speechEndTime;
+            this.turnDetectorStream?.onEndOfUserSpeech(speechEndTime);
 
             // A committed turn clears vadSpeechStarted before its late VAD EOS arrives.
             if (this.sttPipeline !== undefined && vadSpeechStarted) {
