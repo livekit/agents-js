@@ -11,8 +11,12 @@ Support for [NVIDIA Riva](https://developer.nvidia.com/riva) speech AI services 
 ## Installation
 
 ```bash
-pnpm add @livekit/agents-plugin-nvidia
+pnpm add @livekit/agents-plugin-nvidia "@grpc/grpc-js@1.14.6"
 ```
+
+`@grpc/grpc-js` is a peer dependency supplied by the application. Declare it
+directly so your application can import `Metadata` and share the gRPC runtime
+with the plugin.
 
 ## Prerequisites
 

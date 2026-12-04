@@ -1163,13 +1163,13 @@ importers:
 
   plugins/nvidia:
     dependencies:
-      '@grpc/grpc-js':
-        specifier: 1.14.6
-        version: 1.14.6
       '@grpc/proto-loader':
         specifier: ^0.8.0
         version: 0.8.1
     devDependencies:
+      '@grpc/grpc-js':
+        specifier: ^1.14.6
+        version: 1.14.6
       '@livekit/agents':
         specifier: workspace:*
         version: link:../../agents
