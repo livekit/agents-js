@@ -1,0 +1,20 @@
+examples/src/connectors/README.md
+  s_8f7009b9aae336::t_192f325e477916 128-130,138-141,143-147,167-178,181-190,208-210
+  s_8f7009b9aae336::t_ab82eb949fb64c 132-133,135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef516db3b719342d5b45f4ae22262f2ef712cdee",
+  "prompts": {},
+  "sessions": {
+    "s_8f7009b9aae336": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24833-94d1-72a0-be4c-b733223e52d4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
