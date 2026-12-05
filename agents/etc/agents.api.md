@@ -5460,6 +5460,7 @@ declare namespace llm_3 {
         DeepSeekModels,
         ZAIModels,
         XAIModels,
+        MetaModels,
         ChatCompletionOptions,
         LLMModels,
         InferenceLLMOptions,
@@ -5510,7 +5511,7 @@ export type LLMMetrics = {
 };
 
 // @public (undocumented)
-type LLMModels = OpenAIModels | GoogleModels | MoonshotModels | DeepSeekModels | ZAIModels | XAIModels | AnyString;
+type LLMModels = OpenAIModels | GoogleModels | MoonshotModels | DeepSeekModels | ZAIModels | XAIModels | MetaModels | AnyString;
 
 // @public (undocumented)
 export type LLMModelUsage = {
@@ -5966,6 +5967,19 @@ class MetadataLogProcessor implements LogRecordProcessor {
     onEmit(logRecord: SdkLogRecord): void;
     // (undocumented)
     shutdown(): Promise<void>;
+}
+
+// @public (undocumented)
+type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+
+// @public (undocumented)
+type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
+// @public
+interface MetaSTTOptions {
+    diarize?: boolean;
+    keywords?: string[];
+    language_bias?: string[];
 }
 
 // @public
@@ -8304,6 +8318,7 @@ declare namespace stt_2 {
         SpeechmaticsModels,
         InworldSTTModels,
         GoogleSTTModels,
+        MetaSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -8312,6 +8327,7 @@ declare namespace stt_2 {
         SpeechmaticsOptions,
         InworldSTTOptions,
         GoogleSTTOptions,
+        MetaSTTOptions,
         STTLanguages,
         STTModels,
         ModelWithLanguage,
@@ -8389,7 +8405,7 @@ export type STTModelUsage = {
 };
 
 // @public (undocumented)
-type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : Record<string, unknown>;
+type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : Record<string, unknown>;
 
 // @public
 function supportedNonverbals(provider: string): Partial<Record<NonverbalField, string[]>>;
