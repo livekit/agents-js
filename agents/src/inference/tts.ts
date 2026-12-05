@@ -663,7 +663,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
         }
         state.onMessage?.(event);
       } catch (error) {
-        this.#logger.error({ error }, 'Error handling TTS WebSocket message');
+        this.#logger.error({ error }, 'error handling TTS WebSocket message');
       }
     });
     socket.on('error', (error) => {
@@ -788,7 +788,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
 
       const validatedEvent = await ttsClientEventSchema.parseAsync(event);
       if (ws.readyState !== WebSocket.OPEN) {
-        this.#logger.warn('Trying to send client TTS event to a closed WebSocket');
+        this.#logger.warn('trying to send client TTS event to a closed WebSocket');
         return;
       }
       ws.send(JSON.stringify(validatedEvent));
@@ -884,7 +884,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     ) => {
       const onMessage = (event: TtsServerEvent) => {
         void eventChannel.write(event).catch((error) => {
-          this.#logger.debug({ error }, 'Failed to queue TTS server event');
+          this.#logger.debug({ error }, 'failed to queue TTS server event');
         });
       };
       const onDisconnect = (error?: Error) => {
@@ -1032,7 +1032,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
             case 'error':
               this.#logger.error(
                 { serverEvent },
-                'Received error message from LiveKit TTS WebSocket',
+                'received error message from LiveKit TTS WebSocket',
               );
               await resourceCleanup();
               completionFuture.reject(
@@ -1054,7 +1054,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         try {
           await serverEventStream.cancel();
         } catch (e) {
-          this.#logger.debug('Error cancelling serverEventStream (may already be cancelled):', e);
+          this.#logger.debug({ error: e }, 'failed to cancel inference response stream');
         }
       }
     };

@@ -165,7 +165,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
   ): Promise<DecisionResponse> {
     const started = performance.now();
     const allFailed = this.status.every((status) => !status.available);
-    if (allFailed) this.logger.error('all decision models are unavailable, retrying...');
+    if (allFailed) this.logger.error('all decision models are unavailable, retrying');
 
     for (let index = 0; index < this.#models.length; index++) {
       abortSignal?.throwIfAborted();

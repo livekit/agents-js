@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { VAD as BaseVAD, VADEventType, type VADStream } from '@livekit/agents';
+import { VAD as BaseVAD, VADEventType, type VADStream, log } from '@livekit/agents';
 import { VAD } from '@livekit/agents-plugin-silero';
 import { stt } from '@livekit/agents-plugins-test';
 import { AudioFrame } from '@livekit/rtc-node';
@@ -262,7 +262,7 @@ describe('OpenAI STT options', () => {
   });
 
   it('warns and drops temperature for realtime transcription', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
 
     new STT({
       apiKey: 'test-key',
@@ -271,7 +271,10 @@ describe('OpenAI STT options', () => {
       vad: null,
     });
 
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('temperature is not supported'));
+    expect(warn).toHaveBeenCalledWith(
+      { model: 'gpt-4o-mini-transcribe' },
+      expect.stringContaining('temperature is not supported'),
+    );
     warn.mockRestore();
   });
 
@@ -324,13 +327,16 @@ describe('OpenAI STT options', () => {
     });
     openai.updateOptions({ language: 'de' });
     openai.updateOptions({ detectLanguage: true });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
 
     openai.updateOptions({ detectLanguage: false });
     const stream = openai.stream() as SpeechStream;
 
     expect(stream.languages).toEqual(['de']);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('falling back to de'));
+    expect(warn).toHaveBeenCalledWith(
+      { languages: ['de'] },
+      'detectLanguage is false but no language is specified; using configured languages',
+    );
     warn.mockRestore();
     stream.close();
   });

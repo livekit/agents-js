@@ -227,7 +227,6 @@ export class AvatarSession extends voice.AvatarSession {
           this.realtimeSessionId = payload.id;
         } else {
           this.#logger.warn(
-            { payload: JSON.stringify(payload) },
             'Runway API response missing session id; API cancellation fallback will be unavailable',
           );
         }
@@ -236,9 +235,17 @@ export class AvatarSession extends voice.AvatarSession {
         if (e instanceof APIStatusError && !e.retryable) throw e;
 
         if (e instanceof APIConnectionError) {
-          this.#logger.warn({ error: String(e) }, 'failed to call Runway API');
+          this.#logger.warn({ error: e }, 'failed to call Runway API');
         } else {
-          this.#logger.error({ error: e }, 'failed to call Runway API');
+          this.#logger.error(
+            {
+              error: e,
+              ...(e instanceof APIStatusError
+                ? { errorMessage: e.message, statusCode: e.statusCode, retryable: e.retryable }
+                : {}),
+            },
+            'failed to call Runway API',
+          );
         }
 
         if (i < maxAttempts - 1) {
@@ -285,7 +292,7 @@ export class AvatarSession extends voice.AvatarSession {
         return;
       } catch (error) {
         this.#logger.warn(
-          { error: String(error) },
+          { error: error },
           'error ending Runway realtime session via data channel',
         );
       }
@@ -319,15 +326,12 @@ export class AvatarSession extends voice.AvatarSession {
         this.#logger.debug({ sessionId }, 'cancelled Runway realtime session');
       } else {
         this.#logger.warn(
-          { sessionId, status: response.status, body: await response.text() },
+          { sessionId, statusCode: response.status, 'lk.pii.body': await response.text() },
           'could not cancel Runway realtime session',
         );
       }
     } catch (error) {
-      this.#logger.warn(
-        { sessionId, error: String(error) },
-        'error cancelling Runway realtime session',
-      );
+      this.#logger.warn({ sessionId, error: error }, 'error cancelling Runway realtime session');
     }
   }
 

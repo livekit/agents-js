@@ -134,12 +134,14 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
 
           this.#logger.warn(
-            `failed to connect to Baseten, retrying in ${delay} seconds: ${e} (${retries}/${maxRetry})`,
+            { error: e, retryDelaySeconds: delay, retryCount: retries, maxRetry },
+            'Baseten STT connection failed; retrying',
           );
           await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         } else {
-          this.#logger.warn(
-            `Baseten disconnected, connection is closed: ${e} (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'Baseten STT disconnected during shutdown',
           );
         }
       }
@@ -242,7 +244,7 @@ export class SpeechStream extends stt.SpeechStream {
 
             // Skip if no transcript text
             if (!transcript) {
-              this.#logger.debug({ 'lk.pii.message': msg }, 'Received non-transcript message');
+              this.#logger.debug({ 'lk.pii.message': msg }, 'received non-transcript message');
               return;
             }
 

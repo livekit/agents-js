@@ -212,12 +212,12 @@ export function createWsTransport(
       try {
         message = wsMessageSchema.parse(JSON.parse(data.toString()));
       } catch (err) {
-        logger.warn(
+        logger.debug(
           {
             'lk.pii.data': data.toString(),
-            err: err instanceof Error ? err.message : String(err),
+            error: err,
           },
-          'Failed to parse WebSocket message',
+          'failed to parse interruption detection message',
         );
         return;
       }
@@ -226,9 +226,9 @@ export function createWsTransport(
       try {
         handleMessage(message);
       } catch (err) {
-        logger.warn(
-          { type: message.type, err: err instanceof Error ? err.message : String(err) },
-          'Failed to handle WebSocket message',
+        logger.debug(
+          { type: message.type, error: err },
+          'failed to handle interruption detection message',
         );
       }
     });

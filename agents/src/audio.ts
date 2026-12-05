@@ -79,7 +79,7 @@ export class AudioByteStream {
     }
 
     if (this.#buf.length % (2 * this.#numChannels) !== 0) {
-      this.#logger.warn('AudioByteStream: incomplete frame during flush, dropping');
+      this.#logger.warn('dropped an incomplete audio frame at the end of the stream');
       return [];
     }
 
@@ -141,7 +141,7 @@ export function audioFramesFromFile(
   let commandRunning = true;
 
   const onClose = () => {
-    logger.debug('Audio file playback aborted');
+    logger.debug('audio file playback aborted');
 
     channel.close();
     if (commandRunning) {
@@ -186,7 +186,7 @@ export function audioFramesFromFile(
   });
 
   outputStream.on('error', (err: Error) => {
-    logger.error(err);
+    logger.error({ error: err }, 'audio output stream failed');
     commandRunning = false;
     onClose();
   });
@@ -219,5 +219,5 @@ export async function* loopAudioFramesFromFile(
     }
   }
 
-  logger.debug('Audio file playback loop finished');
+  logger.debug('audio file playback loop finished');
 }

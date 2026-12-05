@@ -58,7 +58,7 @@ describe('waitForEntrypointShutdown', () => {
 
     await waitForEntrypointShutdown(Promise.reject(error), logger);
 
-    expect(logger.error).toHaveBeenCalledWith({ error }, 'error in entry function');
+    expect(logger.error).toHaveBeenCalledWith({ error }, 'agent entry function failed');
   });
 
   it('continues after 15 seconds and safely handles a later rejection', async () => {
@@ -75,7 +75,7 @@ describe('waitForEntrypointShutdown', () => {
     await completion;
 
     expect(logger.warn).toHaveBeenCalledWith(
-      { timeout: 15_000 },
+      { timeoutMs: 15_000 },
       'entrypoint did not exit in time; proceeding with session cleanup',
     );
 
@@ -155,7 +155,7 @@ describe('finalizeSession', () => {
     expect(internalCleanup).toHaveBeenCalledOnce();
     expect(logger.error).toHaveBeenCalledWith(
       { error },
-      'AgentSession.close() failed; proceeding with shutdown without running onSessionEnd.',
+      'AgentSession shutdown failed; proceeding without onSessionEnd',
     );
   });
 
@@ -175,8 +175,8 @@ describe('finalizeSession', () => {
     expect(applicationCallback).not.toHaveBeenCalled();
     expect(internalCleanup).toHaveBeenCalledOnce();
     expect(logger.error).toHaveBeenCalledWith(
-      { timeout: 60_000 },
-      'AgentSession.close() timed out; proceeding with shutdown without running onSessionEnd.',
+      { timeoutMs: 60_000 },
+      'AgentSession shutdown timed out; proceeding without onSessionEnd',
     );
   });
 
@@ -228,10 +228,7 @@ describe('finalizeSession', () => {
     );
 
     expect(internalCleanup).toHaveBeenCalledOnce();
-    expect(logger.error).toHaveBeenCalledWith(
-      { error },
-      'error while executing the onSessionEnd callback',
-    );
+    expect(logger.error).toHaveBeenCalledWith({ error }, 'onSessionEnd callback failed');
   });
 
   it('continues internal cleanup when the application callback times out', async () => {
@@ -250,7 +247,7 @@ describe('finalizeSession', () => {
 
     expect(internalCleanup).toHaveBeenCalledOnce();
     expect(logger.error).toHaveBeenCalledWith(
-      { timeout: 1000 },
+      { timeoutMs: 1000 },
       'onSessionEnd timed out; proceeding with internal session cleanup',
     );
   });
@@ -439,7 +436,7 @@ describe('flushJobLogs', () => {
     await completion;
 
     expect(logger.error).toHaveBeenCalledWith(
-      { timeout: 10_000 },
+      { timeoutMs: 10_000 },
       'OTEL log flush timed out; proceeding with job shutdown',
     );
   });
@@ -451,7 +448,7 @@ describe('flushJobLogs', () => {
 
     await flushJobLogs(logger);
 
-    expect(logger.error).toHaveBeenCalledWith({ error }, 'Failed to flush OTEL logs');
+    expect(logger.error).toHaveBeenCalledWith({ error }, 'failed to flush OTEL logs');
   });
 });
 
@@ -472,7 +469,7 @@ describe('flushJobMetrics', () => {
     await completion;
 
     expect(logger.error).toHaveBeenCalledWith(
-      { timeout: 10_000 },
+      { timeoutMs: 10_000 },
       'OTEL metric flush timed out; proceeding with job shutdown',
     );
   });
@@ -484,7 +481,7 @@ describe('flushJobMetrics', () => {
 
     await flushJobMetrics(logger);
 
-    expect(logger.error).toHaveBeenCalledWith({ error }, 'Failed to flush OTEL metrics');
+    expect(logger.error).toHaveBeenCalledWith({ error }, 'failed to flush OTEL metrics');
   });
 });
 
@@ -505,7 +502,7 @@ describe('flushJobTraces', () => {
     await completion;
 
     expect(logger.error).toHaveBeenCalledWith(
-      { timeout: 10_000 },
+      { timeoutMs: 10_000 },
       'OTEL trace flush timed out; proceeding with job shutdown',
     );
   });

@@ -437,7 +437,7 @@ const startJob = (
     let logger = log().child({ pid: proc.pid });
 
     process.on('unhandledRejection', (reason) => {
-      logger.debug({ error: reason }, 'Unhandled promise rejection in job process');
+      logger.debug({ error: reason }, 'unhandled promise rejection in job process');
     });
 
     logger.debug('initializing job runner');
@@ -455,7 +455,7 @@ const startJob = (
     // skip the graceful shutdown when the worker is gone: a job that leaves its room is taken as
     // done by the server, while a dropped connection lets the server dispatch the job again
     const exitOrphaned = (reason: string) => {
-      logger.warn(`${reason}, exiting without leaving the room`);
+      logger.warn({ reason }, 'exiting without leaving the room');
       process.kill(process.pid, 'SIGKILL');
     };
 
@@ -537,7 +537,7 @@ const startJob = (
       logger.warn({ error }, 'failed to dispose native resources');
     }
 
-    logger.debug('Job process shutdown');
+    logger.debug('job process shutdown');
     process.exit(Number((job as JobTask | undefined)?.failed ?? false));
   }
 })();

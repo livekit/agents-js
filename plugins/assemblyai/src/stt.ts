@@ -290,7 +290,8 @@ export class STT extends stt.STT {
     const supportsCarryover = isU3ProModel(rawModel) || rawModel === 'u3-pro';
     if (opts.agentContextCarryover && !supportsCarryover) {
       log().warn(
-        `agentContextCarryover is enabled but model '${rawModel}' does not support it; ignoring`,
+        { model: rawModel },
+        'agentContextCarryover is not supported by this model; ignoring',
       );
     }
     super({
@@ -303,7 +304,7 @@ export class STT extends stt.STT {
     });
 
     if (opts.speechModel === 'u3-pro') {
-      log().warn("'u3-pro' is deprecated, use 'assemblyai-stt-3-7-realtime-agent' instead.");
+      log().warn("'u3-pro' is deprecated, use 'assemblyai-stt-3-7-realtime-agent' instead");
       opts.speechModel = 'assemblyai-stt-3-7-realtime-agent';
     }
 
@@ -485,12 +486,14 @@ export class SpeechStream extends stt.SpeechStream {
           retries++;
 
           this.#logger.warn(
-            `failed to connect to AssemblyAI, retrying in ${retryDelaySeconds} seconds: ${e} (${retries}/${maxRetry})`,
+            { error: e, retryDelaySeconds, retryCount: retries, maxRetry },
+            'AssemblyAI STT connection failed; retrying',
           );
           await delay(retryDelaySeconds * 1000);
         } else {
-          this.#logger.warn(
-            `AssemblyAI disconnected, connection is closed: ${e} (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'AssemblyAI STT disconnected during shutdown',
           );
         }
       }
@@ -600,7 +603,7 @@ export class SpeechStream extends stt.SpeechStream {
       const closed = new Promise<void>((_, reject) => {
         ws.once('close', (code, reason) => {
           if (!closing) {
-            this.#logger.error(`WebSocket closed with code ${code}: ${reason}`);
+            this.#logger.error({ code, 'lk.pii.reason': reason.toString() }, 'WebSocket closed');
             reject(
               new APIConnectionError({
                 message: `AssemblyAI WebSocket closed unexpectedly with code ${code}`,
@@ -734,7 +737,8 @@ export class SpeechStream extends stt.SpeechStream {
       this.#sessionId = data.id ?? null;
       this.#expiresAt = data.expires_at ?? null;
       this.#logger.info(
-        `AssemblyAI session started id=${this.#sessionId} expires_at=${this.#expiresAt}`,
+        { sessionId: this.#sessionId, expiresAt: this.#expiresAt },
+        'AssemblyAI session started',
       );
       return;
     }
@@ -746,7 +750,11 @@ export class SpeechStream extends stt.SpeechStream {
 
     if (messageType === 'Termination') {
       this.#logger.debug(
-        `AssemblyAI session terminated audio_duration=${data.audio_duration_seconds}s session_duration=${data.session_duration_seconds}s`,
+        {
+          audioDurationSeconds: data.audio_duration_seconds,
+          sessionDurationSeconds: data.session_duration_seconds,
+        },
+        'AssemblyAI session terminated',
       );
       return;
     }
