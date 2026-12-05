@@ -251,8 +251,34 @@ function* sendEndpointTranscript(
     state.isSpeaking = false;
   } else {
     state.finalOriginal.reset();
+    if (state.isSpeaking) {
+      // Every token of the utterance was retracted; still close it, or the next one never
+      // gets its own START_OF_SPEECH.
+      yield { type: stt.SpeechEventType.END_OF_SPEECH };
+      state.isSpeaking = false;
+    }
   }
 }
+
+/** Split text into pieces of at most `limit` UTF-8 bytes, never inside a character. */
+export const splitUtf8 = (text: string, limit: number): string[] => {
+  const pieces: string[] = [];
+  let piece = '';
+  let size = 0;
+  // Iterating a string yields code points, so a surrogate pair is never split.
+  for (const ch of text) {
+    const n = Buffer.byteLength(ch, 'utf8');
+    if (size + n > limit) {
+      pieces.push(piece);
+      piece = '';
+      size = 0;
+    }
+    piece += ch;
+    size += n;
+  }
+  pieces.push(piece);
+  return pieces;
+};
 
 function* reportProcessedUsage(
   totalAudioProcMs: number,
