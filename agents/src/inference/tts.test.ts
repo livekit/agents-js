@@ -321,6 +321,20 @@ describe('Inference TTS session.create fallback', () => {
       });
     },
   );
+
+  it('sends Rime custom lexicon as extra', async () => {
+    const extra = {
+      custom_lexicon: [{ spelling: 'Aoife', pronunciation: '" i . f @' }],
+    };
+    const payload = await captureSessionCreate({
+      model: 'rime/coda',
+      modelOptions: extra,
+      fallback: { model: 'rime/coda', voice: '', extraKwargs: extra },
+    });
+
+    expect(payload.extra).toEqual(extra);
+    expect(payload).toMatchObject({ fallback: { models: [{ extra }] } });
+  });
 });
 
 describe('Inference Gemini TTS', () => {
