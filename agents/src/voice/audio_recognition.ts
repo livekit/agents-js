@@ -528,8 +528,10 @@ export class AudioRecognition {
     transcript_length: number;
   }> = [];
 
-  private vadInputStream: ReadableStream<AudioFrame>;
+  private subscriberWriters = new Set<WritableStreamDefaultWriter<AudioFrame>>();
   private sttInputStream: ReadableStream<AudioFrame>;
+  private sttDrainTask?: Task<void>;
+  private sttDrainStopPromise?: Promise<void>;
   private silenceAudioTransform = new IdentityTransform<AudioFrame>();
   private silenceAudioWriter: WritableStreamDefaultWriter<AudioFrame>;
   private sttOwnershipTransferred = false;
@@ -627,6 +629,9 @@ export class AudioRecognition {
       {
         transform: (chunk, controller) => {
           controller.enqueue(chunk);
+          for (const writer of this.subscriberWriters) {
+            void writer.write(chunk).catch(() => {});
+          }
           // Fan the same frame into the audio EOT detector stream when
           // one is attached. The FSM accepts arbitrary-rate input and
           // resamples internally. `pushAudio` is a no-op when the stream's
@@ -646,6 +651,11 @@ export class AudioRecognition {
                 );
               }
             }
+          }
+        },
+        flush: () => {
+          for (const writer of this.subscriberWriters) {
+            void writer.close().catch(() => {});
           }
         },
       },
@@ -670,24 +680,19 @@ export class AudioRecognition {
       );
     };
 
+    let sttSourceStream: ReadableStream<AudioFrame>;
     if (opts.interruptionDetection) {
-      const [vadInputStream, teedInput] = primaryInputStream.tee();
-      const [inputStream, sttInputStream] = teedInput.tee();
-      this.vadInputStream = vadInputStream;
-      this.sttInputStream = mergeReadableStreams(
-        replaceSttInputWithSilence(sttInputStream),
-        this.silenceAudioTransform.readable,
-      );
+      const [inputStream, sttInputStream] = primaryInputStream.tee();
+      sttSourceStream = sttInputStream;
       this.interruptionStreamChannel = createStreamChannel();
       this.interruptionStreamChannel.addStreamInput(inputStream);
     } else {
-      const [vadInputStream, sttInputStream] = primaryInputStream.tee();
-      this.vadInputStream = vadInputStream;
-      this.sttInputStream = mergeReadableStreams(
-        replaceSttInputWithSilence(sttInputStream),
-        this.silenceAudioTransform.readable,
-      );
+      sttSourceStream = primaryInputStream;
     }
+    this.sttInputStream = mergeReadableStreams(
+      replaceSttInputWithSilence(sttSourceStream),
+      this.silenceAudioTransform.readable,
+    );
     this.silenceAudioWriter = this.silenceAudioTransform.writable.getWriter();
   }
 
@@ -890,7 +895,11 @@ export class AudioRecognition {
       this.sttOwnershipTransferred = false;
 
       if (!this.closed && this.stt !== undefined) {
+        await this.stopSttInputDrain();
         this.startSttTasks();
+      } else if (!this.closed && this.vad !== undefined && this.vadTask !== undefined) {
+        await this.stopSttInputDrain();
+        this.startSttInputDrain();
       }
     } finally {
       unlock();
@@ -2233,21 +2242,81 @@ export class AudioRecognition {
     }
   }
 
-  private async createVadTask(vad: VAD | undefined, signal: AbortSignal) {
-    if (!vad) return;
+  private startSttInputDrain(): void {
+    if (this.stt || this.closed || this.sttDrainTask || this.sttDrainStopPromise) {
+      return;
+    }
 
-    const vadStream = vad.stream();
-    this.vadStream = vadStream;
-    vadStream.updateInputStream(this.vadInputStream);
+    this.sttDrainTask = Task.from(async ({ signal }) => {
+      try {
+        for await (const _frame of readStream(this.sttInputStream, signal)) {
+          // Drain sttInputStream so primaryInputStream/broadcast continues pulling frames
+        }
+      } catch (err) {
+        if (!signal.aborted) {
+          this.logger.debug({ err }, 'Error draining STT input stream');
+        }
+      }
+    });
+  }
+
+  private async stopSttInputDrain(): Promise<void> {
+    if (this.sttDrainStopPromise) {
+      await this.sttDrainStopPromise;
+      return;
+    }
+    const task = this.sttDrainTask;
+    if (!task) {
+      return;
+    }
+    this.sttDrainStopPromise = task
+      .cancelAndWait()
+      .then(() => undefined)
+      .finally(() => {
+        if (this.sttDrainTask === task) {
+          this.sttDrainTask = undefined;
+        }
+        this.sttDrainStopPromise = undefined;
+      });
+    await this.sttDrainStopPromise;
+  }
+
+  private async createVadTask(vad: VAD | undefined, signal: AbortSignal) {
+    if (!vad || signal.aborted) return;
+
+    const vadInputTransform = new IdentityTransform<AudioFrame>();
+    const vadInputWriter = vadInputTransform.writable.getWriter();
+    let vadStream: VADStream | undefined;
+    let cleanedUp = false;
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      signal.removeEventListener('abort', abortHandler);
+      this.subscriberWriters.delete(vadInputWriter);
+      vadStream?.detachInputStream();
+      vadStream?.close();
+      void vadInputWriter.close().catch(() => {});
+    };
 
     const abortHandler = () => {
-      vadStream.detachInputStream();
-      vadStream.close();
-      signal.removeEventListener('abort', abortHandler);
+      cleanup();
     };
-    signal.addEventListener('abort', abortHandler);
 
     try {
+      this.subscriberWriters.add(vadInputWriter);
+      signal.addEventListener('abort', abortHandler, { once: true });
+
+      vadStream = vad.stream();
+      this.vadStream = vadStream;
+      vadStream.updateInputStream(vadInputTransform.readable);
+
+      if (signal.aborted) return;
+
+      if (!this.stt) {
+        this.startSttInputDrain();
+      }
+
       for await (const ev of vadStream) {
         if (signal.aborted) break;
 
@@ -2372,8 +2441,10 @@ export class AudioRecognition {
     } catch (e) {
       this.logger.error(e, 'Error in VAD task');
     } finally {
+      cleanup();
+      await this.stopSttInputDrain();
       this.logger.debug('VAD task closed');
-      if (this.vadStream === vadStream) {
+      if (vadStream && this.vadStream === vadStream) {
         this.vadStream = undefined;
       }
 
@@ -2690,6 +2761,7 @@ export class AudioRecognition {
     }
 
     await this.vadTask?.cancelAndWait();
+    await this.stopSttInputDrain();
     if (this.bounceEOUTask) {
       try {
         await this.bounceEOUTask.result;
