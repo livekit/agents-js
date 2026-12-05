@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
+import { APITimeoutError } from '../../_exceptions.js';
 import { APIError, Future, Task, llm, stream } from '../../index.js';
 import type * as api_proto from './api_proto.js';
 import {
@@ -1765,4 +1766,204 @@ it('retries a failed WebSocket handshake', async () => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
   }
+});
+
+describe('RealtimeModel Azure Entra token provider', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type WsConnInternals = { createWsConn(): Promise<WebSocket> };
+
+  async function startAuthServer(): Promise<{
+    server: WebSocketServer;
+    baseURL: string;
+    authHeaders: (string | undefined)[];
+  }> {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (typeof address === 'string' || address === null) {
+      throw new Error('expected websocket server to listen on a TCP port');
+    }
+    const authHeaders: (string | undefined)[] = [];
+    server.on('connection', (_socket, request) => {
+      authHeaders.push(request.headers.authorization);
+    });
+    return { server, baseURL: `http://127.0.0.1:${address.port}/openai`, authHeaders };
+  }
+
+  async function stopServer(server: WebSocketServer): Promise<void> {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+
+  it('resolves a fresh token from the provider on every connect', async () => {
+    stubTaskRuntime();
+    const { server, baseURL, authHeaders } = await startAuthServer();
+    const tokens = ['token-1', 'token-2'];
+    const entraTokenProvider = vi.fn(async () => tokens.shift()!);
+
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider,
+      baseURL,
+    });
+    const session = model.session();
+    const internals = session as unknown as WsConnInternals;
+
+    try {
+      const first = await internals.createWsConn();
+      first.close();
+      const second = await internals.createWsConn();
+      second.close();
+
+      expect(entraTokenProvider).toHaveBeenCalledTimes(2);
+      expect(authHeaders.slice(-2)).toEqual(['Bearer token-1', 'Bearer token-2']);
+    } finally {
+      await session.close().catch(() => undefined);
+      await stopServer(server);
+    }
+  });
+
+  it('accepts a synchronous provider', async () => {
+    stubTaskRuntime();
+    const { server, baseURL, authHeaders } = await startAuthServer();
+
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider: () => 'sync-token',
+      baseURL,
+    });
+    const session = model.session();
+
+    try {
+      const ws = await (session as unknown as WsConnInternals).createWsConn();
+      ws.close();
+      expect(authHeaders.at(-1)).toBe('Bearer sync-token');
+    } finally {
+      await session.close().catch(() => undefined);
+      await stopServer(server);
+    }
+  });
+
+  it('wraps provider failures in a retryable APIConnectionError', async () => {
+    stubTaskRuntime();
+    const model = RealtimeModel.withAzure({
+      azureDeployment: 'my-deployment',
+      entraTokenProvider: async () => {
+        throw new Error('token endpoint unavailable');
+      },
+      baseURL: 'https://example.openai.azure.com/openai',
+    });
+    const session = model.session();
+
+    try {
+      const error = await (session as unknown as WsConnInternals)
+        .createWsConn()
+        .then(() => undefined)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(APIError);
+      expect((error as APIError).retryable).toBe(true);
+      expect((error as APIError).message).toContain('token endpoint unavailable');
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  });
+
+  describe('provider that never settles', () => {
+    type AbortableInternals = { createWsConn(signal?: AbortSignal): Promise<WebSocket> };
+
+    function hangingModel(entraTokenProvider: () => Promise<string>, timeoutMs = 50) {
+      return new RealtimeModel({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider,
+        baseURL: 'https://example.openai.azure.com/openai',
+        connOptions: { maxRetry: 0, retryIntervalMs: 10, timeoutMs },
+      });
+    }
+
+    it('times out with a retryable APITimeoutError', async () => {
+      stubTaskRuntime();
+      const session = hangingModel(() => new Promise<string>(() => {})).session();
+      try {
+        const error = await (session as unknown as AbortableInternals)
+          .createWsConn()
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(APITimeoutError);
+        expect((error as APIError).retryable).toBe(true);
+      } finally {
+        await session.close().catch(() => undefined);
+      }
+    });
+
+    it('stops waiting as soon as the abort signal fires', async () => {
+      stubTaskRuntime();
+      const session = hangingModel(() => new Promise<string>(() => {}), 60_000).session();
+      const controller = new AbortController();
+      try {
+        const pending = (session as unknown as AbortableInternals)
+          .createWsConn(controller.signal)
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        controller.abort();
+        expect(await pending).toBeInstanceOf(APIError);
+      } finally {
+        await session.close().catch(() => undefined);
+      }
+    });
+
+    it('does not open a socket for a token that arrives after the timeout', async () => {
+      stubTaskRuntime();
+      const { server, baseURL, authHeaders } = await startAuthServer();
+      let release!: (token: string) => void;
+      const model = new RealtimeModel({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider: () => new Promise<string>((resolve) => (release = resolve)),
+        baseURL,
+        connOptions: { maxRetry: 0, retryIntervalMs: 10, timeoutMs: 50 },
+      });
+      const session = model.session();
+      try {
+        const error = await (session as unknown as AbortableInternals)
+          .createWsConn()
+          .then(() => undefined)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(APITimeoutError);
+        release('late-token');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(authHeaders).toHaveLength(0);
+      } finally {
+        await session.close().catch(() => undefined);
+        await stopServer(server);
+      }
+    });
+  });
+
+  it('counts a provider as Azure credentials', () => {
+    vi.stubEnv('AZURE_OPENAI_API_KEY', '');
+    expect(() =>
+      RealtimeModel.withAzure({
+        azureDeployment: 'my-deployment',
+        entraTokenProvider: () => 'token',
+        baseURL: 'https://example.openai.azure.com/openai',
+      }),
+    ).not.toThrow();
+    vi.unstubAllEnvs();
+  });
+
+  it('rejects entraToken and entraTokenProvider together', () => {
+    expect(
+      () =>
+        new RealtimeModel({
+          azureDeployment: 'my-deployment',
+          entraToken: 'static-token',
+          entraTokenProvider: () => 'token',
+          baseURL: 'https://example.openai.azure.com/openai',
+        }),
+    ).toThrow('`entraToken` and `entraTokenProvider` are mutually exclusive.');
+  });
 });

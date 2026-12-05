@@ -457,6 +457,9 @@ class DiscardedGeneration {
 export type EmbeddingModels = 'text-embedding-ada-002' | 'text-embedding-3-small' | 'text-embedding-3-large';
 
 // @public
+type EntraTokenProvider = () => string | Promise<string>;
+
+// @public
 interface ErrorBody {
     // (undocumented)
     client_event_id?: string | null;
@@ -1298,6 +1301,7 @@ declare namespace realtime {
         isFatalError,
         processBaseURL,
         livekitItemToOpenAIItem,
+        EntraTokenProvider,
         MessageGeneration_2 as MessageGeneration,
         ResponseGeneration,
         DiscardedGeneration,
@@ -1371,6 +1375,7 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
         azureDeployment?: string;
         apiKey?: string;
         entraToken?: string;
+        entraTokenProvider?: EntraTokenProvider;
         apiVersion?: string;
         maxSessionDuration?: number | null;
         connOptions?: APIConnectOptions;
@@ -1403,6 +1408,7 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
         apiVersion?: string;
         apiKey?: string;
         entraToken?: string;
+        entraTokenProvider?: EntraTokenProvider;
         baseURL?: string;
         voice?: string;
         temperature?: number;
@@ -1445,7 +1451,7 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected createToolsUpdateEvent(_tools: llm_2.ToolContext): api_proto.SessionUpdateEvent;
     // (undocumented)
-    protected createWsConn(): Promise<WebSocket_2>;
+    protected createWsConn(signal?: AbortSignal): Promise<WebSocket_2>;
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "ResponseGeneration" which is marked as @internal
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "DiscardedGeneration" which is marked as @internal
     // Warning: (ae-incompatible-release-tags) The symbol "currentGeneration" is marked as @public, but its signature references "ResponseGeneration" which is marked as @internal
