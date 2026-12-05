@@ -1,0 +1,281 @@
+.github/workflows/release.yml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1,5-6,10-16,19-26,29-30,33-34,36-37,39-42,46-65,68,72-125,127-133,135-141,143-172,174-207,215-216,218,224,226
+plugins/livekit/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+agents/src/inference/eot/base.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 26-27,239-242,381-393,395-397,399-401,403,405,408,412-421
+  s_8f7009b9aae336::t_405aa8d18b401a 422
+plugins/cerebras/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,55
+plugins/liveavatar/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+.github/workflows/pre-release.yml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1-30
+agents/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-25
+plugins/speechify/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/livekit/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/silero/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+agents/src/inference/tts.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 17,77-85,175-180,188-189,199,218-220,330-355,525-527,847-870
+plugins/fishaudio/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/azure/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,50
+plugins/did/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/runway/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/google/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-10
+plugins/google/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,47,58
+agents/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,116
+plugins/soniox/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+agents/src/ipc/proc_pool.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 7,45-51,89-132,187-188,642-845
+agents/src/voice/amd/models.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 408-427
+examples/src/drive-thru/database.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 21,24,26-28
+plugins/minimax/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,52
+plugins/synthesia/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/mistral/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/openai/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+agents/src/voice/amd/stt.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 103-118
+.github/workflows/release-gate.yml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 35,40
+agents/src/voice/agent_session.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1203,1277,1482,1627
+agents/src/voice/tool_executor.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 631
+plugins/neuphonic/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+agents/src/voice/amd/detector_turns.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 154,220,308-327
+  s_8f7009b9aae336::t_366d54fbd22cdb 328-329
+plugins/google/src/realtime/realtime_goaway.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 5,48
+agents/src/voice/audio_recognition_turn_detection.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 25,29,31,33,36,58,155-158,168-224,415-537,794,802,805-809,824
+plugins/baseten/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/baseten/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,68
+plugins/soniox/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+agents/src/voice/amd/stt.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 7-8,15,84-87,94-96,98,118,164,178-186
+  s_8f7009b9aae336::t_6d23562f64851d 187-189
+plugins/cerebras/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/anam/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/anthropic/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,52
+plugins/inworld/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/runway/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+plugins/nvidia/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/resemble/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+.github/workflows/release-pr.yml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1-33
+plugins/sarvam/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+agents/src/voice/agent_activity.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 2583,2848,2852,2855,3644
+plugins/bey/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/bey/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+agents/src/voice/amd/inference.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 173,175
+plugins/did/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+agents/src/ipc/proc_pool.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 4,7,19,24-25,105-107,117-119,256-286,290-292,294-295,298,307,413-415,419-421,424-425,429-432
+plugins/assemblyai/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/resemble/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/deepgram/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+plugins/krisp/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+agents/src/voice/tool_executor.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 106-107
+plugins/hume/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,49
+plugins/rime/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+.github/workflows/changeset-check.yml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1-37
+agents/src/voice/amd/realtime.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 39,437,446,475,510,512-513,523,526-534,541-608,681-927,1165-1205,1207-1225,1325-1360
+plugins/sarvam/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/google/src/realtime/api_proto.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 25,74-76
+  s_8f7009b9aae336::t_4fc8131d50fd7c 77
+turbo.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 90
+plugins/anam/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+agents/src/voice/turn_hooks.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 24-32
+  s_8f7009b9aae336::t_2b6c600585683c 23
+plugins/protoface/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+agents/src/inference/index.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 101-102
+plugins/google/src/realtime/realtime_session_options.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 6,20,55-67
+  s_8f7009b9aae336::t_696daf2dcda5f6 68
+plugins/perplexity/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/meta/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,62
+AGENTS.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 20,156
+agents/src/voice/amd/detector_lifecycle.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 34,666-715,761-801,822-851,1103-1118,1120
+  s_8f7009b9aae336::t_030d6d809452c1 1119,1121
+plugins/assemblyai/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/inworld/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+examples/src/connectors/README.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 118-133
+  s_8f7009b9aae336::t_3137f9fda0eeed 134-198
+plugins/protoface/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+agents/src/inference/tts.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 150-154,156-157,161-162,180,201,210-220,326-413
+  s_8f7009b9aae336::t_b5386bdda78577 414-415
+agents/src/voice/amd/detector.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 48,144-160,196-200,267,284-286,332-336,360,432,494,507-508,514-516,542-546,567-569,573,576-578,581-593,595,598-611,655,696-700,715-718,876,943-944,948-968,971-980,989-993,1036,1101,1213-1215,1823-1834
+agents/etc/agents.api.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 932,4488-4495,4612-4613,9426,9434,9512,9526,10322
+plugins/hume/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/krisp/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+agents/src/voice/amd/inference.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 54
+plugins/google/src/realtime/realtime_api.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 21,44,114-166,365-440,835
+agents/src/voice/amd/amd_test_utils.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 498
+.gitignore
+  s_8f7009b9aae336::t_4c95375e7c1c3c 198
+plugins/deepgram/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/phonic/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-10
+plugins/lemonslice/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/tavus/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+plugins/fishaudio/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+plugins/synthesia/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+plugins/xai/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,56
+plugins/perplexity/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+agents/src/voice/audio_recognition.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 813-816,996,1030,1278,2266,2273-2275,2348
+plugins/xai/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/openai/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,55
+plugins/minimax/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/mistral/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 2-11,13-15,17-50
+plugins/tavus/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/elevenlabs/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/neuphonic/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/google/README.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 73
+plugins/lemonslice/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/rime/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,57
+plugins/anthropic/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/azure/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+agents/src/inference/eot/base.test.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 18,26,124-268,371,381
+plugins/elevenlabs/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,55
+plugins/google/etc/agents-plugin-google.api.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 148-149,255,587
+  s_8f7009b9aae336::t_3fb3ae63db6215 147
+plugins/google/src/realtime/realtime_api.ts
+  s_8f7009b9aae336::t_4c95375e7c1c3c 60-62,74,82-86,92-104,438-439,500,534,616,622-624,639,675,677-688,702,708-712,742,747,862-871,989-994,996-1031,1244-1249,1266,1283,1314,1345-1347,1354-1386,1502-1513,1570,1659,1694
+plugins/meta/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+RELEASING.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1-78
+plugins/liveavatar/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+plugins/speechify/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,49
+plugins/cartesia/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,55
+verwalter.toml
+  s_8f7009b9aae336::t_4c95375e7c1c3c 1-28
+plugins/mistralai/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,58
+plugins/trugen/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,51
+plugins/cartesia/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-11
+plugins/silero/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,54
+plugins/mistralai/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-8
+plugins/phonic/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,50
+plugins/nvidia/package.json
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3,53
+plugins/trugen/CHANGELOG.md
+  s_8f7009b9aae336::t_4c95375e7c1c3c 3-9
+pnpm-lock.yaml
+  s_8f7009b9aae336::t_495d86bc5d245e 805-806,2082-2083,6296
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5bf9e9de1fa20c3351328d983b037e9560540248",
+  "prompts": {},
+  "sessions": {
+    "s_8f7009b9aae336": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24833-94d1-72a0-be4c-b733223e52d4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
