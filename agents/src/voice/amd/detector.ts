@@ -1209,10 +1209,8 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     this._updateIdle();
 
     try {
-      if (stateChanged) {
-        if (this.gateReplies) {
-          this.session._activity?._cancelPreemptiveGeneration();
-        }
+      if (stateChanged && this.gateReplies && !this.keepsPreemptiveReply) {
+        this.session._activity?._cancelPreemptiveGeneration();
       }
 
       for (const released of events) {
@@ -1480,6 +1478,14 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
    */
   get _forbidsReply(): boolean {
     return this._state === AMDCategory.MACHINE_UNAVAILABLE || this.returnsEarly(this._state);
+  }
+
+  /**
+   * A person who answers before any machine stage gets the reply already being generated: it
+   * takes no stage instructions and no extra tools, so regenerating it only adds latency.
+   */
+  private get keepsPreemptiveReply(): boolean {
+    return this._state === AMDCategory.HUMAN && !this.hadMachineStage;
   }
 
   /** Whether entering this machine stage completes AMD: its instructions are `null`. */
@@ -1828,7 +1834,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         if (activity) {
           if (this._forbidsReply) {
             activity._cancelPendingSpeeches();
-          } else {
+          } else if (!this.keepsPreemptiveReply) {
             activity._cancelPreemptiveGeneration();
           }
           activity.resumeReplyAuthorization();
