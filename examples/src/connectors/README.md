@@ -125,23 +125,26 @@ With Twilio's [immutable call forwarding](https://www.twilio.com/en-us/changelog
 (public beta), Elastic SIP Trunking adds an `X-Twilio-CallToken` header to each inbound
 trunk call. Sending that header back unchanged on the outbound call, with the
 customer's number as the caller, lets Twilio show the customer's number to the
-supervisor. The existing `sipNumber` and `sipHeaders` options are enough. The snippet
-assumes one SIP caller per room, as in an inbound phone call; if your rooms can hold
-more than one SIP participant, pass in the participant your session is linked to:
+supervisor. Pass the caller's number and the token through `sipNumber` and
+`sipHeaders`. Read both values from the inbound SIP participant linked to the
+session.
+
+In `../warm_transfer.ts`, add `getJobContext` to the `@livekit/agents` import
+and import `ParticipantKind` from `@livekit/rtc-node`. Add this helper:
 
 ```ts
-import { getJobContext } from '@livekit/agents';
-import { ParticipantKind } from '@livekit/rtc-node';
-
 type CallerId = { sipNumber?: string; sipHeaders?: Record<string, string> };
 
-// WarmTransferTask options that show the supervisor the customer's number.
-async function twilioCallerId(): Promise<CallerId> {
-  const fallback: CallerId = { sipNumber: process.env.LIVEKIT_SIP_NUMBER }; // business number
+async function twilioCallerId(callerIdentity: string | undefined): Promise<CallerId> {
+  const fallback: CallerId = { sipNumber: SIP_NUMBER };
+  if (!callerIdentity) return fallback;
+
   const room = getJobContext().room;
-  const caller = [...room.remoteParticipants.values()].find((p) => p.kind === ParticipantKind.SIP);
-  const callerNumber = caller?.attributes['sip.phoneNumber'];
-  if (!caller || !callerNumber || !room.localParticipant) return fallback;
+  const caller = room.remoteParticipants.get(callerIdentity);
+  if (caller?.kind !== ParticipantKind.SIP || !caller.attributes['sip.ruleID']) return fallback;
+
+  const callerNumber = caller.attributes['sip.phoneNumber'];
+  if (!callerNumber || !room.localParticipant) return fallback;
   try {
     const response = await room.localParticipant.performRpc({
       destinationIdentity: caller.identity,
@@ -161,11 +164,30 @@ async function twilioCallerId(): Promise<CallerId> {
 }
 ```
 
-Then, in the `WarmTransferTask` options of `../warm_transfer.ts`, replace
-`sipNumber: SIP_NUMBER,` and keep the other options as they are:
+Change the `SupportAgent` constructor to `constructor(callerIdentity: string | undefined)`.
+Replace `sipNumber: SIP_NUMBER,` in the `WarmTransferTask` options with:
 
 ```ts
-...(await twilioCallerId()),
+...(await twilioCallerId(callerIdentity)),
+```
+
+Pass the same caller identity to the session and to `SupportAgent`. The entrypoint
+below assumes a dedicated room with one caller. If other participants can join,
+pass your caller's identity to `ctx.waitForParticipant(identity)`.
+
+In `../warm_transfer.ts`, replace the `session.start` call with:
+
+```ts
+await ctx.connect();
+const caller = ctx.room.isConnected ? await ctx.waitForParticipant() : undefined;
+await session.start({
+  agent: new SupportAgent(caller?.identity),
+  room: ctx.room,
+  inputOptions: {
+    participantIdentity: caller?.identity,
+    noiseCancellation: BackgroundVoiceCancellation(),
+  },
+});
 ```
 
 Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Twilio Elastic
@@ -183,6 +205,9 @@ leg. Do not map `X-Twilio-CallToken` into participant attributes.
   1,024 bytes before dialing.
 - Keep the token out of prompts, chat history, and logs. RPC responses are recorded in
   traces as PII (`lk.pii.rpc.response`), so keep PII redaction on if you export traces.
+- LiveKit SIP can also populate `sip.twilio.callToken` on the participant.
+  The SDK can copy that attribute to traces as `lk.sip.twilio.callToken`,
+  which PII redaction leaves intact.
 
 ## Connectors and SIP
 
