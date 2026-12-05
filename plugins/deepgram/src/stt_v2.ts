@@ -424,6 +424,9 @@ class SpeechStreamv2 extends stt.SpeechStream {
         // abandoned queue read will steal a frame from the next one
         this.#attempt.abort();
         await sendPromise?.catch(() => {});
+        // A close without endInput (for example, a caller hanging up) skips the
+        // send loop's flush. Report all audio sent since the last periodic report.
+        this.#audioDurationCollector.flush();
         if (this.#ws?.readyState === WebSocket.OPEN) {
           this.#ws.close();
         }
@@ -500,10 +503,9 @@ class SpeechStreamv2 extends stt.SpeechStream {
         }
 
         for (const frame of frames) {
-          this.#audioDurationCollector.push(calculateAudioDurationSeconds(frame));
-
           if (this.#ws!.readyState === WebSocket.OPEN) {
             this.#ws!.send(frame.data);
+            this.#audioDurationCollector.push(calculateAudioDurationSeconds(frame));
           }
         }
       }
@@ -652,6 +654,8 @@ class SpeechStreamv2 extends stt.SpeechStream {
   }
 
   override close() {
+    // SpeechStream.close() closes the usage queue synchronously, so flush first.
+    this.#audioDurationCollector.flush();
     super.close();
     this.#ws?.close();
   }
