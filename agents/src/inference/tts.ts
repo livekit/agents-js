@@ -15,6 +15,7 @@ import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
 import { dropBracketCues, sentenceTokenizer, splitExprMarkup } from '../tts/provider_format.js';
+import type { FallbackActivatedEvent } from '../tts/tts.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import {
   Event,
@@ -82,6 +83,10 @@ const GEMINI_STYLE_MODELS = new Set<GoogleTTSModels>([
 ]);
 const GEMINI_MAX_STYLE_CHARS = 1000;
 const GEMINI_EXPRESSION_MARKER_RE = /<expr\b(?=[^>]*type="expression")[^>]*?\/\s*>/g;
+
+/** Docs page that explains how to configure Inference fallback models. */
+const INFERENCE_FALLBACK_DOCS_URL =
+  'https://docs.livekit.io/agents/logic/fallback-strategies/#inference';
 
 export interface CartesiaOptions {
   emotion?: string;
@@ -969,16 +974,30 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
             case 'session.created':
               currentSessionId = serverEvent.session_id;
               break;
-            case 'fallback_activated':
-              this.tts.emit('fallback_activated', {
+            case 'fallback_activated': {
+              const event: FallbackActivatedEvent = {
                 sessionId: serverEvent.session_id,
                 fallbackType: serverEvent.fallback_type,
                 provider: serverEvent.provider,
                 model: serverEvent.model,
                 voice: serverEvent.voice,
                 cause: serverEvent.cause,
-              });
+              };
+              if (serverEvent.fallback_type === 'system_default') {
+                this.#logger.warn(
+                  event,
+                  `LiveKit Inference TTS: the primary model failed, so a system default voice is serving this turn (${serverEvent.model}, cause: ${serverEvent.cause}). To choose your own fallback models, see ${INFERENCE_FALLBACK_DOCS_URL}`,
+                );
+              } else {
+                this.#logger.info(
+                  event,
+                  `LiveKit Inference TTS: fallback model ${serverEvent.model} is serving this turn (cause: ${serverEvent.cause}).`,
+                );
+              }
+              // Emit after logging so a throwing listener cannot suppress the log.
+              this.tts.emit('fallback_activated', event);
               break;
+            }
             case 'output_audio':
               const base64Data = new Int8Array(Buffer.from(serverEvent.audio, 'base64'));
               for (const frame of bstream.write(base64Data.buffer)) {
