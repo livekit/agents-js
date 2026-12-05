@@ -128,27 +128,26 @@ to supervisor C, [Telnyx requires](https://support.telnyx.com/en/articles/131174
 - The outbound call must present A as the caller and include a SIP `Diversion`
   header identifying B.
 
-The existing `sipNumber` and `sipHeaders` options are enough. Both numbers come from
-the caller's own SIP attributes, so they belong to the same inbound call. The snippet
-assumes one SIP caller per room, as in an inbound phone call; if your rooms can hold
-more than one SIP participant, pass in the participant your session is linked to. The
-`Diversion` value is one valid form; Telnyx requires only that it identify number B:
+Pass the caller's number and the `Diversion` header through `sipNumber` and
+`sipHeaders`. Read both numbers from the inbound SIP participant linked to the
+session. The `Diversion` header identifies number B.
+
+In `../warm_transfer.ts`, add `getJobContext` to the `@livekit/agents` import
+and import `ParticipantKind` from `@livekit/rtc-node`. Add this helper:
 
 ```ts
-import { getJobContext } from '@livekit/agents';
-import { ParticipantKind } from '@livekit/rtc-node';
-
 type CallerId = { sipNumber?: string; sipHeaders?: Record<string, string> };
 const E164 = /^\+[1-9][0-9]{1,14}$/;
 
-// WarmTransferTask options that show the supervisor the customer's number.
-function telnyxCallerId(): CallerId {
-  const fallback: CallerId = { sipNumber: process.env.LIVEKIT_SIP_NUMBER }; // business number
-  const caller = [...getJobContext().room.remoteParticipants.values()].find(
-    (p) => p.kind === ParticipantKind.SIP,
-  );
-  const customerNumber = caller?.attributes['sip.phoneNumber'] ?? '';
-  const telnyxNumber = caller?.attributes['sip.trunkPhoneNumber'] ?? '';
+function telnyxCallerId(callerIdentity: string | undefined): CallerId {
+  const fallback: CallerId = { sipNumber: SIP_NUMBER };
+  if (!callerIdentity) return fallback;
+
+  const caller = getJobContext().room.remoteParticipants.get(callerIdentity);
+  if (caller?.kind !== ParticipantKind.SIP || !caller.attributes['sip.ruleID']) return fallback;
+
+  const customerNumber = caller.attributes['sip.phoneNumber'] ?? '';
+  const telnyxNumber = caller.attributes['sip.trunkPhoneNumber'] ?? '';
   if (!E164.test(customerNumber) || !E164.test(telnyxNumber)) return fallback;
   return {
     sipNumber: customerNumber,
@@ -157,13 +156,34 @@ function telnyxCallerId(): CallerId {
 }
 ```
 
-Then, in the `WarmTransferTask` options of `../warm_transfer.ts`, replace
-`sipNumber: SIP_NUMBER,` and keep the other options as they are:
+Change the `SupportAgent` constructor to `constructor(callerIdentity: string | undefined)`.
+Replace `sipNumber: SIP_NUMBER,` in the `WarmTransferTask` options with:
 
 ```ts
-...telnyxCallerId(),
+...telnyxCallerId(callerIdentity),
 ```
 
+Pass the same caller identity to the session and to `SupportAgent`. The entrypoint
+below assumes a dedicated room with one caller. If other participants can join,
+pass your caller's identity to `ctx.waitForParticipant(identity)`.
+
+In `../warm_transfer.ts`, replace the `session.start` call with:
+
+```ts
+await ctx.connect();
+const caller = ctx.room.isConnected ? await ctx.waitForParticipant() : undefined;
+await session.start({
+  agent: new SupportAgent(caller?.identity),
+  room: ctx.room,
+  inputOptions: {
+    participantIdentity: caller?.identity,
+    noiseCancellation: BackgroundVoiceCancellation(),
+  },
+});
+```
+
+In the [Telnyx trunk setup](https://docs.livekit.io/sip/quickstarts/configuring-telnyx-trunk/),
+set both the inbound origination and destination number formats to `+E.164`.
 Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Telnyx and
 `LIVEKIT_SIP_NUMBER` to your business number. No CallToken or Telnyx-specific SDK
 option is needed.
