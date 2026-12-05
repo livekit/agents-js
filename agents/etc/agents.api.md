@@ -6466,6 +6466,7 @@ export type ProviderFormat = 'openai' | 'openai.responses' | 'google' | 'mistral
 // @public
 export interface ProviderFormatOptions {
     cacheMessages?: boolean;
+    supportsToolResultStatus?: boolean;
 }
 
 // @internal

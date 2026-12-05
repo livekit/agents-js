@@ -63,6 +63,22 @@ const bedrock = new aws.LLM({
 });
 ```
 
+### Tool result status
+
+Bedrock only accepts the tool result `status` field for Amazon Nova and Anthropic Claude 3 and 4
+models. The plugin detects support from the model ID and leaves the field out for other models, so
+a failed tool is reported as an error only where the model can read it:
+
+```typescript
+const bedrock = new aws.LLM({
+  model: 'us.anthropic.claude-sonnet-4-6',
+  supportsToolResultStatus: true,
+});
+```
+
+Set `supportsToolResultStatus` explicitly for an application inference profile, since its model
+is hidden.
+
 ### Application inference profiles
 
 The plugin drops `temperature` and `topP` for models that reject them, detected from the model ID.

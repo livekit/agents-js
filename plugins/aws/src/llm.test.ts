@@ -287,6 +287,92 @@ describe('AWS Bedrock LLM', () => {
     });
   });
 
+  describe('tool result status', () => {
+    /** Sends a failed tool result through a model and returns the toolResult block Bedrock gets. */
+    async function failedToolResult(
+      model: string,
+      overrides: { supportsToolResultStatus?: boolean } = {},
+    ): Promise<Record<string, unknown>> {
+      const chatCtx = userChatCtx('Book a slot.');
+      chatCtx.insert([
+        llm.FunctionCall.create({ callId: 'c1', name: 'bookSlot', args: '{}' }),
+        llm.FunctionCallOutput.create({
+          callId: 'c1',
+          name: 'bookSlot',
+          output: 'That slot is no longer available.',
+          isError: true,
+        }),
+      ]);
+
+      const input = await request({ model, ...overrides }, { chatCtx, toolCtx: { getWeather } });
+      const toolResultMessage = input.messages!.at(-1) as unknown as {
+        content: { toolResult: Record<string, unknown> }[];
+      };
+      return toolResultMessage.content[0]!.toolResult;
+    }
+
+    it.each([
+      'us.amazon.nova-2-lite-v1:0',
+      'us.anthropic.claude-sonnet-4-6',
+      'us.anthropic.claude-haiku-4-5',
+      'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
+      'us.anthropic.claude-3-haiku-20240307-v1:0',
+    ])('marks a failed tool result as error for %s', async (model) => {
+      const toolResult = await failedToolResult(model);
+
+      expect(toolResult.status).toBe('error');
+      expect(toolResult.content).toEqual([{ text: 'That slot is no longer available.' }]);
+    });
+
+    it('marks a successful tool result as success', async () => {
+      const chatCtx = userChatCtx('Book a slot.');
+      chatCtx.insert([
+        llm.FunctionCall.create({ callId: 'c1', name: 'bookSlot', args: '{}' }),
+        llm.FunctionCallOutput.create({
+          callId: 'c1',
+          name: 'bookSlot',
+          output: 'Booked',
+          isError: false,
+        }),
+      ]);
+
+      const input = await request(
+        { model: 'us.anthropic.claude-sonnet-4-6' },
+        { chatCtx, toolCtx: { getWeather } },
+      );
+      const toolResultMessage = input.messages!.at(-1) as unknown as {
+        content: { toolResult: Record<string, unknown> }[];
+      };
+
+      expect(toolResultMessage.content[0]!.toolResult.status).toBe('success');
+    });
+
+    it.each(['us.openai.gpt-6-sol', 'us.anthropic.claude-sonnet-5', 'openai.gpt-oss-120b-1:0'])(
+      'omits the status for %s',
+      async (model) => {
+        const toolResult = await failedToolResult(model);
+
+        expect(toolResult).not.toHaveProperty('status');
+        expect(toolResult.content).toEqual([{ text: 'That slot is no longer available.' }]);
+      },
+    );
+
+    it('never guesses for an application inference profile, but accepts an override', async () => {
+      const profile = `${APP_PROFILE}/my-profile`;
+
+      const detected = await failedToolResult(profile);
+      expect(detected).not.toHaveProperty('status');
+
+      const enabled = await failedToolResult(profile, { supportsToolResultStatus: true });
+      expect(enabled.status).toBe('error');
+
+      const disabled = await failedToolResult('us.amazon.nova-2-lite-v1:0', {
+        supportsToolResultStatus: false,
+      });
+      expect(disabled).not.toHaveProperty('status');
+    });
+  });
+
   describe('prompt caching', () => {
     function systemChatCtx(): llm.ChatContext {
       const chatCtx = llm.ChatContext.empty();

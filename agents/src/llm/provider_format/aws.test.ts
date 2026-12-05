@@ -121,9 +121,7 @@ describe('AWS Provider Format - toChatCtx', () => {
       },
       {
         role: 'user',
-        content: [
-          { toolResult: { toolUseId: 'c1', content: [{ text: 'sunny' }], status: 'success' } },
-        ],
+        content: [{ toolResult: { toolUseId: 'c1', content: [{ text: 'sunny' }] } }],
       },
     ]);
   });
@@ -381,6 +379,62 @@ describe('AWS Provider Format - toChatCtx', () => {
 
       expect(cachePoints(messages)).toEqual([[messages.length - 1, 1]]);
       expect((messages as Message[])[1]!.content).toHaveLength(3);
+    });
+  });
+
+  describe('tool result status', () => {
+    async function toolResult(
+      isError: boolean,
+      options: Parameters<typeof toChatCtx>[2],
+    ): Promise<Record<string, unknown>> {
+      const chatCtx = ChatContext.empty();
+      chatCtx.addMessage({ role: 'user', content: 'Book it.' });
+      chatCtx.insert([
+        FunctionCall.create({ callId: 'c1', name: 'book_slot', args: '{}' }),
+        FunctionCallOutput.create({
+          callId: 'c1',
+          name: 'book_slot',
+          output: isError ? 'That slot is no longer available.' : 'Booked',
+          isError,
+        }),
+      ]);
+
+      const [messages] = await toChatCtx(chatCtx, true, options);
+
+      return (messages as Message[]).at(-1)!.content[0]!.toolResult as Record<string, unknown>;
+    }
+
+    it('sends success for a result with isError false', async () => {
+      expect(await toolResult(false, { supportsToolResultStatus: true })).toEqual({
+        toolUseId: 'c1',
+        content: [{ text: 'Booked' }],
+        status: 'success',
+      });
+    });
+
+    it('sends the error text with an error status for a failed tool', async () => {
+      expect(await toolResult(true, { supportsToolResultStatus: true })).toEqual({
+        toolUseId: 'c1',
+        content: [{ text: 'That slot is no longer available.' }],
+        status: 'error',
+      });
+    });
+
+    it('omits the status for models that do not support it', async () => {
+      // the field is optional, but sending it to an unsupported model fails the request
+      const supported = await toolResult(false, { supportsToolResultStatus: false });
+      expect(supported).toEqual({ toolUseId: 'c1', content: [{ text: 'Booked' }] });
+
+      const failed = await toolResult(true, { supportsToolResultStatus: false });
+      expect(failed).toEqual({
+        toolUseId: 'c1',
+        content: [{ text: 'That slot is no longer available.' }],
+      });
+    });
+
+    it('omits the status by default', async () => {
+      const result = await toolResult(false, {});
+      expect(result).not.toHaveProperty('status');
     });
   });
 

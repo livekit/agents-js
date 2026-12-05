@@ -39,6 +39,12 @@ export interface AWSFormatOptions {
    * the earlier turns from the prompt cache.
    */
   cacheMessages?: boolean;
+  /**
+   * Whether the model accepts the tool result `status` field, which only Amazon Nova and
+   * Anthropic Claude 3 and 4 models support. When `false`, the field is omitted; the result text
+   * is sent either way. Defaults to `false`.
+   */
+  supportsToolResultStatus?: boolean;
 }
 
 /**
@@ -56,7 +62,7 @@ export interface AWSFormatOptions {
 export async function toChatCtx(
   chatCtx: ChatContext,
   injectDummyUserMessage: boolean = true,
-  { cacheMessages = false }: AWSFormatOptions = {},
+  { cacheMessages = false, supportsToolResultStatus = false }: AWSFormatOptions = {},
 ): Promise<[Record<string, unknown>[], AWSFormatData]> {
   // ids survive convertMidConversationInstructions, so the rewritten instructions can still be
   // told apart from the conversation
@@ -151,7 +157,7 @@ export async function toChatCtx(
         toolResult: {
           toolUseId: msg.callId,
           content: [{ text: msg.output }],
-          status: 'success',
+          ...(supportsToolResultStatus && { status: msg.isError ? 'error' : 'success' }),
         },
       });
     }

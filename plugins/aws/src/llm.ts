@@ -83,6 +83,24 @@ type DocumentType = NonNullable<ConverseStreamCommandInput['additionalModelReque
 /** The request fields {@link LLM.chat} resolves; messages and system are added by the stream. */
 type ConverseRequest = Omit<ConverseStreamCommandInput, 'messages' | 'system'>;
 
+/**
+ * Whether a model accepts the tool result `status` field.
+ *
+ * @remarks
+ * AWS documents it as supported only by Amazon Nova and Anthropic Claude 3 and 4 models. An
+ * application inference profile hides its model behind a user-chosen name, so it is never guessed
+ * from the name; callers can use the explicit `supportsToolResultStatus` override.
+ *
+ * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlock.html
+ */
+function modelSupportsToolResultStatus(modelId: string): boolean {
+  const lowered = modelId.toLowerCase();
+  if (lowered.includes('application-inference-profile')) {
+    return false;
+  }
+  return lowered.includes('amazon.nova-') || /claude-[a-z-]*[34](?:[-.]|$)/.test(lowered);
+}
+
 function modelMatches(modelId: string, names: string[]): boolean {
   const lowered = modelId.toLowerCase();
   // Application inference profiles hide the underlying model behind a user-chosen name, so a
@@ -149,6 +167,13 @@ export interface LLMOptions {
    */
   supportsSamplingParams?: boolean;
   /**
+   * Whether the model accepts the tool result `status` field. By default this is detected from the
+   * model ID (Amazon Nova and Anthropic Claude 3 and 4 models), which cannot work for application
+   * inference profile ARNs that hide the underlying model. When `false`, the field is omitted and
+   * the result text is sent either way.
+   */
+  supportsToolResultStatus?: boolean;
+  /**
    * Pre-configured Bedrock Runtime client. When set, `region` and `credentials` are ignored and
    * the client's own retry policy applies.
    */
@@ -168,6 +193,7 @@ export class LLM extends llm.LLM {
   #opts: LLMOptions;
   #client: BedrockRuntimeClient;
   #supportsSamplingParams: boolean;
+  #supportsToolResultStatus: boolean;
   #samplingParamsWarned = false;
   #forcedToolChoiceWarned = false;
 
@@ -186,6 +212,8 @@ export class LLM extends llm.LLM {
     this.#supportsSamplingParams =
       opts.supportsSamplingParams ??
       !modelMatches(this.#opts.model, MODELS_REJECTING_SAMPLING_PARAMS);
+    this.#supportsToolResultStatus =
+      opts.supportsToolResultStatus ?? modelSupportsToolResultStatus(this.#opts.model);
 
     this.#client =
       opts.client ??
@@ -263,6 +291,7 @@ export class LLM extends llm.LLM {
       request,
       cacheSystem: this.#opts.cacheSystem ?? false,
       cacheMessages: this.#opts.cacheMessages ?? false,
+      supportsToolResultStatus: this.#supportsToolResultStatus,
       chatCtx,
       toolCtx,
       connOptions,
@@ -364,6 +393,7 @@ export class LLMStream extends llm.LLMStream {
   #request: ConverseRequest;
   #cacheSystem: boolean;
   #cacheMessages: boolean;
+  #supportsToolResultStatus: boolean;
   #toolCallId?: string;
   #fncName?: string;
   #fncRawArgs?: string;
@@ -378,6 +408,7 @@ export class LLMStream extends llm.LLMStream {
       request,
       cacheSystem,
       cacheMessages,
+      supportsToolResultStatus,
       chatCtx,
       toolCtx,
       connOptions,
@@ -387,6 +418,7 @@ export class LLMStream extends llm.LLMStream {
       request: Omit<ConverseStreamCommandInput, 'messages' | 'system'>;
       cacheSystem: boolean;
       cacheMessages: boolean;
+      supportsToolResultStatus: boolean;
       chatCtx: llm.ChatContext;
       toolCtx?: llm.ToolContext;
       connOptions: APIConnectOptions;
@@ -397,6 +429,7 @@ export class LLMStream extends llm.LLMStream {
     this.#request = request;
     this.#cacheSystem = cacheSystem;
     this.#cacheMessages = cacheMessages;
+    this.#supportsToolResultStatus = supportsToolResultStatus;
   }
 
   protected async run(): Promise<void> {
@@ -414,6 +447,7 @@ export class LLMStream extends llm.LLMStream {
     try {
       const [messages, extraData] = (await this.chatCtx.toProviderFormat('aws', true, {
         cacheMessages: this.#cacheMessages,
+        supportsToolResultStatus: this.#supportsToolResultStatus,
       })) as [Message[], { systemMessages: string[] | null }];
 
       const input: ConverseStreamCommandInput = { ...this.#request, messages };

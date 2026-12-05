@@ -77,6 +77,7 @@ export interface LLMOptions {
     model: string | ChatModels;
     region?: string;
     supportsSamplingParams?: boolean;
+    supportsToolResultStatus?: boolean;
     temperature?: number;
     toolChoice?: llm.ToolChoice;
     topP?: number;
@@ -91,6 +92,7 @@ export class LLMStream extends llm.LLMStream {
         request: Omit<ConverseStreamCommandInput, 'messages' | 'system'>;
         cacheSystem: boolean;
         cacheMessages: boolean;
+        supportsToolResultStatus: boolean;
         chatCtx: llm.ChatContext;
         toolCtx?: llm.ToolContext;
         connOptions: APIConnectOptions;
@@ -101,7 +103,7 @@ export class LLMStream extends llm.LLMStream {
 
 // Warnings were encountered during analysis:
 //
-// src/llm.ts:240:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/llm.ts:268:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

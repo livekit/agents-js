@@ -19,6 +19,12 @@ export interface ProviderFormatOptions {
    * reads the earlier turns from the prompt cache. Defaults to `false`.
    */
   cacheMessages?: boolean;
+  /**
+   * `aws` only: whether the model accepts the tool result `status` field, which only Amazon Nova
+   * and Anthropic Claude 3 and 4 models support. When `false`, the field is omitted. Defaults to
+   * `false`.
+   */
+  supportsToolResultStatus?: boolean;
 }
 
 export async function toChatCtx(
@@ -39,6 +45,7 @@ export async function toChatCtx(
     case 'aws':
       return await toChatCtxAws(chatCtx, injectDummyUserMessage, {
         cacheMessages: options.cacheMessages,
+        supportsToolResultStatus: options.supportsToolResultStatus,
       });
     default:
       throw new Error(`Unsupported provider format: ${format}`);
