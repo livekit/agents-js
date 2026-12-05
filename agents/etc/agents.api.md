@@ -929,6 +929,7 @@ export interface AMDMenuObservedEvent {
 
 // @public (undocumented)
 export interface AMDOptions {
+    gateReplies?: boolean;
     humanInstructions?: string | null;
     idleTimeout?: number;
     inferenceTimeout?: number;
@@ -4485,6 +4486,14 @@ interface GoogleSTTOptions {
 }
 
 // @public (undocumented)
+type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+// @public
+interface GoogleTTSOptions {
+    style?: string;
+}
+
+// @public (undocumented)
 export function handoff(options: {
     agent: Agent;
     returns?: any;
@@ -4600,6 +4609,8 @@ declare namespace inference {
         parseTTSModelString,
         TTS_2 as TTS,
         FallbackActivatedEvent,
+        GoogleTTSModels,
+        GoogleTTSOptions,
         TTSFallbackModel,
         TTSFallbackModelType,
         TTSModels,
@@ -9412,6 +9423,7 @@ declare namespace tts_2 {
         XaiTTSModels,
         FishAudioModels,
         AssemblyAIModels,
+        GoogleTTSModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
         RimeOptions,
@@ -9419,6 +9431,7 @@ declare namespace tts_2 {
         XaiTTSOptions,
         FishAudioOptions,
         AssemblyAIOptions_2 as AssemblyAIOptions,
+        GoogleTTSOptions,
         TTSModels,
         ModelWithVoice,
         TTSOptions,
@@ -9496,7 +9509,7 @@ export type TTSMetrics = {
 };
 
 // @public (undocumented)
-type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | AnyString;
+type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | GoogleTTSModels | AnyString;
 
 // @public (undocumented)
 export type TTSModelUsage = {
@@ -9510,7 +9523,7 @@ export type TTSModelUsage = {
 };
 
 // @public (undocumented)
-type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : Record<string, unknown>;
+type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : TModel extends GoogleTTSModels ? GoogleTTSOptions : Record<string, unknown>;
 
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
@@ -10306,7 +10319,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:372:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector

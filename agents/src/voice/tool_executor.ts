@@ -628,7 +628,7 @@ export class ToolExecutor {
       }
       if (signal.aborted) return;
 
-      if (session.amd) {
+      if (session._turnHooks?.gatesReplies) {
         // AMD owns replies while it runs; its next reply sees the updates in the chat context
         this.pendingUpdates = [];
         return;

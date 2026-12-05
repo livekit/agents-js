@@ -115,6 +115,87 @@ avoid duplicate calls. A failed fallback is propagated to the transfer workflow.
 The [Twilio Calls API](https://www.twilio.com/docs/voice/api/call-resource#create-a-call)
 supports CallToken directly, so this workflow does not require a Twilio conference.
 
+### Preserve the caller's number on a Telnyx SIP trunk
+
+This applies to the SIP trunk path (`WarmTransferTask`) only when your outbound trunk
+terminates on Telnyx. Other SIP providers have their own caller-ID rules; keep
+[`../warm_transfer.ts`](../warm_transfer.ts) as it is for them.
+
+For an inbound call from customer A to your Telnyx number B, followed by a transfer
+to supervisor C, [Telnyx requires](https://support.telnyx.com/en/articles/13117410-how-external-call-transfers-work):
+
+- The original A-to-B call must still be active when dialing C.
+- The outbound call must present A as the caller and include a SIP `Diversion`
+  header identifying B.
+
+Pass the caller's number and the `Diversion` header through `sipNumber` and
+`sipHeaders`. Read both numbers from the inbound SIP participant linked to the
+session. The `Diversion` header identifies number B.
+
+In `../warm_transfer.ts`, add `getJobContext` to the `@livekit/agents` import
+and import `ParticipantKind` from `@livekit/rtc-node`. Add this helper:
+
+```ts
+type CallerId = { sipNumber?: string; sipHeaders?: Record<string, string> };
+const E164 = /^\+[1-9][0-9]{1,14}$/;
+
+function telnyxCallerId(callerIdentity: string | undefined): CallerId {
+  const fallback: CallerId = { sipNumber: SIP_NUMBER };
+  if (!callerIdentity) return fallback;
+
+  const caller = getJobContext().room.remoteParticipants.get(callerIdentity);
+  if (caller?.kind !== ParticipantKind.SIP || !caller.attributes['sip.ruleID']) return fallback;
+
+  const customerNumber = caller.attributes['sip.phoneNumber'] ?? '';
+  const telnyxNumber = caller.attributes['sip.trunkPhoneNumber'] ?? '';
+  if (!E164.test(customerNumber) || !E164.test(telnyxNumber)) return fallback;
+  return {
+    sipNumber: customerNumber,
+    sipHeaders: { Diversion: `<sip:${telnyxNumber}@sip.telnyx.com>;reason=unconditional` },
+  };
+}
+```
+
+Change the `SupportAgent` constructor to `constructor(callerIdentity: string | undefined)`.
+Replace `sipNumber: SIP_NUMBER,` in the `WarmTransferTask` options with:
+
+```ts
+...telnyxCallerId(callerIdentity),
+```
+
+Pass the same caller identity to the session and to `SupportAgent`. The entrypoint
+below assumes a dedicated room with one caller. If other participants can join,
+pass your caller's identity to `ctx.waitForParticipant(identity)`.
+
+In `../warm_transfer.ts`, replace the `session.start` call with:
+
+```ts
+await ctx.connect();
+const caller = ctx.room.isConnected ? await ctx.waitForParticipant() : undefined;
+await session.start({
+  agent: new SupportAgent(caller?.identity),
+  room: ctx.room,
+  inputOptions: {
+    participantIdentity: caller?.identity,
+    noiseCancellation: BackgroundVoiceCancellation(),
+  },
+});
+```
+
+In the [Telnyx trunk setup](https://docs.livekit.io/sip/quickstarts/configuring-telnyx-trunk/),
+set both the inbound origination and destination number formats to `+E.164`.
+Set `LIVEKIT_SIP_OUTBOUND_TRUNK` to an outbound trunk that terminates on Telnyx and
+`LIVEKIT_SIP_NUMBER` to your business number. No CallToken or Telnyx-specific SDK
+option is needed.
+
+- If either number is missing or not in E.164 form, the supervisor sees
+  `LIVEKIT_SIP_NUMBER`. The customer's call stays connected while the supervisor is
+  briefed, which satisfies the active-call requirement.
+- If Telnyx rejects the call, the task fails and the customer conversation resumes;
+  there is no automatic retry from the business number.
+- For `403 Unverified origination number D51`, check that the A-to-B call is still
+  active and that `Diversion` names the Telnyx number B that received the call.
+
 ### Preserve the caller's number on Twilio Elastic SIP Trunking
 
 This applies to the SIP trunk path (`WarmTransferTask`) only when your outbound trunk

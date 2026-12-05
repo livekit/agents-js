@@ -70,6 +70,7 @@ References:
 
 ### Supported Models
 
+- `gemini-4-live` - Gemini Live model with in-session instruction and tool updates
 - `gemini-1.5-pro` - Most capable model
 - `gemini-1.5-flash` - Fast and efficient
 - `gemini-1.5-flash-8b` - Ultra-fast lightweight model
