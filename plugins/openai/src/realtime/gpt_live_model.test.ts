@@ -47,6 +47,7 @@ const callDone = (callId: string): GPTLive.ResponsesEvent => ({
   item: {
     id: `fc_${callId}`,
     type: 'function_call',
+    status: 'completed',
     call_id: callId,
     name: 'getWeather',
     arguments: '{"location":"Paris"}',
@@ -1138,6 +1139,22 @@ describe('GPTLiveModel', () => {
         content:
           'Reply to the caller now. Do not wait for the caller to speak first. After that, pause and listen.',
       });
+    },
+  );
+
+  it.each([true, false])(
+    'sends results the caller missed as commentary when enabled=%s',
+    async (enabled) => {
+      const session = create({ resendUnheardResults: enabled });
+      await ready(session);
+      const sent = server.events().length;
+      session._sendUnheardResultsNote('The cancellation failed.');
+      await delay(50);
+      const appended = server
+        .events()
+        .slice(sent)
+        .flatMap((event) => (event.type === 'session.commentary.append' ? [event.content] : []));
+      expect(appended).toEqual(enabled ? ['The cancellation failed.'] : []);
     },
   );
 

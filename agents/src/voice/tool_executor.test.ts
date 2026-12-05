@@ -25,6 +25,7 @@ describe('ToolExecutor', () => {
       args: '{"query":"flights"}',
     });
     const history = new ChatContext();
+    const trackUnheardResults = vi.fn();
     const agent = {
       chatCtx: ChatContext.empty(),
       async updateChatCtx(chatCtx: ChatContext) {
@@ -36,6 +37,7 @@ describe('ToolExecutor', () => {
       history,
       currentAgent: agent,
       _globalRunState: undefined,
+      _activity: { _trackUnheardResults: trackUnheardResults },
       async waitForIdle() {
         return { agent };
       },
@@ -46,6 +48,7 @@ describe('ToolExecutor', () => {
       runCtx: new RunContext(session, speechHandle, functionCall),
       history,
       agent,
+      trackUnheardResults,
     };
   }
 
@@ -70,7 +73,7 @@ describe('ToolExecutor', () => {
 
   it('returns on first update and later enqueues final return', async () => {
     const executor = new ToolExecutor();
-    const { runCtx, history, agent } = buildRunContext('async_lookup');
+    const { runCtx, history, agent, trackUnheardResults } = buildRunContext('async_lookup');
     const releaseFinal = new Future<void>();
     const lookup = tool({
       name: 'async_lookup',
@@ -98,6 +101,9 @@ describe('ToolExecutor', () => {
 
     expect(history.items.some((item) => item.type === 'function_call_output')).toBe(true);
     expect(agent.chatCtx.items.some((item) => item.type === 'function_call_output')).toBe(true);
+    expect(trackUnheardResults).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ type: 'function_call_output' })]),
+    );
   });
 
   it('drops the deferred reply while amd runs', async () => {

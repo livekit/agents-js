@@ -9,7 +9,8 @@ import {
 } from 'node:stream/web';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
-import { ChatContext, type FunctionCall } from '../llm/chat_context.js';
+import { ChatContext, type FunctionCall, FunctionCallOutput } from '../llm/chat_context.js';
+import { _DelegatedResponse } from '../llm/delegation.js';
 import { type GenerationCreatedEvent, RealtimeModel, RealtimeSession } from '../llm/realtime.js';
 import { ToolContext } from '../llm/tool_context.js';
 import { log } from '../log.js';
@@ -61,6 +62,9 @@ class FakeRealtimeSession extends RealtimeSession {
   asks = 0;
   audio?: ReadableStreamDefaultController<AudioFrame>;
   text?: ReadableStreamDefaultController<string>;
+  responseTexts = ['The weather today is'];
+  private audioStreams: ReadableStreamDefaultController<AudioFrame>[] = [];
+  private textStreams: ReadableStreamDefaultController<string>[] = [];
   modalities: ('audio' | 'text')[] = ['audio', 'text'];
   async updateInstructions(): Promise<void> {}
   async updateChatCtx(context: ChatContext): Promise<void> {
@@ -77,34 +81,41 @@ class FakeRealtimeSession extends RealtimeSession {
   }
   generation(userInitiated: boolean): GenerationCreatedEvent {
     const modalities = this.modalities;
-    const audioStream = new ReadableStream<AudioFrame>({
-      start: (controller) => {
-        this.audio = controller;
-      },
-      cancel: () => {
-        this.audio = undefined;
-      },
+    this.audioStreams = [];
+    this.textStreams = [];
+    const messages = this.responseTexts.map((text, index) => {
+      const audioStream = new ReadableStream<AudioFrame>({
+        start: (controller) => {
+          this.audioStreams.push(controller);
+          if (index === 0) this.audio = controller;
+        },
+        cancel: () => {
+          if (index === 0) this.audio = undefined;
+        },
+      });
+      const textStream = new ReadableStream<string>({
+        start: (controller) => {
+          this.textStreams.push(controller);
+          if (index === 0) this.text = controller;
+        },
+        cancel: () => {
+          if (index === 0) this.text = undefined;
+        },
+      });
+      this.audioStreams[index]!.enqueue(new AudioFrame(new Int16Array(2400), 24_000, 1, 2400));
+      if (text) this.textStreams[index]!.enqueue(text);
+      return {
+        messageId: `msg-${index + 1}`,
+        audioStream,
+        textStream,
+        modalities: Promise.resolve(modalities),
+      };
     });
-    const textStream = new ReadableStream<string>({
-      start: (controller) => {
-        this.text = controller;
-      },
-      cancel: () => {
-        this.text = undefined;
-      },
-    });
-    this.audio!.enqueue(new AudioFrame(new Int16Array(2400), 24_000, 1, 2400));
-    this.text!.enqueue('The weather today is');
     return {
       userInitiated,
       messageStream: new ReadableStream({
         start(controller) {
-          controller.enqueue({
-            messageId: 'msg-1',
-            audioStream,
-            textStream,
-            modalities: Promise.resolve(modalities),
-          });
+          for (const message of messages) controller.enqueue(message);
           controller.close();
         },
       }),
@@ -112,8 +123,16 @@ class FakeRealtimeSession extends RealtimeSession {
     };
   }
   endSpeech(): void {
-    this.audio?.close();
-    this.text?.close();
+    for (const stream of this.audioStreams) {
+      try {
+        stream.close();
+      } catch {}
+    }
+    for (const stream of this.textStreams) {
+      try {
+        stream.close();
+      } catch {}
+    }
     this.audio = undefined;
     this.text = undefined;
   }
@@ -125,7 +144,7 @@ class FakeRealtimeSession extends RealtimeSession {
 
 class FakeRealtimeModel extends RealtimeModel {
   activeSession!: FakeRealtimeSession;
-  constructor(overlap: boolean, turnDetection = true) {
+  constructor(overlap: boolean, turnDetection = true, mutableChatContext = true) {
     super({
       messageTruncation: true,
       turnDetection,
@@ -134,6 +153,7 @@ class FakeRealtimeModel extends RealtimeModel {
       autoToolReplyGeneration: true,
       audioOutput: true,
       manualFunctionCalls: true,
+      midSessionChatCtxUpdate: mutableChatContext,
     });
   }
   get model(): string {
@@ -175,6 +195,178 @@ async function start(overlap: boolean, turnDetection = true) {
 }
 
 describe('realtime overlapping speech', () => {
+  it.each([true, false])('adds each note to mutable realtime context=%s', async (mutable) => {
+    const model = new FakeRealtimeModel(false, true, mutable);
+    const realtimeSession = model.session();
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'Cancel it.' });
+    await realtimeSession._sendUnheardResultsNote(chatCtx, 'first');
+    await realtimeSession._sendUnheardResultsNote(chatCtx, 'second');
+    const notes = realtimeSession.chatCtx.items
+      .filter((item) => item.type === 'message' && item.role === 'system')
+      .map((item) => item.textContent);
+    expect(notes).toEqual(mutable ? ['first', 'second'] : []);
+  });
+
+  it.each([
+    { caller: 'silent', cutOff: false },
+    { caller: 'still speaking', cutOff: true },
+    { caller: 'spoke and stopped', cutOff: true },
+  ])(
+    'marks a reply the $caller caller started over as interrupted=$cutOff',
+    async ({ caller, cutOff }) => {
+      const { model, session } = await start(true);
+      try {
+        const speech = session.generateReply();
+        await setImmediate();
+        if (caller !== 'silent') model.activeSession.emit('input_speech_started', {});
+        if (caller === 'spoke and stopped') {
+          model.activeSession.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+        }
+        model.activeSession.endSpeech();
+        await speech.waitForPlayout();
+        const message = speech.chatItems.find((item) => item.type === 'message');
+        expect(message?.type === 'message' ? message.interrupted : undefined).toBe(cutOff);
+      } finally {
+        model.activeSession.endSpeech();
+        await session.close();
+      }
+    },
+  );
+
+  it('notes a multi-message realtime speech as one reply when the caller cuts it off', async () => {
+    const { model, session, activity } = await start(true);
+    const result = FunctionCallOutput.create({ callId: 'c1', output: 'FAILED', isError: false });
+    activity._unheardResults.add([result]);
+    const send = vi.spyOn(model.activeSession, '_sendUnheardResultsNote');
+    model.activeSession.responseTexts = ['The cancellation', "didn't go through."];
+    try {
+      const speech = session.generateReply();
+      await setImmediate();
+      model.activeSession.emit('input_speech_started', {});
+      model.activeSession.endSpeech();
+      await speech.waitForPlayout();
+      const note = send.mock.calls[0]?.[1];
+      expect(note).toContain('"FAILED"');
+      expect(note).toContain('They heard up to: "The cancellation didn\'t go through."');
+    } finally {
+      model.activeSession.endSpeech();
+      await session.close();
+    }
+  });
+
+  it('notes a realtime speech interrupted before a word', async () => {
+    const { model, session, activity } = await start(false);
+    activity._unheardResults.add([
+      FunctionCallOutput.create({ callId: 'c1', output: 'FAILED', isError: false }),
+    ]);
+    model.activeSession.responseTexts = [''];
+    const send = vi.spyOn(model.activeSession, '_sendUnheardResultsNote');
+    try {
+      const speech = session.generateReply();
+      await setImmediate();
+      speech.interrupt();
+      model.activeSession.endSpeech();
+      await speech.waitForPlayout();
+      expect(send.mock.calls[0]?.[1]).toContain('They heard none of that reply.');
+    } finally {
+      model.activeSession.endSpeech();
+      await session.close();
+    }
+  });
+
+  it('does not treat a realtime speech generated before a result as about it', async () => {
+    const { model, session, activity } = await start(false);
+    model.activeSession.responseTexts = [''];
+    const send = vi.spyOn(model.activeSession, '_sendUnheardResultsNote');
+    try {
+      const speech = session.generateReply();
+      await setImmediate();
+      activity._unheardResults.add([
+        FunctionCallOutput.create({
+          callId: 'c1',
+          output: 'FAILED',
+          isError: false,
+          createdAt: Date.now() + 1_000,
+        }),
+      ]);
+      speech.interrupt();
+      model.activeSession.endSpeech();
+      await speech.waitForPlayout();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      model.activeSession.endSpeech();
+      await session.close();
+    }
+  });
+
+  it('judges a realtime reply by its own generation only', async () => {
+    const { model, session, activity } = await start(false);
+    model.activeSession.responseTexts = [''];
+    activity._unheardResults.add([
+      FunctionCallOutput.create({ callId: 'c1', output: 'FAILED', isError: false }),
+    ]);
+    const send = vi.spyOn(model.activeSession, '_sendUnheardResultsNote');
+    try {
+      const speech = session.generateReply();
+      await setImmediate();
+      speech._itemAdded([
+        ChatContext.empty().addMessage({ role: 'assistant', content: "I'll check." }),
+      ]);
+      speech.interrupt();
+      model.activeSession.endSpeech();
+      await speech.waitForPlayout();
+      expect(send.mock.calls[0]?.[1]).toContain('They heard none of that reply.');
+    } finally {
+      model.activeSession.endSpeech();
+      await session.close();
+    }
+  });
+
+  it('notes a realtime reply interrupted before the model answers', async () => {
+    const { model, session, activity } = await start(false);
+    activity._unheardResults.add([
+      FunctionCallOutput.create({ callId: 'c1', output: 'FAILED', isError: false }),
+    ]);
+    const send = vi.spyOn(model.activeSession, '_sendUnheardResultsNote');
+    vi.spyOn(model.activeSession, 'generateReply').mockImplementation(
+      () => new Promise<GenerationCreatedEvent>(() => {}),
+    );
+    try {
+      const speech = session.generateReply();
+      await setImmediate();
+      speech.interrupt();
+      await speech.waitForPlayout();
+      expect(send.mock.calls[0]?.[1]).toContain('They heard none of that reply.');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('tracks only a final delegated response as a result the user must hear', async () => {
+    const { model, session, activity } = await start(false);
+    try {
+      for (const final of [false, true]) {
+        model.activeSession.emit(
+          '_delegated_response',
+          new _DelegatedResponse({
+            delegationId: 'd1',
+            provider: 'openai',
+            model: 'm',
+            startedAt: 0,
+            endedAt: 1,
+            text: 'The cancellation failed.',
+            final,
+          }),
+        );
+        expect(activity._unheardResults.hasResults).toBe(final);
+      }
+    } finally {
+      model.activeSession.endSpeech();
+      await session.close();
+    }
+  });
+
   it('cancels realtime text without an unused TTS sibling when audio output is disabled', async () => {
     class UnusedTTS extends TTS {
       label = 'unused';
