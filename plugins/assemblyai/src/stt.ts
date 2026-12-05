@@ -617,14 +617,12 @@ export class SpeechStream extends stt.SpeechStream {
       const samplesPerBuffer = Math.floor((this.#opts.sampleRate * this.#opts.bufferSizeMs) / 1000);
       const audioStream = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerBuffer);
 
-      const abortPromise = waitForAbort(this.abortSignal);
-      const sessionAbort = waitForAbort(sessionController.signal);
+      const signal = AbortSignal.any([this.abortSignal, sessionController.signal]);
 
       try {
         while (!this.closed) {
-          const result = await Promise.race([this.input.next(), abortPromise, sessionAbort]);
-
-          if (result === undefined) return; // aborted
+          const result = await this.input.next({ signal });
+          if (signal.aborted) return;
           if (result.done) break;
 
           const data = result.value;
@@ -645,6 +643,8 @@ export class SpeechStream extends stt.SpeechStream {
             ws.send(frame.data.buffer);
           }
         }
+      } catch (error) {
+        if (!signal.aborted) throw error;
       } finally {
         closing = true;
         try {
@@ -706,8 +706,9 @@ export class SpeechStream extends stt.SpeechStream {
       }
     });
 
+    const send = sendTask();
     try {
-      await Promise.all([sendTask(), listenTask.result, wsMonitor.result]);
+      await Promise.all([send, listenTask.result, wsMonitor.result]);
     } finally {
       closing = true;
       sessionController.abort();
@@ -719,6 +720,7 @@ export class SpeechStream extends stt.SpeechStream {
       } catch {
         // ignore
       }
+      await send.catch(() => {});
     }
   }
 
