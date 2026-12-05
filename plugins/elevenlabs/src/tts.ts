@@ -29,7 +29,7 @@ import {
   supportsCloneStrength,
 } from './models.js';
 
-const DEFAULT_VOICE_ID = 'bIHbv24MWmeRgasZH58o';
+const DEFAULT_VOICE_ID = 'hpp4J3VqNfWAUOO0d1Us';
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
 const WS_INACTIVITY_TIMEOUT = 180;
