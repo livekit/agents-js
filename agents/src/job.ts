@@ -29,6 +29,7 @@ import type { InferenceExecutor } from './ipc/inference_executor.js';
 import { monotonicUs } from './ipc/job_trace.js';
 import type { JobTokenClient } from './job_token.js';
 import { log } from './log.js';
+import { Tagger } from './observability.js';
 import { SimulationContext, SimulationMode, parseSimulationDispatch } from './simulation.js';
 import {
   discardPreparedCloudTracer,
@@ -234,6 +235,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   } = {};
   #logger: Logger;
   #inferenceExecutor: InferenceExecutor;
+  #tagger = new Tagger();
 
   /**
    * @internal Token mode: the job holds no API key or secret, and its server API calls get their
@@ -714,6 +716,23 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     });
   }
 
+  /**
+   * The tagger used to add tags and outcomes to this session.
+   *
+   * Tags are uploaded to LiveKit Cloud at session end.
+   */
+  get tagger(): Tagger {
+    return this.#tagger;
+  }
+
+  /** The primary agent session for this job. */
+  get primarySession(): AgentSession {
+    if (!this._primaryAgentSession) {
+      throw new Error('No AgentSession was started for this job');
+    }
+    return this._primaryAgentSession;
+  }
+
   async _onSessionEnd(): Promise<void> {
     const session = this._primaryAgentSession;
     if (!session) {
@@ -756,6 +775,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
             agentName: this.job.agentName,
             observabilityUrl: observabilityBaseUrl,
             report,
+            tagger: this.#tagger,
             metadata: this._otelMetadata(report.options.recordingOptions),
           });
           this.#logger.info(

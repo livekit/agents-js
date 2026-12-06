@@ -44,6 +44,7 @@ import { getWorkerToken, observabilityToken } from '../job_token.js';
 import type { ChatItem } from '../llm/index.js';
 import { enableOtelLogging, log } from '../log.js';
 import { filterZeroValues } from '../metrics/model_usage.js';
+import type { Tagger } from '../observability.js';
 import { encodeChatItem } from '../proto.js';
 import {
   ATTRIBUTE_REDACTION_ENABLED,
@@ -1058,10 +1059,11 @@ export async function uploadSessionReport(
   options: ObservabilityEndpoint & {
     agentName: string;
     report: SessionReport;
+    tagger?: Tagger;
     metadata?: Attributes;
   },
 ): Promise<void> {
-  const { agentName, report } = options;
+  const { agentName, report, tagger } = options;
   const observabilityUrl = resolveObservabilityUrl(options);
   const metadata = options.metadata ?? {};
 
@@ -1155,6 +1157,36 @@ export async function uploadSessionReport(
   await logExporter.export(logRecords);
   if (uploadGate.disabled) {
     return;
+  }
+
+  if (tagger?.outcomeReason) {
+    const evaluationExporter = new SimpleOTLPHttpLogExporter({
+      observabilityUrl,
+      resourceAttributes: {
+        room_id: report.roomId,
+        job_id: report.jobId,
+      },
+      scopeName: 'evaluations',
+      scopeAttributes: {
+        room_id: report.roomId,
+        job_id: report.jobId,
+        room: report.room,
+        ...metadata,
+      },
+    });
+    await evaluationExporter.export([
+      {
+        body: 'outcome',
+        timestampMs: report.timestamp,
+        attributes: {
+          outcome: { reason: tagger.outcomeReason },
+          room_id: report.roomId,
+          job_id: report.jobId,
+          'logger.name': 'evaluations',
+          ...metadata,
+        },
+      },
+    ]);
   }
 
   const hasAudio = Boolean(
