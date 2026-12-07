@@ -1,0 +1,19 @@
+examples/src/frontdesk/frontdesk_outcome.test.ts
+  s_13b787492c121d::t_e494c65eaef0ab 1-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "338ae48f895572d38dabee2988cc2b299cd87546",
+  "prompts": {},
+  "sessions": {
+    "s_13b787492c121d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24c71-513f-7bc0-b026-b3458f9249cd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
