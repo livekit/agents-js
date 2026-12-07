@@ -6,7 +6,7 @@ import { llm } from '@livekit/agents';
 import type { JSONSchema7 } from 'json-schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { toFunctionDeclarations, toToolsConfig, withDeveloperApiVersion } from './utils.js';
+import { toFunctionDeclarations, toToolsConfig, withDefaultApiVersion } from './utils.js';
 
 const saveContact = llm.tool({
   name: 'save_contact',
@@ -176,7 +176,7 @@ describe('Gemini function declarations', () => {
   });
 });
 
-describe('withDeveloperApiVersion', () => {
+describe('withDefaultApiVersion', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   const vertex = { vertexai: true, project: 'test-project', location: 'us-central1' };
@@ -190,6 +190,13 @@ describe('withDeveloperApiVersion', () => {
     [{}, { GOOGLE_GENAI_API_VERSION: 'beta' }, 'v1beta'],
     [{}, { GOOGLE_GENAI_API_VERSION: ' beta ' }, 'v1beta'],
     [vertex, {}, 'v1beta1'],
+    [vertex, { GOOGLE_GENAI_API_VERSION: 'v1beta' }, 'v1beta1'],
+    [{ ...vertex, apiVersion: 'v1' }, { GOOGLE_GENAI_API_VERSION: 'v1beta' }, 'v1'],
+    [
+      { ...vertex, httpOptions: { apiVersion: 'v1' } },
+      { GOOGLE_GENAI_API_VERSION: 'v1beta' },
+      'v1',
+    ],
     [{}, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta1'],
     [{}, { GOOGLE_GENAI_USE_ENTERPRISE: 'true' }, 'v1beta1'],
     [{}, { GOOGLE_GENAI_USE_ENTERPRISE: ' true ' }, 'v1beta1'],
@@ -206,7 +213,7 @@ describe('withDeveloperApiVersion', () => {
         vi.stubEnv(name, env[name]);
       }
       const callerHttpOptions = options.httpOptions && { ...options.httpOptions };
-      const client = new GoogleGenAI(withDeveloperApiVersion({ apiKey: 'test-key', ...options }));
+      const client = new GoogleGenAI(withDefaultApiVersion({ apiKey: 'test-key', ...options }));
       const internals = client.models as unknown as {
         apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
       };

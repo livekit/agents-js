@@ -124,6 +124,12 @@ describe('Google Realtime API version', () => {
     [{ httpOptions: { apiVersion: '' } }, undefined, 'v1beta'],
     [{ enableAffectiveDialog: true }, undefined, 'v1alpha'],
     [{ vertexai: true, project: 'test-project', location: 'us-central1' }, undefined, 'v1beta1'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, 'v1beta', 'v1beta1'],
+    [
+      { vertexai: true, project: 'test-project', location: 'us-central1', apiVersion: 'v1' },
+      'v1beta',
+      'v1',
+    ],
   ] as const)(
     'uses a version that serves Live models for options=%o and env=%s',
     async (options, envVersion, expected) => {

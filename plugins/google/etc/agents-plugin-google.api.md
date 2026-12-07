@@ -196,18 +196,14 @@ export class DecisionModel extends llm.DecisionModel {
     get provider(): string;
 }
 
-// Warning: (ae-missing-release-tag) "DecisionModelOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
+// @public
 export interface DecisionModelOptions {
     apiKey?: string;
     client?: GoogleGenAI;
     model?: DecisionModels | (string & NonNullable<unknown>);
 }
 
-// Warning: (ae-missing-release-tag) "DecisionModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
+// @public
 export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';
 
 // Warning: (ae-missing-release-tag) "FileSearch" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

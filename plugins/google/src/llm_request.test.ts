@@ -133,8 +133,13 @@ describe('Google LLM client', () => {
     [{}, 'v1', { apiKey: 'test', httpOptions: { apiVersion: 'v1' } }],
     [
       { vertexai: true, project: 'test-project', location: 'us-central1' },
-      undefined,
-      { vertexai: true, project: 'test-project', location: 'us-central1' },
+      'v1beta',
+      {
+        vertexai: true,
+        project: 'test-project',
+        location: 'us-central1',
+        httpOptions: { apiVersion: 'v1beta1' },
+      },
     ],
   ] as const)(
     'creates the client from options %o with GOOGLE_GENAI_API_VERSION=%s',

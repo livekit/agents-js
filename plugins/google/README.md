@@ -10,6 +10,8 @@ This plugin provides Google Gemini LLM and decisions support for LiveKit Node Ag
 
 ## Installation
 
+The Google plugin requires Node.js 22 or later.
+
 ```bash
 npm install @livekit/agents-plugin-google
 ```
