@@ -1,0 +1,48 @@
+plugins/google/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_5a3c85ef2114bc 6-7,21,55-57,85,155-156,172,194-195,213-226,279-482,487-502
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 89-103
+plugins/google/src/models.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 118-122
+plugins/google/src/llm.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 22,296
+plugins/google/src/decision_model.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 16-20,40-42
+  s_a32d1e07e19d9d::t_5a3c85ef2114bc 4,14-15,26,53,56,80,82,102,105-121,124-127,131,142-210,212-213,215-219,233,236-239,243,250-251,255-256,258,265-266,268,270-271,282-283,285-286,290
+plugins/google/src/utils.test.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 9,179,193-199,216
+plugins/google/src/realtime/realtime_api.test.ts
+  s_a32d1e07e19d9d::t_c174a671cffd61 127-132
+plugins/google/src/llm_request.test.ts
+  s_a32d1e07e19d9d::t_c174a671cffd61 136-142
+plugins/google/src/beta/gemini_tts.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 17,214
+.changeset/google-decision-model.md
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 5
+  s_a32d1e07e19d9d::t_5a3c85ef2114bc 2
+plugins/google/src/beta/gemini_stt.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 20,333
+plugins/google/src/realtime/realtime_api.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 36,702-703
+plugins/google/README.md
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 13-14
+plugins/google/src/utils.ts
+  s_a32d1e07e19d9d::t_ffa81a48d0596e 278-279,283,292-294
+plugins/google/etc/agents-plugin-google.api.md
+  s_a32d1e07e19d9d::t_8d5c9e439eac63 199,206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a077703197e0f1ca66d12ab47475cf359abac98a",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
