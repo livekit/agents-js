@@ -8,7 +8,7 @@ import type { Context, Span } from '@opentelemetry/api';
 import { ROOT_CONTEXT, context as otelContext, trace } from '@opentelemetry/api';
 import { Heap } from 'heap-js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ReadableStream, TransformStream } from 'node:stream/web';
+import { ReadableStream, type ReadableStreamDefaultReader, TransformStream } from 'node:stream/web';
 import type { Logger } from 'pino';
 import {
   BaseStreamingTurnDetector,
@@ -182,6 +182,7 @@ import {
 } from './tool_executor.js';
 import { type EndpointingOptions, createEndpointing } from './turn_config/endpointing.js';
 import { resolveEndpointing } from './turn_config/utils.js';
+import type { TurnHooks } from './turn_hooks.js';
 import { createSilenceFrameLike, setParticipantSpanAttributes } from './utils.js';
 
 export const agentActivityStorage = new AsyncLocalStorage<AgentActivity>();
@@ -332,10 +333,90 @@ async function raceWithAbort<T>(
   if (signal.aborted) {
     return (await isPending(p)) ? undefined : ThrowsPromise.fromPromise<T | undefined, Error>(p);
   }
-  return ThrowsPromise.race([
-    ThrowsPromise.fromPromise<T | undefined, Error>(p),
-    ThrowsPromise.fromPromise<undefined, Error>(waitForAbort(signal).then(() => undefined)),
-  ]);
+  const aborted = new Future<undefined>();
+  const onAbort = () => aborted.resolve(undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await ThrowsPromise.race([
+      ThrowsPromise.fromPromise<T | undefined, Error>(p),
+      aborted.await,
+    ]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function createActivityInput<T>(
+  source: ReadableStream<T>,
+  signal: AbortSignal,
+  { preventCancel = false }: { preventCancel?: boolean } = {},
+) {
+  const finished = new Future<void>();
+  let reader: ReadableStreamDefaultReader<T> | undefined;
+  let cancelled = false;
+  let outputCancelled = false;
+  const releaseReader = () => {
+    reader?.releaseLock();
+    reader = undefined;
+  };
+  const finish = () => {
+    releaseReader();
+    signal.removeEventListener('abort', cancel);
+    finished.resolve();
+  };
+  const cancel = () => {
+    if (cancelled || finished.done) return;
+    cancelled = true;
+    // Release the reader before a native tee waits for its other consumer.
+    const cancellation = preventCancel
+      ? Promise.resolve()
+      : reader
+        ? reader.cancel()
+        : source.cancel();
+    releaseReader();
+    void cancellation.catch(() => {}).finally(finish);
+  };
+  const stream = new ReadableStream<T>(
+    {
+      start(controller) {
+        try {
+          if (!signal.aborted) reader = source.getReader();
+        } catch (error) {
+          controller.error(error);
+          finish();
+        }
+      },
+      async pull(controller) {
+        try {
+          const result = cancelled ? undefined : await reader!.read();
+          if (outputCancelled) return;
+          if (cancelled || result?.done) {
+            controller.close();
+            if (!cancelled) finish();
+          } else if (result) {
+            controller.enqueue(result.value);
+          }
+        } catch (error) {
+          if (!outputCancelled) {
+            if (cancelled) controller.close();
+            else controller.error(error);
+          }
+          if (!cancelled) finish();
+        }
+      },
+      cancel() {
+        outputCancelled = true;
+        cancel();
+        return finished.await;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  if (!finished.done) {
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+  }
+  return { stream, cancel, done: finished.await };
 }
 
 /**
@@ -874,6 +955,8 @@ export class AgentActivity implements RecognitionHooks {
     if (this.llm instanceof RealtimeModel) {
       const rtReused = reuseResources?.rtSession !== undefined;
 
+      removeInstructions(this.agent._chatCtx);
+
       if (rtReused) {
         this.logger.debug('reusing realtime session from previous activity');
         this.realtimeSession = reuseResources!.rtSession;
@@ -883,8 +966,13 @@ export class AgentActivity implements RecognitionHooks {
         await this.realtimeSession!.interrupt();
         await this.realtimeSession!.clearAudio();
       } else {
+        // Pass the initial configuration at creation. A provider that sends it in the connection
+        // handshake (Gemini Live) then connects once, and _updateSession below changes nothing.
         this.realtimeSession = this.llm.session({
           turnDetectionDisabled: !this.rtTurnDetectionEnabled,
+          instructions: renderInstructions(this.agent.instructions),
+          chatCtx: this.agent.chatCtx,
+          tools: this.tools,
         });
       }
 
@@ -898,8 +986,6 @@ export class AgentActivity implements RecognitionHooks {
       );
       this.realtimeSession!.on('metrics_collected', this.onMetricsCollected);
       this.realtimeSession!.on('error', this.onModelError);
-
-      removeInstructions(this.agent._chatCtx);
 
       // skip the update if the session is reused and no mid-session update is supported
       // this means the content is the same as the previous session
@@ -1310,14 +1396,6 @@ export class AgentActivity implements RecognitionHooks {
   /** @internal */
   get inputStartedAt() {
     return this.audioRecognition?.inputStartedAt;
-  }
-
-  /**
-   * @internal — used by AMD to obtain a private branch of the participant
-   * audio stream that does not interfere with the pipeline VAD/STT.
-   */
-  subscribeAudioStream(): ReadableStream<AudioFrame> | undefined {
-    return this.audioRecognition?.subscribeAudioStream();
   }
 
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
@@ -1789,18 +1867,30 @@ export class AgentActivity implements RecognitionHooks {
 
     this.audioStreamId = this.audioStream.addInputStream(audioStream);
 
+    // AMD discards pre-answer audio for every consumer, then hears each frame before the
+    // session substitutes silence for its own STT.
+    const amdAudio = new TransformStream<AudioFrame, AudioFrame>({
+      transform: (frame, controller) => {
+        const amd = this.agentSession.amd;
+        if (amd?._blocksSessionAudio) {
+          return;
+        }
+        amd?.pushAudio(frame);
+        controller.enqueue(frame);
+      },
+    });
+    const inputAudio = this.audioStream.stream.pipeThrough(amdAudio);
+
     if (this.realtimeSession && this.audioRecognition) {
-      const [realtimeAudioStream, recognitionAudioStream] = this.audioStream.stream.tee();
+      const [realtimeAudioStream, recognitionAudioStream] = inputAudio.tee();
       this.realtimeSession.setInputAudioStream(
         realtimeAudioStream.pipeThrough(silenceDiscardedAudio),
       );
       this.audioRecognition.setInputAudioStream(recognitionAudioStream);
     } else if (this.realtimeSession) {
-      this.realtimeSession.setInputAudioStream(
-        this.audioStream.stream.pipeThrough(silenceDiscardedAudio),
-      );
+      this.realtimeSession.setInputAudioStream(inputAudio.pipeThrough(silenceDiscardedAudio));
     } else if (this.audioRecognition) {
-      this.audioRecognition.setInputAudioStream(this.audioStream.stream);
+      this.audioRecognition.setInputAudioStream(inputAudio);
     }
   }
 
@@ -1899,7 +1989,7 @@ export class AgentActivity implements RecognitionHooks {
       name: 'AgentActivity.tts_say',
     });
 
-    task.result.finally(() => this.onPipelineReplyDone(stateLease));
+    task.addDoneCallback(() => this.onPipelineReplyDone(stateLease));
     this.scheduleSpeech(handle, SpeechHandle.SPEECH_PRIORITY_NORMAL);
     return handle;
   }
@@ -2041,10 +2131,6 @@ export class AgentActivity implements RecognitionHooks {
     );
 
     if (ev.isFinal) {
-      if (!this.stt && ev.transcript) {
-        this.agentSession.amd?.onTranscript(ev.transcript);
-      }
-
       const turnStartedAt = ev.turnStartedAt;
 
       const userMetrics: MetricsReport = {};
@@ -2127,8 +2213,6 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechStartTime,
       otelContext: otelContext.active(),
     });
-    // Mirrors python AudioRecognition._on_vad_event → amd._on_user_speech_started().
-    this.agentSession.amd?.onUserSpeechStarted();
     this.userSilenceEvent.clear();
     if (
       this.isInterruptionDetectionEnabled &&
@@ -2161,14 +2245,7 @@ export class AgentActivity implements RecognitionHooks {
     }
   }
 
-  onEndOfSpeech(ev?: VADEvent): void {
-    let speechEndTime = Date.now();
-    let silenceDurationMs = 0;
-    if (ev) {
-      // Subtract both silenceDuration and inferenceDuration to correct for VAD model latency.
-      speechEndTime = speechEndTime - ev.silenceDuration - ev.inferenceDuration;
-      silenceDurationMs = ev.silenceDuration;
-    }
+  onEndOfSpeech(_ev: VADEvent | undefined, speechEndTime: number): void {
     if (this.isInterruptionDetectionEnabled && this.audioRecognition) {
       // Pass speechEndTime as the absolute endedAt timestamp.
       this.audioRecognition.onEndOfOverlapSpeech(
@@ -2180,8 +2257,6 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechEndTime,
       otelContext: otelContext.active(),
     });
-    // Mirrors python AudioRecognition._on_vad_event → amd._on_user_speech_ended(ev.silence_duration).
-    this.agentSession.amd?.onUserSpeechEnded(silenceDurationMs);
     this.userSilenceEvent.set();
 
     if (this.pausedSpeech) {
@@ -2393,9 +2468,6 @@ export class AgentActivity implements RecognitionHooks {
         speakerId: ev.alternatives![0].speakerId ?? null,
       }),
     );
-    // Mirrors python AudioRecognition._on_stt_event → amd._on_transcript(transcript).
-    this.agentSession.amd?.onTranscript(ev.alternatives![0].text);
-
     // agent speech might not be interrupted if VAD failed and a final transcript is received
     // we call interruptByAudioActivity (idempotent) to pause the speech, if possible
     if (
@@ -2508,6 +2580,9 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   onUserTurnExceeded(ev: UserTurnExceededEvent): void {
+    if (this.agentSession._turnHooks?.gatesReplies) {
+      return; // AMD owns replies while it runs, and a voicemail greeting runs long
+    }
     if (this.userTurnExceededLocked) {
       return;
     }
@@ -2591,6 +2666,63 @@ export class AgentActivity implements RecognitionHooks {
       this._preemptiveGeneration.speechHandle._cancel(source);
       this._preemptiveGeneration = undefined;
     }
+  }
+
+  /** @internal */
+  _cancelPreemptiveGeneration(): void {
+    this.cancelPreemptiveGeneration();
+  }
+
+  /** @internal Speech waiting in the queue, not yet the current speech. */
+  get _queuedSpeeches(): SpeechHandle[] {
+    return [...this.speechQueue.clone()].map(([, , speech]) => speech);
+  }
+
+  /**
+   * Cancel all pending speeches or generations, only preserve active or paused playback.
+   * @internal
+   */
+  _cancelPendingSpeeches(): void {
+    this.cancelPreemptiveGeneration();
+    for (const [, , speech] of this.speechQueue.clone()) {
+      speech._cancel();
+    }
+    const current = this._currentSpeech;
+    if (current && this.agentSession.agentState !== 'speaking' && this.pausedSpeech === undefined) {
+      current._cancel();
+    }
+  }
+
+  /** @internal */
+  get _newTurnsBlocked(): boolean {
+    return this.newTurnsBlocked;
+  }
+
+  /** @internal */
+  get _rtTurnDetectionEnabled(): boolean {
+    return this.rtTurnDetectionEnabled;
+  }
+
+  /**
+   * Whether there is any work for turn handling, speech, playback, or interruption recovery.
+   * @internal
+   */
+  get _isAgentBusy(): boolean {
+    const agentState = this.agentSession.agentState;
+    // the scheduler stops popping while authorization is paused, so skip finished handles
+    // the Python scheduler would already have dropped
+    const queued = [...this.speechQueue.clone()].some(([, , speech]) => !speech.done());
+    return (
+      queued ||
+      (this._currentSpeech !== undefined && !this._currentSpeech.done()) ||
+      this.pausedSpeech !== undefined ||
+      this.falseInterruptionTimer !== undefined ||
+      this.falseInterruptionPending ||
+      agentState === 'speaking' ||
+      agentState === 'thinking' ||
+      (this.agentSession.output.audio?.pendingPlayoutSegments ?? 0) > 0 ||
+      (this._userTurnCompletedTask !== undefined && !this._userTurnCompletedTask.done)
+    );
   }
 
   private _interruptBackgroundSpeeches(
@@ -2700,16 +2832,6 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   async onEndOfTurn(info: EndOfTurnInfo): Promise<boolean> {
-    // When AMD has taken over the turn with a machine verdict, the caller drives
-    // its own reply (e.g. leaving a voicemail). Cancel any post-verdict preemptive
-    // generation and mark the turn so the normal auto-reply is skipped, otherwise
-    // it would race with — and interrupt — the caller's generateReply.
-    const amd = this.agentSession?.amd;
-    if (amd && amd.onEndOfTurn(info)) {
-      this.cancelPreemptiveGeneration();
-      info.skipReply = true;
-    }
-
     if (this.schedulingPaused || this.newTurnsBlocked) {
       this.cancelPreemptiveGeneration();
       this.logger.warn(
@@ -2723,11 +2845,14 @@ export class AgentActivity implements RecognitionHooks {
       return true;
     }
 
+    let turnHooks = this.agentSession._turnHooks;
     // Refactored interruption word count check for consistency with onVADInferenceDone:
     // - Always apply minInterruptionWords filtering when STT is available and minInterruptionWords > 0
     // - Use consistent word splitting logic with splitWords (matching onVADInferenceDone pattern)
+    // Gated AMD classifies every turn, so short turns are committed while it runs.
     if (
       this.stt &&
+      !turnHooks?.gatesReplies &&
       this.turnDetection !== 'manual' &&
       this._currentSpeech &&
       this._currentSpeech.allowInterruptions &&
@@ -2764,6 +2889,10 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
 
+    if (turnHooks !== undefined) {
+      turnHooks = turnHooks.onUserTurnCommitted(info.newTranscript, info.endOfUtteranceDelay);
+    }
+
     // A replying turn interrupts the paused speech, so cancel the resume that would race it.
     // The reply task returns before that for these two cases, so leave the resume armed.
     if (!info.skipReply && !this.rtTurnDetectionEnabled) {
@@ -2776,9 +2905,13 @@ export class AgentActivity implements RecognitionHooks {
     // the span, so that turn is left for recognition to end
     info.userTurnSpanAdopted = info.userTurnSpan !== undefined && !info.skipReply;
     this._userTurnCompletedTask = this.createSpeechTask({
-      taskFn: () => this.userTurnCompleted(info, oldTask),
+      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks),
       name: 'AgentActivity.userTurnCompleted',
     });
+    if (turnHooks !== undefined) {
+      const hooks = turnHooks;
+      this._userTurnCompletedTask.addDoneCallback(() => hooks.onUserTurnCompleted());
+    }
     return true;
   }
 
@@ -2935,7 +3068,7 @@ export class AgentActivity implements RecognitionHooks {
         if (!heapItem) {
           throw new Error('Speech queue is empty');
         }
-        if (this._authorizationPaused) {
+        if (this._authorizationPaused && !heapItem[2]._bypassAuthorizationPause) {
           this.speechQueue.push(heapItem);
           break;
         }
@@ -3093,6 +3226,8 @@ export class AgentActivity implements RecognitionHooks {
     chatCtx?: ChatContext;
     instructions?: string | Instructions;
     toolChoice?: ToolChoice | null;
+    /** IDs of the registered tools and toolsets to offer for this reply only. */
+    tools?: string[];
     allowInterruptions?: boolean;
     scheduleSpeech?: boolean;
     inputDetails?: InputDetails;
@@ -3108,6 +3243,7 @@ export class AgentActivity implements RecognitionHooks {
       chatCtx,
       instructions: defaultInstructions,
       toolChoice: defaultToolChoice,
+      tools: toolIds,
       allowInterruptions: defaultAllowInterruptions,
       scheduleSpeech = true,
       inputDetails,
@@ -3146,6 +3282,33 @@ export class AgentActivity implements RecognitionHooks {
       }
     }
 
+    const agentTools = this.tools;
+    // inject DTMF tool for IVR if needed
+    const allTools = this.agentSession._turnHooks?.onReplyGeneration(agentTools) ?? agentTools;
+
+    // resolve tool IDs to the registered tools and toolsets
+    let resolvedTools: ToolContextEntry[] | undefined;
+    if (toolIds !== undefined) {
+      const toolsetsById = new Map(allTools.toolsets.map((toolset) => [toolset.id, toolset]));
+      const toolsById = new Map<string, ToolContextEntry>([
+        ...Object.entries(allTools.functionTools),
+        ...allTools.providerTools.map((tool): [string, ToolContextEntry] => [tool.id, tool]),
+      ]);
+      resolvedTools = [];
+      for (const id of new Set(toolIds)) {
+        const tool = toolsetsById.get(id) ?? toolsById.get(id);
+        if (tool === undefined) {
+          throw new Error(
+            `tool '${id}' not found in agent's registered tools. ` +
+              `Available tools: ${JSON.stringify(Object.keys(allTools.functionTools))}`,
+          );
+        }
+        resolvedTools.push(tool);
+      }
+    } else if (!allTools.equals(agentTools)) {
+      resolvedTools = [...allTools.tools];
+    }
+
     const handle = SpeechHandle.create({
       allowInterruptions: allowInterruptions ?? this.allowInterruptions,
       inputDetails,
@@ -3173,6 +3336,7 @@ export class AgentActivity implements RecognitionHooks {
             // TODO(brian): support llm.ChatMessage for the realtime model
             userInput: userMessage?.rawTextContent,
             instructions,
+            tools: resolvedTools,
             modelSettings: {
               // isGiven(toolChoice) = toolChoice !== undefined
               toolChoice: toOaiToolChoice(toolChoice !== undefined ? toolChoice : this.toolChoice),
@@ -3190,7 +3354,7 @@ export class AgentActivity implements RecognitionHooks {
         instructions = concatInstructions(this.agent.instructions, '\n', instructions);
       }
 
-      const tools = this.tools;
+      const tools = resolvedTools !== undefined ? new ToolContext(resolvedTools) : allTools;
       tools._exclude(this._onEnterIgnoredTools(tools));
 
       const task = this.createSpeechTask({
@@ -3316,15 +3480,23 @@ export class AgentActivity implements RecognitionHooks {
     this.agentSession._conversationItemAdded(userMessage);
   }
 
-  private async userTurnCompleted(info: EndOfTurnInfo, oldTask?: Task<void>): Promise<void> {
+  private async userTurnCompleted(
+    info: EndOfTurnInfo,
+    oldTask?: Task<void>,
+    turnHooks?: TurnHooks,
+  ): Promise<void> {
     try {
-      await this.userTurnCompletedImpl(info, oldTask);
+      await this.userTurnCompletedImpl(info, oldTask, turnHooks);
     } finally {
       endAdoptedUserTurnSpan(info);
     }
   }
 
-  private async userTurnCompletedImpl(info: EndOfTurnInfo, oldTask?: Task<void>): Promise<void> {
+  private async userTurnCompletedImpl(
+    info: EndOfTurnInfo,
+    oldTask?: Task<void>,
+    turnHooks?: TurnHooks,
+  ): Promise<void> {
     if (oldTask) {
       // We never cancel user code as this is very confusing.
       // So we wait for the old execution of onUserTurnCompleted to finish.
@@ -3355,7 +3527,7 @@ export class AgentActivity implements RecognitionHooks {
       }
     }
 
-    // The reply is being driven elsewhere (e.g. AMD leaving a voicemail). Commit the
+    // The reply is being driven elsewhere (e.g. a manual commit that skips it). Commit the
     // user turn to chat context but don't generate or interrupt anything.
     if (info.skipReply) {
       this.commitSkippedUserTurn(info);
@@ -3451,25 +3623,6 @@ export class AgentActivity implements RecognitionHooks {
 
     const callbackDuration = Date.now() - startTime;
 
-    if (this.llm instanceof RealtimeModel) {
-      // ignore stt transcription for realtime model
-      userMessage = undefined;
-    } else if (this.llm === undefined) {
-      return;
-    }
-
-    if (this.schedulingPaused || this.newTurnsBlocked) {
-      this.logger.warn(
-        { 'lk.pii.user_input': info.newTranscript },
-        'skipping reply to user input, speech scheduling is paused',
-      );
-      if (userMessage && this.agentSession._closing) {
-        this.agent._chatCtx.items.push(userMessage);
-        this.agentSession._conversationItemAdded(userMessage);
-      }
-      return;
-    }
-
     const userMetricsReport: MetricsReport = {};
     if (info.startedSpeakingAt !== undefined) {
       userMetricsReport.startedSpeakingAt = info.startedSpeakingAt / 1000; // ms -> seconds
@@ -3484,8 +3637,47 @@ export class AgentActivity implements RecognitionHooks {
       userMetricsReport.endOfTurnDelay = info.endOfUtteranceDelay / 1000; // ms -> seconds
     }
     userMetricsReport.onUserTurnCompletedDelay = callbackDuration / 1000; // ms -> seconds
-    if (userMessage) {
-      userMessage.metrics = userMetricsReport;
+    userMessage.metrics = userMetricsReport;
+
+    if (
+      turnHooks !== undefined &&
+      turnHooks.gatesReplies &&
+      info.newTranscript &&
+      this.llm instanceof RealtimeModel &&
+      !this.llm.capabilities.userTranscription
+    ) {
+      this.agent._chatCtx.insert(userMessage);
+      this.agentSession._conversationItemAdded(userMessage);
+    }
+
+    if (turnHooks !== undefined && !(await turnHooks.shouldReply(chatCtx))) {
+      this.cancelPreemptiveGeneration();
+      if (info.newTranscript && !(this.llm instanceof RealtimeModel)) {
+        this.agent._chatCtx.insert(userMessage);
+        this.agentSession._conversationItemAdded(userMessage);
+      }
+      return;
+    }
+
+    let replyInstructions: string | undefined;
+    if (this.llm instanceof RealtimeModel) {
+      // ignore stt transcription for realtime model
+      userMessage = undefined;
+      replyInstructions = turnHooks?.replyInstructions || undefined;
+    } else if (this.llm === undefined) {
+      return;
+    }
+
+    if (this.schedulingPaused || this.newTurnsBlocked) {
+      this.logger.warn(
+        { 'lk.pii.user_input': info.newTranscript },
+        'skipping reply to user input, speech scheduling is paused',
+      );
+      if (userMessage && this.agentSession._closing) {
+        this.agent._chatCtx.items.push(userMessage);
+        this.agentSession._conversationItemAdded(userMessage);
+      }
+      return;
     }
 
     let speechHandle: SpeechHandle | undefined;
@@ -3506,6 +3698,7 @@ export class AgentActivity implements RecognitionHooks {
         // history keeps the final transcript and onUserTurnCompleted edits.
         if (userMessage) {
           preemptive.userMessage.content = [...userMessage.content];
+          Object.assign(preemptive.userMessage.extra, userMessage.extra);
           preemptive.userMessage.metrics = userMetricsReport;
           preemptive.userMessage.transcriptConfidence = userMessage.transcriptConfidence;
         }
@@ -3533,11 +3726,14 @@ export class AgentActivity implements RecognitionHooks {
       speechHandle = this.generateReply({
         userMessage,
         chatCtx,
+        instructions: replyInstructions,
         inputDetails: { modality: 'audio' },
         // the invalidated preemptive attempt answered this same turn: one agent_turn
         continueTurnFrom: discardedPreemptive,
       });
     }
+
+    turnHooks?.onAgentTurnCommitted(speechHandle);
 
     const eouMetrics: EOUMetrics = {
       type: 'eou_metrics',
@@ -3553,6 +3749,29 @@ export class AgentActivity implements RecognitionHooks {
       AgentSessionEventTypes.MetricsCollected,
       createMetricsCollectedEvent({ metrics: eouMetrics }),
     );
+  }
+
+  /**
+   * Await transcription setup until speech is interrupted or the signal aborts.
+   * On cancellation, return null and cancel any eventual output stream without
+   * waiting for the hook. Otherwise, transfer stream ownership to the caller.
+   */
+  private async resolveTranscriptionNode(
+    transcription: ReturnType<Agent['transcriptionNode']>,
+    speechHandle: SpeechHandle,
+    signal: AbortSignal,
+  ): Promise<Awaited<ReturnType<Agent['transcriptionNode']>>> {
+    await speechHandle.waitIfNotInterrupted([raceWithAbort(transcription, signal)]);
+    if (speechHandle.interrupted || signal.aborted) {
+      // A hook may ignore cancellation. Only dispose of its eventual stream.
+      void transcription
+        .then((source) => source?.cancel())
+        .catch((error) => {
+          this.logger.debug({ error }, 'failed to close cancelled transcription node');
+        });
+      return null;
+    }
+    return transcription;
   }
 
   private async ttsTask(
@@ -3607,6 +3826,10 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      await Promise.allSettled([
+        text instanceof ReadableStream ? text.cancel() : undefined,
+        audio?.cancel(),
+      ]);
       return;
     }
 
@@ -3622,90 +3845,119 @@ export class AgentActivity implements RecognitionHooks {
       });
     }
 
-    const [textSource, audioSource] = baseStream.tee();
+    // Only synthesis needs a second text consumer. A cancelled tee branch waits
+    // for its sibling, so an unused branch would prevent forwarding from settling.
+    const [textSource, audioSource] = audioOutput && !audio ? baseStream.tee() : [baseStream, null];
+    const forwardingController = new AbortController();
+    const abortForwarding = () => forwardingController.abort();
+    replyAbortController.signal.addEventListener('abort', abortForwarding, { once: true });
+    if (replyAbortController.signal.aborted) abortForwarding();
+    const unusedSources: Promise<unknown>[] = [];
+    const cancelUnused = (source: ReadableStream<unknown> | null | undefined) => {
+      if (source && !source.locked) {
+        unusedSources.push(
+          source.cancel().catch((error) => {
+            this.logger.debug({ error }, 'failed to cancel unused say stream');
+          }),
+        );
+      }
+    };
+    const transcriptionInput = createActivityInput(textSource, forwardingController.signal);
 
     const tasks: Array<Task<void>> = [];
 
-    const trNode = await this.agent.transcriptionNode(textSource, {});
-    let textOut: _TextOut | null = null;
-    if (trNode) {
-      const [textForwardTask, _textOut] = performTextForwarding(
-        trNode,
-        replyAbortController,
-        transcriptionOutput,
-      );
-      textOut = _textOut;
-      tasks.push(textForwardTask);
-    }
-
-    let replyStartedSpeakingAt: number | undefined;
-    let replyStartedForwardingAt: number | undefined;
-    let replyTtsGenData: _TTSGenerationData | null = null;
-
-    const onFirstFrame = (audioOut: _AudioOut | null, startedSpeakingAt: number = Date.now()) => {
-      replyStartedSpeakingAt = startedSpeakingAt;
-      replyStartedForwardingAt = audioOut?.startedForwardingAt ?? replyStartedSpeakingAt;
-      if (!this.tryStartAgentSpeech(stateLease, startedSpeakingAt)) return;
-      if (this.audioRecognition) {
-        this.audioRecognition.onStartOfAgentSpeech(replyStartedSpeakingAt);
-      }
-      if (this.isInterruptionDetectionEnabled) {
-        this.disableVadInterruptionSoon();
-      }
-    };
-
     let audioOut: _AudioOut | null = null;
-    if (!audioOutput) {
-      if (textOut) {
-        textOut.firstTextFut.await
-          .then(() => onFirstFrame(null))
-          .catch(() => this.logger.debug('firstTextFut cancelled before first frame'));
-      }
-    } else {
-      if (!audio) {
-        // generate audio using TTS
-        const [ttsTask, ttsGenData] = performTTSInference(
-          (...args) => this.agent.ttsNode(...args),
-          audioSource,
-          modelSettings,
-          replyAbortController,
-          this.tts?.model,
-          this.tts?.provider,
-          this.agentSession.sessionOptions.ttsReadIdleTimeout,
-          this.agentSession.sessionOptions.ttsTextTransforms,
-        );
-        tasks.push(ttsTask);
-        replyTtsGenData = ttsGenData;
-
-        const [forwardTask, _audioOut] = performAudioForwarding(
-          ttsGenData.audioStream,
-          audioOutput,
-          replyAbortController,
-          () => this.reconcilePlayoutPause(speechHandle),
-          this.agentSession.sessionOptions.forwardAudioIdleTimeout,
-          ttsGenData,
-        );
-        tasks.push(forwardTask);
-        audioOut = _audioOut;
-      } else {
-        // use the provided audio
-        const [forwardTask, _audioOut] = performAudioForwarding(
-          audio,
-          audioOutput,
-          replyAbortController,
-          () => this.reconcilePlayoutPause(speechHandle),
-          this.agentSession.sessionOptions.forwardAudioIdleTimeout,
-        );
-        tasks.push(forwardTask);
-        audioOut = _audioOut;
-      }
-      const audioOutForCb = audioOut;
-      audioOut.firstFrameFut.await
-        .then((ts) => onFirstFrame(audioOutForCb, ts))
-        .catch(() => this.logger.debug('firstFrameFut cancelled before first frame'));
-    }
-
+    let textOut: _TextOut | null = null;
+    let replyTtsGenData: _TTSGenerationData | null = null;
+    let trNode: ReadableStream<string | TimedString> | null = null;
     try {
+      trNode = await this.resolveTranscriptionNode(
+        this.agent.transcriptionNode(transcriptionInput.stream, {}),
+        speechHandle,
+        replyAbortController.signal,
+      );
+      if (speechHandle.interrupted || replyAbortController.signal.aborted) return;
+      if (trNode) {
+        const [textForwardTask, _textOut] = performTextForwarding(
+          trNode,
+          forwardingController,
+          transcriptionOutput,
+        );
+        textOut = _textOut;
+        tasks.push(textForwardTask);
+        trNode = null;
+        // A returned stream can acquire its input reader after asynchronous setup.
+        textForwardTask.addDoneCallback(transcriptionInput.cancel);
+      } else {
+        transcriptionInput.cancel();
+      }
+
+      let replyStartedSpeakingAt: number | undefined;
+      let replyStartedForwardingAt: number | undefined;
+
+      const onFirstFrame = (audioOut: _AudioOut | null, startedSpeakingAt: number = Date.now()) => {
+        replyStartedSpeakingAt = startedSpeakingAt;
+        replyStartedForwardingAt = audioOut?.startedForwardingAt ?? replyStartedSpeakingAt;
+        if (!this.tryStartAgentSpeech(stateLease, startedSpeakingAt)) return;
+        if (this.audioRecognition) {
+          this.audioRecognition.onStartOfAgentSpeech(replyStartedSpeakingAt);
+        }
+        if (this.isInterruptionDetectionEnabled) {
+          this.disableVadInterruptionSoon();
+        }
+      };
+
+      if (!audioOutput) {
+        if (textOut) {
+          textOut.firstTextFut.await
+            .then(() => onFirstFrame(null))
+            .catch(() => this.logger.debug('firstTextFut cancelled before first frame'));
+        }
+      } else {
+        if (audioSource) {
+          // generate audio using TTS
+          const [ttsTask, ttsGenData] = performTTSInference(
+            (...args) => this.agent.ttsNode(...args),
+            audioSource,
+            modelSettings,
+            forwardingController,
+            this.tts?.model,
+            this.tts?.provider,
+            this.agentSession.sessionOptions.ttsReadIdleTimeout,
+            this.agentSession.sessionOptions.ttsTextTransforms,
+            { cancelOnFinish: true, onError: abortForwarding },
+          );
+          tasks.push(ttsTask);
+          replyTtsGenData = ttsGenData;
+
+          const [forwardTask, _audioOut] = performAudioForwarding(
+            ttsGenData.audioStream,
+            audioOutput,
+            forwardingController,
+            () => this.reconcilePlayoutPause(speechHandle),
+            this.agentSession.sessionOptions.forwardAudioIdleTimeout,
+            ttsGenData,
+          );
+          tasks.push(forwardTask);
+          audioOut = _audioOut;
+        } else {
+          // use the provided audio
+          const [forwardTask, _audioOut] = performAudioForwarding(
+            audio!,
+            audioOutput,
+            forwardingController,
+            () => this.reconcilePlayoutPause(speechHandle),
+            this.agentSession.sessionOptions.forwardAudioIdleTimeout,
+          );
+          tasks.push(forwardTask);
+          audioOut = _audioOut;
+        }
+        const audioOutForCb = audioOut;
+        audioOut.firstFrameFut.await
+          .then((ts) => onFirstFrame(audioOutForCb, ts))
+          .catch(() => this.logger.debug('firstFrameFut cancelled before first frame'));
+      }
+
       await speechHandle.waitIfNotInterrupted(tasks.map((task) => task.result));
 
       let playbackEv: PlaybackFinishedEvent | undefined;
@@ -3716,8 +3968,8 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       if (speechHandle.interrupted) {
-        replyAbortController.abort();
-        await cancelAndWait(tasks, REPLY_TASK_CANCEL_TIMEOUT);
+        abortForwarding();
+        await Promise.allSettled(tasks.map((task) => task.result));
         if (audioOutput) {
           audioOutput.clearBuffer();
           playbackEv = await audioOutput.waitForPlayout();
@@ -3725,19 +3977,25 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       recordInterruption(speechHandle);
-      if (speechHandle.interrupted && audioOutput && audioOut && playbackEv) {
-        // waitForPlayout returns the previous segment's event when this speech never reached
-        // the output: only a segment of its own counts as played
-        const playedOwnFrame =
-          audioOutput.capturedPlayoutSegments > audioOut.capturedSegmentsBefore;
-        if (playedOwnFrame) {
+      let forwardedText = textOut?.text ?? '';
+      const interruptedPlayback = speechHandle.interrupted ? playbackEv : undefined;
+      if (audioOutput && interruptedPlayback) {
+        // If this speech supplied no frames, waitForPlayout returns the previous segment's event.
+        let played = false;
+        if (audioOut && audioOutput.capturedPlayoutSegments > audioOut.capturedSegmentsBefore) {
           trace
             .getSpan(speechHandle._agentTurnContext ?? otelContext.active())
-            ?.setAttribute(traceTypes.ATTR_PLAYOUT_POSITION, playbackEv.playbackPosition);
+            ?.setAttribute(traceTypes.ATTR_PLAYOUT_POSITION, interruptedPlayback.playbackPosition);
+          played =
+            interruptedPlayback.playbackPosition > 0 ||
+            (!audioOutput._playbackStartIsEstimated &&
+              audioOut.firstFrameFut.done &&
+              !audioOut.firstFrameFut.rejected);
         }
+        forwardedText = played ? interruptedPlayback.synchronizedTranscript ?? forwardedText : '';
       }
 
-      if (addToChatCtx) {
+      if (addToChatCtx && (!interruptedPlayback || forwardedText)) {
         const replyStoppedSpeakingAt = Date.now();
         const replyAssistantMetrics: MetricsReport = {};
         if (replyTtsGenData?.ttfb !== undefined) {
@@ -3755,12 +4013,13 @@ export class AgentActivity implements RecognitionHooks {
 
         const message = ChatMessage.create({
           role: 'assistant',
-          content: textOut?.text || '',
+          content: forwardedText,
           interrupted: speechHandle.interrupted,
           createdAt: replyStartedSpeakingAt ?? Date.now(),
           metrics: replyAssistantMetrics,
         });
         this.agent._chatCtx.insert(message);
+        speechHandle._itemAdded([message]);
         this.agentSession._conversationItemAdded(message);
       }
 
@@ -3769,8 +4028,21 @@ export class AgentActivity implements RecognitionHooks {
         this.restoreInterruptionByAudioActivity();
       }
     } finally {
-      // In a finally so the listener is dropped even if an await above throws —
-      // otherwise it would leak on the shared audioOutput.
+      replyAbortController.signal.removeEventListener('abort', abortForwarding);
+      // Release every sibling before joining cancellation, including consumers
+      // skipped by a null or failed hook.
+      abortForwarding();
+      transcriptionInput.cancel();
+      cancelUnused(trNode);
+      cancelUnused(textSource);
+      cancelUnused(audioSource);
+      cancelUnused(audio);
+      cancelUnused(replyTtsGenData?.audioStream);
+      await Promise.allSettled([
+        transcriptionInput.done,
+        ...tasks.map((task) => task.result),
+        ...unusedSources,
+      ]);
       this.settleFirstFrameFut(audioOut);
     }
   }
@@ -3981,9 +4253,14 @@ export class AgentActivity implements RecognitionHooks {
 
       const endSegment = async () => {
         if (!current) return;
-        await current.textWriter.close();
-        await current.ttsTextWriter?.close();
+        const segment = current;
         current = null;
+        const closed = await Promise.allSettled([
+          segment.textWriter.close(),
+          segment.ttsTextWriter?.close(),
+        ]);
+        const failed = closed.find((result) => result.status === 'rejected');
+        if (failed?.status === 'rejected') throw failed.reason;
       };
 
       try {
@@ -4003,9 +4280,12 @@ export class AgentActivity implements RecognitionHooks {
           await current.ttsTextWriter?.write(value);
         }
       } finally {
-        await endSegment();
-        segmentQueue.close();
-        reader.releaseLock();
+        try {
+          await endSegment();
+        } finally {
+          segmentQueue.close();
+          reader.releaseLock();
+        }
       }
     };
 
@@ -4035,7 +4315,7 @@ export class AgentActivity implements RecognitionHooks {
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
       replyAbortController.abort();
-      await cancelAndWait(tasks, REPLY_TASK_CANCEL_TIMEOUT);
+      await cancelAndWait(tasks);
       return;
     }
 
@@ -4093,7 +4373,10 @@ export class AgentActivity implements RecognitionHooks {
       const segmentAbortController = new AbortController();
       const abortSegment = () => segmentAbortController.abort();
       replyAbortController.signal.addEventListener('abort', abortSegment, { once: true });
+      if (replyAbortController.signal.aborted) abortSegment();
       const forwardTasks: Task<void>[] = [];
+      let nodeInput: ReturnType<typeof createActivityInput<string | TimedString>> | undefined;
+      let trNodeResult: ReadableStream<string | TimedString> | null = null;
 
       try {
         let transcriptionInput: ReadableStream<string | TimedString> = segment.textStream;
@@ -4110,15 +4393,28 @@ export class AgentActivity implements RecognitionHooks {
           }
         }
 
-        const trNodeResult = await this.agent.transcriptionNode(transcriptionInput, modelSettings);
+        // The segment producer also feeds TTS and must finish independently.
+        nodeInput = createActivityInput(transcriptionInput, segmentAbortController.signal, {
+          preventCancel: true,
+        });
+        trNodeResult = await this.resolveTranscriptionNode(
+          this.agent.transcriptionNode(nodeInput.stream, modelSettings),
+          speechHandle,
+          replyAbortController.signal,
+        );
+        if (speechHandle.interrupted || replyAbortController.signal.aborted) return output;
         if (trNodeResult) {
-          const [textForwardTask, textOut] = performTextForwarding(
+          const [task, textOut] = performTextForwarding(
             trNodeResult,
             segmentAbortController,
             transcriptionOutput,
           );
-          forwardTasks.push(textForwardTask);
+          forwardTasks.push(task);
+          trNodeResult = null;
           output.textOut = textOut;
+          task.addDoneCallback(nodeInput.cancel);
+        } else {
+          nodeInput.cancel();
         }
 
         if (audioOutput && segment.ttsGenData) {
@@ -4216,7 +4512,13 @@ export class AgentActivity implements RecognitionHooks {
         return output;
       } finally {
         replyAbortController.signal.removeEventListener('abort', abortSegment);
-        await cancelAndWait(forwardTasks, REPLY_TASK_CANCEL_TIMEOUT);
+        abortSegment();
+        nodeInput?.cancel();
+        await Promise.allSettled([
+          nodeInput?.done,
+          ...forwardTasks.map((task) => task.result),
+          trNodeResult?.cancel(),
+        ]);
         // The segment's playout window is over; settle a still-pending
         // firstFrameFut so the playback-started listener is detached.
         this.settleFirstFrameFut(output.audioOut);
@@ -4314,7 +4616,7 @@ export class AgentActivity implements RecognitionHooks {
       );
 
       replyAbortController.abort();
-      await cancelAndWait(tasks, REPLY_TASK_CANCEL_TIMEOUT);
+      await cancelAndWait(tasks);
 
       const forwardedText = segmentOutputs.map(forwardedTextFor).join('');
 
@@ -4424,8 +4726,10 @@ export class AgentActivity implements RecognitionHooks {
       );
     }
 
-    const { functionToolsExecutedEvent, newAgentTask, ignoreTaskSwitch } =
-      this.summarizeToolExecutionOutput(toolOutput, speechHandle);
+    const { functionToolsExecutedEvent, newAgentTask } = this.summarizeToolExecutionOutput(
+      toolOutput,
+      speechHandle,
+    );
 
     this.agentSession.emit(
       AgentSessionEventTypes.FunctionToolsExecuted,
@@ -4433,7 +4737,7 @@ export class AgentActivity implements RecognitionHooks {
     );
 
     let schedulingPaused = this.schedulingPaused;
-    if (!ignoreTaskSwitch && newAgentTask !== null) {
+    if (functionToolsExecutedEvent._handoffRequired && newAgentTask !== null) {
       this.agentSession.updateAgent(newAgentTask);
       schedulingPaused = true;
     }
@@ -4540,6 +4844,8 @@ export class AgentActivity implements RecognitionHooks {
     modelSettings: ModelSettings,
     replyAbortController: AbortController,
     addToChatCtx: boolean = true,
+    instructions?: string | Instructions,
+    tools?: ToolContextEntry[],
   ): Promise<void> {
     return withAgentTurn(
       stateLease.speechHandle,
@@ -4553,6 +4859,8 @@ export class AgentActivity implements RecognitionHooks {
             modelSettings,
             replyAbortController,
             addToChatCtx,
+            instructions,
+            tools,
             span,
             inferenceSpan,
           });
@@ -4569,6 +4877,8 @@ export class AgentActivity implements RecognitionHooks {
     modelSettings,
     replyAbortController,
     addToChatCtx,
+    instructions,
+    tools,
     span,
     inferenceSpan,
   }: {
@@ -4577,6 +4887,10 @@ export class AgentActivity implements RecognitionHooks {
     modelSettings: ModelSettings;
     replyAbortController: AbortController;
     addToChatCtx: boolean;
+    /** The reply's instructions, reused by its tool follow-up. */
+    instructions?: string | Instructions;
+    /** The reply's own tools: they run its tool calls and stay on its tool follow-up. */
+    tools?: ToolContextEntry[];
     span: Span;
     inferenceSpan: Span;
   }): Promise<void> {
@@ -4628,7 +4942,7 @@ export class AgentActivity implements RecognitionHooks {
     const textOutput = this.agentSession.output.transcriptionEnabled
       ? this.agentSession.output.transcription
       : null;
-    const toolCtx = realtimeSession.tools;
+    const toolCtx = tools !== undefined ? new ToolContext(tools) : realtimeSession.tools;
 
     const authorizationTasks: Promise<unknown>[] = [speechHandle._waitForAuthorization()];
     if (speechHandle.allowInterruptions && !this.rtOverlappingSpeechEnabled) {
@@ -4680,13 +4994,25 @@ export class AgentActivity implements RecognitionHooks {
       };
 
       const forwardTasks: Array<Task<void>> = [];
+      let ttsTextInput: ReadableStream<string | TimedString> | null = null;
+      let trTextInput: ReadableStream<string | TimedString> | undefined;
+      let nodeInput: ReturnType<typeof createActivityInput<string | TimedString>> | undefined;
+      let generatedAudio: ReadableStream<AudioFrame> | undefined;
+      const unusedInputs: Promise<unknown>[] = [];
+      const cancelUnusedInput = (source: ReadableStream<unknown> | null | undefined) => {
+        if (source && !source.locked) {
+          unusedInputs.push(
+            source.cancel().catch((error) => {
+              this.logger.debug({ error }, 'failed to cancel unused realtime text input');
+            }),
+          );
+        }
+      };
       try {
         const msgModalities = msg.modalities ? await msg.modalities : undefined;
         output.modalities = msgModalities;
-        let ttsTextInput: ReadableStream<string | TimedString> | null = null;
-        let trTextInput: ReadableStream<string | TimedString>;
 
-        if (msgModalities && !msgModalities.includes('audio') && this.tts) {
+        if (audioOutput && msgModalities && !msgModalities.includes('audio') && this.tts) {
           if (this.llm instanceof RealtimeModel && this.llm.capabilities.audioOutput) {
             this.logger.warn(
               'text response received from realtime API, falling back to use a TTS model.',
@@ -4712,9 +5038,12 @@ export class AgentActivity implements RecognitionHooks {
               this.tts?.provider,
               this.agentSession.sessionOptions.ttsReadIdleTimeout,
               this.agentSession.sessionOptions.ttsTextTransforms,
+              { cancelOnFinish: true, onError: abortMessage },
             );
             tasks.push(ttsTask);
+            forwardTasks.push(ttsTask);
             realtimeAudioResult = ttsGenData.audioStream;
+            generatedAudio = ttsGenData.audioStream;
           } else if (msgModalities && msgModalities.includes('audio')) {
             realtimeAudioResult = await this.agent.realtimeAudioOutputNode(
               msg.audioStream,
@@ -4748,7 +5077,8 @@ export class AgentActivity implements RecognitionHooks {
           }
         }
 
-        const trNodeResult = await this.agent.transcriptionNode(trTextInput, modelSettings);
+        nodeInput = createActivityInput(trTextInput, messageAbortController.signal);
+        const trNodeResult = await this.agent.transcriptionNode(nodeInput.stream, modelSettings);
         if (trNodeResult) {
           const [textForwardTask, textOut] = performTextForwarding(
             trNodeResult,
@@ -4757,6 +5087,9 @@ export class AgentActivity implements RecognitionHooks {
           );
           forwardTasks.push(textForwardTask);
           output.textOut = textOut;
+          textForwardTask.addDoneCallback(nodeInput.cancel);
+        } else {
+          nodeInput.cancel();
         }
 
         if (!output.audioOut && output.textOut) {
@@ -4814,7 +5147,16 @@ export class AgentActivity implements RecognitionHooks {
         return output;
       } finally {
         abortController.signal.removeEventListener('abort', abortMessage);
-        await cancelAndWait(forwardTasks, REPLY_TASK_CANCEL_TIMEOUT);
+        abortMessage();
+        nodeInput?.cancel();
+        cancelUnusedInput(trTextInput);
+        cancelUnusedInput(ttsTextInput);
+        cancelUnusedInput(generatedAudio);
+        await Promise.allSettled([
+          nodeInput?.done,
+          ...forwardTasks.map((task) => task.result),
+          ...unusedInputs,
+        ]);
         // The message's playout window is over; settle a still-pending
         // firstFrameFut so the playback-started listener is detached.
         this.settleFirstFrameFut(output.audioOut);
@@ -4822,11 +5164,14 @@ export class AgentActivity implements RecognitionHooks {
     };
 
     const processMessages = async (abortController: AbortController, outputs: MessageOutput[]) => {
-      replyAbortController.signal.addEventListener('abort', () => abortController.abort(), {
+      const abortMessages = () => abortController.abort();
+      replyAbortController.signal.addEventListener('abort', abortMessages, {
         once: true,
       });
+      if (replyAbortController.signal.aborted) abortMessages();
+      const input = createActivityInput(ev.messageStream, abortController.signal);
       try {
-        for await (const msg of ev.messageStream) {
+        for await (const msg of input.stream) {
           if (speechHandle.interrupted) {
             break;
           }
@@ -4836,6 +5181,10 @@ export class AgentActivity implements RecognitionHooks {
         }
       } catch (error) {
         this.logger.error(error, 'error reading messages from the realtime API');
+      } finally {
+        replyAbortController.signal.removeEventListener('abort', abortMessages);
+        input.cancel();
+        await input.done;
       }
     };
 
@@ -4903,7 +5252,8 @@ export class AgentActivity implements RecognitionHooks {
       }
     };
 
-    const [toolCallStream, toolCallStreamForTracing] = ev.functionStream.tee();
+    const toolCallInput = createActivityInput(ev.functionStream, replyAbortController.signal);
+    const [toolCallStream, toolCallStreamForTracing] = toolCallInput.stream.tee();
     // TODO(brian): append to tracing tees
     const toolCalls: FunctionCall[] = [];
 
@@ -4925,6 +5275,8 @@ export class AgentActivity implements RecognitionHooks {
         }
       } finally {
         reader.releaseLock();
+        toolCallInput.cancel();
+        await toolCallInput.done;
       }
     };
 
@@ -4971,7 +5323,7 @@ export class AgentActivity implements RecognitionHooks {
         'Aborting all realtime generation tasks due to interruption',
       );
       replyAbortController.abort();
-      await cancelAndWait(tasks, REPLY_TASK_CANCEL_TIMEOUT);
+      await cancelAndWait(tasks);
       addRealtimeMessageOutputs(messageOutputs);
 
       const anySkipped = messageOutputs.some((output) => output.played === 'skipped');
@@ -5065,8 +5417,10 @@ export class AgentActivity implements RecognitionHooks {
     const maxStepsReached = speechHandle.numSteps >= maxToolSteps + 1;
     speechHandle._numSteps += 1;
 
-    const { functionToolsExecutedEvent, newAgentTask, ignoreTaskSwitch } =
-      this.summarizeToolExecutionOutput(toolOutput, speechHandle);
+    const { functionToolsExecutedEvent, newAgentTask } = this.summarizeToolExecutionOutput(
+      toolOutput,
+      speechHandle,
+    );
 
     this.agentSession.emit(
       AgentSessionEventTypes.FunctionToolsExecuted,
@@ -5074,7 +5428,7 @@ export class AgentActivity implements RecognitionHooks {
     );
 
     let schedulingPaused = this.schedulingPaused;
-    if (!ignoreTaskSwitch && newAgentTask !== null) {
+    if (functionToolsExecutedEvent._handoffRequired && newAgentTask !== null) {
       this.agentSession.updateAgent(newAgentTask);
       schedulingPaused = true;
     }
@@ -5161,7 +5515,15 @@ export class AgentActivity implements RecognitionHooks {
       }
     }
 
-    if (!functionToolsExecutedEvent.hasToolReply) return;
+    if (!functionToolsExecutedEvent.hasToolReply) {
+      // no reply follows, so nothing else clears the "thinking" the tool asserted
+      const noPendingSpeech =
+        !this.speechQueue.peek() && (!this._currentSpeech || this._currentSpeech.done());
+      if (noPendingSpeech && this._backgroundSpeeches.size === 0) {
+        this.releaseAgentStateLease(stateLease, 'thinking');
+      }
+      return;
+    }
 
     // the model generates the reply itself: its next generation continues this turn
     if (realtimeModel.capabilities.autoToolReplyGeneration) {
@@ -5193,6 +5555,8 @@ export class AgentActivity implements RecognitionHooks {
         this.realtimeReplyTask({
           stateLease: replyLease,
           modelSettings: { toolChoice },
+          instructions,
+          tools,
           abortController,
         }),
       ownedSpeechHandle: speechHandle,
@@ -5273,6 +5637,8 @@ export class AgentActivity implements RecognitionHooks {
       toolOutput,
       speechHandle,
     );
+    // an interrupted handoff never starts
+    functionToolsExecutedEvent._handoffRequired = false;
     this.agentSession.emit(
       AgentSessionEventTypes.FunctionToolsExecuted,
       functionToolsExecutedEvent,
@@ -5320,6 +5686,10 @@ export class AgentActivity implements RecognitionHooks {
       );
     }
 
+    if (newAgentTask !== null && !ignoreTaskSwitch) {
+      functionToolsExecutedEvent._handoffRequired = true;
+    }
+
     return {
       functionToolsExecutedEvent,
       newAgentTask,
@@ -5330,6 +5700,7 @@ export class AgentActivity implements RecognitionHooks {
   private async realtimeReplyTask({
     stateLease,
     modelSettings: { toolChoice },
+    tools,
     userInput,
     instructions,
     abortController,
@@ -5337,6 +5708,7 @@ export class AgentActivity implements RecognitionHooks {
     stateLease: AgentStateLease;
     modelSettings: ModelSettings;
     abortController: AbortController;
+    tools?: ToolContextEntry[];
     userInput?: string;
     instructions?: string | Instructions;
   }): Promise<void> {
@@ -5367,7 +5739,7 @@ export class AgentActivity implements RecognitionHooks {
       } catch (error) {
         if (error instanceof RealtimeError) {
           this.logger.warn(
-            { error: error.message },
+            { error },
             'failed to update the chat context before generating the reply',
           );
         } else {
@@ -5383,20 +5755,40 @@ export class AgentActivity implements RecognitionHooks {
       this.agentSession._conversationItemAdded(message);
     }
 
+    // inside onEnter, hide flagged tools even when no tools were passed (fall back to this.tools)
+    let turnTools: ToolContext | undefined;
+    const toolCtx = tools !== undefined ? new ToolContext(tools) : this.tools;
+    const onEnterIgnored = this._onEnterIgnoredTools(toolCtx);
+    if (tools !== undefined || onEnterIgnored.length > 0) {
+      turnTools = toolCtx._flattenedCopy();
+      turnTools._exclude(onEnterIgnored);
+    }
+
+    const perResponseToolChoice =
+      !!this.realtimeSession.realtimeModel.capabilities.perResponseToolChoice;
     const originalToolChoice = this.toolChoice;
+    let resetToolChoice = false;
+    let resetTools = false;
     const onEnterData = onEnterStorage.getStore();
     const onEnterScope =
-      onEnterData?.agent === this.agent && onEnterData?.session === this.agentSession
+      !perResponseToolChoice &&
+      onEnterData?.agent === this.agent &&
+      onEnterData?.session === this.agentSession
         ? { toolsUpdated: false }
         : undefined;
     if (onEnterScope) this.realtimeOnEnterScopes.add(onEnterScope);
     try {
-      if (this._onEnterIgnoredTools(this.realtimeSession.tools).length > 0) {
-        await this.updateRealtimeTools();
-      }
+      if (!perResponseToolChoice) {
+        // update the tools and tool choice at the session level if they are specified
+        if (toolChoice !== undefined && !isSameToolChoice(toolChoice, originalToolChoice)) {
+          resetToolChoice = true;
+          this.realtimeSession.updateOptions({ toolChoice });
+        }
 
-      if (toolChoice !== undefined) {
-        this.realtimeSession.updateOptions({ toolChoice });
+        if (turnTools !== undefined) {
+          resetTools = true;
+          await this.realtimeSession.updateTools(turnTools);
+        }
       }
 
       const generateReplyAbortController = new AbortController();
@@ -5404,7 +5796,10 @@ export class AgentActivity implements RecognitionHooks {
         instructions !== undefined
           ? renderInstructions(instructions, speechHandle.inputDetails.modality)
           : undefined,
-        { signal: generateReplyAbortController.signal },
+        {
+          signal: generateReplyAbortController.signal,
+          ...(perResponseToolChoice && { toolChoice, tools: turnTools }),
+        },
       );
       void generationPromise.catch(() => undefined);
 
@@ -5420,18 +5815,21 @@ export class AgentActivity implements RecognitionHooks {
         generationEvent,
         { toolChoice },
         abortController,
+        true,
+        instructions,
+        tools,
       );
     } finally {
       if (onEnterScope) this.realtimeOnEnterScopes.delete(onEnterScope);
-      // reset toolChoice value
-      if (toolChoice !== undefined && toolChoice !== originalToolChoice) {
+      // reset toolChoice and tools
+      if (resetToolChoice) {
         try {
           this.realtimeSession.updateOptions({ toolChoice: originalToolChoice });
         } catch (error) {
           this.logger.error({ error }, 'failed to reset tool_choice');
         }
       }
-      if (onEnterScope?.toolsUpdated) {
+      if (resetTools || onEnterScope?.toolsUpdated) {
         try {
           await this.updateRealtimeTools();
         } catch (error) {

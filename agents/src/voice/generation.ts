@@ -25,6 +25,7 @@ import {
   isAgentHandoff,
   isFunctionTool,
   isToolError,
+  isToolResult,
   sortedToolNames,
 } from '../llm/tool_context.js';
 import { parseFunctionArguments } from '../llm/utils.js';
@@ -223,6 +224,11 @@ function isValidToolOutput(toolOutput: unknown): boolean {
     return true;
   }
 
+  // only the top-level output, or a handoff's `returns`, can be a ToolResult
+  if (isToolResult(toolOutput)) {
+    return false;
+  }
+
   if (Array.isArray(toolOutput)) {
     return toolOutput.every(isValidToolOutput);
   }
@@ -340,6 +346,12 @@ export class _JsOutput {
       toolOutput = this.output.returns;
     }
 
+    let replyRequired = toolOutput !== undefined;
+    if (isToolResult(toolOutput)) {
+      replyRequired = toolOutput.replyRequired;
+      toolOutput = toolOutput.output;
+    }
+
     if (!isValidToolOutput(toolOutput)) {
       this.#logger.error(
         {
@@ -366,7 +378,7 @@ export class _JsOutput {
         callId: this.toolCall.callId,
         output: toolOutput !== undefined ? JSON.stringify(toolOutput) : '', // take the string representation of the output
         isError: false,
-        replyRequired: toolOutput !== undefined,
+        replyRequired,
       }),
       agentTask,
     });
@@ -470,6 +482,13 @@ export function createToolOutput(params: {
     toolOutput = finalOutput.returns;
   }
 
+  // a tool with nothing to say, such as a bare handoff, expects no reply
+  let replyRequired = toolOutput !== undefined;
+  if (isToolResult(toolOutput)) {
+    replyRequired = toolOutput.replyRequired;
+    toolOutput = toolOutput.output;
+  }
+
   if (!isValidToolOutput(toolOutput)) {
     logger.error(
       {
@@ -498,7 +517,7 @@ export function createToolOutput(params: {
       callId: toolCall.callId,
       output: toolOutput !== undefined ? JSON.stringify(toolOutput) : '', // take the string representation of the output
       isError: false,
-      replyRequired: toolOutput !== undefined,
+      replyRequired,
     }),
     agentTask,
     rawOutput: finalOutput,
@@ -708,15 +727,19 @@ export function performLLMInference(
     span: Span,
     inference: genAI.InferenceMarker,
   ) => {
-    const delta = inputDelta.compute(inputDelta.LLM_NODE, chatCtx, span);
-    span.setAttribute(
-      traceTypes.ATTR_CHAT_CTX,
-      // snake_case wire shape, matching Python's `chat_ctx.to_dict()` for this span attribute
-      // (toJSON() emits camelCase). Defaults exclude image/audio/timestamps like the Python side.
-      JSON.stringify(toSnakeCaseDeep(delta.chatCtx.toJSON())),
-    );
-    inputDelta.setAttributes(span, delta);
-    span.setAttribute(traceTypes.ATTR_FUNCTION_TOOLS, JSON.stringify(sortedToolNames(toolCtx)));
+    const delta = span.isRecording()
+      ? inputDelta.compute(inputDelta.LLM_NODE, chatCtx, span)
+      : undefined;
+    if (delta) {
+      span.setAttribute(
+        traceTypes.ATTR_CHAT_CTX,
+        // snake_case wire shape, matching Python's `chat_ctx.to_dict()` for this span attribute
+        // (toJSON() emits camelCase). Defaults exclude image/audio/timestamps like the Python side.
+        JSON.stringify(toSnakeCaseDeep(delta.chatCtx.toJSON())),
+      );
+      inputDelta.setAttributes(span, delta);
+      span.setAttribute(traceTypes.ATTR_FUNCTION_TOOLS, JSON.stringify(sortedToolNames(toolCtx)));
+    }
 
     let nodeError: Error | string | undefined;
 
@@ -821,18 +844,20 @@ export function performLLMInference(
       logger.error({ error }, 'error in llm node');
       throw error;
     } finally {
-      span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, data.generatedText);
-      span.setAttribute(
-        traceTypes.ATTR_RESPONSE_FUNCTION_CALLS,
-        JSON.stringify(
-          data.generatedToolCalls.map(({ id, callId, name, args }) => ({
-            id,
-            call_id: callId,
-            name,
-            arguments: args,
-          })),
-        ),
-      );
+      if (span.isRecording()) {
+        span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, data.generatedText);
+        span.setAttribute(
+          traceTypes.ATTR_RESPONSE_FUNCTION_CALLS,
+          JSON.stringify(
+            data.generatedToolCalls.map(({ id, callId, name, args }) => ({
+              id,
+              call_id: callId,
+              name,
+              arguments: args,
+            })),
+          ),
+        );
+      }
       if (data.ttft !== undefined) {
         span.setAttribute(traceTypes.ATTR_RESPONSE_TTFT, data.ttft);
       }
@@ -855,16 +880,18 @@ export function performLLMInference(
           finishReasons: [finishReason],
           timeToFirstChunk: data.ttft,
         });
-        genAI.setContentAttributes(span, {
-          systemInstructions: delta.systemInstructions(),
-          inputMessages: delta.inputMessages(),
-          toolDefinitions: genAI.toToolDefinitions(toolCtx.functionTools),
-          outputMessages: genAI.toOutputMessages({
-            text: data.generatedText,
-            functionCalls: data.generatedToolCalls,
-            finishReason,
-          }),
-        });
+        if (delta && genAI.captureContentEnabled() && span.isRecording()) {
+          genAI.setContentAttributes(span, {
+            systemInstructions: delta.systemInstructions(),
+            inputMessages: delta.inputMessages(),
+            toolDefinitions: genAI.toToolDefinitions(toolCtx.functionTools),
+            outputMessages: genAI.toOutputMessages({
+              text: data.generatedText,
+              functionCalls: data.generatedToolCalls,
+              finishReason,
+            }),
+          });
+        }
       }
       llmStreamReader?.releaseLock();
       await llmStream?.cancel();
@@ -900,6 +927,7 @@ export function performTTSInference(
   provider?: string,
   readIdleTimeout: number = DEFAULT_TTS_READ_IDLE_TIMEOUT_MS,
   textTransforms?: readonly TextTransform[] | null,
+  inputOptions?: { cancelOnFinish: boolean; onError: () => void },
 ): [Task<void>, _TTSGenerationData] {
   const logger = log();
   const audioStream = new IdentityTransform<AudioFrame>();
@@ -913,35 +941,67 @@ export function performTTSInference(
   // Transform stream to extract text from TimedString objects
   const textOnlyStream = new IdentityTransform<string>();
   const textOnlyWriter = textOnlyStream.writable.getWriter();
-  let startTime: number | undefined;
-  (async () => {
-    const reader = text.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        startTime ??= performance.now() / 1000;
-        const textValue = typeof value === 'string' ? value : value.text;
-        await textOnlyWriter.write(textValue);
-      }
-      await textOnlyWriter.close();
-    } catch (e) {
-      await textOnlyWriter.abort(e as Error);
-    } finally {
-      reader.releaseLock();
-    }
-  })();
-
-  let ttfb: number | undefined;
-
+  const synthesisFinished = new Future<void>();
   const genData: _TTSGenerationData = {
     audioStream: audioOutputStream,
     timedTextsFut,
     ttfb: undefined,
     error: null,
   };
+  let startTime: number | undefined;
+  const textReader = text.getReader();
+  let textReaderReleased = false;
+  let inputCancellation: Promise<void> | undefined;
+  const cancelInput = () => {
+    if (textReaderReleased) return;
+    inputCancellation ??= textReader.cancel().catch((error) => {
+      logger.debug({ error }, 'failed to cancel TTS text reader');
+    });
+  };
+  controller.signal.addEventListener('abort', cancelInput, { once: true });
+  if (controller.signal.aborted) cancelInput();
+  const inputTask = (async () => {
+    let acceptingText = true;
+    try {
+      while (!controller.signal.aborted) {
+        const { done, value } = await textReader.read();
+        if (done || controller.signal.aborted) {
+          break;
+        }
+        startTime ??= performance.now() / 1000;
+        const textValue = typeof value === 'string' ? value : value.text;
+        if (acceptingText) {
+          try {
+            await textOnlyWriter.write(textValue);
+          } catch {
+            // Synthesis can close its input before the independent producer reaches
+            // EOF. Drain only after successful synthesis; failures still propagate.
+            await synthesisFinished.await;
+            if (genData.error != null) throw genData.error;
+            acceptingText = false;
+          }
+        }
+      }
+      if (acceptingText) {
+        try {
+          await textOnlyWriter.close();
+        } catch {
+          await synthesisFinished.await;
+          if (genData.error != null) throw genData.error;
+        }
+      }
+    } catch (e) {
+      await textOnlyWriter.abort(e as Error).catch(() => {});
+      throw e;
+    } finally {
+      await inputCancellation;
+      textReader.releaseLock();
+      textReaderReleased = true;
+    }
+  })();
+  void inputTask.catch((error) => logger.debug({ error }, 'TTS text forwarding failed'));
+
+  let ttfb: number | undefined;
 
   const _performTTSInferenceImpl = async (signal: AbortSignal, span: Span) => {
     if (model) {
@@ -954,10 +1014,15 @@ export function performTTSInference(
     let ttsStreamReader: ReadableStreamDefaultReader<AudioFrame> | null = null;
     let ttsStream: ReadableStream<AudioFrame> | null = null;
     let firstByteReceived = false;
-    const cancelReader = (): void => {
-      void ttsStreamReader?.cancel().catch(() => {});
+    let audioCancellation: Promise<void> | undefined;
+    const cancelAudio = () => {
+      if (ttsStreamReader) {
+        audioCancellation ??= ttsStreamReader.cancel().catch((error) => {
+          logger.debug({ error }, 'failed to cancel TTS audio reader');
+        });
+      }
     };
-    signal.addEventListener('abort', cancelReader, { once: true });
+    signal.addEventListener('abort', cancelAudio, { once: true });
 
     try {
       const ttsInput = textTransforms
@@ -966,8 +1031,6 @@ export function performTTSInference(
       ttsStream = await node(ttsInput, modelSettings);
       if (ttsStream === null) {
         timedTextsFut.resolve(null);
-        await outputWriter.close();
-        await timedTextsWriter.close();
         return;
       }
 
@@ -978,7 +1041,7 @@ export function performTTSInference(
       }
 
       ttsStreamReader = ttsStream.getReader();
-      if (signal.aborted) cancelReader();
+      if (signal.aborted) cancelAudio();
 
       while (true) {
         if (signal.aborted) {
@@ -1024,17 +1087,34 @@ export function performTTSInference(
       } else {
         // Set this before closing the audio stream so forwarding knows it was truncated.
         genData.error = error;
+        inputOptions?.onError();
         throw error;
       }
     } finally {
-      signal.removeEventListener('abort', cancelReader);
+      // Release a pump waiting for the synthesis outcome before joining it below.
+      synthesisFinished.resolve();
+      // Pipeline inputs have a separate producer that must finish writing normally.
+      // Tee owners can stop their branch as soon as synthesis finishes.
+      if (inputOptions?.cancelOnFinish || signal.aborted || genData.error != null) cancelInput();
+      cancelAudio();
       if (!timedTextsFut.done) {
         timedTextsFut.resolve(null);
       }
+      const cleanup = await Promise.allSettled([
+        audioCancellation,
+        outputWriter.close(),
+        timedTextsWriter.close(),
+        inputTask,
+      ]);
       ttsStreamReader?.releaseLock();
-      await ttsStream?.cancel();
-      await outputWriter.close();
-      await timedTextsWriter.close();
+      signal.removeEventListener('abort', cancelAudio);
+      controller.signal.removeEventListener('abort', cancelInput);
+      // Cancelling the output can reject pending writes/close with an empty
+      // reason. Preserve the inference error that initiated sibling cleanup.
+      if (genData.error == null && !signal.aborted) {
+        const failed = cleanup.find((result) => result.status === 'rejected');
+        if (failed?.status === 'rejected') throw failed.reason;
+      }
     }
   };
 
@@ -1061,12 +1141,16 @@ export interface _TextOut {
 async function forwardText(
   source: ReadableStream<string | TimedString>,
   out: _TextOut,
-  signal: AbortSignal,
+  controller: AbortController,
   textOutput: TextOutput | null,
 ): Promise<void> {
+  const { signal } = controller;
   const reader = source.getReader();
-  const cancelReader = (): void => {
-    void reader.cancel().catch(() => {});
+  let cancellation: Promise<void> | undefined;
+  const cancelReader = () => {
+    cancellation ??= reader.cancel().catch((error) => {
+      log().debug({ error }, 'failed to cancel transcription stream reader');
+    });
   };
   signal.addEventListener('abort', cancelReader, { once: true });
   if (signal.aborted) cancelReader();
@@ -1090,12 +1174,19 @@ async function forwardText(
         out.firstTextFut.resolve();
       }
     }
+  } catch (error) {
+    // A tee reader cannot finish cancelling until its sibling is released.
+    controller.abort();
+    throw error;
   } finally {
     signal.removeEventListener('abort', cancelReader);
-    if (textOutput !== null) {
-      textOutput.flush();
+    cancelReader();
+    try {
+      await cancellation;
+    } finally {
+      reader.releaseLock();
+      textOutput?.flush();
     }
-    reader?.releaseLock();
   }
 }
 
@@ -1110,7 +1201,7 @@ export function performTextForwarding(
   };
   return [
     Task.from(
-      (controller) => forwardText(source, out, controller.signal, textOutput),
+      (controller) => forwardText(source, out, controller, textOutput),
       controller,
       'performTextForwarding',
     ),
@@ -1178,7 +1269,9 @@ async function forwardAudio(
   const reader = ttsStream.getReader();
   let resampler: AudioResampler | null = null;
   const cancelReader = () => {
-    void reader.cancel().catch((error) => {
+    // Cancel with a reason so producers still writing into the stream see a
+    // real error instead of `undefined`.
+    void reader.cancel(new Error('audio forwarding aborted')).catch((error) => {
       logger.debug({ error }, 'failed to cancel TTS stream reader after abort');
     });
   };
@@ -1579,7 +1672,7 @@ export function performToolExecutions({
           const toolExecution = functionCallStorage.run(
             { functionCall: toolCall, speechHandle },
             async () => {
-              const mock = getMockTool(session.currentAgent, toolCall.name);
+              const mock = getMockTool(session.currentAgent, toolCall.name, session);
               const toolToExecute = mock
                 ? {
                     ...tool,

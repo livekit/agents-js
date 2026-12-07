@@ -7,6 +7,7 @@
 import type { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { Span } from '@opentelemetry/api';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 
 // Warning: (ae-forgotten-export) The symbol "tts" needs to be exported by the entry point index.d.ts
@@ -41,7 +42,7 @@ export type ResembleModel = 'chatterbox' | 'chatterbox-turbo';
 //
 // @public (undocumented)
 export class SynthesizeStream extends tts.SynthesizeStream {
-    constructor(tts: TTS, opts: TTSOptions);
+    constructor(tts: TTS, opts: TTSOptions, connOptions?: APIConnectOptions);
     // (undocumented)
     close(): void;
     // (undocumented)
@@ -58,7 +59,9 @@ export class TTS extends tts.TTS {
     // (undocumented)
     label: string;
     // (undocumented)
-    stream(): tts.SynthesizeStream;
+    stream(options?: {
+        connOptions?: APIConnectOptions;
+    }): tts.SynthesizeStream;
     // (undocumented)
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): tts.ChunkedStream;
 }

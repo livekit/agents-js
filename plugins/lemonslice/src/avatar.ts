@@ -26,7 +26,8 @@ import type { JoinMeetingResult } from './meeting/room.js';
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 const DEFAULT_API_URL = 'https://lemonslice.com/api/liveai/sessions';
-const SAMPLE_RATE = 16000;
+const DEFAULT_AUDIO_SAMPLE_RATE = 24000;
+const SUPPORTED_AUDIO_SAMPLE_RATES = [16000, 22050, 24000, 44100, 48000];
 const AVATAR_AGENT_IDENTITY = 'lemonslice-avatar-agent';
 const AVATAR_AGENT_NAME = 'lemonslice-avatar-agent';
 const MEETING_BROADCAST_IDENTITY = 'lemonslice-meeting-broadcast';
@@ -77,6 +78,15 @@ export interface AvatarSessionOptions {
    * The idle timeout, in seconds. Defaults to 60 seconds.
    */
   idleTimeout?: number | null;
+  /**
+   * Sample rate of the audio sent to the avatar.
+   * One of 16000, 22050, 24000, 44100 or 48000. Defaults to 24000.
+   */
+  audioSampleRate?: number;
+  /**
+   * The LemonSlice model to run the avatar on. Uses the default model when not set.
+   */
+  model?: string | null;
   /**
    * Additional payload fields to merge into the LemonSlice session creation request.
    */
@@ -158,6 +168,8 @@ export class AvatarSession extends voice.AvatarSession {
   private agentPrompt: string | null;
   private agentIdlePrompt: string | null;
   private idleTimeout: number | null;
+  private audioSampleRate: number;
+  private model: string | null;
   private extraPayload: Record<string, unknown> | null;
   private apiUrl: string;
   private apiKey: string;
@@ -219,6 +231,14 @@ export class AvatarSession extends voice.AvatarSession {
     this.agentPrompt = options.agentPrompt ?? null;
     this.agentIdlePrompt = options.agentIdlePrompt ?? null;
     this.idleTimeout = options.idleTimeout ?? null;
+    this.audioSampleRate = options.audioSampleRate ?? DEFAULT_AUDIO_SAMPLE_RATE;
+    if (!SUPPORTED_AUDIO_SAMPLE_RATES.includes(this.audioSampleRate)) {
+      throw new LemonSliceException(
+        `Unsupported audioSampleRate ${this.audioSampleRate}. ` +
+          `Supported rates: ${SUPPORTED_AUDIO_SAMPLE_RATES.join(', ')}`,
+      );
+    }
+    this.model = options.model ?? null;
     this.extraPayload = options.extraPayload ?? null;
 
     this.apiUrl = options.apiUrl || process.env.LEMONSLICE_API_URL || DEFAULT_API_URL;
@@ -274,7 +294,9 @@ export class AvatarSession extends voice.AvatarSession {
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
 
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new LemonSliceException(
         'livekitUrl, livekitApiKey, and livekitApiSecret must be set ' +
           'by arguments or environment variables',
@@ -283,13 +305,12 @@ export class AvatarSession extends voice.AvatarSession {
 
     this.agentSession = agentSession;
     this.livekitUrl = livekitUrl;
-    this.livekitApiKey = livekitApiKey;
-    this.livekitApiSecret = livekitApiSecret;
+    this.livekitApiKey = livekitApiKey ?? null;
+    this.livekitApiSecret = livekitApiSecret ?? null;
     this.livekitRoom = room.name ?? null;
 
     let localParticipantIdentity: string;
     let livekitSessionId: string | undefined;
-    const jobCtx = getJobContext(false);
     if (jobCtx) {
       localParticipantIdentity = jobCtx.agent?.identity || '';
       if (!localParticipantIdentity && room.localParticipant) {
@@ -307,23 +328,37 @@ export class AvatarSession extends voice.AvatarSession {
       throw new LemonSliceException('failed to get local participant identity');
     }
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: { roomJoin: true, room: room.name },
+        // allow the avatar agent to publish audio and video on behalf of your local agent
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
 
-    at.addGrant({
-      roomJoin: true,
-      room: room.name,
-    } as VideoGrant);
+      at.addGrant({
+        roomJoin: true,
+        room: room.name,
+      } as VideoGrant);
 
-    // allow the avatar agent to publish audio and video on behalf of your local agent
-    at.attributes = {
-      [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
-    };
+      // allow the avatar agent to publish audio and video on behalf of your local agent
+      at.attributes = {
+        [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
+      };
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     this.#logger.debug('starting avatar session');
     const sessionId = await this.startAgent(livekitUrl, livekitToken, livekitSessionId);
@@ -332,7 +367,7 @@ export class AvatarSession extends voice.AvatarSession {
     agentSession.output.audio = new voice.DataStreamAudioOutput({
       room,
       destinationIdentity: this.avatarIdentity,
-      sampleRate: SAMPLE_RATE,
+      sampleRate: this.audioSampleRate,
       waitRemoteTrack: TrackKind.KIND_VIDEO,
       waitPlaybackStart: true,
     });
@@ -508,8 +543,21 @@ export class AvatarSession extends voice.AvatarSession {
           payload.idle_timeout = this.idleTimeout;
         }
 
+        payload.audio_sample_rate = this.audioSampleRate;
+
+        if (this.model) {
+          payload.model = this.model;
+        }
+
         if (this.extraPayload) {
-          Object.assign(payload, toSnakeCaseDeep(this.extraPayload) as Record<string, unknown>);
+          const extra = toSnakeCaseDeep(this.extraPayload) as Record<string, unknown>;
+          if ('audio_sample_rate' in extra) {
+            this.#logger.warn(
+              'extraPayload.audioSampleRate is ignored. Use the audioSampleRate option instead',
+            );
+            delete extra.audio_sample_rate;
+          }
+          Object.assign(payload, extra);
         }
 
         const headers: Record<string, string> = {
@@ -661,23 +709,40 @@ export class AvatarSession extends voice.AvatarSession {
   }
 
   private async mintBroadcastToken(): Promise<string> {
-    if (!this.livekitApiKey || !this.livekitApiSecret || !this.livekitRoom) {
+    if (!this.livekitRoom) {
       throw new LemonSliceException('call start() before joinMeeting()');
     }
 
-    const at = new AccessToken(this.livekitApiKey, this.livekitApiSecret, {
-      identity: MEETING_BROADCAST_IDENTITY,
-      name: MEETING_BROADCAST_IDENTITY,
-      ttl: '4h',
-    });
-
-    at.addGrant({
+    const grant = {
       roomJoin: true,
       room: this.livekitRoom,
       canSubscribe: true,
       canPublish: false,
       canPublishData: false,
-    } as VideoGrant);
+    };
+    const jobCtx = getJobContext(false);
+    if (jobCtx) {
+      return jobCtx.createParticipantToken({
+        identity: MEETING_BROADCAST_IDENTITY,
+        name: MEETING_BROADCAST_IDENTITY,
+        ttl: '4h',
+        grant,
+        apiKey: this.livekitApiKey ?? undefined,
+        apiSecret: this.livekitApiSecret ?? undefined,
+      });
+    }
+
+    const at = new AccessToken(
+      this.livekitApiKey ?? undefined,
+      this.livekitApiSecret ?? undefined,
+      {
+        identity: MEETING_BROADCAST_IDENTITY,
+        name: MEETING_BROADCAST_IDENTITY,
+        ttl: '4h',
+      },
+    );
+
+    at.addGrant(grant as VideoGrant);
 
     return at.toJwt();
   }

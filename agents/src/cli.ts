@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { dispose } from '@livekit/rtc-node';
 import { Command, Option } from 'commander';
 import type { EventEmitter } from 'node:events';
 import { CLIClient } from './cli_client.js';
@@ -45,9 +46,12 @@ const runServer = async (args: CliArgs) => {
   const server = new AgentServer(serverOptions);
 
   // When launched by `lk agent dev`, report ServerInfo over the CLI's dev channel
-  // so it can surface e.g. a Cloud console link. Best-effort; never fatal.
+  // so it can surface e.g. a Cloud console link, and take the refreshed worker
+  // tokens it sends in token mode. Best-effort; never fatal.
   const cliClient = args.cliAddr
-    ? new CLIClient(args.cliAddr, serverOptions.agentName, serverOptions.wsURL)
+    ? new CLIClient(args.cliAddr, serverOptions.agentName, serverOptions.wsURL, (token) =>
+        server._updateWorkerToken(token),
+      )
     : undefined;
   cliClient?.start();
 
@@ -153,6 +157,12 @@ export const runApp = (opts: ServerOptions) => {
       ),
     )
     .addOption(
+      new Option(
+        '--token <string>',
+        'Pre-minted worker token, used in place of an API key and secret',
+      ).env('LIVEKIT_TOKEN'),
+    )
+    .addOption(
       new Option('--worker-token <string>', 'Internal use only')
         .env('LIVEKIT_WORKER_TOKEN')
         .hideHelp(),
@@ -184,6 +194,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       opts.simulation = commandOptions.simulation || opts.simulation;
@@ -213,6 +224,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       process.env.LIVEKIT_DEV_MODE = '1';
@@ -236,6 +248,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       process.env.LIVEKIT_DEV_MODE = '1';
@@ -259,12 +272,19 @@ export const runApp = (opts: ServerOptions) => {
       opts.logLevel = commandOptions.logLevel;
       initializeLogger({ pretty: true, level: opts.logLevel });
       process.env.LIVEKIT_DEV_MODE = '1';
-      runConsole({
-        agentPath: opts.agent,
-        connectAddr: commandOptions.connectAddr,
-        record: commandOptions.record === true,
-        sessionEndTimeout: opts.sessionEndTimeout,
-      }).catch((error) => {
+      (async () => {
+        try {
+          await runConsole({
+            agentPath: opts.agent,
+            connectAddr: commandOptions.connectAddr,
+            record: commandOptions.record === true,
+            sessionEndTimeout: opts.sessionEndTimeout,
+          });
+        } finally {
+          // The console owns this process's RTC runtime, including its native threads.
+          await dispose();
+        }
+      })().catch((error) => {
         log().fatal(`console mode failed: ${formatErrorMessage(error)}`);
         process.exit(1);
       });
