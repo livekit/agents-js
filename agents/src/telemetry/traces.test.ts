@@ -827,7 +827,7 @@ describe('uploadSessionReport metadata', () => {
       redaction: false,
     });
     report.agentName = 'support';
-    report.duration = 12500;
+    report.duration = 12_500.5;
     report.audioRecordingPath = '/tmp/recording.ogg';
     report.chatHistory.addMessage({ role: 'user', content: 'hi' });
     report.events = [createCloseEvent(CloseReason.PARTICIPANT_DISCONNECTED)];
@@ -840,12 +840,14 @@ describe('uploadSessionReport metadata', () => {
 
     const formData = submitSpy.mock.instances[0] as FormData;
     const header = MetricsRecordingHeader.fromBinary(getMultipartBuffer(formData, 'header'));
-    expect(header.duration).toBe(BigInt(12500));
+    expect(header.duration).toBe(12_501n);
     const expected = sessionReportToJSON(report, {
       includeChatHistory: false,
       includeEvents: false,
     });
-    expect(JSON.parse(header.sessionSummary)).toEqual(JSON.parse(JSON.stringify(expected)));
+    const summary = JSON.parse(header.sessionSummary);
+    expect(summary).toEqual(JSON.parse(JSON.stringify(expected)));
+    expect(summary.duration_ms).toBe(Number(header.duration));
   });
 
   it('fills a missing report agentName from the upload', async () => {
