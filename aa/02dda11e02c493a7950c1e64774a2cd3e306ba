@@ -1,0 +1,37 @@
+plugins/typesafe/src/models.ts
+  s_a32d1e07e19d9d::t_512457bae8fed9 5-9,12-16
+plugins/typesafe/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_f5ac188495e4b2 94,112-133,250-286,310-379
+  s_a32d1e07e19d9d::t_dfc7ad37e5d88b 380
+agents/src/_exceptions.ts
+  s_a32d1e07e19d9d::t_512457bae8fed9 76-77,86-87,109,124-132
+  s_a32d1e07e19d9d::t_7b8860e65a2c23 133-134
+agents/src/inference/avatar.ts
+  s_a32d1e07e19d9d::t_512457bae8fed9 458,489,491-495
+.changeset/tidy-cats-decide.md
+  s_a32d1e07e19d9d::t_512457bae8fed9 2,6
+agents/src/llm/decisions.ts
+  s_a32d1e07e19d9d::t_512457bae8fed9 6,13-14,480-487
+plugins/typesafe/src/decision_model.ts
+  s_a32d1e07e19d9d::t_512457bae8fed9 29-33,37,43-47,56,60-62,67,70,75-76,79,84-85,89-90,126,145,200-203,210,213-216,225
+agents/etc/agents.api.md
+  s_a32d1e07e19d9d::t_8517db4c95ec37 1029,10336-10337
+plugins/typesafe/etc/agents-plugin-typesafe.api.md
+  s_a32d1e07e19d9d::t_23b5f85a8ac910 56,66,71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa02dda11e02c493a7950c1e64774a2cd3e306ba",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
