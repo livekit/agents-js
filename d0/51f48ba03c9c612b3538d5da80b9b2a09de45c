@@ -1,0 +1,19 @@
+agents/src/job.ts
+  s_13b787492c121d::t_7f776fe85a212c 722-723
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d051f48ba03c9c612b3538d5da80b9b2a09de45c",
+  "prompts": {},
+  "sessions": {
+    "s_13b787492c121d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24c71-513f-7bc0-b026-b3458f9249cd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
