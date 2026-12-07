@@ -1,0 +1,37 @@
+.changeset/microsoft-decision-model.md
+  s_a32d1e07e19d9d::t_5f99b9348da84e 2-3,6
+plugins/azure/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 83-87,102-122,135,200-314
+  s_a32d1e07e19d9d::t_3833f02b083823 315
+plugins/azure/src/decision_model.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 39,47-49,72,77,108,111-112,170
+plugins/azure/etc/agents-plugin-azure.api.md
+  s_a32d1e07e19d9d::t_5f99b9348da84e 222-223
+agents/src/inference/decision_model.test.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 207-210
+agents/src/llm/decisions.test.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 19,541-557
+  s_a32d1e07e19d9d::t_636d65215b3a4b 558-559
+agents/src/inference/decision_model.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 10,50,108,163
+agents/src/llm/decisions.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 9,12,176-183,192-194,196
+agents/src/llm/systemone.ts
+  s_a32d1e07e19d9d::t_5f99b9348da84e 4-10,21-25,27-28,30-35,38-53,56-65,67-74,76-89,91,94-95,102,106-107,111-117,120-125,128-130,134-141,146-148,151,153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "88fac688c80538aef61013848a36774c93000c7a",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
