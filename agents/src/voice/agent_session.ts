@@ -2056,16 +2056,22 @@ export class AgentSession<
 
   // -- User changed input/output streams/sinks --
   private onAudioInputChanged(): void {
+    this.activity?.onInputAudioChanged();
+
     if (!this.started) {
       return;
     }
 
     if (this.activity && this._input.audio) {
       this.activity.attachAudioInput(this._input.audio.stream);
+    } else {
+      this.activity?.detachAudioInput();
     }
   }
 
   private onAudioEnabledChanged(enabled: boolean): void {
+    this.activity?.onInputAudioChanged();
+
     if (!enabled && this._userState === 'speaking') {
       if (this.activity) {
         this.activity.onEndOfSpeech(undefined, Date.now());

@@ -183,10 +183,15 @@ import {
 import { type EndpointingOptions, createEndpointing } from './turn_config/endpointing.js';
 import { resolveEndpointing } from './turn_config/utils.js';
 import type { TurnHooks } from './turn_hooks.js';
-import { createSilenceFrameLike, setParticipantSpanAttributes } from './utils.js';
+import {
+  createSilenceFrame,
+  createSilenceFrameLike,
+  setParticipantSpanAttributes,
+} from './utils.js';
 
 export const agentActivityStorage = new AsyncLocalStorage<AgentActivity>();
 export const onEnterStorage = new AsyncLocalStorage<OnEnterData>();
+const inputSampleRates = new WeakMap<AgentSession, number>();
 
 /**
  * Whether two transcripts of the same utterance differ only in formatting (casing,
@@ -614,6 +619,7 @@ export class AgentActivity implements RecognitionHooks {
   private closed = false;
   private audioRecognition?: AudioRecognition;
   private realtimeSession?: RealtimeSession;
+  private inputSilenceTask?: Task<void>;
   private realtimeOnEnterScopes = new Set<{ toolsUpdated: boolean }>();
   private realtimeSpans?: Map<string, Span>; // Maps response_id to OTEL span for metrics recording
   private turnDetectionMode?: TurnDetectionMode;
@@ -1024,6 +1030,7 @@ export class AgentActivity implements RecognitionHooks {
             'or set a TTS model.',
         );
       }
+      this.onInputAudioChanged();
     } else if (this.llm instanceof LLM) {
       try {
         updateInstructions({
@@ -1241,6 +1248,8 @@ export class AgentActivity implements RecognitionHooks {
           this.realtimeSession.off('error', this.onModelError);
           resources.rtSession = this.realtimeSession;
           this.realtimeSession = undefined; // prevent _closeSessionResources from closing it
+          this.inputSilenceTask?.cancel();
+          this.inputSilenceTask = undefined;
         }
       }
     } catch (error) {
@@ -1879,7 +1888,13 @@ export class AgentActivity implements RecognitionHooks {
         controller.enqueue(frame);
       },
     });
-    const inputAudio = this.audioStream.stream.pipeThrough(amdAudio);
+    const enabledAudio = new TransformStream<AudioFrame, AudioFrame>({
+      transform: (frame, controller) => {
+        inputSampleRates.set(this.agentSession, frame.sampleRate);
+        if (this.agentSession.input.audioEnabled) controller.enqueue(frame);
+      },
+    });
+    const inputAudio = this.audioStream.stream.pipeThrough(enabledAudio).pipeThrough(amdAudio);
 
     if (this.realtimeSession && this.audioRecognition) {
       const [realtimeAudioStream, recognitionAudioStream] = inputAudio.tee();
@@ -1920,6 +1935,36 @@ export class AgentActivity implements RecognitionHooks {
     void this.audioStream.close();
     this.audioStream = new MultiInputStream<AudioFrame>();
     this.audioStreamId = undefined;
+  }
+
+  /** @internal */
+  onInputAudioChanged(): void {
+    if (
+      this.llm instanceof DuplexRealtimeAdapter &&
+      this.realtimeSession &&
+      this.agentSession.input.audio &&
+      !this.agentSession.input.audioEnabled
+    ) {
+      if (this.inputSilenceTask) return;
+
+      const realtimeSession = this.realtimeSession;
+      const silence = createSilenceFrame(100, inputSampleRates.get(this.agentSession) ?? 24_000);
+      this.inputSilenceTask = Task.from<void>(
+        async (controller) => {
+          let nextPush = performance.now();
+          while (true) {
+            realtimeSession.pushAudio(silence);
+            nextPush = Math.max(nextPush + 100, performance.now());
+            await delay(Math.max(0, nextPush - performance.now()), { signal: controller.signal });
+          }
+        },
+        undefined,
+        'AgentActivity_pushInputSilence',
+      );
+    } else if (this.inputSilenceTask) {
+      this.inputSilenceTask.cancel();
+      this.inputSilenceTask = undefined;
+    }
   }
 
   commitUserTurn(
@@ -6570,17 +6615,21 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   private async _closeSessionResources(): Promise<void> {
+    // Clear ownership before the first await so late input changes cannot reach this session.
+    const realtimeSession = this.realtimeSession;
+    this.realtimeSession = undefined;
+
     // Unregister event handlers to prevent duplicate metrics
     if (this.llm instanceof LLM) {
       this.llm.off('metrics_collected', this.onMetricsCollected);
       this.llm.off('error', this.onModelError);
     }
 
-    if (this.realtimeSession) {
-      this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
-      this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
-      this.realtimeSession.off('input_speech_stopped', this.onRealtimeInputSpeechStopped);
-      this.realtimeSession.off(
+    if (realtimeSession) {
+      realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
+      realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
+      realtimeSession.off('input_speech_stopped', this.onRealtimeInputSpeechStopped);
+      realtimeSession.off(
         'input_audio_transcription_completed',
         this.onRealtimeInputAudioTranscriptionCompleted,
       );
@@ -6613,17 +6662,20 @@ export class AgentActivity implements RecognitionHooks {
     await this.agentSession._keytermDetector.aclose();
 
     this.detachAudioInput();
+    if (this.inputSilenceTask) {
+      await this.inputSilenceTask.cancelAndWait();
+      this.inputSilenceTask = undefined;
+    }
     try {
-      await this.realtimeSession?.close();
+      await realtimeSession?.close();
     } finally {
       // Providers can report final usage while closing the connection.
-      this.realtimeSession?.off('metrics_collected', this.onMetricsCollected);
-      this.realtimeSession?.off('error', this.onModelError);
+      realtimeSession?.off('metrics_collected', this.onMetricsCollected);
+      realtimeSession?.off('error', this.onModelError);
       this.realtimeSpans?.clear();
     }
     await this.audioRecognition?.close();
     await this.closeToolsets();
-    this.realtimeSession = undefined;
     this.audioRecognition = undefined;
   }
 
