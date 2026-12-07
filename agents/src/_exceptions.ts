@@ -128,7 +128,9 @@ function parseRetryAfterMs(header: string | null | undefined): number | undefine
     return Math.ceil(Number(value) * 1000);
   }
   if (!/^[a-z]{3}/i.test(value)) return undefined;
-  const date = Date.parse(value);
+  // Legacy asctime HTTP dates imply UTC even though they omit the timezone.
+  const isAsctime = /^[a-z]{3} [a-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/i.test(value);
+  const date = Date.parse(isAsctime ? `${value} GMT` : value);
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
