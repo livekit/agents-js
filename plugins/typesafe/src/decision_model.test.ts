@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { APIError, APIStatusError, llm } from '@livekit/agents';
+import { APIConnectionError, APIError, APIStatusError, llm } from '@livekit/agents';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DecisionModel } from './decision_model.js';
 
@@ -24,7 +24,7 @@ interface TestAnswer {
 interface TestResponseBody {
   model?: string;
   answers: Record<string, TestAnswer>;
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: { input_tokens?: number | null; output_tokens?: number | null } | null;
 }
 
 interface TestPayload {
@@ -60,18 +60,24 @@ function modelFor(
   body: unknown,
   {
     status = 200,
-    jsonError,
+    text = JSON.stringify(body),
+    readError,
     cancel = vi.fn(async () => {}),
-  }: { status?: number; jsonError?: Error; cancel?: ReturnType<typeof vi.fn> } = {},
+  }: {
+    status?: number;
+    text?: string;
+    readError?: Error;
+    cancel?: ReturnType<typeof vi.fn>;
+  } = {},
 ): [DecisionModel, ReturnType<typeof vi.fn>] {
   const fetchMock = vi.fn(async () => ({
     ok: status < 400,
     status,
     headers: new Headers({ 'x-request-id': 'request-1' }),
     body: { cancel },
-    json: async () => {
-      if (jsonError) throw jsonError;
-      return body;
+    text: async () => {
+      if (readError) throw readError;
+      return text;
     },
   }));
   vi.stubGlobal('fetch', fetchMock);
@@ -242,7 +248,7 @@ describe('DecisionModel', () => {
   });
 
   it('does not retry a non-JSON success response', async () => {
-    const [model, fetchMock] = modelFor({}, { jsonError: new SyntaxError('text/html') });
+    const [model, fetchMock] = modelFor({}, { text: '<html>' });
     let error: unknown;
     try {
       await model.evaluate({
@@ -255,6 +261,93 @@ describe('DecisionModel', () => {
     }
     expect(error).toBeInstanceOf(APIError);
     expect((error as APIError).retryable).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('retries an interrupted response body read', async () => {
+    const [model, fetchMock] = modelFor(responseBody());
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: { cancel: vi.fn(async () => {}) },
+      text: async () => {
+        throw new TypeError('terminated');
+      },
+    });
+    const response = await model.evaluate({
+      input: '',
+      decisions: QUESTIONS,
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    expect(response.errors).toEqual({});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an interrupted response body read as a connection error', async () => {
+    const [model, fetchMock] = modelFor({}, { readError: new TypeError('terminated') });
+    await expect(
+      model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 },
+      }),
+    ).rejects.toBeInstanceOf(APIConnectionError);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('preserves caller cancellation during a body read', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled');
+    const [model, fetchMock] = modelFor(responseBody());
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: { cancel: vi.fn(async () => {}) },
+      text: async () => {
+        controller.abort(reason);
+        throw new DOMException('aborted', 'AbortError');
+      },
+    });
+    await expect(
+      model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 2, retryIntervalMs: 0, timeoutMs: 1000 },
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [null, [undefined, undefined]],
+    [{ input_tokens: null, output_tokens: null }, [undefined, undefined]],
+    [{ input_tokens: null, output_tokens: 5 }, [undefined, 5]],
+    [{ input_tokens: 0, output_tokens: 0 }, [0, 0]],
+  ])('reads usage %j and keeps the answers', async (usage, tokens) => {
+    const [model] = modelFor({ ...responseBody(), usage });
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect([response.inputTokens, response.outputTokens]).toEqual(tokens);
+    expect(response.errors).toEqual({});
+    expect(Object.keys(response.results).sort()).toEqual(Object.keys(QUESTIONS).sort());
+  });
+
+  it.each([
+    { input_tokens: -1 },
+    { input_tokens: 1.5 },
+    { output_tokens: '5' },
+    { output_tokens: true },
+  ])('rejects invalid usage %j without retrying', async (usage) => {
+    const [model, fetchMock] = modelFor({ ...responseBody(), usage });
+    await expect(
+      model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 2, retryIntervalMs: 0, timeoutMs: 1000 },
+      }),
+    ).rejects.toMatchObject({ message: 'invalid TypeSafe decision response', retryable: false });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 

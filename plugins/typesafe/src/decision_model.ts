@@ -23,7 +23,7 @@ interface JevResponse {
   answers: Record<string, unknown>;
   id?: string;
   model?: string;
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: { input_tokens?: number | null; output_tokens?: number | null } | null;
 }
 
 export interface DecisionModelOptions {
@@ -114,9 +114,11 @@ export class DecisionModel extends llm.DecisionModel {
         });
       }
 
+      // a failed body read is a transport error and is retried; malformed JSON is not
+      const text = await response.text();
       let body: unknown;
       try {
-        body = await response.json();
+        body = JSON.parse(text);
       } catch {
         throw new APIError('invalid TypeSafe decision response', { retryable: false });
       }
@@ -137,8 +139,8 @@ export class DecisionModel extends llm.DecisionModel {
         model: parsed.model ?? '',
         provider: this.provider,
         requestId: parsed.id || response.headers.get('x-request-id') || '',
-        inputTokens: parsed.usage?.input_tokens,
-        outputTokens: parsed.usage?.output_tokens,
+        inputTokens: parsed.usage?.input_tokens ?? undefined,
+        outputTokens: parsed.usage?.output_tokens ?? undefined,
       });
     } catch (error) {
       if (abortSignal.aborted) throw abortSignal.reason;
@@ -169,7 +171,7 @@ function parseResponse(value: unknown): JevResponse {
     throw new APIError('invalid TypeSafe decision response', { retryable: false });
   }
   const usage = value.usage;
-  if (usage !== undefined) {
+  if (usage !== undefined && usage !== null) {
     if (
       !isRecord(usage) ||
       !isOptionalTokenCount(usage.input_tokens) ||
@@ -246,8 +248,10 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every((item) => typeof item === 'string');
 }
 
-function isOptionalTokenCount(value: unknown): value is number | undefined {
+function isOptionalTokenCount(value: unknown): value is number | null | undefined {
   return (
-    value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+    value === undefined ||
+    value === null ||
+    (typeof value === 'number' && Number.isInteger(value) && value >= 0)
   );
 }
