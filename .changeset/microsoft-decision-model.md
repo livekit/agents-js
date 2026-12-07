@@ -1,6 +1,6 @@
 ---
-'@livekit/agents': minor
-'@livekit/agents-plugin-azure': minor
+'@livekit/agents': patch
+'@livekit/agents-plugin-azure': patch
 ---
 
-Add provider-neutral batched decision models and Microsoft-Decision-1 support through Azure Foundry System One endpoints.
+Add a Microsoft-Decision-1 `DecisionModel` to the Azure plugin for Microsoft Foundry System One endpoints, and leave `Instructions` out of decision transcripts.

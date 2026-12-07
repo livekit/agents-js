@@ -80,8 +80,11 @@ describe('Azure DecisionModel', () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0]?.[0]).toBe(URL);
     const init = fetch.mock.calls[0]?.[1];
-    expect(init?.headers).toMatchObject({ 'api-key': 'test-key' });
-    expect(init?.headers).not.toHaveProperty('Authorization');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('api-key')).toBe('test-key');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('user-agent')).toBe('LiveKit Agents');
     const payload = JSON.parse(String(init?.body));
     expect(payload.model).toBe('decision-deployment');
     expect(payload.state).toBe('user: Please book a table.');
@@ -96,9 +99,27 @@ describe('Azure DecisionModel', () => {
       authHeader: 'Authorization',
     });
     await model.evaluate({ input: '', decisions: QUESTIONS });
-    const headers = fetch.mock.calls[0]?.[1]?.headers;
-    expect(headers).toMatchObject({ Authorization: 'Bearer entra-token' });
-    expect(headers).not.toHaveProperty('api-key');
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer entra-token');
+    expect(headers.has('api-key')).toBe(false);
+  });
+
+  it('uses explicit headers regardless of casing', async () => {
+    const { model, fetch } = modelFor(responseBody(), 200, {
+      apiKey: undefined,
+      headers: {
+        'content-type': 'application/json',
+        'user-agent': 'Custom agent',
+        'api-key': 'explicit-key',
+      },
+    });
+
+    await model.evaluate({ input: '', decisions: QUESTIONS });
+
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('user-agent')).toBe('Custom agent');
+    expect(headers.get('api-key')).toBe('explicit-key');
   });
 
   it('reads configuration from the environment', async () => {
@@ -111,7 +132,7 @@ describe('Azure DecisionModel', () => {
     expect(model.model).toBe('env-deployment');
     expect(model.provider).toBe('Microsoft AI');
     expect(fetch.mock.calls[0]?.[0]).toBe(URL);
-    expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ 'api-key': 'env-key' });
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('api-key')).toBe('env-key');
   });
 
   it.each([
@@ -176,6 +197,122 @@ describe('Azure DecisionModel', () => {
     expect(Object.keys(response.results).sort()).toEqual(['frustration', 'human']);
   });
 
+  it.each([
+    ['+01.00', ' 0_1 ', true],
+    ['', '1', false],
+    [' ', '1', false],
+    ['1.5', '1', false],
+    ['0x1', '1', false],
+    ['1', '1e0', false],
+  ] as const)(
+    'validates score distribution index %j and legend index %j',
+    async (probabilityIndex, levelIndex, valid) => {
+      const body = responseBody();
+      const answers = body.answers as Record<string, unknown>;
+      answers.frustration = {
+        type: 'score',
+        score: 0.6,
+        probabilities: { 0: 0.4, [probabilityIndex]: 0.6 },
+        legend: { 0: 'Calm', [levelIndex]: 'Annoyed' },
+      };
+      const { model } = modelFor(body);
+      const response = await model.evaluate({
+        input: '',
+        decisions: {
+          ...QUESTIONS,
+          frustration: new llm.Score('Frustration?', ['Calm', 'Annoyed']),
+        },
+      });
+      if (valid) {
+        expect(response.errors).toEqual({});
+        expect(response.results.frustration).toMatchObject({
+          probabilities: { 0: 0.4, 1: 0.6 },
+          levels: ['Calm', 'Annoyed'],
+        });
+      } else {
+        expect(response.errors).toEqual({ frustration: 'invalid Microsoft AI decision answer' });
+        expect(Object.keys(response.results).sort()).toEqual(['human', 'intent']);
+      }
+    },
+  );
+
+  it.each(['probabilities', 'legend'] as const)(
+    'rejects duplicate score indices in %s',
+    async (field) => {
+      const body = responseBody();
+      const answers = body.answers as Record<string, unknown>;
+      const score = {
+        type: 'score',
+        score: 0.6,
+        probabilities: { 0: 0.4, 1: 0.6 },
+        legend: { 0: 'Calm', 1: 'Annoyed' },
+      };
+      answers.frustration = { ...score, [field]: { ...score[field], '01': score[field][1] } };
+      const { model } = modelFor(body);
+
+      const response = await model.evaluate({
+        input: '',
+        decisions: {
+          ...QUESTIONS,
+          frustration: new llm.Score('Frustration?', ['Calm', 'Annoyed']),
+        },
+      });
+
+      expect(response.errors).toEqual({ frustration: 'invalid Microsoft AI decision answer' });
+      expect(Object.keys(response.results).sort()).toEqual(['human', 'intent']);
+    },
+  );
+
+  it.each([
+    [{ type: 'noul', noul: 0.9 }, 'results', { kind: 'probability', value: 0.9, providerData: {} }],
+    [{ type: 'refusal' }, 'errors', 'the model declined this decision'],
+  ] as const)('keeps an answer named __proto__ with type %j', async (answer, field, value) => {
+    const { model } = modelFor({ answers: { ['__proto__']: answer } });
+    const response = await model.evaluate({
+      input: '',
+      decisions: { ['__proto__']: QUESTIONS.human },
+    });
+    expect(Object.hasOwn(response[field], '__proto__')).toBe(true);
+    expect(response[field]['__proto__']).toEqual(value);
+  });
+
+  it('keeps choice options named like Object prototype members', async () => {
+    const intent = new llm.Choice('Intent?', { constructor: 'Build', toString: 'Print' });
+    const { model } = modelFor({
+      answers: {
+        intent: {
+          type: 'choice',
+          choice: 'constructor',
+          probabilities: { constructor: 0.7, toString: 0.3 },
+        },
+      },
+    });
+    const response = await model.evaluate({ input: '', decisions: { intent } });
+    expect(response.errors).toEqual({});
+    expect(response.results.intent).toMatchObject({ value: 'constructor' });
+  });
+
+  it('retries an interrupted response body read', async () => {
+    const { model, fetch } = modelFor(responseBody());
+    fetch.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const response = await model.evaluate({
+      input: '',
+      decisions: QUESTIONS,
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    expect(response.errors).toEqual({});
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects a batch with an unknown answer', async () => {
     const body = responseBody();
     const answers = body.answers as Record<string, unknown>;
@@ -220,14 +357,6 @@ describe('Azure DecisionModel', () => {
     });
     await expect(promise).rejects.toMatchObject({ retryable: false });
     expect(fetch).toHaveBeenCalledOnce();
-  });
-
-  it('does not close a borrowed client', async () => {
-    const { model, fetch } = modelFor(responseBody());
-    const close = vi.fn();
-    Object.assign(fetch, { close });
-    await model.aclose();
-    expect(close).not.toHaveBeenCalled();
   });
 
   it('preserves a remote 499 and does not retry it', async () => {

@@ -36,7 +36,7 @@ export interface DecisionModelOptions {
 export class DecisionModel extends BaseDecisionModel {
   readonly #url: string;
   readonly #model: string;
-  readonly #headers: Record<string, string>;
+  readonly #headers: Headers;
   readonly #fetch?: typeof globalThis.fetch;
 
   constructor(options: DecisionModelOptions = {}) {
@@ -44,7 +44,9 @@ export class DecisionModel extends BaseDecisionModel {
 
     this.#model = required(options.model, 'MICROSOFT_AI_DECISION_MODEL');
     this.#url = validateEndpoint(required(options.url, 'MICROSOFT_AI_DECISION_URL'));
-    this.#headers = authenticationHeaders(options);
+    this.#headers = new Headers(authenticationHeaders(options));
+    if (!this.#headers.has('content-type')) this.#headers.set('content-type', 'application/json');
+    if (!this.#headers.has('user-agent')) this.#headers.set('user-agent', 'LiveKit Agents');
     this.#fetch = options.fetch;
   }
 
@@ -67,17 +69,12 @@ export class DecisionModel extends BaseDecisionModel {
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
   }): Promise<DecisionResponse> {
-    const questions = Object.fromEntries(
-      Object.entries(decisions).map(([name, decision]) => [
-        name,
-        systemone.encodeQuestion(decision),
-      ]),
-    );
+    const questions = systemone.encodeQuestions(decisions);
 
     try {
       const response = await (this.#fetch ?? globalThis.fetch)(this.#url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...this.#headers },
+        headers: new Headers(this.#headers),
         body: JSON.stringify({ model: this.#model, state: input, questions }),
         redirect: 'manual',
         signal: abortSignal,
@@ -108,11 +105,11 @@ export class DecisionModel extends BaseDecisionModel {
       return new DecisionResponse({
         results,
         errors,
-        model: parsed.model,
+        model: parsed.model ?? '',
         provider: this.provider,
         requestId: requestId ?? '',
-        inputTokens: parsed.usage.input_tokens ?? undefined,
-        outputTokens: parsed.usage.output_tokens ?? undefined,
+        inputTokens: parsed.usage?.input_tokens ?? undefined,
+        outputTokens: parsed.usage?.output_tokens ?? undefined,
       });
     } catch (error) {
       if (error instanceof APIError) throw error;
@@ -170,7 +167,7 @@ function authenticationHeaders(options: DecisionModelOptions): Record<string, st
     if (options.authHeader !== undefined) {
       throw new Error('Pass either authHeader or headers, not both');
     }
-    return { ...options.headers, 'User-Agent': options.headers['User-Agent'] ?? 'LiveKit Agents' };
+    return options.headers;
   }
 
   const authHeader =
@@ -186,7 +183,6 @@ function authenticationHeaders(options: DecisionModelOptions): Record<string, st
   }
   return {
     [authHeader]: authHeader === 'Authorization' ? `Bearer ${apiKey}` : apiKey,
-    'User-Agent': 'LiveKit Agents',
   };
 }
 
