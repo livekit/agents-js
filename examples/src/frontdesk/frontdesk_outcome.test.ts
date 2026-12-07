@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { type JobContext, Tagger, llm, log, runWithJobContextAsync, voice } from '@livekit/agents';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAvailableSlot, getUniqueHash } from './calendar_api.js';
+import { SlotUnavailableError, createAvailableSlot, getUniqueHash } from './calendar_api.js';
 import frontdesk, { type Userdata } from './frontdesk_agent.js';
 
 const { mockModel, releaseConnections } = vi.hoisted(() => {
@@ -46,9 +46,10 @@ afterEach(() => {
 });
 
 it.each([
-  { booked: true, tag: 'lk.success', reason: undefined },
-  { booked: false, tag: 'lk.fail', reason: 'Appointment was not booked' },
-])('records $tag before reporting the frontdesk session', async ({ booked, tag, reason }) => {
+  { booking: 'accepted', tag: 'lk.success', reason: undefined },
+  { booking: 'skipped', tag: 'lk.fail', reason: 'Appointment was not booked' },
+  { booking: 'rejected', tag: 'lk.fail', reason: 'Appointment was not booked' },
+])('reports $tag after a $booking frontdesk booking', async ({ booking, tag, reason }) => {
   vi.stubEnv('CAL_API_KEY', undefined);
   vi.spyOn(voice.AgentSession.prototype, 'say').mockImplementation(() => {
     const greeting = voice.SpeechHandle.create();
@@ -71,10 +72,13 @@ it.each([
   try {
     await runWithJobContextAsync(ctx, () => frontdesk.entry(ctx));
     const session = ctx._primaryAgentSession as voice.AgentSession<Userdata>;
-    if (booked) {
+    if (booking !== 'skipped') {
       const slot = createAvailableSlot(new Date('2026-12-08T10:00:00Z'), 30);
       vi.spyOn(session.userData.cal, 'listAvailableSlots').mockResolvedValue([slot]);
       const bookAppointment = vi.spyOn(session.userData.cal, 'scheduleAppointment');
+      if (booking === 'rejected') {
+        bookAppointment.mockRejectedValue(new SlotUnavailableError('The slot was taken'));
+      }
       const tools = (session.currentAgent as voice.Agent<Userdata>).toolCtx;
 
       const runTool = async (name: string, args: Record<string, string>) => {
@@ -90,7 +94,12 @@ it.each([
       };
 
       await runTool('listAvailableSlots', { range: 'default' });
-      await runTool('scheduleAppointment', { slotId: getUniqueHash(slot) });
+      const bookingResult = runTool('scheduleAppointment', { slotId: getUniqueHash(slot) });
+      if (booking === 'rejected') {
+        await expect(bookingResult).rejects.toThrow("This slot isn't available anymore");
+      } else {
+        await bookingResult;
+      }
       expect(bookAppointment).toHaveBeenCalledExactlyOnceWith({
         startTime: slot.startTime,
         attendeeEmail: 'user@example.com',
