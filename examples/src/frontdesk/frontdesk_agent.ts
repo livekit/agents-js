@@ -223,6 +223,15 @@ export default defineAgent({
       },
     });
 
+    // tag the outcome when this session closes; the report is uploaded after that
+    session.on(voice.AgentSessionEventTypes.Close, () => {
+      if (session.userData.appointmentBooked) {
+        ctx.tagger.success();
+      } else {
+        ctx.tagger.fail('Appointment was not booked');
+      }
+    });
+
     await session.start({
       agent: new FrontDeskAgent({ timezone }),
       room: ctx.room,
@@ -232,14 +241,6 @@ export default defineAgent({
     });
 
     await session.say('Hello, I can help you schedule an appointment!');
-  },
-  onSessionEnd: (ctx) => {
-    const session = ctx.primarySession as voice.AgentSession<Userdata>;
-    if (session.userData.appointmentBooked) {
-      ctx.tagger.success();
-    } else {
-      ctx.tagger.fail('Appointment was not booked');
-    }
   },
 });
 

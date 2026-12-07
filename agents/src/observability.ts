@@ -2,6 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+const OUTCOME_TAGS = ['lk.success', 'lk.fail'] as const;
+
+function isOutcomeTag(tag: string): boolean {
+  return (OUTCOME_TAGS as readonly string[]).includes(tag);
+}
+
 /** Tag sessions with metadata for observability. */
 export class Tagger {
   private readonly _tags = new Set<string>();
@@ -21,14 +27,31 @@ export class Tagger {
     this._outcomeReason = reason;
   }
 
-  /** Add a tag to the session. */
+  /**
+   * Add a tag to the session.
+   *
+   * Adding `lk.success` or `lk.fail` replaces the current outcome and clears its reason.
+   */
   add(tag: string): void {
+    if (isOutcomeTag(tag)) {
+      // keep the outcome tags mutually exclusive, like success()/fail() do
+      for (const outcomeTag of OUTCOME_TAGS) {
+        this._tags.delete(outcomeTag);
+      }
+      this._outcomeReason = undefined;
+    }
     this._tags.add(tag);
   }
 
-  /** Remove a tag from the session. */
+  /**
+   * Remove a tag from the session.
+   *
+   * Removing the current `lk.success` or `lk.fail` tag also clears the outcome reason.
+   */
   remove(tag: string): void {
-    this._tags.delete(tag);
+    if (this._tags.delete(tag) && isOutcomeTag(tag)) {
+      this._outcomeReason = undefined;
+    }
   }
 
   /** All current tags. */

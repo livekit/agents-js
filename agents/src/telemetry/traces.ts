@@ -1051,6 +1051,19 @@ export function serializeSessionOptions(
   return serializeOptionValue(options) as Record<string, unknown>;
 }
 
+function compareUnicodeCodePoints(left: string, right: string): number {
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const leftCodePoint = left.codePointAt(index)!;
+    const rightCodePoint = right.codePointAt(index)!;
+    if (leftCodePoint !== rightCodePoint) {
+      return leftCodePoint - rightCodePoint;
+    }
+    index += leftCodePoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+
 /**
  * Upload session report to LiveKit Cloud observability.
  * @param options - Configuration with agentName, observabilityUrl, and report
@@ -1102,6 +1115,9 @@ export async function uploadSessionReport(
   };
 
   const usage = report.modelUsage?.map(filterZeroValues) || null;
+  // Match Python's Unicode code point order.
+  const tags = tagger ? [...tagger.tags].sort(compareUnicodeCodePoints) : [];
+  const reason = tagger?.outcomeReason;
 
   logRecords.push({
     body: 'session report',
@@ -1110,6 +1126,7 @@ export async function uploadSessionReport(
       ...commonAttrs,
       'session.options': serializeSessionOptions(report.options),
       'session.report_timestamp': report.timestamp,
+      ...(tags.length > 0 ? { 'session.tags': tags } : {}),
       agent_name: agentName,
       sdk_version: version,
       usage,
@@ -1159,7 +1176,12 @@ export async function uploadSessionReport(
     return;
   }
 
-  if (tagger?.outcomeReason) {
+  const outcome = tags.includes('lk.success')
+    ? 'success'
+    : tags.includes('lk.fail')
+      ? 'fail'
+      : undefined;
+  if (outcome) {
     const evaluationExporter = new SimpleOTLPHttpLogExporter({
       observabilityUrl,
       resourceAttributes: {
@@ -1174,19 +1196,30 @@ export async function uploadSessionReport(
         ...metadata,
       },
     });
-    await evaluationExporter.export([
-      {
-        body: 'outcome',
-        timestampMs: report.timestamp,
-        attributes: {
-          outcome: { reason: tagger.outcomeReason },
-          room_id: report.roomId,
-          job_id: report.jobId,
-          'logger.name': 'evaluations',
-          ...metadata,
+    const isFail = outcome === 'fail';
+    try {
+      await evaluationExporter.export([
+        {
+          body: 'outcome',
+          timestampMs: report.timestamp,
+          attributes: {
+            outcome: reason ? { outcome, reason } : { outcome },
+            room_id: report.roomId,
+            job_id: report.jobId,
+            'logger.name': 'evaluations',
+            ...metadata,
+          },
+          severityNumber: isFail ? SeverityNumber.ERROR : SeverityNumber.UNSPECIFIED,
+          severityText: isFail ? 'error' : 'unspecified',
         },
-      },
-    ]);
+      ]);
+    } catch (error) {
+      // the outcome is optional; the recording upload below does not depend on it
+      log().error({ error }, 'failed to upload the session outcome');
+    }
+    if (uploadGate.disabled) {
+      return;
+    }
   }
 
   const hasAudio = Boolean(
