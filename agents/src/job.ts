@@ -719,7 +719,8 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   /**
    * The tagger used to add tags and outcomes to this session.
    *
-   * Tags are uploaded to LiveKit Cloud at session end.
+   * Enable at least one recording option (audio, transcript, traces, or logs)
+   * to upload tags and outcomes to LiveKit Cloud at session end.
    */
   get tagger(): Tagger {
     return this.#tagger;
