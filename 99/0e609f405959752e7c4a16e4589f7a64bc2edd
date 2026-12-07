@@ -1,0 +1,21 @@
+pnpm-lock.yaml
+  s_a32d1e07e19d9d::t_849de5687cabf3 1623-1637
+turbo.json
+  s_a32d1e07e19d9d::t_225a1b2ca293ad 74-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "990e609f405959752e7c4a16e4589f7a64bc2edd",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
