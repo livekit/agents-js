@@ -7,7 +7,7 @@ import { APIConnectionError } from '../_exceptions.js';
 import { type JobContext, runWithJobContext } from '../job.js';
 import type { STTError } from '../stt/stt.js';
 import { Future } from '../utils.js';
-import { AgentSession, resolveRecordingOptions } from './agent_session.js';
+import { AgentSession, jobLogFileIsExported, resolveRecordingOptions } from './agent_session.js';
 import { AgentSessionEventTypes, CloseReason, createUserInputTranscribedEvent } from './events.js';
 import { SpeechHandle } from './speech_handle.js';
 
@@ -22,6 +22,7 @@ type AgentSessionCloseInternals = {
   started: boolean;
   closingTask: Promise<void> | null;
   sessionHost?: { close: () => Promise<void> };
+  ownsSessionHost: boolean;
 };
 
 describe('AgentSession close', () => {
@@ -36,6 +37,7 @@ describe('AgentSession close', () => {
     });
     internals.started = true;
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
 
     session._closeSoon({ reason: CloseReason.PARTICIPANT_DISCONNECTED });
     await closeStarted.await;
@@ -66,6 +68,7 @@ describe('AgentSession close', () => {
     const closeRoomIO = vi.fn(async () => {});
     internals.started = true;
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
     internals._roomIO = { close: closeRoomIO };
     session.on(AgentSessionEventTypes.Close, () => {
       throw new Error('listener exploded');
@@ -90,6 +93,7 @@ describe('AgentSession close', () => {
     const closeRoomIO = vi.fn(async () => {});
     const closeActivity = vi.fn(async () => {});
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
     internals._roomIO = { close: closeRoomIO };
     // an activity that was never started (no drain to run), still to be closed
     internals.started = false;
@@ -201,6 +205,19 @@ describe('AgentSession.run', () => {
         inputModality: 'audio',
       });
     });
+  });
+});
+
+describe('jobLogFileIsExported', () => {
+  it.each([
+    [false, false, true],
+    [false, true, true],
+    [true, true, true],
+    [true, { audio: false }, true],
+    [true, false, false],
+    [true, { logs: false }, false],
+  ] as const)('record given %s as %j exports %s', (recordIsGiven, record, exported) => {
+    expect(jobLogFileIsExported(recordIsGiven, resolveRecordingOptions(record))).toBe(exported);
   });
 });
 

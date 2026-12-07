@@ -71,6 +71,9 @@ export interface RealtimeModelOptions {
   observabilityIntegrations?: Phonic.ConfigOptions['observability_integrations'];
   configurationEndpoint?: Phonic.ConfigOptions['configuration_endpoint'];
   additionalParams?: NonNullable<Phonic.ConfigOptions['additional_params']>;
+  externalId?: string;
+  dataRetentionPolicy?: Phonic.ConfigOptions['data_retention_policy'];
+  externalStoragePolicy?: Phonic.ConfigOptions['external_storage_policy'];
   configsForTools?: PhonicToolConfig[];
   /** @deprecated Use `configsForTools` with `forbid_speech_after_tool_call` per tool instead. */
   forbidSpeechAfterToolCall?: string[];
@@ -82,11 +85,22 @@ export interface RealtimeModelOptions {
 /**
  * Phonic config fields that can be changed mid-session via `RealtimeModel.updateOptions` /
  * `RealtimeSession.updateOptions` — every field is optional so an update carries only what changes.
- * Connection-level fields (`apiKey`, `model`, `connOptions`, `baseUrl`) and `instructions` (managed
- * through the Agent handoff) are excluded.
+ * Connection-level fields (`apiKey`, `model`, `connOptions`, `baseUrl`), fields fixed for the
+ * conversation (`externalId`, `dataRetentionPolicy`, `externalStoragePolicy`) and `instructions`
+ * (managed through the Agent handoff) are excluded.
  */
 export type PhonicConfig = Partial<
-  Omit<RealtimeModelOptions, 'apiKey' | 'model' | 'connOptions' | 'baseUrl' | 'instructions'>
+  Omit<
+    RealtimeModelOptions,
+    | 'apiKey'
+    | 'model'
+    | 'connOptions'
+    | 'baseUrl'
+    | 'externalId'
+    | 'dataRetentionPolicy'
+    | 'externalStoragePolicy'
+    | 'instructions'
+  >
 >;
 
 // Phonic's built-in tools, referenced by name in `phonicTools`. A configsForTools entry for one of
@@ -306,6 +320,23 @@ export class RealtimeModel extends llm.RealtimeModel {
        */
       additionalParams?: NonNullable<Phonic.ConfigOptions['additional_params']>;
       /**
+       * Your own identifier for the conversation (e.g. a call or session ID), stored on the Phonic
+       * conversation so you can look it up later
+       */
+      externalId?: string;
+      /**
+       * When Phonic deletes the conversation's transcripts and audio. Set `zero_data_retention` to
+       * true to retain nothing, or to false with a `delete_after_hours` for `transcripts` and
+       * `audio_recordings` (`null` = never delete). Defaults to the Phonic agent's policy
+       */
+      dataRetentionPolicy?: Phonic.ConfigOptions['data_retention_policy'];
+      /**
+       * Name of an external storage policy in the project that the conversation's transcripts and
+       * audio are delivered to (your own bucket). Requires zero data retention. Pass `null` to
+       * disable. Defaults to the Phonic agent's policy
+       */
+      externalStoragePolicy?: Phonic.ConfigOptions['external_storage_policy'];
+      /**
        * Per-tool behavior overrides, one `PhonicToolConfig` per tool (keyed by `name`); omitted
        * fields fall back to the plugin defaults. See the README for the available fields.
        */
@@ -343,6 +374,18 @@ export class RealtimeModel extends llm.RealtimeModel {
     const apiKey = options.apiKey || process.env.PHONIC_API_KEY;
     if (!apiKey) {
       throw new Error('Phonic API key is required. Provide apiKey or set PHONIC_API_KEY.');
+    }
+
+    // Phonic rejects this combination at conversation start. A policy inherited from the Phonic
+    // agent is only known server-side, so this catches the case where both are passed here.
+    if (
+      options.externalStoragePolicy &&
+      options.dataRetentionPolicy &&
+      !options.dataRetentionPolicy.zero_data_retention
+    ) {
+      throw new Error(
+        'externalStoragePolicy requires dataRetentionPolicy with zero_data_retention: true',
+      );
     }
 
     let defaultLanguage = options.defaultLanguage;
@@ -396,6 +439,9 @@ export class RealtimeModel extends llm.RealtimeModel {
       observabilityIntegrations: options.observabilityIntegrations,
       configurationEndpoint: options.configurationEndpoint,
       additionalParams: options.additionalParams,
+      externalId: options.externalId,
+      dataRetentionPolicy: options.dataRetentionPolicy,
+      externalStoragePolicy: options.externalStoragePolicy,
       configsForTools: options.configsForTools,
       forbidSpeechAfterToolCall: options.forbidSpeechAfterToolCall,
       onConversationCreated: options.onConversationCreated,
@@ -415,8 +461,8 @@ export class RealtimeModel extends llm.RealtimeModel {
   /**
    * Create a new realtime session
    */
-  session(): RealtimeSession {
-    const session = new RealtimeSession(this);
+  session(options?: llm.RealtimeSessionOptions): RealtimeSession {
+    const session = new RealtimeSession(this, options);
     this._activeSession = session;
     return session;
   }
@@ -458,6 +504,8 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   private phonicModel: RealtimeModel;
   private options: RealtimeModelOptions;
+  // Per session, not in the options object that the model and its sessions share.
+  private instructions?: string;
   private bstream: AudioByteStream;
   private inputResampler?: AudioResampler;
   private inputResamplerInputRate?: number;
@@ -470,6 +518,9 @@ export class RealtimeSession extends llm.RealtimeSession {
   #logger = log();
   private closed = false;
   private configSent = false;
+  // Caller audio pushed before the config is sent, flushed right after it. Phonic queues audio that
+  // arrives after the config until the conversation is ready, so nothing said at startup is lost.
+  private pendingAudio: Phonic.AudioChunkPayload[] = [];
   private optionsResetScheduled = false;
   private instructionsReady = new Future<void>();
   private toolsReady = new Future<void>();
@@ -484,7 +535,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private systemPromptPostfix = '';
   private pendingUserText?: string;
 
-  constructor(realtimeModel: RealtimeModel) {
+  constructor(realtimeModel: RealtimeModel, sessionOptions?: llm.RealtimeSessionOptions) {
     super(realtimeModel);
     this.phonicModel = realtimeModel;
     this.options = realtimeModel._options;
@@ -499,6 +550,25 @@ export class RealtimeSession extends llm.RealtimeSession {
       PHONIC_NUM_CHANNELS,
       (PHONIC_INPUT_SAMPLE_RATE * PHONIC_INPUT_FRAME_MS) / 1000,
     );
+
+    // Phonic sends its config after it has the instructions and the tools. Seeded options are the
+    // whole initial config, so tools left out start empty. Phonic has no default instructions, so
+    // without them connect() waits for updateInstructions().
+    // The updates below apply before connect() starts, because config is not sent yet.
+    if (
+      sessionOptions?.instructions !== undefined ||
+      sessionOptions?.chatCtx !== undefined ||
+      sessionOptions?.tools !== undefined
+    ) {
+      if (sessionOptions.chatCtx !== undefined) {
+        void this.updateChatCtx(sessionOptions.chatCtx);
+      }
+      if (sessionOptions.instructions !== undefined) {
+        void this.updateInstructions(sessionOptions.instructions);
+      }
+      void this.updateTools(sessionOptions.tools ?? llm.ToolContext.empty());
+    }
+
     this.connectTask = this.connect().catch((error: unknown) => {
       const normalizedError = asError(error);
       this.emitError(normalizedError, false);
@@ -520,7 +590,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       );
       return;
     }
-    this.options.instructions = instructions;
+    this.instructions = instructions;
     this.instructionsReady.resolve();
   }
 
@@ -558,7 +628,10 @@ export class RealtimeSession extends llm.RealtimeSession {
           output: item.output,
         });
         sentToolCallOutput = true;
-        if (item.name && this.configsForTools.get(item.name)?.forbid_speech_after_tool_call) {
+        if (
+          !item.replyRequired ||
+          (item.name && this.configsForTools.get(item.name)?.forbid_speech_after_tool_call)
+        ) {
           forbidSpeech = true;
         }
       }
@@ -693,7 +766,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
     await this.readyToStart.await;
     if (instructions !== undefined) {
-      this.options.instructions = instructions;
+      this.instructions = instructions;
     }
     if (tools !== undefined) {
       this._tools = tools.copy();
@@ -712,7 +785,7 @@ export class RealtimeSession extends llm.RealtimeSession {
    * or a config change via `updateOptions`) takes effect. No-op if the socket isn't open yet.
    */
   private sendMidSessionReset(): void {
-    let systemPrompt = this.options.instructions ?? '';
+    let systemPrompt = this.instructions ?? '';
     const history = this.buildTurnHistory(this._chatCtx);
     if (history) {
       systemPrompt += CONVERSATION_HISTORY_PREFIX + history;
@@ -803,7 +876,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   pushAudio(frame: AudioFrame): void {
-    if (this.closed || !this.readyToStart.done) {
+    if (this.closed) {
       return;
     }
 
@@ -815,7 +888,8 @@ export class RealtimeSession extends llm.RealtimeSession {
           audio: bytes.toString('base64'),
         };
 
-        if (!this.socket) {
+        if (!this.configSent || !this.socket) {
+          this.pendingAudio.push(payload);
           continue;
         }
         this.socket.sendAudioChunk(payload);
@@ -825,8 +899,11 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   async generateReply(
     instructions?: string,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; toolChoice?: llm.ToolChoice; tools?: llm.ToolContext } = {},
   ): Promise<llm.GenerationCreatedEvent> {
+    if (options.tools !== undefined) {
+      this.#logger.warn('per-response tools is not supported by Phonic Realtime API, ignoring');
+    }
     if (this.closed) {
       return Promise.reject(new Error('session is closed'));
     }
@@ -919,6 +996,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       this.phonicModel._activeSession = undefined;
     }
     this.closedFuture.resolve();
+    this.pendingAudio = [];
     this.instructionsReady.resolve();
     this.toolsReady.resolve();
     this.readyToStart.resolve();
@@ -964,7 +1042,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     await this.toolsReady.await;
     if (this.closed) return;
 
-    if (this.options.instructions === undefined) {
+    if (this.instructions === undefined) {
       this.emitError(
         new Error('Instructions are required to start a conversation with Phonic.'),
         false,
@@ -977,10 +1055,14 @@ export class RealtimeSession extends llm.RealtimeSession {
       type: 'config',
       model: this.options.model as Phonic.ConfigPayload['model'],
       ...this.buildConfigOptions({
-        systemPrompt: this.options.instructions + this.systemPromptPostfix,
+        systemPrompt: this.instructions + this.systemPromptPostfix,
         toolsPayload: [...this.serializePhonicTools(), ...this.toolDefinitions],
       }),
     });
+    for (const payload of this.pendingAudio) {
+      this.socket.sendAudioChunk(payload);
+    }
+    this.pendingAudio = [];
   }
 
   private handleServerMessage(message: ServerEvent): void {
@@ -1293,6 +1375,9 @@ export class RealtimeSession extends llm.RealtimeSession {
       observability_integrations: this.options.observabilityIntegrations,
       configuration_endpoint: this.options.configurationEndpoint,
       additional_params: this.options.additionalParams,
+      external_id: this.options.externalId,
+      data_retention_policy: this.options.dataRetentionPolicy,
+      external_storage_policy: this.options.externalStoragePolicy,
       stream_ahead_of_real_time: true,
     };
   }

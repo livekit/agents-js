@@ -9,7 +9,6 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -164,7 +163,7 @@ type ClientEvent_2 = {
 } | {
     type: 'response.item.create';
     item: OpenAI.Responses.ResponseInputItem;
-});
+} | DecisionCreateEvent);
 
 // Warning: (ae-missing-release-tag) "ClientEventType" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -368,6 +367,60 @@ interface ConversationResource {
 // @public (undocumented)
 export type DalleModels = 'dall-e-2' | 'dall-e-3';
 
+// @public
+interface DecisionCreateEvent {
+    // (undocumented)
+    event_id?: string;
+    // (undocumented)
+    type: 'decision.create';
+}
+
+// @public
+interface DecisionEventEnvelope {
+    // (undocumented)
+    event: Record<string, unknown>;
+    // (undocumented)
+    event_id?: string | null;
+    // (undocumented)
+    type: 'decision.event';
+}
+
+// @public
+interface DecisionsConfig {
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    questions?: Record<string, unknown>[];
+}
+
+// @public
+interface DecisionsOptions {
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    questions?: Record<string, unknown>[];
+}
+
+// @public
+interface DecisionsTrigger {
+    // (undocumented)
+    decisions: DecisionsOptions;
+    // (undocumented)
+    eventType: string;
+    // (undocumented)
+    type: 'decisions';
+}
+
+// @public
+interface DecisionsTrigger_2 {
+    // (undocumented)
+    decisions: DecisionsConfig;
+    // (undocumented)
+    event_type: string;
+    // (undocumented)
+    type: 'decisions';
+}
+
 // Warning: (ae-missing-release-tag) "DeepSeekChatModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
@@ -384,10 +437,13 @@ type Delegation = {
 } | {
     type: 'responses';
     responses: ResponsesConfig;
+} | {
+    type: 'decisions';
+    decisions: DecisionsConfig;
 };
 
 // @public
-type DelegationTarget = 'responses' | 'client';
+type DelegationTarget = 'responses' | 'client' | 'decisions';
 
 // @internal (undocumented)
 class DiscardedGeneration {
@@ -504,6 +560,10 @@ declare namespace GPTLive {
         InputRole,
         InputItem,
         ResponsesConfig,
+        DecisionsConfig,
+        DecisionsTrigger_2 as DecisionsTrigger,
+        DecisionEventEnvelope,
+        DecisionCreateEvent,
         Delegation,
         SessionConfig,
         ClientEvent_2 as ClientEvent,
@@ -535,10 +595,12 @@ interface GPTLiveModelOptions {
     apiKey?: string;
     baseURL?: string;
     connOptions?: APIConnectOptions;
+    decisionsOptions?: DecisionsOptions;
     delegation?: DelegationTarget;
     maxSessionDuration?: number | null;
     model?: string;
     responsesOptions?: ResponsesDelegationOptions;
+    triggers?: DecisionsTrigger[];
     voice?: GPTLiveVoices | (string & NonNullable<unknown>) | Record<string, unknown>;
 }
 
@@ -549,6 +611,7 @@ class GPTLiveSession extends llm_2.DuplexSession<{
     openai_server_event_received: (event: ServerEvent_2) => void;
     openai_client_event_queued: (event: ClientEvent_2 | Record<string, unknown>) => void;
     delegation_created: (event: GPTLiveDelegation) => void;
+    decision_event: (event: DecisionEventEnvelope) => void;
 }> {
     constructor(model: GPTLiveModel);
     appendCommentary(text: string, options?: {
@@ -563,6 +626,7 @@ class GPTLiveSession extends llm_2.DuplexSession<{
     }): void;
     get audioStream(): ReadableStream_2<llm_2.DuplexAudioFrame>;
     protected closeConnection(): Promise<void>;
+    createDecision(): string;
     protected createWsUrlAndHeaders(): Promise<{
         url: URL;
         headers: Record<string, string>;
@@ -828,6 +892,20 @@ export class LLM extends llm.LLM {
         temperature?: number;
         user?: string;
     }>): LLM;
+    static withModal(opts: {
+        model: string;
+        apiKey?: string;
+        baseURL?: string;
+        client?: OpenAI;
+        user?: string;
+        temperature?: number;
+        parallelToolCalls?: boolean;
+        toolChoice?: llm.ToolChoice;
+        reasoningEffort?: LLMOptions['reasoningEffort'];
+        safetyIdentifier?: string;
+        promptCacheKey?: string;
+        topP?: number;
+    }): LLM;
     static withOcto(opts?: Partial<{
         model: string | OctoChatModels;
         apiKey?: string;
@@ -922,7 +1000,11 @@ export interface LLMOptions {
     // (undocumented)
     parallelToolCalls?: boolean;
     // (undocumented)
-    reasoningEffort?: ReasoningEffort;
+    promptCacheKey?: string;
+    // (undocumented)
+    reasoningEffort?: ReasoningEffort | 'xhigh' | 'max';
+    // (undocumented)
+    safetyIdentifier?: string;
     // (undocumented)
     serviceTier?: string;
     // (undocumented)
@@ -1221,6 +1303,9 @@ declare namespace realtime {
         DiscardedGeneration,
         RealtimeModel_3 as RealtimeModel,
         RealtimeSession_2 as RealtimeSession,
+        DecisionEventEnvelope,
+        DecisionsOptions,
+        DecisionsTrigger,
         GPTLiveDelegation,
         GPTLiveModelOptions,
         GPTLiveSession,
@@ -1311,9 +1396,7 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
     // (undocumented)
     sampleRate: number;
     // (undocumented)
-    session(options?: {
-        turnDetectionDisabled?: boolean;
-    }): RealtimeSession_2;
+    session(options?: llm_2.RealtimeSessionOptions): RealtimeSession_2;
     static withAzure(input: {
         azureDeployment: string;
         azureEndpoint?: string;
@@ -1334,15 +1417,15 @@ class RealtimeModel_3 extends llm_2.RealtimeModel {
 // Warning: (ae-missing-release-tag) "RealtimeModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type RealtimeModels = 'gpt-realtime' | 'gpt-realtime-1.5' | 'gpt-realtime-2' | 'gpt-realtime-2025-08-28' | 'gpt-4o-realtime-preview';
+export type RealtimeModels = 'gpt-realtime' | 'gpt-realtime-1.5' | 'gpt-realtime-2' | 'gpt-realtime-2.1' | 'gpt-realtime-2.1-mini' | 'gpt-realtime-2025-08-28' | 'gpt-4o-realtime-preview';
 
 // Warning: (ae-missing-release-tag) "RealtimeSession" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
 class RealtimeSession_2 extends llm_2.RealtimeSession {
-    constructor(realtimeModel: RealtimeModel_3, options?: {
-        turnDetectionDisabled?: boolean;
-    });
+    constructor(realtimeModel: RealtimeModel_3, options?: llm_2.RealtimeSessionOptions);
+    // @internal (undocumented)
+    protected get acceptsEmptyDeleteAcknowledgement(): boolean;
     // (undocumented)
     get chatCtx(): llm_2.ChatContext;
     // (undocumented)
@@ -1353,6 +1436,8 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     protected closeCurrentGeneration(reason?: string): void;
     // (undocumented)
     commitAudio(): Promise<void>;
+    // (undocumented)
+    protected convertToolsToOai(_tools: llm_2.ToolContext): api_proto.Tool[];
     // (undocumented)
     protected createChatCtxUpdateEvents(chatCtx: llm_2.ChatContext, addMockAudio?: boolean): Promise<(api_proto.ConversationItemCreateEvent | api_proto.ConversationItemDeleteEvent)[]>;
     // (undocumented)
@@ -1371,6 +1456,8 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     generateReply(instructions?: string, options?: {
         signal?: AbortSignal;
+        toolChoice?: llm_2.ToolChoice;
+        tools?: llm_2.ToolContext;
     }): Promise<llm_2.GenerationCreatedEvent>;
     // (undocumented)
     protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void;
@@ -1394,8 +1481,17 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     protected remoteChatCtx: llm_2.RemoteChatContext;
     // (undocumented)
     protected resetInputTurnState(): void;
+    // @internal (undocumented)
+    protected resolveDeletedItemId(itemId: string): string;
     // (undocumented)
     sendEvent(command: api_proto.ClientEvent): void;
+    // @internal (undocumented)
+    protected get socketHandoffState(): {
+        canObserveTurns: boolean;
+        transcribesInput: boolean;
+        responsePending: boolean;
+        timeoutMs: number;
+    };
     // (undocumented)
     get tools(): llm_2.ToolContext<unknown>;
     // (undocumented)
@@ -1415,6 +1511,8 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     }): void;
     // (undocumented)
     updateTools(_tools: llm_2.ToolContext): Promise<void>;
+    // @internal (undocumented)
+    protected waitForSocketRecycle?(ws: WebSocket_2, signal: AbortSignal): Promise<void>;
 }
 
 // Warning: (ae-missing-release-tag) "Reasoning" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -1882,7 +1980,7 @@ type ServerEvent_2 = {
     type: 'response.event';
     delegation_id?: string | null;
     event?: ResponsesEvent;
-} | {
+} | DecisionEventEnvelope | {
     type: 'session.usage.updated';
     usage?: {
         seconds?: number;
@@ -1935,6 +2033,8 @@ interface SessionConfig {
     instructions?: string;
     // (undocumented)
     model: string;
+    // (undocumented)
+    triggers?: DecisionsTrigger_2[];
 }
 
 // Warning: (ae-missing-release-tag) "SessionCreatedEvent" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -2245,6 +2345,7 @@ export interface TTSOptions {
     instructions?: string;
     // (undocumented)
     model: TTSModels | string;
+    sampleRate?: number;
     // (undocumented)
     speed: number;
     // (undocumented)

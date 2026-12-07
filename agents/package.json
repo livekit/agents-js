@@ -1,6 +1,6 @@
 {
   "name": "@livekit/agents",
-  "version": "1.9.3",
+  "version": "1.11.1",
   "description": "LiveKit Agents - Node.js",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
@@ -64,6 +64,7 @@
   "devDependencies": {
     "@livekit/rtc-node": "catalog:",
     "@microsoft/api-extractor": "^7.58.12",
+    "@modelcontextprotocol/client": "^2.3.1",
     "@types/fluent-ffmpeg": "^2.1.28",
     "@types/json-schema": "^7.0.15",
     "@types/node": "^22.5.5",
@@ -76,9 +77,9 @@
     "@bufbuild/protobuf": "^1.10.0",
     "@livekit/av": "^10.0.0",
     "@livekit/blingfire": "^1.2.0",
-    "@livekit/local-inference": "^0.2.7",
+    "@livekit/local-inference": "^0.3.1",
     "@livekit/mutex": "^1.1.1",
-    "@livekit/protocol": "^1.50.4",
+    "@livekit/protocol": "^1.54.1",
     "@livekit/throws-transformer": "0.1.8",
     "@livekit/typed-emitter": "^3.0.0",
     "@opentelemetry/api": "^1.9.0",
@@ -102,7 +103,7 @@
     "heap-js": "^2.6.0",
     "json-schema": "^0.4.0",
     "jsonrepair": "^3.14.0",
-    "livekit-server-sdk": "^2.15.0",
+    "livekit-server-sdk": "^2.20.0",
     "ofetch": "^1.5.1",
     "openai": "^6.8.1",
     "pidusage": "^4.0.1",
@@ -114,6 +115,12 @@
   },
   "peerDependencies": {
     "@livekit/rtc-node": "catalog:",
+    "@modelcontextprotocol/client": "^2.3.1",
     "zod": "^3.25.76 || ^4.1.8"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/client": {
+      "optional": true
+    }
   }
 }

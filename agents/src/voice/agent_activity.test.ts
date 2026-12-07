@@ -31,14 +31,25 @@ import {
   RealtimeModel,
   type RealtimeSession,
 } from '../llm/realtime.js';
-import { type Tool, ToolContext, ToolFlag, Toolset, tool } from '../llm/tool_context.js';
+import {
+  type Tool,
+  ToolContext,
+  ToolFlag,
+  Toolset,
+  type ToolsetContext,
+  tool,
+} from '../llm/tool_context.js';
 import { log } from '../log.js';
 import { type SpeechEvent, SpeechEventType } from '../stt/stt.js';
 import { Event, Future, Task } from '../utils.js';
 import { AgentTask, _getActivityTaskInfo } from './agent.js';
 import { AgentActivity, onEnterStorage, transcriptsEquivalent } from './agent_activity.js';
 import type { EndOfTurnInfo, PreemptiveGenerationInfo } from './audio_recognition.js';
-import { AgentSessionEventTypes, type UserInputTranscribedEvent } from './events.js';
+import {
+  AgentSessionEventTypes,
+  type UserInputTranscribedEvent,
+  createFunctionToolsExecutedEvent,
+} from './events.js';
 import { ToolExecutionOutput } from './generation.js';
 import { SpeechHandle } from './speech_handle.js';
 
@@ -120,6 +131,7 @@ function buildMainTaskRunner() {
     _schedulingPaused: false,
     _authorizationPaused: false,
     _drainBlockedTasks: new Set<Task<void>>(),
+    currentSpeechCleared: new Future<void, never>(),
     _mainTask: undefined as { result: Promise<void> } | undefined,
     cancelPreemptiveGeneration: vi.fn(),
     logger: {
@@ -1036,6 +1048,72 @@ describe('AgentActivity - onPreemptiveGeneration guards', () => {
   });
 });
 
+describe('AgentActivity - reused preemptive generation', () => {
+  it('keeps extra set in onUserTurnCompleted', async () => {
+    const chatCtx = ChatContext.empty();
+    const tools = ToolContext.empty();
+    const userMessage = ChatMessage.create({ role: 'user', content: 'hello world' });
+    const speechHandle = SpeechHandle.create();
+    const scheduleSpeech = vi.fn();
+    const generateReply = vi.fn();
+    const fakeActivity = {
+      _preemptiveGenerationCount: 1,
+      _preemptiveGeneration: {
+        speechHandle,
+        userMessage,
+        info: {
+          newTranscript: 'hello world',
+          transcriptConfidence: 0.95,
+          startedSpeakingAt: undefined,
+        },
+        chatCtx: chatCtx.copy(),
+        tools,
+        toolChoice: null,
+        createdAt: Date.now(),
+      },
+      _currentSpeech: undefined,
+      schedulingPaused: false,
+      newTurnsBlocked: false,
+      llm: new FakePreemptiveLLM(),
+      tools,
+      toolChoice: null,
+      agent: {
+        id: 'test-agent',
+        chatCtx,
+        onUserTurnCompleted: async (_ctx: ChatContext, newMessage: ChatMessage) => {
+          newMessage.extra.source = 'voice';
+        },
+      },
+      agentSession: {
+        _closing: false,
+        _redactionEnabled: false,
+        rootSpanContext: undefined,
+        emit: vi.fn(),
+      },
+      interruptQueuedSpeeches: vi.fn(),
+      scheduleSpeech,
+      generateReply,
+      logger: { info() {}, debug() {}, warn() {}, error() {} },
+    };
+    Object.setPrototypeOf(fakeActivity, AgentActivity.prototype);
+
+    const userTurnCompleted = (AgentActivity.prototype as unknown as Record<string, unknown>)
+      .userTurnCompleted as (this: unknown, info: EndOfTurnInfo) => Promise<void>;
+    await userTurnCompleted.call(fakeActivity, {
+      newTranscript: 'hello world',
+      transcriptConfidence: 0.95,
+      transcriptionDelay: undefined,
+      endOfUtteranceDelay: undefined,
+      startedSpeakingAt: undefined,
+      stoppedSpeakingAt: undefined,
+    });
+
+    expect(scheduleSpeech).toHaveBeenCalledWith(speechHandle, SpeechHandle.SPEECH_PRIORITY_NORMAL);
+    expect(generateReply).not.toHaveBeenCalled();
+    expect(userMessage.extra.source).toBe('voice');
+  });
+});
+
 describe('AgentActivity - onEnter ignored tools', () => {
   const makeFn = (name: string, flags = ToolFlag.NONE) =>
     tool({ name, description: `${name} tool`, flags, execute: async () => name });
@@ -1152,7 +1230,7 @@ describe('AgentActivity - onToolsetToolsChanged (dynamic toolset push)', () => {
     const toolB = makeFn('toolB');
 
     // Capture the wired ctx.updateTools the framework hands the toolset during setup.
-    let pushTools!: (tools: readonly Tool[]) => void;
+    let pushTools!: ToolsetContext['updateTools'];
     const toolset = Toolset.create({
       id: 'dynamic',
       tools: [toolA],
@@ -1326,35 +1404,6 @@ describe('AgentActivity - preemptive generation tool snapshot (#3407098507)', ()
   });
 });
 
-describe('AgentActivity - waitForIdle close abort', () => {
-  it('returns promptly when the activity closes while waiting', async () => {
-    const closeAbort = new AbortController();
-    const fakeActivity = {
-      closeAbort,
-      // Simulates a wait that only completes when its signal aborts (the spin condition).
-      waitForInactive: (_options: unknown, signal: AbortSignal) =>
-        new Promise<void>((resolve) => {
-          if (signal.aborted) return resolve();
-          signal.addEventListener('abort', () => resolve(), { once: true });
-        }),
-      agentSession: { _waitForIdleHoldReleased: async () => false },
-    };
-    Object.setPrototypeOf(fakeActivity, AgentActivity.prototype);
-
-    const waitForIdle = (
-      AgentActivity.prototype as unknown as { waitForIdle: (this: unknown) => Promise<void> }
-    ).waitForIdle.bind(fakeActivity);
-
-    const pending = waitForIdle();
-    // Not idle yet — the wait is still pending.
-    expect(await raceTimeout(pending, 50)).toBe('timeout');
-
-    // close() aborts the shared signal; the wait must unblock.
-    closeAbort.abort();
-    expect(await raceTimeout(pending, 1000)).toBe('resolved');
-  });
-});
-
 describe('AgentActivity - interrupted tool completion', () => {
   it('preserves completed outputs without starting a tool-reply generation', () => {
     const generateReply = vi.fn();
@@ -1390,7 +1439,6 @@ describe('AgentActivity - interrupted tool completion', () => {
           toolCall: call,
           toolCallOutput: output,
           rawOutput: 'charged',
-          replyRequired: true,
         }),
       ],
       firstToolStartedFuture: new Future<void>(),
@@ -1407,12 +1455,13 @@ describe('AgentActivity - interrupted tool completion', () => {
 
     expect(chatCtx.items).toContain(output);
     expect(output.createdAt).toBe(300);
+    expect(output.replyRequired).toBe(false);
     expect(chatCtx.items).toEqual([call, output]);
     expect(toolItemsAdded).toHaveBeenCalledWith([output]);
     expect(generateReply).not.toHaveBeenCalled();
   });
 
-  it('does not persist an interrupted handoff as completed', () => {
+  it('records an interrupted handoff as a silent error', () => {
     const emit = vi.fn();
     const toolItemsAdded = vi.fn();
     const activity = Object.create(AgentActivity.prototype) as AgentActivity;
@@ -1446,7 +1495,6 @@ describe('AgentActivity - interrupted tool completion', () => {
           toolCall: call,
           toolCallOutput: output,
           rawOutput: 'transferred',
-          replyRequired: false,
           agentTask: new AgentTask({ instructions: 'Handle the specialist request.' }),
         }),
       ],
@@ -1462,11 +1510,37 @@ describe('AgentActivity - interrupted tool completion', () => {
       }
     )._commitInterruptedToolOutputs(toolOutput, SpeechHandle.create());
 
-    expect(chatCtx.items).not.toContain(call);
-    expect(chatCtx.items).not.toContain(output);
-    expect(sessionHistory.items).not.toContain(call);
-    expect(emit).not.toHaveBeenCalled();
-    expect(toolItemsAdded).not.toHaveBeenCalled();
+    expect(chatCtx.items).toEqual([call, output]);
+    expect(sessionHistory.items).toEqual([call]);
+    expect(output.isError).toBe(true);
+    expect(output.output).toContain('handoff was interrupted');
+    expect(output.replyRequired).toBe(false);
+    expect(emit).toHaveBeenCalledWith(
+      AgentSessionEventTypes.FunctionToolsExecuted,
+      expect.objectContaining({ functionCalls: [call], functionCallOutputs: [output] }),
+    );
+    // the interrupted handoff never starts
+    expect(emit.mock.calls[0]![1].hasAgentHandoff).toBe(false);
+    expect(toolItemsAdded).toHaveBeenCalledWith([output]);
+  });
+
+  it('function tools executed methods work when destructured', () => {
+    const output = FunctionCallOutput.create({
+      callId: 'call_1',
+      name: 'transfer',
+      output: 'ok',
+      isError: false,
+    });
+    const event = createFunctionToolsExecutedEvent({
+      functionCalls: [],
+      functionCallOutputs: [output],
+    });
+    event._handoffRequired = true;
+    const { cancelAgentHandoff, cancelToolReply } = event;
+    cancelAgentHandoff();
+    cancelToolReply();
+    expect(event.hasAgentHandoff).toBe(false);
+    expect(output.replyRequired).toBe(false);
   });
 
   it('commits and emits only completed regular tools from a mixed interrupted batch', () => {
@@ -1510,13 +1584,11 @@ describe('AgentActivity - interrupted tool completion', () => {
           toolCall: completedCall,
           toolCallOutput: completedOutput,
           rawOutput: 'saved',
-          replyRequired: true,
         }),
         ToolExecutionOutput.create({
           toolCall: handoffCall,
           toolCallOutput: handoffOutput,
           rawOutput: 'transferred',
-          replyRequired: false,
           agentTask: new AgentTask({ instructions: 'Handle the specialist request.' }),
         }),
       ],
@@ -1532,15 +1604,16 @@ describe('AgentActivity - interrupted tool completion', () => {
       }
     )._commitInterruptedToolOutputs(toolOutput, SpeechHandle.create());
 
-    expect(chatCtx.items).toHaveLength(2);
-    expect(chatCtx.items).toEqual(expect.arrayContaining([completedCall, completedOutput]));
-    expect(sessionHistory.items).toEqual([completedCall]);
-    expect(toolItemsAdded).toHaveBeenCalledWith([completedOutput]);
+    expect(chatCtx.items).toEqual([completedCall, handoffCall, completedOutput, handoffOutput]);
+    expect(sessionHistory.items).toEqual([completedCall, handoffCall]);
+    expect(completedOutput.replyRequired).toBe(false);
+    expect(handoffOutput).toMatchObject({ isError: true, replyRequired: false });
+    expect(toolItemsAdded).toHaveBeenCalledWith([completedOutput, handoffOutput]);
     expect(emit).toHaveBeenCalledWith(
       AgentSessionEventTypes.FunctionToolsExecuted,
       expect.objectContaining({
-        functionCalls: [completedCall],
-        functionCallOutputs: [completedOutput],
+        functionCalls: [completedCall, handoffCall],
+        functionCallOutputs: [completedOutput, handoffOutput],
       }),
     );
   });
@@ -1552,6 +1625,7 @@ describe('AgentActivity - realtime reply chat context push', () => {
     userSilenceEvent.set();
     const generationEvent = {} as GenerationCreatedEvent;
     const realtimeSession = {
+      realtimeModel: { capabilities: { perResponseToolChoice: false } },
       chatCtx: ChatContext.empty(),
       tools: ToolContext.empty(),
       updateChatCtx: vi.fn(async (chatCtx: ChatContext) => {
@@ -1566,6 +1640,7 @@ describe('AgentActivity - realtime reply chat context push', () => {
     };
     const activity = {
       realtimeSession,
+      tools: ToolContext.empty(),
       toolChoice: undefined,
       _onEnterIgnoredTools: () => [],
       agent: { _chatCtx: ChatContext.empty() },
@@ -1666,7 +1741,6 @@ describe('AgentActivity - interruption while waiting for tools', () => {
           toolCall: call,
           toolCallOutput: output,
           rawOutput: 'saved',
-          replyRequired: true,
         }),
       ],
       firstToolStartedFuture: new Future<void>(),

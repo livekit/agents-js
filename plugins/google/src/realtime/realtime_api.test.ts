@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   RealtimeModel,
   RealtimeSession,
+  goAwayTimeLeftMs,
   replyTurns,
   toClientContentParams,
 } from './realtime_api.js';
@@ -17,6 +18,7 @@ const compatibleModels = [
   ['gemini-3.8-live', true],
   ['gemini-3.8-live-extended-thinking', false],
   ['gemini-3.1-flash-live-preview', false],
+  ['gemini-4-live', false],
   ['gemini-2.5-flash-native-audio-preview-12-2025', false],
   ['gemini-live-2.5-flash-native-audio', true],
   ['models/gemini-3.8-live', false],
@@ -39,6 +41,7 @@ const compatibleModels = [
 const mismatchedModels = [
   ['gemini-3.8-live-extended-thinking', true],
   ['gemini-3.1-flash-live-preview', true],
+  ['gemini-4-live', true],
   ['gemini-2.5-flash-native-audio-preview-12-2025', true],
   ['gemini-live-2.5-flash-native-audio', false],
   ['models/gemini-3.8-live-extended-thinking', true],
@@ -106,6 +109,59 @@ describe('Google Realtime model API compatibility', () => {
     expect(model.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     vi.unstubAllEnvs();
   });
+});
+
+describe('Google Realtime API version', () => {
+  it.each([
+    [{}, undefined, 'v1beta'],
+    [{ httpOptions: { timeout: 5000 } }, undefined, 'v1beta'],
+    [{ apiVersion: 'v1alpha' }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1alpha' } }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1beta' } }, 'v1alpha', 'v1beta'],
+    [{}, 'v1alpha', 'v1alpha'],
+    [{}, 'beta', 'v1beta'],
+    [{ httpOptions: { apiVersion: '' } }, 'v1alpha', 'v1alpha'],
+    [{ httpOptions: { apiVersion: '' } }, undefined, 'v1beta'],
+    [{ enableAffectiveDialog: true }, undefined, 'v1alpha'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, undefined, 'v1beta1'],
+  ] as const)(
+    'uses a version that serves Live models for options=%o and env=%s',
+    async (options, envVersion, expected) => {
+      if (envVersion === undefined) {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', undefined);
+      } else {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', envVersion);
+      }
+      const closeActiveSession = vi
+        .spyOn(
+          RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+          'closeActiveSession',
+        )
+        .mockReturnValue(new Promise<void>(() => {}));
+      const callerHttpOptions = 'httpOptions' in options ? options.httpOptions : undefined;
+      const model = new RealtimeModel({
+        model: 'gemini-4-live',
+        apiKey: 'fake-key',
+        ...options,
+      });
+      const session = model.session();
+      closeActiveSession.mockRestore();
+      const internals = session as unknown as {
+        client: {
+          live: {
+            apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
+          };
+        };
+      };
+
+      expect(internals.client.live.apiClient.clientOptions.httpOptions.apiVersion).toBe(expected);
+      if (callerHttpOptions !== undefined) {
+        expect(callerHttpOptions).not.toHaveProperty('headers');
+      }
+      await session.close();
+      vi.unstubAllEnvs();
+    },
+  );
 });
 
 describe('Google Realtime thinking configuration', () => {
@@ -259,6 +315,129 @@ function createSessionForTest(
   return session;
 }
 
+describe('Google Realtime instruction updates', () => {
+  it.each([
+    { vertexai: true, expectedRole: 'system' },
+    { vertexai: false, expectedRole: 'model' },
+  ] as const)(
+    'uses role=$expectedRole with vertexai=$vertexai',
+    async ({ vertexai, expectedRole }) => {
+      const never = new Promise<void>(() => {});
+      const closeActiveSession = vi
+        .spyOn(
+          RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+          'closeActiveSession',
+        )
+        .mockReturnValue(never);
+      const session = new RealtimeModel({
+        vertexai,
+        apiKey: 'fake-key',
+        project: 'test-project',
+        location: 'eu',
+      }).session();
+      closeActiveSession.mockRestore();
+      const internals = session as unknown as {
+        activeSession: { close(): Promise<void> };
+        sendClientEvent: ReturnType<typeof vi.fn>;
+      };
+      internals.activeSession = { close: vi.fn(async () => {}) };
+      internals.sendClientEvent = vi.fn();
+
+      await session.updateInstructions('replacement instructions');
+
+      expect(internals.sendClientEvent).toHaveBeenCalledWith({
+        type: 'content',
+        value: {
+          turns: [
+            {
+              parts: [{ text: 'replacement instructions' }],
+              role: expectedRole,
+            },
+          ],
+          turnComplete: false,
+        },
+      });
+      await session.close();
+    },
+  );
+});
+
+describe('Gemini 4 Live behavior', () => {
+  it.each([
+    ['gemini-3.8-live', Behavior.NON_BLOCKING],
+    ['gemini-3.8-live-extended-thinking', Behavior.NON_BLOCKING],
+    ['gemini-4-live', Behavior.NON_BLOCKING],
+    ['gemini-3.1-flash-live-preview', undefined],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', undefined],
+  ] as const)('uses the expected default tool behavior for %s', (model, expected) => {
+    expect(new RealtimeModel({ model, apiKey: 'fake-key' })._options.toolBehavior).toBe(expected);
+  });
+
+  it.each([
+    ['gemini-3.8-live', false],
+    ['gemini-3.1-flash-live-preview', false],
+    ['gemini-4-live', false],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', true],
+  ] as const)('uses a reply placeholder for %s: %s', (model, expected) => {
+    expect(replyTurns(model).length > 0).toBe(expected);
+  });
+
+  it('updates instructions and tools by context_update on the Gemini API', async () => {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const session = new RealtimeModel({
+      model: 'gemini-4-live',
+      vertexai: false,
+      apiKey: 'fake-key',
+    }).session();
+    closeActiveSession.mockRestore();
+    const sendClientEvent = vi.fn();
+    const internals = session as unknown as {
+      activeSession: Record<string, never>;
+      sendClientEvent: typeof sendClientEvent;
+    };
+    internals.activeSession = {};
+    internals.sendClientEvent = sendClientEvent;
+
+    expect(session.realtimeModel.capabilities.midSessionToolsUpdate).toBe(true);
+    await session.updateInstructions('replacement instructions');
+    await session.updateTools(
+      new llm.ToolContext([
+        llm.tool({
+          name: 'lookup',
+          description: 'look something up',
+          execute: async () => 'found',
+        }),
+      ]),
+    );
+
+    expect(sendClientEvent).toHaveBeenCalledTimes(2);
+    expect(sendClientEvent).toHaveBeenNthCalledWith(1, {
+      type: 'context_update',
+      value: { systemInstruction: { parts: [{ text: 'replacement instructions' }] } },
+    });
+    expect(sendClientEvent).toHaveBeenNthCalledWith(2, {
+      type: 'context_update',
+      value: {
+        tools: {
+          tools: [
+            {
+              functionDeclarations: [
+                expect.objectContaining({ name: 'lookup', behavior: Behavior.NON_BLOCKING }),
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await session.close();
+  });
+});
+
 describe('Google Realtime non-blocking tool scheduling', () => {
   it.each(schedulingModes)(
     'sends %s on the immediate willContinue response',
@@ -297,6 +476,27 @@ describe('Google Realtime non-blocking tool scheduling', () => {
       expect(session.pendingToolCallIds.has('call_123')).toBe(true);
     },
   );
+
+  it.each([
+    { replyRequired: false, expected: FunctionResponseScheduling.SILENT },
+    { replyRequired: true, expected: FunctionResponseScheduling.WHEN_IDLE },
+  ])('schedules a final response from replyRequired', ({ replyRequired, expected }) => {
+    const session = createSessionForTest(FunctionResponseScheduling.WHEN_IDLE);
+    const ctx = llm.ChatContext.empty();
+    ctx.insert(
+      llm.FunctionCallOutput.create({
+        callId: 'call_123',
+        name: 'getWeather',
+        output: 'sunny',
+        isError: false,
+        replyRequired,
+      }),
+    );
+
+    expect(session.getToolResultsForRealtime(ctx, false)?.functionResponses[0]?.scheduling).toBe(
+      expected,
+    );
+  });
 
   it.each(schedulingModes)(
     'sends %s on the final non-blocking tool response',
@@ -438,6 +638,31 @@ describe('Google Realtime non-blocking tool scheduling', () => {
         willContinue: false,
       },
     ]);
+  });
+});
+
+describe('Google Realtime Vertex scheduling', () => {
+  it('warns when tool response scheduling is configured for Vertex AI', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+
+    new RealtimeModel({
+      vertexai: true,
+      project: 'p',
+      location: 'us-central1',
+      toolResponseScheduling: FunctionResponseScheduling.SILENT,
+    });
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not supported by Vertex AI'));
+    warn.mockRestore();
+  });
+
+  it('does not warn for Gemini API scheduling', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+
+    new RealtimeModel({ toolResponseScheduling: FunctionResponseScheduling.SILENT });
+
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not supported by Vertex AI'));
+    warn.mockRestore();
   });
 });
 
@@ -589,6 +814,15 @@ describe('Google Realtime client content params', () => {
   });
 });
 
+describe('Google Realtime goAway', () => {
+  it('parses the Duration string the server sends', () => {
+    expect(goAwayTimeLeftMs('300s')).toBe(300_000);
+    expect(goAwayTimeLeftMs('0.5s')).toBe(500);
+    expect(goAwayTimeLeftMs(undefined)).toBe(0);
+    expect(goAwayTimeLeftMs('soon')).toBe(0);
+  });
+});
+
 describe('Google Realtime reply instructions', () => {
   // Without the placeholder, a trailing model turn is continued rather than answered, and
   // an unwrapped user turn is later recalled as something the user said.
@@ -598,6 +832,7 @@ describe('Google Realtime reply instructions', () => {
       'gemini-3.1-flash-live-preview',
       [['user', '<instructions>\nGreet the guest.\n</instructions>']],
     ],
+    ['gemini-4-live', [['user', '<instructions>\nGreet the guest.\n</instructions>']]],
     [
       'gemini-2.5-flash-native-audio-preview-12-2025',
       [
