@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { MetricsRecordingHeader } from '@livekit/protocol';
 import { ProxyTracerProvider, context as otelContext, trace } from '@opentelemetry/api';
+import { SeverityNumber } from '@opentelemetry/api-logs';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import {
   InMemorySpanExporter,
@@ -20,11 +21,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TurnDetector } from '../inference/eot/detector.js';
 import { ChatContext } from '../llm/chat_context.js';
 import { log } from '../log.js';
+import { Tagger } from '../observability.js';
 import { version } from '../version.js';
 import { AgentSession } from '../voice/agent_session.js';
 import { CloseReason, createCloseEvent } from '../voice/events.js';
 import { type SessionReport, sessionReportToJSON } from '../voice/report.js';
-import { SimpleOTLPHttpLogExporter } from './otel_http_exporter.js';
+import { type SimpleLogRecord, SimpleOTLPHttpLogExporter } from './otel_http_exporter.js';
 import { PIIFilteringSpanProcessor } from './pii.js';
 import {
   type CloudSpanProcessorOptions,
@@ -613,6 +615,17 @@ describe('setupCloudTracer with a user-configured provider', () => {
   });
 });
 
+/** Captures the records each scope's log exporter sends, keyed by scope name. */
+function captureExportsByScope(): Record<string, SimpleLogRecord[]> {
+  const exports: Record<string, SimpleLogRecord[]> = {};
+  vi.spyOn(SimpleOTLPHttpLogExporter.prototype, 'export').mockImplementation(function (records) {
+    const { scopeName } = (this as unknown as { config: { scopeName: string } }).config;
+    exports[scopeName] = [...(exports[scopeName] ?? []), ...records];
+    return Promise.resolve();
+  });
+  return exports;
+}
+
 function makeReport(recordingOptions: SessionReport['options']['recordingOptions']): SessionReport {
   return {
     jobId: 'job1',
@@ -814,7 +827,7 @@ describe('uploadSessionReport metadata', () => {
       redaction: false,
     });
     report.agentName = 'support';
-    report.duration = 12500;
+    report.duration = 12_500.5;
     report.audioRecordingPath = '/tmp/recording.ogg';
     report.chatHistory.addMessage({ role: 'user', content: 'hi' });
     report.events = [createCloseEvent(CloseReason.PARTICIPANT_DISCONNECTED)];
@@ -827,12 +840,14 @@ describe('uploadSessionReport metadata', () => {
 
     const formData = submitSpy.mock.instances[0] as FormData;
     const header = MetricsRecordingHeader.fromBinary(getMultipartBuffer(formData, 'header'));
-    expect(header.duration).toBe(BigInt(12500));
+    expect(header.duration).toBe(12_501n);
     const expected = sessionReportToJSON(report, {
       includeChatHistory: false,
       includeEvents: false,
     });
-    expect(JSON.parse(header.sessionSummary)).toEqual(JSON.parse(JSON.stringify(expected)));
+    const summary = JSON.parse(header.sessionSummary);
+    expect(summary).toEqual(JSON.parse(JSON.stringify(expected)));
+    expect(summary.duration_ms).toBe(Number(header.duration));
   });
 
   it('fills a missing report agentName from the upload', async () => {
@@ -915,6 +930,172 @@ describe('uploadSessionReport metadata', () => {
     expect(streams.some((part) => typeof part === 'string' && part.includes('name="audio"'))).toBe(
       false,
     );
+  });
+
+  it('sends sorted custom and outcome tags as session.tags on the session report', async () => {
+    const exports = captureExportsByScope();
+    const tagger = new Tagger();
+    tagger.add('voicemail:true');
+    tagger.success();
+    tagger.add('language:es');
+    tagger.add('unicode:😀');
+    tagger.add('unicode:\uE000');
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    const sessionReport = exports.chat_history?.[0];
+    expect(sessionReport?.body).toBe('session report');
+    expect(sessionReport?.attributes['session.tags']).toEqual([
+      'language:es',
+      'lk.success',
+      'unicode:\uE000',
+      'unicode:😀',
+      'voicemail:true',
+    ]);
+  });
+
+  it('omits session.tags when the session has no tags', async () => {
+    const exports = captureExportsByScope();
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction: false,
+      }),
+      tagger: new Tagger(),
+    });
+
+    expect(exports.chat_history?.[0]?.attributes).not.toHaveProperty('session.tags');
+    expect(exports).not.toHaveProperty('evaluations');
+  });
+
+  it('emits the outcome under evaluations when the outcome has no reason', async () => {
+    const exports = captureExportsByScope();
+    const tagger = new Tagger();
+    tagger.success();
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    const outcome = exports.evaluations?.[0];
+    expect(outcome?.body).toBe('outcome');
+    expect(outcome?.attributes.outcome).toEqual({ outcome: 'success' });
+    expect(outcome?.severityNumber).toBe(SeverityNumber.UNSPECIFIED);
+    expect(outcome?.severityText).toBe('unspecified');
+  });
+
+  it('emits a failed outcome with its reason at error severity', async () => {
+    const exports = captureExportsByScope();
+    const tagger = new Tagger();
+    tagger.fail('Appointment was not booked');
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    const outcome = exports.evaluations?.[0];
+    expect(outcome?.attributes.outcome).toEqual({
+      outcome: 'fail',
+      reason: 'Appointment was not booked',
+    });
+    expect(outcome?.severityNumber).toBe(SeverityNumber.ERROR);
+    expect(outcome?.severityText).toBe('error');
+  });
+
+  it('exports the same outcome snapshot when tags change during the session report upload', async () => {
+    const tagger = new Tagger();
+    tagger.success('booking complete');
+    const exportSpy = vi
+      .spyOn(SimpleOTLPHttpLogExporter.prototype, 'export')
+      .mockImplementationOnce(async () => {
+        tagger.fail('later failure');
+      })
+      .mockResolvedValue(undefined);
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    expect(exportSpy.mock.calls[0]?.[0][0]?.attributes['session.tags']).toEqual(['lk.success']);
+    expect(exportSpy.mock.calls[1]?.[0][0]?.attributes.outcome).toEqual({
+      outcome: 'success',
+      reason: 'booking complete',
+    });
+  });
+
+  it('logs a failed outcome upload and still uploads the recording', async () => {
+    const outcomeError = new Error('OTLP log export failed: 503 Service Unavailable');
+    vi.spyOn(SimpleOTLPHttpLogExporter.prototype, 'export').mockImplementation(function () {
+      const { scopeName } = (this as unknown as { config: { scopeName: string } }).config;
+      return scopeName === 'evaluations' ? Promise.reject(outcomeError) : Promise.resolve();
+    });
+    const error = vi.spyOn(log(), 'error').mockImplementation(() => undefined);
+    const submitSpy = mockSuccessfulFormSubmit();
+    const tagger = new Tagger();
+    tagger.fail('Appointment was not booked');
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: false,
+        logs: false,
+        transcript: true,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    expect(error).toHaveBeenCalledWith(
+      { error: outcomeError },
+      'failed to upload the session outcome',
+    );
+    expect(submitSpy).toHaveBeenCalledTimes(1);
   });
 });
 

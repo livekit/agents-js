@@ -5117,6 +5117,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     _prepareTelemetry(): Promise<void>;
     // @internal (undocumented)
     _primaryAgentSession?: AgentSession;
+    get primarySession(): AgentSession;
     // (undocumented)
     get proc(): JobProcess<ProcessUserData>;
     // @internal
@@ -5142,6 +5143,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     simulationContext(): SimulationContext | undefined;
     // @internal
     _simulationEndFnc?: (ctx: SimulationContext) => unknown;
+    get tagger(): Tagger;
     // (undocumented)
     waitForParticipant(identity?: string): Promise<RemoteParticipant>;
     // (undocumented)
@@ -8490,6 +8492,16 @@ class SynthesizeStream_2<TModel extends TTSModels> extends SynthesizeStream {
 }
 
 // @public
+export class Tagger {
+    add(tag: string): void;
+    fail(reason?: string): void;
+    get outcomeReason(): string | undefined;
+    remove(tag: string): void;
+    success(reason?: string): void;
+    get tags(): Set<string>;
+}
+
+// @public
 export class Task<T> {
     constructor(fn: (controller: AbortController) => Promise<T>, controller: AbortController, name?: string | undefined);
     // (undocumented)
@@ -9654,6 +9666,7 @@ export class UnexpectedModelBehavior extends Error {
 function uploadSessionReport(options: ObservabilityEndpoint & {
     agentName: string;
     report: SessionReport;
+    tagger?: Tagger;
     metadata?: Attributes;
 }): Promise<void>;
 
