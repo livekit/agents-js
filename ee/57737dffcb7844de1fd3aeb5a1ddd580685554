@@ -1,0 +1,36 @@
+agents/src/telemetry/traces.ts
+  s_13b787492c121d::t_1d81954df57b53 1120
+  s_13b787492c121d::t_b7c87b116d1a2c 1054-1066,1118-1119,1219,1222
+  s_13b787492c121d::t_51d7eb08eb348b 1129,1179-1184,1199-1213,1215-1218,1220-1221
+agents/src/telemetry/traces.test.ts
+  s_13b787492c121d::t_783b319863f544 24
+  s_13b787492c121d::t_1d81954df57b53 625,935,964,969-978,980,984,988,991-1002,1009,1013,1016-1027,1033,1036,1038-1067,1073,1076,1079-1083,1085,1087-1090,1097
+  s_13b787492c121d::t_8ee80d0b6f8274 939-961
+  s_13b787492c121d::t_d05f8d1ba5510c 6,29,618-624,626-628,932-934,936-938,962-963,965-968,979,981-983,985-987,989-990,1003-1008,1010-1012,1014-1015,1028-1032,1034-1035,1037,1068-1072,1074-1075,1077-1078,1084,1086,1091-1096
+.changeset/context-tagger.md
+  s_13b787492c121d::t_81ce9b2d5d1230 2
+agents/src/observability.test.ts
+  s_13b787492c121d::t_cb56cc788eb30d 1-76
+examples/src/frontdesk/frontdesk_agent.ts
+  s_13b787492c121d::t_abdddb8b39af7e 226-234
+agents/src/observability.ts
+  s_13b787492c121d::t_7afb6674afe00f 5-10,30-34,36-42,46-50,52-54
+agents/src/telemetry/recording_disabled.test.ts
+  s_13b787492c121d::t_14d5f2da0cf958 15,305-332
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ee57737dffcb7844de1fd3aeb5a1ddd580685554",
+  "prompts": {},
+  "sessions": {
+    "s_13b787492c121d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24c71-513f-7bc0-b026-b3458f9249cd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
