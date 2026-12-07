@@ -1,0 +1,45 @@
+plugins/google/README.md
+  s_a32d1e07e19d9d::t_cd02aab97edea9 9
+plugins/google/etc/agents-plugin-google.api.md
+  s_a32d1e07e19d9d::t_6be65dc8598ba8 181-212
+plugins/google/package.json
+  s_a32d1e07e19d9d::t_8224460b142c5a 47
+plugins/google/src/beta/gemini_stt.ts
+  s_a32d1e07e19d9d::t_78253d3f0f3a3a 20,333
+plugins/google/src/beta/gemini_tts.test.ts
+  s_a32d1e07e19d9d::t_0b504aca0a5860 4,8,32-42
+plugins/google/src/beta/gemini_tts.ts
+  s_a32d1e07e19d9d::t_2a711b1e59cc6a 17,214
+plugins/google/src/index.ts
+  s_a32d1e07e19d9d::t_6961c83935af65 16
+plugins/google/src/llm.ts
+  s_a32d1e07e19d9d::t_0e78af07fc1080 22,296
+plugins/google/src/llm_request.test.ts
+  s_a32d1e07e19d9d::t_cd9135b5a270ca 9,13,128-148
+plugins/google/src/models.ts
+  s_a32d1e07e19d9d::t_fe71d947d2654b 117-119
+plugins/google/src/utils.test.ts
+  s_a32d1e07e19d9d::t_e2d569f537d347 4,7,9,178-218
+plugins/google/src/utils.ts
+  s_a32d1e07e19d9d::t_aa47669079c264 270-296
+pnpm-lock.yaml
+  s_a32d1e07e19d9d::t_fad4e47c59b8cd 805-806,2082-2084,6296
+turbo.json
+  s_a32d1e07e19d9d::t_85922e38ec3c5a 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b9a2558e6adee939ad4838e77271df6519a1aa3",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
