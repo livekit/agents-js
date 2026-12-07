@@ -1,0 +1,35 @@
+agents/package.json
+  s_a32d1e07e19d9d::t_7641d26566a7aa 28-37
+agents/src/inference/decision_model.test.ts
+  s_a32d1e07e19d9d::t_446a0f046b9500 207-210
+agents/src/inference/decision_model.ts
+  s_a32d1e07e19d9d::t_b8073508e7b49a 10,50,108,163
+agents/src/llm/decisions.test.ts
+  s_a32d1e07e19d9d::t_4d2dc81184d0a2 19,541-559
+agents/src/llm/decisions.ts
+  s_a32d1e07e19d9d::t_890fe4ef3a6168 9,12,176-183,192-194,196
+plugins/azure/README.md
+  s_a32d1e07e19d9d::t_330319e14b0e69 13-14,20-64
+plugins/azure/etc/agents-plugin-azure.api.md
+  s_a32d1e07e19d9d::t_32851b6657e8eb 7,10-16,18-21,23-25,27-30,35,47-81,220-224
+plugins/azure/package.json
+  s_a32d1e07e19d9d::t_1615abc023df14 4
+plugins/azure/src/index.ts
+  s_a32d1e07e19d9d::t_35d9f0e858bcb5 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e3487fcbbe294ac0b3f55bd4bf9390995dc5c0cb",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
