@@ -34,7 +34,6 @@ import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } fro
 import { z } from 'zod';
 
 // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
-// Warning: (ae-missing-release-tag) "DecisionModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
 export class DecisionModel extends llm.DecisionModel {
@@ -46,9 +45,7 @@ export class DecisionModel extends llm.DecisionModel {
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
     }): Promise<llm.DecisionResponse>;
-    // (undocumented)
     get model(): string;
-    // (undocumented)
     get provider(): string;
     static withOpenRouter(input?: {
         model?: OpenRouterDecisionModels | string;
@@ -56,28 +53,22 @@ export class DecisionModel extends llm.DecisionModel {
     }): DecisionModel;
 }
 
-// Warning: (ae-missing-release-tag) "DecisionModelOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
+// @public
 export interface DecisionModelOptions {
     apiKey?: string;
     endpoint?: string;
     model?: DecisionModels | string;
 }
 
-// Warning: (ae-missing-release-tag) "DecisionModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
 // @public
 export type DecisionModels = 'jev-latest' | 'jev-preview' | 'jev-1.14.0' | 'jev-1.13.0';
 
-// Warning: (ae-missing-release-tag) "OpenRouterDecisionModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
+// @public
 export type OpenRouterDecisionModels = 'typesafe/jev-1.13';
 
 // Warnings were encountered during analysis:
 //
-// src/decision_model.ts:88:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/decision_model.ts:101:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

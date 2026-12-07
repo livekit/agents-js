@@ -91,6 +91,7 @@ function payload(fetchMock: ReturnType<typeof vi.fn>): TestPayload {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 describe('DecisionModel', () => {
@@ -106,6 +107,28 @@ describe('DecisionModel', () => {
     expect(payload(fetchMock).model).toBe('jev-1.13.0');
     expect([model.model, model.provider]).toEqual(['jev-1.13.0', 'typesafe']);
     expect(response.provider).toBe('typesafe');
+  });
+
+  it.each([
+    [undefined, 'direct-env', 'router-env'],
+    ['', 'direct-env', 'router-env'],
+    ['explicit-key', 'explicit-key', 'explicit-key'],
+  ])('selects the provider API key for option %j', async (apiKey, directKey, routerKey) => {
+    vi.stubEnv('TYPESAFE_API_KEY', 'direct-env');
+    vi.stubEnv('OPENROUTER_API_KEY', 'router-env');
+    const [, fetchMock] = modelFor(responseBody());
+    const direct = new DecisionModel({ apiKey });
+    const router = DecisionModel.withOpenRouter({ apiKey });
+
+    await direct.evaluate({ input: '', decisions: QUESTIONS });
+    await router.evaluate({ input: '', decisions: QUESTIONS });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Authorization: `Bearer ${directKey}`,
+    });
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toMatchObject({
+      Authorization: `Bearer ${routerKey}`,
+    });
   });
 
   it('fails at construction when the API key is missing', () => {
@@ -224,6 +247,43 @@ describe('DecisionModel', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('keeps an OpenRouter choice without a probability distribution', async () => {
+    const body = responseBody();
+    delete body.answers.intent!.probabilities;
+    const [model] = modelFor(body);
+
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+
+    expect(response.results.intent).toMatchObject({ kind: 'choice', value: 'booking' });
+    expect(response.results.intent).toHaveProperty('probabilities', undefined);
+    expect(response.errors).toEqual({});
+  });
+
+  it('keeps the TypeSafe requirement for choice distributions', async () => {
+    const body = responseBody();
+    delete body.answers.intent!.probabilities;
+    modelFor(body);
+    const model = new DecisionModel({ apiKey: 'test-key' });
+
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+
+    expect(response.errors.intent).toBe('invalid Jev decision answer');
+    expect(response.results.human).toBeDefined();
+  });
+
+  it('rejects a malformed OpenRouter choice distribution', async () => {
+    const body = responseBody();
+    const [model] = modelFor({
+      ...body,
+      answers: { ...body.answers, intent: { ...body.answers.intent, probabilities: [] } },
+    });
+
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+
+    expect(response.errors.intent).toBe('invalid Jev decision answer');
+    expect(response.results.human).toBeDefined();
+  });
+
   it('rejects the batch when it contains an unknown answer', async () => {
     const body = responseBody();
     body.answers.unexpected = { type: 'noul', noul: 0.5 };
@@ -244,6 +304,77 @@ describe('DecisionModel', () => {
     }
     expect(error).toBeInstanceOf(APIStatusError);
     expect((error as APIStatusError).statusCode).toBe(401);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['2', 2000],
+    ['Thu, 01 Jan 2026 00:00:02 GMT', 2000],
+    ['invalid', 100],
+  ])(
+    'waits for the applicable rate-limit delay with Retry-After %s',
+    async (header, expectedMs) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const [model, fetchMock] = modelFor(responseBody());
+      const cancel = vi.fn(async () => {});
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after': header }),
+        body: { cancel },
+      });
+      const result = model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 1, retryIntervalMs: 2000, timeoutMs: 1000 },
+      });
+
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).errors).toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('stops a rate-limit delay when the caller cancels', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled');
+    const [model, fetchMock] = modelFor(responseBody());
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '60' }),
+    });
+    const result = model.evaluate({
+      input: '',
+      decisions: QUESTIONS,
+      abortSignal: controller.signal,
+    });
+    const rejection = expect(result).rejects.toBe(reason);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    controller.abort(reason);
+    await rejection;
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the original error if the requested delay exceeds the timer limit', async () => {
+    const [model, fetchMock] = modelFor(responseBody());
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '2147484' }),
+    });
+
+    await expect(model.evaluate({ input: '', decisions: QUESTIONS })).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfterMs: 2_147_484_000,
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 

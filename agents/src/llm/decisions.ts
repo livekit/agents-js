@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
-import { APIError, APITimeoutError, isAPIError } from '../_exceptions.js';
+import { APIError, APIStatusError, APITimeoutError, isAPIError } from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
 import { delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
 import type { ChatContext } from './chat_context.js';
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export type DecisionKind = 'probability' | 'choice' | 'score';
 
@@ -475,7 +477,14 @@ export abstract class DecisionModel<
                 }
                 throw error;
               }
-              await delay(intervalForRetry(connOptions, attempt), { signal: abortSignal });
+              const retryAfterMs = error instanceof APIStatusError ? error.retryAfterMs : undefined;
+              // Larger delays overflow Node's timer and would trigger an immediate retry.
+              if (retryAfterMs !== undefined && retryAfterMs > MAX_TIMER_DELAY_MS) throw error;
+              const retryDelayMs = Math.max(
+                intervalForRetry(connOptions, attempt),
+                retryAfterMs ?? 0,
+              );
+              await delay(retryDelayMs, { signal: abortSignal });
             }
           }
           if (!response) throw new Error('unreachable');

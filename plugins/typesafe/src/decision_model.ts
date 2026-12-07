@@ -26,16 +26,25 @@ interface JevResponse {
   usage?: { input_tokens?: number | null; output_tokens?: number | null } | null;
 }
 
+/**
+ * Options for a TypeSafe Jev decision model.
+ *
+ * @public
+ */
 export interface DecisionModelOptions {
   /** TypeSafe model identifier. */
   model?: DecisionModels | string;
-  /** Defaults to `TYPESAFE_API_KEY`. */
+  /** Uses `TYPESAFE_API_KEY` when omitted or empty. */
   apiKey?: string;
   /** Complete HTTP endpoint for batched decisions. */
   endpoint?: string;
 }
 
-/** TypeSafe Jev, via the TypeSafe API or {@link DecisionModel.withOpenRouter}. */
+/**
+ * TypeSafe Jev, via the TypeSafe API or {@link DecisionModel.withOpenRouter}.
+ *
+ * @public
+ */
 export class DecisionModel extends llm.DecisionModel {
   readonly #apiKey: string;
   readonly #model: string;
@@ -44,37 +53,41 @@ export class DecisionModel extends llm.DecisionModel {
 
   constructor({
     model = 'jev-1.13.0',
-    apiKey = process.env.TYPESAFE_API_KEY,
+    apiKey,
     endpoint = TYPESAFE_ENDPOINT,
   }: DecisionModelOptions = {}) {
     super({ capabilities: { decisionKinds: ['probability', 'choice', 'score'] } });
-    if (!apiKey) throw new Error('TypeSafe requires apiKey or TYPESAFE_API_KEY');
-    this.#apiKey = apiKey;
+    const key = apiKey || process.env.TYPESAFE_API_KEY;
+    if (!key) throw new Error('TypeSafe requires apiKey or TYPESAFE_API_KEY');
+    this.#apiKey = key;
     this.#model = model;
     this.#endpoint = endpoint;
   }
 
-  /** Use OpenRouter's Decisions API. `apiKey` defaults to `OPENROUTER_API_KEY`. */
+  /** Use OpenRouter's Decisions API. If `apiKey` is omitted or empty, use `OPENROUTER_API_KEY`. */
   static withOpenRouter({
     model = 'typesafe/jev-1.13',
-    apiKey = process.env.OPENROUTER_API_KEY,
+    apiKey,
   }: {
     model?: OpenRouterDecisionModels | string;
     apiKey?: string;
   } = {}): DecisionModel {
-    if (!apiKey) {
+    const key = apiKey || process.env.OPENROUTER_API_KEY;
+    if (!key) {
       throw new Error('TypeSafe via OpenRouter requires apiKey or OPENROUTER_API_KEY');
     }
-    const instance = new DecisionModel({ model, apiKey, endpoint: OPENROUTER_ENDPOINT });
+    const instance = new DecisionModel({ model, apiKey: key, endpoint: OPENROUTER_ENDPOINT });
     instance.#provider = 'openrouter';
     return instance;
   }
 
-  get model(): string {
+  /** Model identifier sent with each decision request. */
+  override get model(): string {
     return this.#model;
   }
 
-  get provider(): string {
+  /** Endpoint provider reported in decision metrics. */
+  override get provider(): string {
     return this.#provider;
   }
 
@@ -110,6 +123,7 @@ export class DecisionModel extends llm.DecisionModel {
           options: {
             statusCode: response.status,
             requestId: response.headers.get('x-request-id'),
+            retryAfter: response.status === 429 ? response.headers.get('retry-after') : null,
           },
         });
       }
@@ -128,7 +142,7 @@ export class DecisionModel extends llm.DecisionModel {
       const errors: [string, string][] = [];
       for (const [name, answer] of Object.entries(parsed.answers)) {
         try {
-          results.push([name, decodeAnswer(answer)]);
+          results.push([name, decodeAnswer(answer, this.#provider === 'openrouter')]);
         } catch (error) {
           errors.push([name, isAPIError(error) ? error.message : 'invalid Jev decision answer']);
         }
@@ -183,16 +197,23 @@ function parseResponse(value: unknown): JevResponse {
   return value as unknown as JevResponse;
 }
 
-function decodeAnswer(value: unknown): llm.DecisionResult {
+function decodeAnswer(
+  value: unknown,
+  allowMissingChoiceProbabilities: boolean,
+): llm.DecisionResult {
   if (!isRecord(value) || typeof value.type !== 'string') throw new Error('invalid answer');
   if (value.type === 'noul') {
     if (typeof value.noul !== 'number') throw new Error('invalid answer');
     return new llm.ProbabilityResult({ value: value.noul });
   }
   if (value.type === 'choice') {
+    const probabilities = value.probabilities;
     if (
       typeof value.choice !== 'string' ||
-      !isNumberRecord(value.probabilities) ||
+      !(
+        isNumberRecord(probabilities) ||
+        (allowMissingChoiceProbabilities && probabilities === undefined)
+      ) ||
       (value.confidence !== undefined &&
         value.confidence !== null &&
         typeof value.confidence !== 'number')
@@ -201,7 +222,7 @@ function decodeAnswer(value: unknown): llm.DecisionResult {
     }
     return new llm.ChoiceResult({
       value: value.choice,
-      probabilities: value.probabilities,
+      probabilities,
       providerData: { confidence: value.confidence ?? null },
     });
   }

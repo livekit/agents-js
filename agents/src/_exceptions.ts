@@ -73,6 +73,8 @@ export class APIError extends Error {
 interface APIStatusErrorOptions extends APIErrorOptions {
   statusCode?: number;
   requestId?: string | null;
+  /** HTTP Retry-After header value, if present. */
+  retryAfter?: string | null;
 }
 
 /**
@@ -81,6 +83,8 @@ interface APIStatusErrorOptions extends APIErrorOptions {
 export class APIStatusError extends APIError {
   readonly statusCode: number;
   readonly requestId: string | null;
+  /** Provider-requested delay before retrying, in milliseconds. */
+  readonly retryAfterMs?: number;
 
   constructor({
     message = 'API error.',
@@ -102,6 +106,7 @@ export class APIStatusError extends APIError {
 
     this.statusCode = statusCode;
     this.requestId = options.requestId ?? null;
+    this.retryAfterMs = parseRetryAfterMs(options.retryAfter);
     Error.captureStackTrace(this, APIStatusError);
   }
 
@@ -114,6 +119,17 @@ export class APIStatusError extends APIError {
       `retryable=${this.retryable})`
     );
   }
+}
+
+function parseRetryAfterMs(header: string | null | undefined): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    return Math.ceil(Number(value) * 1000);
+  }
+  if (!/^[a-z]{3}/i.test(value)) return undefined;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
 /**
