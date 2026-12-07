@@ -1,0 +1,24 @@
+agents/etc/agents.api.md
+  s_a32d1e07e19d9d::t_d6e8e7fff376b1 10337
+agents/src/_exceptions.test.ts
+  s_a32d1e07e19d9d::t_467c9f47a4ba17 4,46-64
+  s_a32d1e07e19d9d::t_a705bcf7bf0745 65
+agents/src/_exceptions.ts
+  s_a32d1e07e19d9d::t_0be7fa8e44f46c 131-133
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa1367ed57e3d61b8831380d676204c9785eeacd",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
