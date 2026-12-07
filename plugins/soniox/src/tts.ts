@@ -327,8 +327,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   #connection?: _Connection;
   #streamId = '';
   #cancelled = false;
-  #inputCache: Array<string | typeof SynthesizeStream.FLUSH_SENTINEL> = [];
-  #inputConsumed = false;
   label = 'soniox.SynthesizeStream';
 
   constructor(tts: TTS, opts: TTSOptions, connOptions?: APIConnectOptions) {
@@ -353,7 +351,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
     const waiter = new Future<void>();
     let inputTask: Promise<void> | undefined;
-    const attemptState = { cancelled: false };
+    const inputAbort = new AbortController();
 
     let lastFrame: AudioFrame | undefined;
     const emitFrame = (final: boolean) => {
@@ -391,7 +389,13 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       if (this.#cancelled || this.abortSignal.aborted) {
         this.#connection.cancelStream(this.#streamId);
       } else {
-        inputTask = this.#sendInput(attemptState);
+        inputTask = this.#sendInput(this.#connection, this.#streamId, inputAbort.signal).catch(
+          (error) => {
+            if (!inputAbort.signal.aborted && !waiter.done) {
+              waiter.reject(error instanceof Error ? error : new Error(String(error)));
+            }
+          },
+        );
       }
       await waiter.await;
     } catch (error) {
@@ -403,10 +407,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       }
       throw new APIConnectionError({ message: `Soniox TTS connection error: ${error}` });
     } finally {
-      attemptState.cancelled = true;
-      if (!this.input.closed) {
-        this.input.close();
-      }
+      inputAbort.abort();
       await inputTask;
       if (this.#connection !== undefined && this.#streamId) {
         this.#connection.unregisterStream(this.#streamId);
@@ -416,42 +417,26 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
   protected override onStreamDone(): void {
     getTTSState(this.#tts).streams.delete(this);
-  }
-
-  async #sendInput(attemptState: { cancelled: boolean }): Promise<void> {
-    if (this.#inputConsumed) {
-      for (const data of this.#inputCache) {
-        if (this.#cancelled || attemptState.cancelled || this.#connection === undefined) {
-          break;
-        }
-        this.#sendInputItem(data);
-      }
-      if (!this.#cancelled && !attemptState.cancelled && this.#connection !== undefined) {
-        this.#connection.sendText(this.#streamId, '', true);
-      }
-      return;
-    }
-
-    for await (const data of this.input) {
-      this.#inputCache.push(data);
-      if (this.#cancelled || attemptState.cancelled || this.#connection === undefined) {
-        break;
-      }
-      this.#sendInputItem(data);
-    }
-    this.#inputConsumed = true;
-
-    if (!this.#cancelled && !attemptState.cancelled && this.#connection !== undefined) {
-      this.#connection.sendText(this.#streamId, '', true);
+    // No attempt is left to send what the caller pushes from here on.
+    if (!this.input.closed) {
+      this.input.close();
     }
   }
 
-  #sendInputItem(data: string | typeof SynthesizeStream.FLUSH_SENTINEL): void {
-    if (data === SynthesizeStream.FLUSH_SENTINEL || this.#connection === undefined) {
-      return;
+  async #sendInput(connection: _Connection, streamId: string, signal: AbortSignal): Promise<void> {
+    const input = this.input;
+    while (!signal.aborted && !this.abortSignal.aborted) {
+      const { value, done } = await input.next({ signal });
+      if (signal.aborted || this.abortSignal.aborted) return;
+      if (done) {
+        connection.sendText(streamId, '', true);
+        return;
+      }
+      if (value !== SynthesizeStream.FLUSH_SENTINEL) {
+        this.markStarted();
+        connection.sendText(streamId, value, false);
+      }
     }
-    this.markStarted();
-    this.#connection.sendText(this.#streamId, data, false);
   }
 }
 

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { Schema } from '@google/genai';
+import { GoogleGenAI, type GoogleGenAIOptions, type Schema } from '@google/genai';
 import { llm } from '@livekit/agents';
 import type { JSONSchema7 } from 'json-schema';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { toFunctionDeclarations, toToolsConfig } from './utils.js';
+import { toFunctionDeclarations, toToolsConfig, withDeveloperApiVersion } from './utils.js';
 
 const saveContact = llm.tool({
   name: 'save_contact',
@@ -174,4 +174,45 @@ describe('Gemini function declarations', () => {
       }),
     ).not.toThrow();
   });
+});
+
+describe('withDeveloperApiVersion', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const vertex = { vertexai: true, project: 'test-project', location: 'us-central1' };
+  it.each([
+    [{}, {}, 'v1beta'],
+    [{ httpOptions: { timeout: 5000 } }, {}, 'v1beta'],
+    [{ httpOptions: { apiVersion: '' } }, {}, 'v1beta'],
+    [{ apiVersion: 'v1alpha' }, {}, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1' } }, { GOOGLE_GENAI_API_VERSION: 'v1alpha' }, 'v1'],
+    [{}, { GOOGLE_GENAI_API_VERSION: 'v1' }, 'v1'],
+    [{}, { GOOGLE_GENAI_API_VERSION: 'beta' }, 'v1beta'],
+    [{}, { GOOGLE_GENAI_API_VERSION: ' beta ' }, 'v1beta'],
+    [vertex, {}, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: 'true' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: ' true ' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: 'false', GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta'],
+    [{ vertexai: false }, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta'],
+  ] as const)(
+    'resolves options %o with env %o to %s',
+    (options: GoogleGenAIOptions, env: Record<string, string>, expected) => {
+      for (const name of [
+        'GOOGLE_GENAI_API_VERSION',
+        'GOOGLE_GENAI_USE_VERTEXAI',
+        'GOOGLE_GENAI_USE_ENTERPRISE',
+      ]) {
+        vi.stubEnv(name, env[name]);
+      }
+      const callerHttpOptions = options.httpOptions && { ...options.httpOptions };
+      const client = new GoogleGenAI(withDeveloperApiVersion({ apiKey: 'test-key', ...options }));
+      const internals = client.models as unknown as {
+        apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
+      };
+
+      expect(internals.apiClient.clientOptions.httpOptions.apiVersion).toBe(expected);
+      expect(options.httpOptions).toEqual(callerHttpOptions);
+    },
+  );
 });

@@ -409,8 +409,14 @@ describe('inference.LLM X-LiveKit-Inference-Priority header', () => {
       room: { isConnected: false },
       inferenceHeaders: { 'X-LiveKit-Inference-Priority': 'low' },
     } as unknown as JobContext;
-    const headers = await captureHeaders({ ctor: 'standard', perCall: 'priority', jobCtx });
-    expect(headers['X-LiveKit-Inference-Priority']).toBe('low');
+    vi.stubEnv('LIVEKIT_WORKER_TOKEN', 'worker-test-token');
+    try {
+      const headers = await captureHeaders({ ctor: 'standard', perCall: 'priority', jobCtx });
+      expect(headers['X-LiveKit-Inference-Priority']).toBe('low');
+      expect(headers['X-LiveKit-Worker-Token']).toBe('worker-test-token');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -6,10 +6,11 @@ import {
   FinishReason,
   FunctionCallingConfigMode,
   GenerateContentResponse,
+  GoogleGenAI,
   ThinkingLevel,
 } from '@google/genai';
 import { llm } from '@livekit/agents';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LLM } from './llm.js';
 import { GoogleSearch } from './tools.js';
 
@@ -123,6 +124,27 @@ function hasFunctionDeclarations(config: types.GenerateContentConfig): boolean {
 function serverSideEnabled(config: types.GenerateContentConfig): boolean {
   return Boolean(config.toolConfig?.includeServerSideToolInvocations);
 }
+
+describe('Google LLM client', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    [{}, undefined, { apiKey: 'test', httpOptions: { apiVersion: 'v1beta' } }],
+    [{}, 'v1', { apiKey: 'test', httpOptions: { apiVersion: 'v1' } }],
+    [
+      { vertexai: true, project: 'test-project', location: 'us-central1' },
+      undefined,
+      { vertexai: true, project: 'test-project', location: 'us-central1' },
+    ],
+  ] as const)(
+    'creates the client from options %o with GOOGLE_GENAI_API_VERSION=%s',
+    (options, envVersion, expected) => {
+      vi.stubEnv('GOOGLE_GENAI_API_VERSION', envVersion);
+      new LLM({ model: 'gemini-2.5-flash', apiKey: 'test', ...options });
+      expect(vi.mocked(GoogleGenAI)).toHaveBeenLastCalledWith(expected);
+    },
+  );
+});
 
 describe('Google mixed tools request construction', () => {
   beforeEach(() => {
