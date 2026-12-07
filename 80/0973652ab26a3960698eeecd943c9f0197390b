@@ -1,0 +1,29 @@
+.changeset/tidy-cats-decide.md
+  s_a32d1e07e19d9d::t_77716f82d14393 2
+plugins/typesafe/package.json
+  s_a32d1e07e19d9d::t_50d5b42aff06ab 3
+plugins/typesafe/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_ae57a1b5f65f15 4,27,63-64,66-71,78-80,251,267-353
+plugins/typesafe/src/decision_model.ts
+  s_a32d1e07e19d9d::t_74fedd04d679a8 26,117-118,121,142-143,174,251,253-255
+plugins/typesafe/tsup.config.ts
+  s_a32d1e07e19d9d::t_226e698b7aeb2b 1-6
+pnpm-lock.yaml
+  s_a32d1e07e19d9d::t_c4687af4a3eb0d 1633
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "800973652ab26a3960698eeecd943c9f0197390b",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
