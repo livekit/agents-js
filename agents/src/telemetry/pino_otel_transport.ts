@@ -10,9 +10,9 @@
  */
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import { AccessToken } from 'livekit-server-sdk';
+import { pino } from 'pino';
 import { APIStatusError } from '../_exceptions.js';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
-import { pino } from 'pino';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
 import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';

@@ -108,7 +108,7 @@ export class CLIClient {
     try {
       msg = AgentDev.AgentDevMessage.fromBinary(payload);
     } catch (err) {
-      log().debug(`invalid dev channel message: ${(err as Error).message}`);
+      log().debug({ error: err }, 'invalid dev channel message');
       return;
     }
     // Other messages (the job capture / restore requests) are Python-only.
