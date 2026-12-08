@@ -34,3 +34,20 @@ const session = new voice.AgentSession({
 
 Use `streamMode: 'custom'` (or `['messages', 'custom']`) to speak text a node sends with
 `config.writer`, and `subgraphs: true` to also stream output from subgraphs.
+
+## Preemptive generation
+
+`AgentSession` can start a reply before the user's turn is final, and throws it away if the
+transcript changes. For a graph with a checkpointer, the adapter undoes such a run: the next run
+starts from the checkpoint before it, so nothing it stored stays in the graph's state.
+
+Anything outside the checkpoint is not undone. That includes tool calls made inside the graph, such
+as sending an email, and writes to the graph's `store`. If your graph's tools have side effects,
+turn preemptive generation off:
+
+```typescript
+const session = new voice.AgentSession({
+  llm: new langchain.LLMAdapter({ graph }),
+  turnHandling: { preemptiveGeneration: { enabled: false } },
+});
+```
