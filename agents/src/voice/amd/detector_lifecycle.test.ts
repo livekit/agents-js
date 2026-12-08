@@ -31,6 +31,7 @@ import {
   AgentSessionEventTypes,
   type FunctionToolsExecutedEvent,
   type SpeechCreatedEvent,
+  type UserTurnExceededEvent,
   createAgentFalseInterruptionEvent,
   createUserTurnExceededEvent,
 } from '../events.js';
@@ -662,6 +663,56 @@ describe('AMD lifecycle', () => {
     },
   );
 
+  it.each(['close', 'shutdown'] as const)(
+    'amd cannot enter while the session closes (%s)',
+    async (close) => {
+      const exiting = new Event();
+      const releaseExit = new Event();
+
+      class ClosingAgent extends Agent {
+        override async onExit(): Promise<void> {
+          exiting.set();
+          await releaseExit.wait();
+        }
+      }
+
+      const session = new AgentSession({ llm: new FakeLLM() });
+      await session.start({ agent: new ClosingAgent({ instructions: 'Test' }) });
+      const closing = close === 'close' ? session.close() : (session.shutdown(), session.close());
+      try {
+        if (close === 'close') {
+          // the close has passed its AMD cleanup, so it would not stop an AMD that enters now
+          await waitFor(exiting.wait());
+        }
+        // after shutdown(), the close has only started
+        const detector = new AMD(session, { llm: null, stt: null });
+        await expect(detector.start()).rejects.toThrow('AgentSession is closing');
+        expect(session.amd).toBeNull();
+        expect(detector.lifecycle).toBe(AMDLifecycle.INITIALIZED);
+      } finally {
+        releaseExit.set();
+        await closing;
+      }
+    },
+  );
+
+  it('amd enters a session that restarts after shutdown', async () => {
+    const session = new AgentSession({ llm: new FakeLLM() });
+    await session.start({ agent: new Agent({ instructions: 'Test' }) });
+    session.shutdown({ drain: false });
+    await session.close();
+
+    await session.start({ agent: new Agent({ instructions: 'Test' }) });
+    try {
+      const detector = new AMD(session, { llm: new ClassifierLLM(), stt: null });
+      await detector.start();
+      expect(session.amd).toBe(detector);
+      await detector.aclose();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('amd cannot enter while an AgentTask runs', async () => {
     const taskEntered = new Event();
     const results: string[] = [];
@@ -707,6 +758,47 @@ describe('AMD lifecycle', () => {
     }
   });
 
+  it('ungated AMD enters while an AgentTask runs', async () => {
+    const taskEntered = new Event();
+    const results: string[] = [];
+
+    class TaskAgent extends AgentTask<string> {
+      constructor() {
+        super({ instructions: 'Collect a value.' });
+      }
+      override async onEnter(): Promise<void> {
+        taskEntered.set();
+      }
+    }
+
+    class ParentAgent extends Agent {
+      readonly task = new TaskAgent();
+      override async onEnter(): Promise<void> {
+        results.push(await this.task.run());
+      }
+    }
+
+    const parent = new ParentAgent({ instructions: 'Test' });
+    const session = new AgentSession({ llm: new FakeLLM(), stt: new FakeSTT() });
+    await session.start({ agent: parent });
+    await waitFor(taskEntered.wait());
+    const detector = new AMD(session, {
+      llm: new ClassifierLLM(),
+      stt: null,
+      gateReplies: false,
+    });
+    try {
+      await detector.start();
+      parent.task.complete('done');
+      await eventually(() => session.currentAgent === parent);
+      expect(results).toEqual(['done']);
+      expect(session.amd).toBe(detector);
+    } finally {
+      await detector.aclose();
+      await session.close();
+    }
+  });
+
   it.each(['say', 'generateReply'])(
     'direct replies are rejected while amd runs (%s)',
     async (call) => {
@@ -724,6 +816,36 @@ describe('AMD lifecycle', () => {
 
       const handle = call === 'say' ? session.say('Hello there.') : session.generateReply();
       await waitFor(handle.waitForPlayout());
+    },
+  );
+
+  it.each(['say', 'generateReply', 'handoff'] as const)(
+    'ungated AMD leaves replies and handoffs to the session (%s)',
+    async (call) => {
+      const { detector, session, classifier } = await running({ gateReplies: false });
+      if (call === 'handoff') {
+        const replacement = new Agent({ instructions: 'Continue the call.' });
+        session.updateAgent(replacement);
+        await eventually(() => session.currentAgent === replacement);
+      } else {
+        const handle =
+          call === 'say'
+            ? session.say('Hello there.')
+            : session.generateReply({ instructions: 'Greet the caller.' });
+        await waitFor(handle.waitForPlayout());
+        expect(handle.interrupted).toBe(false);
+      }
+      expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+      expect(session.amd).toBe(detector);
+
+      // A machine result does not cancel a reply; the application interrupts or hangs up.
+      const pending = session.say('Are you still there?');
+      commitTurn(detector, endOfTurn('The mailbox is full.'));
+      const request = await classifier.request();
+      classifier.prediction(request.currentTurn.extra.turn_id as number, AMDCategory.MACHINE_VM);
+      expect((await waitFor(detector.execute())).category).toBe(AMDCategory.MACHINE_VM);
+      await waitFor(pending.waitForPlayout());
+      expect(pending.interrupted).toBe(false);
     },
   );
 
@@ -975,6 +1097,25 @@ describe('AMD lifecycle', () => {
     expect((activity as unknown as { userTurnExceededTask?: unknown }).userTurnExceededTask).toBe(
       undefined,
     );
+    expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+  });
+
+  it('ungated AMD keeps the user turn limit', async () => {
+    const received = new Future<UserTurnExceededEvent>();
+    class LimitAgent extends CustomerAgent {
+      override async onUserTurnExceeded(event: UserTurnExceededEvent): Promise<void> {
+        received.resolve(event);
+      }
+    }
+    const event = createUserTurnExceededEvent({
+      transcript: "Hi, you've reached Sam.",
+      accumulatedTranscript: "Hi, you've reached Sam.",
+      accumulatedWordCount: 50,
+      duration: 30,
+    });
+    const { detector, session } = await running({ agent: new LimitAgent(), gateReplies: false });
+    activityOf(session).onUserTurnExceeded(event);
+    expect(await waitFor(received.await)).toBe(event);
     expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
   });
 

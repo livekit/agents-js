@@ -2580,7 +2580,7 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   onUserTurnExceeded(ev: UserTurnExceededEvent): void {
-    if (this.agentSession.amd) {
+    if (this.agentSession._turnHooks?.gatesReplies) {
       return; // AMD owns replies while it runs, and a voicemail greeting runs long
     }
     if (this.userTurnExceededLocked) {
@@ -2845,13 +2845,14 @@ export class AgentActivity implements RecognitionHooks {
       return true;
     }
 
+    let turnHooks = this.agentSession._turnHooks;
     // Refactored interruption word count check for consistency with onVADInferenceDone:
     // - Always apply minInterruptionWords filtering when STT is available and minInterruptionWords > 0
     // - Use consistent word splitting logic with splitWords (matching onVADInferenceDone pattern)
-    // AMD classifies every turn, so short turns are committed while it runs
+    // Gated AMD classifies every turn, so short turns are committed while it runs.
     if (
       this.stt &&
-      !this.agentSession.amd &&
+      !turnHooks?.gatesReplies &&
       this.turnDetection !== 'manual' &&
       this._currentSpeech &&
       this._currentSpeech.allowInterruptions &&
@@ -2888,7 +2889,6 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
 
-    let turnHooks = this.agentSession._turnHooks;
     if (turnHooks !== undefined) {
       turnHooks = turnHooks.onUserTurnCommitted(info.newTranscript, info.endOfUtteranceDelay);
     }
@@ -3641,6 +3641,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (
       turnHooks !== undefined &&
+      turnHooks.gatesReplies &&
       info.newTranscript &&
       this.llm instanceof RealtimeModel &&
       !this.llm.capabilities.userTranscription

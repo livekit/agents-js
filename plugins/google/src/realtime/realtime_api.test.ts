@@ -18,6 +18,7 @@ const compatibleModels = [
   ['gemini-3.8-live', true],
   ['gemini-3.8-live-extended-thinking', false],
   ['gemini-3.1-flash-live-preview', false],
+  ['gemini-4-live', false],
   ['gemini-2.5-flash-native-audio-preview-12-2025', false],
   ['gemini-live-2.5-flash-native-audio', true],
   ['models/gemini-3.8-live', false],
@@ -40,6 +41,7 @@ const compatibleModels = [
 const mismatchedModels = [
   ['gemini-3.8-live-extended-thinking', true],
   ['gemini-3.1-flash-live-preview', true],
+  ['gemini-4-live', true],
   ['gemini-2.5-flash-native-audio-preview-12-2025', true],
   ['gemini-live-2.5-flash-native-audio', false],
   ['models/gemini-3.8-live-extended-thinking', true],
@@ -107,6 +109,65 @@ describe('Google Realtime model API compatibility', () => {
     expect(model.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     vi.unstubAllEnvs();
   });
+});
+
+describe('Google Realtime API version', () => {
+  it.each([
+    [{}, undefined, 'v1beta'],
+    [{ httpOptions: { timeout: 5000 } }, undefined, 'v1beta'],
+    [{ apiVersion: 'v1alpha' }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1alpha' } }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1beta' } }, 'v1alpha', 'v1beta'],
+    [{}, 'v1alpha', 'v1alpha'],
+    [{}, 'beta', 'v1beta'],
+    [{ httpOptions: { apiVersion: '' } }, 'v1alpha', 'v1alpha'],
+    [{ httpOptions: { apiVersion: '' } }, undefined, 'v1beta'],
+    [{ enableAffectiveDialog: true }, undefined, 'v1alpha'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, undefined, 'v1beta1'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, 'v1beta', 'v1beta1'],
+    [
+      { vertexai: true, project: 'test-project', location: 'us-central1', apiVersion: 'v1' },
+      'v1beta',
+      'v1',
+    ],
+  ] as const)(
+    'uses a version that serves Live models for options=%o and env=%s',
+    async (options, envVersion, expected) => {
+      if (envVersion === undefined) {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', undefined);
+      } else {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', envVersion);
+      }
+      const closeActiveSession = vi
+        .spyOn(
+          RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+          'closeActiveSession',
+        )
+        .mockReturnValue(new Promise<void>(() => {}));
+      const callerHttpOptions = 'httpOptions' in options ? options.httpOptions : undefined;
+      const model = new RealtimeModel({
+        model: 'gemini-4-live',
+        apiKey: 'fake-key',
+        ...options,
+      });
+      const session = model.session();
+      closeActiveSession.mockRestore();
+      const internals = session as unknown as {
+        client: {
+          live: {
+            apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
+          };
+        };
+      };
+
+      expect(internals.client.live.apiClient.clientOptions.httpOptions.apiVersion).toBe(expected);
+      if (callerHttpOptions !== undefined) {
+        expect(callerHttpOptions).not.toHaveProperty('headers');
+      }
+      await session.close();
+      vi.unstubAllEnvs();
+    },
+  );
 });
 
 describe('Google Realtime thinking configuration', () => {
@@ -305,6 +366,82 @@ describe('Google Realtime instruction updates', () => {
       await session.close();
     },
   );
+});
+
+describe('Gemini 4 Live behavior', () => {
+  it.each([
+    ['gemini-3.8-live', Behavior.NON_BLOCKING],
+    ['gemini-3.8-live-extended-thinking', Behavior.NON_BLOCKING],
+    ['gemini-4-live', Behavior.NON_BLOCKING],
+    ['gemini-3.1-flash-live-preview', undefined],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', undefined],
+  ] as const)('uses the expected default tool behavior for %s', (model, expected) => {
+    expect(new RealtimeModel({ model, apiKey: 'fake-key' })._options.toolBehavior).toBe(expected);
+  });
+
+  it.each([
+    ['gemini-3.8-live', false],
+    ['gemini-3.1-flash-live-preview', false],
+    ['gemini-4-live', false],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', true],
+  ] as const)('uses a reply placeholder for %s: %s', (model, expected) => {
+    expect(replyTurns(model).length > 0).toBe(expected);
+  });
+
+  it('updates instructions and tools by context_update on the Gemini API', async () => {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const session = new RealtimeModel({
+      model: 'gemini-4-live',
+      vertexai: false,
+      apiKey: 'fake-key',
+    }).session();
+    closeActiveSession.mockRestore();
+    const sendClientEvent = vi.fn();
+    const internals = session as unknown as {
+      activeSession: Record<string, never>;
+      sendClientEvent: typeof sendClientEvent;
+    };
+    internals.activeSession = {};
+    internals.sendClientEvent = sendClientEvent;
+
+    expect(session.realtimeModel.capabilities.midSessionToolsUpdate).toBe(true);
+    await session.updateInstructions('replacement instructions');
+    await session.updateTools(
+      new llm.ToolContext([
+        llm.tool({
+          name: 'lookup',
+          description: 'look something up',
+          execute: async () => 'found',
+        }),
+      ]),
+    );
+
+    expect(sendClientEvent).toHaveBeenCalledTimes(2);
+    expect(sendClientEvent).toHaveBeenNthCalledWith(1, {
+      type: 'context_update',
+      value: { systemInstruction: { parts: [{ text: 'replacement instructions' }] } },
+    });
+    expect(sendClientEvent).toHaveBeenNthCalledWith(2, {
+      type: 'context_update',
+      value: {
+        tools: {
+          tools: [
+            {
+              functionDeclarations: [
+                expect.objectContaining({ name: 'lookup', behavior: Behavior.NON_BLOCKING }),
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await session.close();
+  });
 });
 
 describe('Google Realtime non-blocking tool scheduling', () => {
@@ -701,6 +838,7 @@ describe('Google Realtime reply instructions', () => {
       'gemini-3.1-flash-live-preview',
       [['user', '<instructions>\nGreet the guest.\n</instructions>']],
     ],
+    ['gemini-4-live', [['user', '<instructions>\nGreet the guest.\n</instructions>']]],
     [
       'gemini-2.5-flash-native-audio-preview-12-2025',
       [

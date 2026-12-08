@@ -1,5 +1,13 @@
 # @livekit/agents-plugin-google
 
+## 1.11.1
+
+### Patch Changes
+
+- Add Gemini 4 Live support, including context updates and the Gemini API version fallback. - [`05388ee`](https://github.com/livekit/agents-js/commit/05388ee51cbb7d100af3ca9807ad1a08671fdaeb) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Expose and log the Gemini Live session ID when a realtime connection opens. - [#3137](https://github.com/livekit/agents-js/pull/3137) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

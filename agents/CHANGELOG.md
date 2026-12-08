@@ -1,5 +1,28 @@
 # @livekit/agents
 
+## 1.11.1
+
+### Patch Changes
+
+- Support external endpointing for AssemblyAI models through LiveKit Inference STT. - [#3066](https://github.com/livekit/agents-js/pull/3066) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add `JobContext.createParticipantToken()` and `JobContext.localParticipantIdentity`. Avatar plugins get their participant tokens from `createParticipantToken()`, so they work in token mode, where the server creates the token. An API key and secret given to a plugin still sign the token locally. The bey and trugen plugins now publish on behalf of the agent's participant, not the participant the job was dispatched for. - [#2999](https://github.com/livekit/agents-js/pull/2999) ([@davidzhao](https://github.com/davidzhao))
+- Default OpenAI Realtime models to gpt-realtime-2.1 while preserving Azure's existing session label. - [#3089](https://github.com/livekit/agents-js/pull/3089) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Cancel terminated jobs while they wait for an executor and report failed job launches. - [#3118](https://github.com/livekit/agents-js/pull/3118) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Start audio end-of-turn detection 500 ms before the user's speech onset. - [#3140](https://github.com/livekit/agents-js/pull/3140) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add `fishaudio/s3-pro` to the inference TTS model types. - [#3116](https://github.com/livekit/agents-js/pull/3116) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Gemini 3.8 Flash TTS models and typed delivery style options to inference TTS. - [#3130](https://github.com/livekit/agents-js/pull/3130) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add a `withModal()` convenience method for creating Modal-hosted OpenAI-compatible LLMs. - [#3115](https://github.com/livekit/agents-js/pull/3115) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Omit tool fields when no function tools are available and preserve an explicit zero temperature in OpenAI chat completions.
+  Keep the LiveKit worker token on gateway requests when using the shared chat stream.
+- Initialize up to four worker processes concurrently so cold bursts are not serialized by process startup. - [#3069](https://github.com/livekit/agents-js/pull/3069) ([@laoyyu](https://github.com/laoyyu))
+- Exclude trailing VAD silence from speech duration when evaluating interruptions. - [#3078](https://github.com/livekit/agents-js/pull/3078) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Stream non-expressive Gradium inference TTS input by word to reduce time to first audio. - [#3067](https://github.com/livekit/agents-js/pull/3067) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Replay buffered input when a streaming TTS attempt fails before audio. Release the buffer once the stream emits audio. Keep provider-owned retries for streams that manage their own input. - [#2578](https://github.com/livekit/agents-js/pull/2578) ([@bogdanovich](https://github.com/bogdanovich))
+  
+  ElevenLabs stops sending to interrupted or failed contexts. Sarvam keeps a failed socket from ending the stream before retry. Resemble honors the configured retry budget for pre-audio connection failures.
+- Add `gateReplies` to AMD so calls can be classified without changing session replies. - [#3125](https://github.com/livekit/agents-js/pull/3125) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add token mode, for an agent that holds no API key or secret: give the worker a pre-minted worker token in `LIVEKIT_TOKEN` (or the `token` option, or `--token`) and set no API key or secret. The worker registers with that token. A job gets its tokens from the server, through its worker, with the new `CreateJobToken` worker message: one for each server API call, and an inference and an observability token that it gets before the entrypoint runs and renews at half of their lifetime. In token mode, inference outside a running job throws. With an API key and secret set, nothing changes. - [#2999](https://github.com/livekit/agents-js/pull/2999) ([@davidzhao](https://github.com/davidzhao))
+
 ## 1.11.0
 
 ### Minor Changes

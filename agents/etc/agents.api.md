@@ -929,6 +929,7 @@ export interface AMDMenuObservedEvent {
 
 // @public (undocumented)
 export interface AMDOptions {
+    gateReplies?: boolean;
     humanInstructions?: string | null;
     idleTimeout?: number;
     inferenceTimeout?: number;
@@ -1025,6 +1026,7 @@ export class APIStatusError extends APIError {
     });
     // (undocumented)
     readonly requestId: string | null;
+    readonly retryAfterMs?: number;
     // (undocumented)
     readonly statusCode: number;
     // (undocumented)
@@ -3380,6 +3382,7 @@ interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
     maxSessionDuration?: number | null;
     model: TModel;
     modelOptions?: DuplexOptions<TModel>;
+    // @deprecated (undocumented)
     provider?: string;
     voice?: string;
 }
@@ -4485,6 +4488,14 @@ interface GoogleSTTOptions {
 }
 
 // @public (undocumented)
+type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+// @public
+interface GoogleTTSOptions {
+    style?: string;
+}
+
+// @public (undocumented)
 export function handoff(options: {
     agent: Agent;
     returns?: any;
@@ -4600,6 +4611,8 @@ declare namespace inference {
         parseTTSModelString,
         TTS_2 as TTS,
         FallbackActivatedEvent,
+        GoogleTTSModels,
+        GoogleTTSOptions,
         TTSFallbackModel,
         TTSFallbackModelType,
         TTSModels,
@@ -4638,7 +4651,7 @@ interface InferenceLLMOptions {
     model: LLMModels;
     // (undocumented)
     modelOptions: ChatCompletionOptions;
-    // (undocumented)
+    // @deprecated (undocumented)
     provider?: string;
     // (undocumented)
     strictToolSchema?: boolean;
@@ -5106,6 +5119,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     _prepareTelemetry(): Promise<void>;
     // @internal (undocumented)
     _primaryAgentSession?: AgentSession;
+    get primarySession(): AgentSession;
     // (undocumented)
     get proc(): JobProcess<ProcessUserData>;
     // @internal
@@ -5131,6 +5145,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     simulationContext(): SimulationContext | undefined;
     // @internal
     _simulationEndFnc?: (ctx: SimulationContext) => unknown;
+    get tagger(): Tagger;
     // (undocumented)
     waitForParticipant(identity?: string): Promise<RemoteParticipant>;
     // (undocumented)
@@ -6664,6 +6679,7 @@ interface RealtimeModelOptions {
     modalities?: api_proto.Modality[];
     // (undocumented)
     model: RealtimeModels | AnyString;
+    // @deprecated (undocumented)
     provider?: string;
     // (undocumented)
     reasoning?: api_proto.Reasoning;
@@ -8495,6 +8511,16 @@ class SynthesizeStream_2<TModel extends TTSModels> extends SynthesizeStream {
 }
 
 // @public
+export class Tagger {
+    add(tag: string): void;
+    fail(reason?: string): void;
+    get outcomeReason(): string | undefined;
+    remove(tag: string): void;
+    success(reason?: string): void;
+    get tags(): Set<string>;
+}
+
+// @public
 export class Task<T> {
     constructor(fn: (controller: AbortController) => Promise<T>, controller: AbortController, name?: string | undefined);
     // (undocumented)
@@ -9428,6 +9454,7 @@ declare namespace tts_2 {
         XaiTTSModels,
         FishAudioModels,
         AssemblyAIModels,
+        GoogleTTSModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
         RimeOptions,
@@ -9435,6 +9462,7 @@ declare namespace tts_2 {
         XaiTTSOptions,
         FishAudioOptions,
         AssemblyAIOptions_2 as AssemblyAIOptions,
+        GoogleTTSOptions,
         TTSModels,
         ModelWithVoice,
         TTSOptions,
@@ -9512,7 +9540,7 @@ export type TTSMetrics = {
 };
 
 // @public (undocumented)
-type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | AnyString;
+type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | GoogleTTSModels | AnyString;
 
 // @public (undocumented)
 export type TTSModelUsage = {
@@ -9526,7 +9554,7 @@ export type TTSModelUsage = {
 };
 
 // @public (undocumented)
-type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : Record<string, unknown>;
+type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : TModel extends GoogleTTSModels ? GoogleTTSOptions : Record<string, unknown>;
 
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
@@ -9657,6 +9685,7 @@ export class UnexpectedModelBehavior extends Error {
 function uploadSessionReport(options: ObservabilityEndpoint & {
     agentName: string;
     report: SessionReport;
+    tagger?: Tagger;
     metadata?: Attributes;
 }): Promise<void>;
 
@@ -10320,9 +10349,9 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 
 // Warnings were encountered during analysis:
 //
-// src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
-// src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:372:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:152:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector

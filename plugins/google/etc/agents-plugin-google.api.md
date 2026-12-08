@@ -12,7 +12,6 @@ import { AudioTranscriptionConfig } from '@google/genai';
 import { Behavior } from '@google/genai';
 import { Context } from '@opentelemetry/api';
 import { ContextWindowCompressionConfig } from '@google/genai';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -146,6 +145,9 @@ type ClientEvents = {
     type: 'content';
     value: types.LiveClientContent;
 } | {
+    type: 'context_update';
+    value: types.LiveClientContextUpdate;
+} | {
     type: 'realtime_input';
     value: types.LiveClientRealtimeInput;
 } | {
@@ -175,6 +177,34 @@ interface CustomPronunciations {
     // (undocumented)
     pronunciations: CustomPronunciationParams[];
 }
+
+// Warning: (ae-missing-release-tag) "DecisionModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export class DecisionModel extends llm.DecisionModel {
+    constructor(input?: DecisionModelOptions);
+    // (undocumented)
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, llm.Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+    }): Promise<llm.DecisionResponse>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public
+export interface DecisionModelOptions {
+    apiKey?: string;
+    client?: GoogleGenAI;
+    model?: DecisionModels | (string & NonNullable<unknown>);
+}
+
+// @public
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';
 
 // Warning: (ae-missing-release-tag) "FileSearch" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -250,7 +280,7 @@ export class GoogleSearch extends GeminiTool {
 // Warning: (ae-missing-release-tag) "LiveAPIModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-type LiveAPIModels = 'gemini-3.8-live' | 'gemini-live-2.5-flash-native-audio' | 'gemini-live-2.5-flash-preview-native-audio-09-2025' | 'gemini-live-2.5-flash-preview-native-audio' | 'gemini-3.8-live-extended-thinking' | 'gemini-3.1-flash-live-preview' | 'gemini-2.5-flash-native-audio-preview-12-2025' | 'gemini-2.0-flash-exp';
+type LiveAPIModels = 'gemini-3.8-live' | 'gemini-live-2.5-flash-native-audio' | 'gemini-live-2.5-flash-preview-native-audio-09-2025' | 'gemini-live-2.5-flash-preview-native-audio' | 'gemini-3.8-live-extended-thinking' | 'gemini-4-live' | 'gemini-3.1-flash-live-preview' | 'gemini-2.5-flash-native-audio-preview-12-2025' | 'gemini-2.0-flash-exp';
 
 // Warning: (ae-missing-release-tag) "LLM" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -582,7 +612,7 @@ type Voice_2 = 'Achernar' | 'Achird' | 'Algenib' | 'Algieba' | 'Alnilam' | 'Aoed
 // Warnings were encountered during analysis:
 //
 // src/aiplatform_llm.ts:176:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
-// src/realtime/realtime_api.ts:360:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_api.ts:381:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

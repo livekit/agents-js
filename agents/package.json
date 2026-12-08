@@ -1,6 +1,9 @@
 {
   "name": "@livekit/agents",
-  "version": "1.11.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "version": "1.11.1",
   "description": "LiveKit Agents - Node.js",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
@@ -24,6 +27,16 @@
       "require": {
         "types": "./dist/llm/openai_realtime/*.d.cts",
         "default": "./dist/llm/openai_realtime/*.cjs"
+      }
+    },
+    "./llm/systemone": {
+      "import": {
+        "types": "./dist/llm/systemone.d.ts",
+        "default": "./dist/llm/systemone.js"
+      },
+      "require": {
+        "types": "./dist/llm/systemone.d.cts",
+        "default": "./dist/llm/systemone.cjs"
       }
     }
   },

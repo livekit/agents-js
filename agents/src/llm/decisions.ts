@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
-import { APIError, APITimeoutError, isAPIError } from '../_exceptions.js';
+import { APIError, APIStatusError, APITimeoutError, isAPIError } from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
+import { stripExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
 import { delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
-import type { ChatContext } from './chat_context.js';
+import type { ChatContext, ChatMessage } from './chat_context.js';
 
 export type DecisionKind = 'probability' | 'choice' | 'score';
 
@@ -172,6 +173,14 @@ export class DecisionResponse {
   }
 }
 
+function transcriptText(message: ChatMessage): string | undefined {
+  // Instructions are model-facing prompts, not conversation, so only plain strings count.
+  const parts = message.content.filter((c): c is string => typeof c === 'string');
+  if (parts.length === 0) return undefined;
+  const text = parts.join('\n');
+  return message.role === 'assistant' ? stripExprMarkup(text) : text;
+}
+
 /** @internal */
 export function formatTranscript(
   chatCtx: ChatContext,
@@ -180,9 +189,11 @@ export function formatTranscript(
   const lines: string[] = [];
   for (const item of chatCtx.items) {
     if (item.type === 'message') {
-      if (!['user', 'assistant'].includes(item.role) || !item.textContent) continue;
+      if (!['user', 'assistant'].includes(item.role)) continue;
+      const text = transcriptText(item);
+      if (!text) continue;
       const interrupted = includeContextEvents && item.interrupted ? ' [interrupted]' : '';
-      lines.push(`${item.role}: ${item.textContent}${interrupted}`);
+      lines.push(`${item.role}: ${text}${interrupted}`);
     } else if (!includeContextEvents) {
       continue;
     } else if (item.type === 'function_call') {
@@ -351,6 +362,17 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
+/** The largest provider retry hint an automatic decision retry will honor. */
+const MAX_RETRY_AFTER_MS = 60_000;
+
+/** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
+export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
+
+/** @internal */
+export type DecisionConnectOptions = APIConnectOptions & {
+  [beforeDecisionAttempt]?: () => void;
+};
+
 export type DecisionModelCallbacks = {
   ['metrics_collected']: (metrics: DecisionMetrics) => void;
 };
@@ -434,9 +456,11 @@ export abstract class DecisionModel<
           }
 
           const started = performance.now();
+          const beforeAttempt = (connOptions as DecisionConnectOptions)[beforeDecisionAttempt];
           let response: DecisionResponse | undefined;
           for (let attempt = 0; attempt <= connOptions.maxRetry; attempt++) {
             abortSignal?.throwIfAborted();
+            beforeAttempt?.();
             const abortController = new AbortController();
             const signal = abortSignal
               ? AbortSignal.any([abortSignal, abortController.signal])
@@ -475,7 +499,14 @@ export abstract class DecisionModel<
                 }
                 throw error;
               }
-              await delay(intervalForRetry(connOptions, attempt), { signal: abortSignal });
+              const retryAfterMs = error instanceof APIStatusError ? error.retryAfterMs : undefined;
+              // Surface long rate limits so callers can decide when to try again.
+              if (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_MS) throw error;
+              const retryDelayMs = Math.max(
+                intervalForRetry(connOptions, attempt),
+                retryAfterMs ?? 0,
+              );
+              await delay(retryDelayMs, { signal: abortSignal });
             }
           }
           if (!response) throw new Error('unreachable');
