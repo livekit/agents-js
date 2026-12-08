@@ -788,6 +788,7 @@ export class ParticipantAudioOutput extends AudioOutput {
   private closedFuture: Future<void> = new Future();
   private closed = false;
   private publicationLock = new Mutex();
+  private closeTask?: Promise<void>;
   // playbackStarted fires once per segment; a mid-segment pause/resume does not re-arm this.
   private firstFrameEmitted: boolean = false;
   /** Gate held closed while the output is paused; frame forwarding awaits it. */
@@ -1064,11 +1065,32 @@ export class ParticipantAudioOutput extends AudioOutput {
     }
   }
 
-  async close() {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closeTask) return this.closeTask;
+    // Wake blocked captures right away; the awaitable cleanup below can take longer.
     this.closed = true;
     this.closedFuture.resolve();
     this.clearBuffer();
-    await this.audioSource.close();
+    this.closeTask = this.releaseTrack();
+    return this.closeTask;
+  }
+
+  /** Unpublish the owned track (after any in-flight publish settles) and dispose the source. */
+  private async releaseTrack(): Promise<void> {
+    const unlock = await this.publicationLock.lock();
+    try {
+      const sid = this.publication?.sid;
+      this.publication = undefined;
+      if (sid) {
+        try {
+          await this.room.localParticipant?.unpublishTrack(sid);
+        } catch (error) {
+          this.logger.debug({ error }, 'failed to unpublish participant audio output track');
+        }
+      }
+      await this.audioSource.close();
+    } finally {
+      unlock();
+    }
   }
 }

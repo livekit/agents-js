@@ -405,4 +405,38 @@ describe('ParticipantAudioInputStream', () => {
     micSource.controller().close();
     await input.close();
   });
+
+  it('accepts an exactly selected track whose source is not in the allowlist', async () => {
+    const source = createAudioStream();
+    audioStreams.push(source.stream);
+    const track = {} as RemoteTrack;
+    const program = {
+      sid: 'program-audio',
+      source: TrackSource.SOURCE_UNKNOWN,
+      track,
+    } as RemoteTrackPublication;
+    const participant = {
+      identity: 'caller',
+      trackPublications: new Map([[program.sid, program]]),
+    };
+    const emitter = new EventEmitter();
+    const room = {
+      remoteParticipants: new Map([[participant.identity, participant]]),
+      on: vi.fn((event, listener) => emitter.on(event, listener)),
+      off: vi.fn((event, listener) => emitter.off(event, listener)),
+    };
+    const input = new ParticipantAudioInputStream({
+      room: room as unknown as Room,
+      sampleRate: 24000,
+      numChannels: 1,
+      trackSource: [TrackSource.SOURCE_MICROPHONE],
+    });
+
+    input.setTrackSid('program-audio');
+    input.setParticipant('caller');
+
+    expect(Reflect.get(input, 'publication')).toBe(program);
+    source.controller().close();
+    await input.close();
+  });
 });

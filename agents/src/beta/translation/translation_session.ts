@@ -320,12 +320,15 @@ export class TranslationSession<
       }
 
       this.emit('close', createCloseEvent(reason));
-      await roomIO?.close();
-      this._roomIO = null;
-      this.discardResampler();
-      this.outputSink = null;
-      this.resetSegmentState();
-      this._userState = 'listening';
+      try {
+        await roomIO?.close();
+      } finally {
+        this._roomIO = null;
+        this.discardResampler();
+        this.outputSink = null;
+        this.resetSegmentState();
+        this._userState = 'listening';
+      }
     } finally {
       unlock();
     }

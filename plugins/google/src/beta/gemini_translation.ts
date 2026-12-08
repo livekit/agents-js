@@ -290,6 +290,7 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
   #closing = false;
   #closed = false;
   #restart = new AbortController();
+  #shutdown = new AbortController();
   #numRetries = 0;
   #outputLanguage: string;
   #unsentAudio?: AudioBlob;
@@ -348,6 +349,7 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
       this.#closing = true;
       this.#flushInputAudio();
       this.#messages.close();
+      this.#shutdown.abort(new Error('translation session closed'));
     }
     await this.#mainTask.catch(() => {});
   }
@@ -397,8 +399,9 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
     }
 
     const clientOptions: types.GoogleGenAIOptions = { apiKey: this.#opts.apiKey, httpOptions };
+    // Always pass an explicit choice so the SDK's environment variables cannot override it.
+    if (vertexai !== undefined) clientOptions.enterprise = vertexai;
     if (vertexai) {
-      clientOptions.enterprise = true;
       clientOptions.project = project;
       clientOptions.location = this.#opts.location ?? DEFAULT_VERTEX_LOCATION;
       if (credentials) {
@@ -485,7 +488,15 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
       settleReceive = resolve;
       rejectReceive = reject;
     });
-    const session = await client.live.connect({
+    // The SDK never settles `live.connect()` when the handshake/setup fails and only invokes the
+    // callbacks, so failures are observed from the very start of the attempt.
+    receiveDone.catch(() => {});
+    const connectTimeout = new AbortController();
+    const timer = setTimeout(
+      () => connectTimeout.abort(new Error('Gemini Live connection timed out')),
+      this.#opts.connOptions.timeoutMs,
+    );
+    const connecting = client.live.connect({
       model: this.#opts.model,
       config: this.#connectConfig(),
       callbacks: {
@@ -505,9 +516,31 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
         },
       },
     });
+    const timedOut = waitForAbort(connectTimeout.signal).then(() => 'timeout' as const);
+    const shutdown = waitForAbort(this.#shutdown.signal).then(() => 'shutdown' as const);
+    const stopForRestart = waitForAbort(restart).then(() => 'restart' as const);
+    let session: types.Session;
+    try {
+      const first = await Promise.race([
+        connecting.then((s) => ({ session: s })),
+        receiveDone.then(() => 'closed' as const),
+        timedOut,
+        shutdown,
+        stopForRestart,
+      ]);
+      if (typeof first === 'string') {
+        // Connect is abandoned: close whatever transport it eventually produces.
+        connecting.then((s) => s.close()).catch(() => {});
+        if (first === 'timeout') throw connectTimeout.signal.reason;
+        if (first === 'closed') throw new Error('Gemini Live connection closed during setup');
+        return;
+      }
+      session = first.session;
+    } finally {
+      clearTimeout(timer);
+    }
     onConnected();
     const attempt = new AbortController();
-    const stopForRestart = waitForAbort(restart).then(() => 'restart' as const);
     const send = this.#sendLoop(session, attempt.signal).then(() => 'send' as const);
     try {
       const first = await Promise.race([
@@ -593,15 +626,13 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
       this.#inputResampler = undefined;
       this.#inputRate = undefined;
     }
-    if (
-      !this.#inputResampler &&
-      (frame.sampleRate !== INPUT_AUDIO_SAMPLE_RATE || frame.channels !== 1)
-    ) {
-      this.#inputResampler = new AudioResampler(frame.sampleRate, INPUT_AUDIO_SAMPLE_RATE, 1);
-      this.#inputRate = frame.sampleRate;
+    const mono = downmixToMono(frame);
+    if (!this.#inputResampler && mono.sampleRate !== INPUT_AUDIO_SAMPLE_RATE) {
+      this.#inputResampler = new AudioResampler(mono.sampleRate, INPUT_AUDIO_SAMPLE_RATE, 1);
+      this.#inputRate = mono.sampleRate;
     }
-    if (this.#inputResampler) yield* this.#inputResampler.push(frame);
-    else yield frame;
+    if (this.#inputResampler) yield* this.#inputResampler.push(mono);
+    else yield mono;
   }
 
   #writeAudio(data: ArrayBufferView): void {
@@ -640,6 +671,19 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
       recoverable,
     });
   }
+}
+
+/** Averages interleaved channels into a mono frame; mono frames are returned unchanged. */
+function downmixToMono(frame: AudioFrame): AudioFrame {
+  const channels = frame.channels;
+  if (channels <= 1) return frame;
+  const mono = new Int16Array(frame.samplesPerChannel);
+  for (let i = 0; i < mono.length; i++) {
+    let sum = 0;
+    for (let c = 0; c < channels; c++) sum += frame.data[i * channels + c]!;
+    mono[i] = Math.round(sum / channels);
+  }
+  return new AudioFrame(mono, frame.sampleRate, 1, frame.samplesPerChannel);
 }
 
 function closeError(event: CloseEvent): Error & { status?: number } {

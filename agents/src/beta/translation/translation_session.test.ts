@@ -855,6 +855,41 @@ describe('track-based translation room selection', () => {
     expect(audio.setTrackSid).toHaveBeenLastCalledWith('TR_late');
   });
 
+  it('reselects an automatic source after the linked microphone is republished', () => {
+    const io = roomIO();
+    const audio = { setTrackSid: vi.fn(), setParticipant: vi.fn() };
+    Object.assign(io as unknown as Record<string, unknown>, {
+      _audioInput: audio,
+      initTask: { done: true },
+    });
+    const bob = participant('bob');
+    const oldMic = publication('TR_old');
+    io._onTrackPublished(oldMic, bob);
+    expect(io.linkedTrack?.publication.sid).toBe('TR_old');
+
+    const newMic = publication('TR_new');
+    bob.trackPublications.set('TR_old', oldMic);
+    bob.trackPublications.set('TR_new', newMic);
+    (
+      io as unknown as {
+        onTrackUnpublished: (p: RemoteTrackPublication, who: RemoteParticipant) => void;
+      }
+    ).onTrackUnpublished(oldMic, bob);
+    expect(io.linkedTrack?.publication.sid).toBe('TR_new');
+    expect(audio.setTrackSid).toHaveBeenLastCalledWith('TR_new');
+  });
+
+  it('keeps an exact track selection pinned when it is unpublished', () => {
+    const io = roomIO({ track: 'TR_pinned' });
+    io._onTrackPublished(publication('TR_pinned'), participant('bob'));
+    (
+      io as unknown as {
+        onTrackUnpublished: (p: RemoteTrackPublication, who: RemoteParticipant) => void;
+      }
+    ).onTrackUnpublished(publication('TR_pinned'), participant('bob'));
+    expect(io.linkedTrack?.publication.sid).toBe('TR_pinned');
+  });
+
   it('rejects switching to a known video publication', () => {
     const bob = participant('bob');
     bob.trackPublications.set('camera', publication('camera', TrackKind.KIND_VIDEO));
@@ -923,6 +958,38 @@ describe('track-based translation room selection', () => {
     await vi.waitFor(() => expect(next.messages).toEqual(['hola']));
     expect(next.flushes).toBe(1);
     await session.close();
+  });
+
+  it('publishes caller-fed translation audio without waiting for a remote microphone', async () => {
+    const room = fakeRoom() as Room & Record<string, unknown>;
+    const publishTrack = vi.fn(async () => ({ sid: 'local', waitForSubscription: async () => {} }));
+    Object.assign(room, {
+      isConnected: true,
+      localParticipant: { identity: 'agent', publishTrack },
+    });
+    const session = new TranslationSession({ model: new FakeModel() });
+    await session.start({ room, roomOptions: { audioInput: false, textOutput: false } });
+    await session.roomIO!.waitForReady();
+    expect(publishTrack).toHaveBeenCalledOnce();
+    await session.close();
+  });
+
+  it('fails readiness and still releases room wiring when publication fails', async () => {
+    const room = fakeRoom() as Room & Record<string, unknown>;
+    Object.assign(room, {
+      isConnected: true,
+      localParticipant: {
+        identity: 'agent',
+        publishTrack: vi.fn(async () => {
+          throw new Error('publish denied');
+        }),
+      },
+    });
+    const session = new TranslationSession({ model: new FakeModel() });
+    await session.start({ room, roomOptions: { audioInput: false, textOutput: false } });
+    await expect(session.roomIO!.waitForReady()).rejects.toThrow('publish denied');
+    await expect(session.close()).resolves.toBeUndefined();
+    expect(session.roomIO).toBeNull();
   });
 
   it('closes while room audio publication is still waiting for a subscriber', async () => {

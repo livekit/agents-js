@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { Mutex } from '@livekit/mutex';
 import {
   AudioFrame,
   LocalAudioTrack,
@@ -92,6 +93,9 @@ type TestParticipantAudioOutput = ParticipantAudioOutput & {
     warn: (...args: unknown[]) => void;
   };
   audioSource: QueuedAudioSource;
+  publicationLock: Mutex;
+  publication?: { sid?: string };
+  room: unknown;
 };
 
 function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()) {
@@ -116,6 +120,7 @@ function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()
   output.onPlaybackStarted = vi.fn();
   output.logger = { error: vi.fn(), warn: vi.fn() };
   output.audioSource = audioSource;
+  output.publicationLock = new Mutex();
   return output;
 }
 
@@ -904,6 +909,23 @@ describe('ParticipantAudioOutput publishTrack', () => {
     await capture;
 
     expect(source.captured).toEqual([]);
+    expect(source.close).toHaveBeenCalledOnce();
+  });
+
+  it('unpublishes its owned track when closed', async () => {
+    const source = new QueuedAudioSource() as QueuedAudioSource & { close: () => Promise<void> };
+    source.close = vi.fn(async () => {});
+    const output = makeTestOutput(source);
+    output.closedFuture = new Future<void>();
+    output.closed = false;
+    output.publication = { sid: 'TR_out' };
+    const unpublishTrack = vi.fn(async () => {});
+    output.room = { localParticipant: { unpublishTrack } };
+
+    await output.close();
+    await output.close();
+
+    expect(unpublishTrack).toHaveBeenCalledExactlyOnceWith('TR_out');
     expect(source.close).toHaveBeenCalledOnce();
   });
 });

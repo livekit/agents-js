@@ -147,11 +147,7 @@ export class ParticipantAudioInputStream extends AudioInput {
     // in case we miss the tracksubscribed event
     if (participantValue) {
       for (const publication of participantValue.trackPublications.values()) {
-        if (
-          publication.track &&
-          this.acceptedSources.has(publication.source ?? TrackSource.SOURCE_UNKNOWN) &&
-          (this.trackSid === null || publication.sid === this.trackSid)
-        ) {
+        if (publication.track && this.acceptsPublication(publication)) {
           this.onTrackSubscribed(publication.track, publication, participantValue);
           if (this.trackSid === null) break;
         }
@@ -194,6 +190,12 @@ export class ParticipantAudioInputStream extends AudioInput {
       );
     }
     this.endTrackWait();
+  }
+
+  /** An exact SID selection overrides the source allowlist, which only applies to auto-pick. */
+  private acceptsPublication(publication: RemoteTrackPublication): boolean {
+    if (this.trackSid !== null) return publication.sid === this.trackSid;
+    return this.acceptedSources.has(publication.source ?? TrackSource.SOURCE_UNKNOWN);
   }
 
   private endTrackWait(): void {
@@ -339,8 +341,7 @@ export class ParticipantAudioInputStream extends AudioInput {
     if (
       this.closed ||
       this.participantIdentity !== participant.identity ||
-      !this.acceptedSources.has(publication.source ?? TrackSource.SOURCE_UNKNOWN) ||
-      (this.trackSid !== null && publication.sid !== this.trackSid) ||
+      !this.acceptsPublication(publication) ||
       (this.publication?.sid === publication.sid && this.track === track)
     ) {
       return false;

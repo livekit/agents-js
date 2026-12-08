@@ -23,6 +23,7 @@ const { live } = vi.hoisted(() => ({
     connections: [] as ConnectCall[],
     clientOptions: [] as genai.GoogleGenAIOptions[],
     handshakeErrors: [] as Error[],
+    callbackErrors: [] as Error[],
   },
 }));
 
@@ -73,6 +74,13 @@ vi.mock('@google/genai', async (importOriginal) => {
         }) => {
           const error = live.handshakeErrors.shift();
           if (error) throw error;
+          // Like the real SDK, report a failed handshake through the callbacks and leave
+          // `connect()` pending forever.
+          const callbackError = live.callbackErrors.shift();
+          if (callbackError) {
+            queueMicrotask(() => callbacks.onerror?.({ error: callbackError } as ErrorEvent));
+            return new Promise<never>(() => {});
+          }
           const session = new FakeLiveSession(callbacks);
           live.connections.push({ model, config, callbacks, session });
           callbacks.onopen?.();
@@ -121,6 +129,7 @@ describe('Gemini Live translation', () => {
     live.connections = [];
     live.clientOptions = [];
     live.handshakeErrors = [];
+    live.callbackErrors = [];
     Reflect.deleteProperty(process.env, 'GOOGLE_GENAI_API_VERSION');
   });
 
@@ -322,6 +331,52 @@ describe('Gemini Live translation', () => {
     expect(terminalErrors[0]!.recoverable).toBe(false);
     expect(live.connections).toEqual([]);
     await terminal.close();
+  });
+
+  it('fails setup when the handshake is rejected through callbacks while connect is pending', async () => {
+    live.callbackErrors.push(Object.assign(new Error('expired api key'), { status: 403 }));
+    const session = model().session();
+    const errors: beta.translation.TranslationModelError[] = [];
+    session.on('error', (error) => errors.push(error));
+    await waitFor(() => errors.length === 1);
+    expect(errors[0]!.recoverable).toBe(false);
+    await session.close();
+  });
+
+  it('closes while connect is still pending', async () => {
+    live.callbackErrors.push(new Error('never reported'));
+    const session = model({
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 0 },
+    }).session();
+    await session.close();
+  });
+
+  it('downmixes stereo input to mono before resampling', async () => {
+    const session = model().session();
+    await waitFor(() => live.connections.length === 1);
+    const samples = 1600;
+    const data = new Int16Array(samples * 2);
+    for (let i = 0; i < samples; i++) {
+      data[i * 2] = 1000;
+      data[i * 2 + 1] = 3000;
+    }
+    session.pushAudio(new AudioFrame(data, 16000, 2, samples));
+    await session.close();
+    const bytes = Buffer.concat(sentBytes(live.connections[0]!.session));
+    expect(bytes.byteLength).toBe(samples * 2);
+    expect(bytes.readInt16LE(0)).toBe(2000);
+  });
+
+  it('honours an explicit vertexai=false over the environment', async () => {
+    process.env.GOOGLE_GENAI_USE_VERTEXAI = 'true';
+    try {
+      const session = model({ vertexai: false }).session();
+      await waitFor(() => live.clientOptions.length === 1);
+      expect(live.clientOptions[0]!.enterprise).toBe(false);
+      await session.close();
+    } finally {
+      Reflect.deleteProperty(process.env, 'GOOGLE_GENAI_USE_VERTEXAI');
+    }
   });
 
   it.each([

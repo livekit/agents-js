@@ -196,10 +196,13 @@ export class TranslationRoomIO {
     }
 
     this.room.on(RoomEvent.TrackPublished, this.onTrackPublished);
+    this.room.on(RoomEvent.TrackUnpublished, this.onTrackUnpublished);
     this.room.on(RoomEvent.ParticipantConnected, this.onParticipantConnected);
     this.room.on(RoomEvent.ParticipantDisconnected, this.onParticipantDisconnected);
     this.room.on(RoomEvent.ConnectionStateChanged, this.onConnectionStateChanged);
     if (this.room.isConnected) this.onConnectionStateChanged(ConnectionState.CONN_CONNECTED);
+    // Startup failures reject `ready`; avoid an unhandled rejection when nobody is waiting.
+    this.ready.await.catch(() => {});
     this.initTask = Task.from((controller) => this.init(controller.signal));
 
     if (this.audioInput) this.session.input.audio = this.audioInput;
@@ -223,18 +226,35 @@ export class TranslationRoomIO {
   private async closeImpl(): Promise<void> {
     this._abort();
     this.room.off(RoomEvent.TrackPublished, this.onTrackPublished);
+    this.room.off(RoomEvent.TrackUnpublished, this.onTrackUnpublished);
     this.room.off(RoomEvent.ParticipantConnected, this.onParticipantConnected);
     this.room.off(RoomEvent.ParticipantDisconnected, this.onParticipantDisconnected);
     this.room.off(RoomEvent.ConnectionStateChanged, this.onConnectionStateChanged);
     this.session.off('user_input_transcribed', this.onInputTranscribed);
-    await this.initTask?.cancelAndWait();
-    await this.transcriptTail.catch(() => {});
-    await this._audioInput?.close();
-    await this.synchronizer?.close();
-    await Promise.allSettled(this.metadataTasks);
-    this.metadataTasks.clear();
-    await Promise.all([this.inputTranscriptOutput?.close(), this.outputTranscriptOutput?.close()]);
-    await this.participantAudioOutput?.close();
+    if (!this.ready.done) this.ready.reject(new Error('translation room IO closed'));
+
+    // Every release step runs even if an earlier one (e.g. a failed startup) rejected.
+    const steps: Array<() => Promise<unknown> | undefined> = [
+      // A startup failure is already surfaced through `waitForReady`.
+      () => this.initTask?.cancelAndWait().catch(() => {}),
+      () => this.transcriptTail.catch(() => {}),
+      () => this._audioInput?.close(),
+      () => this.synchronizer?.close(),
+      async () => {
+        await Promise.allSettled(this.metadataTasks);
+        this.metadataTasks.clear();
+      },
+      () =>
+        Promise.all([this.inputTranscriptOutput?.close(), this.outputTranscriptOutput?.close()]),
+      () => this.participantAudioOutput?.close(),
+    ];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        this.logger.error({ error }, 'failed to release translation room IO resource');
+      }
+    }
   }
 
   /** Room-created source audio input, or `null` when disabled. */
@@ -468,22 +488,41 @@ export class TranslationRoomIO {
   }
 
   private async init(signal: AbortSignal): Promise<void> {
+    try {
+      await this.runInit(signal);
+    } catch (error) {
+      if (!this.ready.done)
+        this.ready.reject(error instanceof Error ? error : new Error(`${error}`));
+      throw error;
+    }
+  }
+
+  /** Whether translated audio is tied to a room source track (vs. caller-fed input). */
+  private get hasRoomSource(): boolean {
+    return this._audioInput !== null || this.trackSid !== null || this.participantIdentity !== null;
+  }
+
+  private async runInit(signal: AbortSignal): Promise<void> {
     await Promise.race([this.roomConnected.await, this.waitForAbort(signal)]);
     if (signal.aborted) return;
-    for (const participant of this.room.remoteParticipants.values()) {
-      this.onParticipantConnected(participant);
-    }
-    const linked = await Promise.race([this.trackAvailable.await, this.waitForAbort(signal)]);
-    if (!linked || signal.aborted) return;
 
-    if (this.resolveOption(this.options.textOutput)) {
-      this.inputTranscriptOutput = this.createTranscriptionOutput({
-        isDeltaStream: false,
-        participant: linked.participant.identity,
-        track: linked.publication.sid,
-      });
+    // Caller-fed audio has no room source to wait for: publish the output as soon as connected.
+    if (this.hasRoomSource) {
+      for (const participant of this.room.remoteParticipants.values()) {
+        this.onParticipantConnected(participant);
+      }
+      const linked = await Promise.race([this.trackAvailable.await, this.waitForAbort(signal)]);
+      if (!linked || signal.aborted) return;
+
+      if (this.resolveOption(this.options.textOutput)) {
+        this.inputTranscriptOutput = this.createTranscriptionOutput({
+          isDeltaStream: false,
+          participant: linked.participant.identity,
+          track: linked.publication.sid,
+        });
+      }
+      this.applyLink(linked);
     }
-    this.applyLink(linked);
     if (this.outputTranscriptOutput) {
       for (const sink of this.outputTranscriptOutput._sinks) {
         if (
@@ -555,6 +594,20 @@ export class TranslationRoomIO {
     const linked = { publication, participant };
     this.trackAvailable.resolve(linked);
     if (this.initTask?.done) this.applyLink(linked);
+  };
+
+  private onTrackUnpublished = (
+    publication: RemoteTrackPublication,
+    participant: RemoteParticipant,
+  ): void => {
+    // An exact SID selection stays pinned; only automatic selection reselects a source.
+    if (this.trackSid !== null) return;
+    const linked = this.linkedTrack;
+    if (!linked || linked.publication.sid !== publication.sid) return;
+    this.trackAvailable = new Future();
+    for (const candidate of participant.trackPublications.values()) {
+      if (candidate.sid !== publication.sid) this.onTrackPublished(candidate, participant);
+    }
   };
 
   private onParticipantDisconnected = (participant: RemoteParticipant): void => {
