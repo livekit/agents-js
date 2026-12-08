@@ -39,6 +39,11 @@ import { z } from 'zod';
 // @public
 export type ChatModels = 'claude-3-5-sonnet-20241022' | 'claude-3-5-haiku-20241022' | 'claude-3-haiku-20240307' | 'claude-3-7-sonnet-20250219' | 'claude-sonnet-4-20250514' | 'claude-sonnet-4-6' | 'claude-opus-4-20250514' | 'claude-opus-4-1-20250805' | 'claude-opus-4-6' | (string & Record<never, never>);
 
+// Warning: (ae-missing-release-tag) "Effort" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "LLM" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents-plugin-anthropic" does not have an export "llm"
@@ -75,6 +80,7 @@ export interface LLMOptions {
     apiKey?: string;
     baseURL?: string;
     client?: Anthropic;
+    effort?: Effort;
     maxRetries?: number;
     maxTokens?: number;
     model: string | ChatModels;
@@ -94,7 +100,7 @@ export class LLMStream extends llm.LLMStream {
 
 // Warnings were encountered during analysis:
 //
-// src/llm.ts:220:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/llm.ts:222:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
