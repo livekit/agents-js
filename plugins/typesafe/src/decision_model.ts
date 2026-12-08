@@ -116,7 +116,8 @@ export class DecisionModel extends llm.DecisionModel {
         await response.body?.cancel().catch(() => {});
         const { status } = response;
         const readRetryHint =
-          status === 429 || (!openRouter && (status === 408 || (status >= 500 && status < 600)));
+          status === 429 ||
+          (!openRouter && (status === 408 || status === 499 || (status >= 500 && status < 600)));
         throw new APIStatusError({
           message: 'TypeSafe decision request failed',
           options: {

@@ -2,16 +2,19 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { trace } from '@opentelemetry/api';
-import { APIConnectionError, APIError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError } from '../_exceptions.js';
 import { log } from '../log.js';
 import { recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import type { ChatContext } from './chat_context.js';
 import {
   type Decision,
+  type DecisionConnectOptions,
   DecisionModel,
   type DecisionModelCallbacks,
   DecisionResponse,
+  MAX_RETRY_AFTER_MS,
+  beforeDecisionAttempt,
   copyDecisions,
   formatTranscript,
   validateDecisions,
@@ -53,7 +56,8 @@ function name(model: DecisionModel): string {
  * Sends a batch of decisions to the next decision model when the current one fails.
  *
  * Models are tried in order. A failed model is skipped until a background copy of a request
- * succeeds on it. Partial decision errors are returned without falling back.
+ * succeeds on it. Long provider retry hints defer recovery until the requested time has passed.
+ * Partial decision errors are returned without falling back.
  */
 export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFallbackCallbacks> {
   readonly attemptTimeoutMs: number;
@@ -62,6 +66,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
 
   readonly #models: readonly DecisionModel[];
   private readonly status: ModelStatus[];
+  private readonly retryNotBefore = new WeakMap<DecisionModel, number>();
   private readonly logger = log();
   private readonly forwardMetrics: DecisionModelCallbacks['metrics_collected'] = (metrics) =>
     this.emit('metrics_collected', metrics);
@@ -98,8 +103,11 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
   }
 
   private nextInstance(): DecisionModel {
-    const index = this.status.findIndex((status) => status.available);
-    return this.#models[index === -1 ? 0 : index]!;
+    const index = this.status.findIndex(
+      (status, index) => status.available && !this.isCoolingDown(this.#models[index]!),
+    );
+    if (index >= 0) return this.#models[index]!;
+    return this.#models.find((model) => !this.isCoolingDown(model)) ?? this.#models[0]!;
   }
 
   override get model(): string {
@@ -160,23 +168,43 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
   private async evaluateImpl(
     input: string,
     decisions: Readonly<Record<string, Decision>>,
-    connOptions: APIConnectOptions,
+    connOptions: DecisionConnectOptions,
     abortSignal?: AbortSignal,
   ): Promise<DecisionResponse> {
     const started = performance.now();
-    const allFailed = this.status.every((status) => !status.available);
-    if (allFailed) this.logger.error('all decision models are unavailable, retrying...');
+    const allFailed = this.status.every(
+      (status, index) => !status.available || this.isCoolingDown(this.#models[index]!),
+    );
+    if (allFailed) this.logger.error('all decision models are unavailable');
 
     for (let index = 0; index < this.#models.length; index++) {
       abortSignal?.throwIfAborted();
+      connOptions[beforeDecisionAttempt]?.();
       const model = this.#models[index]!;
       const status = this.status[index]!;
+      if (this.isCoolingDown(model)) continue;
+      const modelOptions: DecisionConnectOptions = {
+        ...connOptions,
+        [beforeDecisionAttempt]: () => {
+          connOptions[beforeDecisionAttempt]?.();
+          if (this.isCoolingDown(model)) {
+            throw new APIError('decision model is waiting to retry', { retryable: false });
+          }
+        },
+      };
       if (status.available || allFailed) {
         let response: DecisionResponse | undefined;
         try {
-          response = await model.evaluate({ input, decisions, connOptions, abortSignal });
+          response = await model.evaluate({
+            input,
+            decisions,
+            connOptions: modelOptions,
+            abortSignal,
+          });
         } catch (error) {
           if (abortSignal?.aborted) throw abortSignal.reason;
+          connOptions[beforeDecisionAttempt]?.();
+          this.deferRecovery(model, error);
           if (error instanceof APIError) {
             this.logger.warn({ model: name(model), error }, 'failed, switching decision model');
           } else {
@@ -188,7 +216,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
           this.setAvailable(model, status, false);
         }
         if (response) {
-          this.setAvailable(model, status, true);
+          if (!this.isCoolingDown(model)) this.setAvailable(model, status, true);
           trace.getActiveSpan()?.setAttributes({
             [traceTypes.ATTR_FALLBACK_LABEL]: model.label(),
             [traceTypes.ATTR_FALLBACK_INDEX]: index,
@@ -196,7 +224,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
           return response;
         }
       }
-      this.tryRecovery(model, status, input, decisions, connOptions);
+      this.tryRecovery(model, status, input, decisions, modelOptions);
     }
 
     const names = this.#models.map(name);
@@ -206,6 +234,18 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
         1000
       ).toFixed(2)} seconds`,
     });
+  }
+
+  private isCoolingDown(model: DecisionModel): boolean {
+    return (this.retryNotBefore.get(model) ?? 0) > performance.now();
+  }
+
+  private deferRecovery(model: DecisionModel, error: unknown): void {
+    if (!(error instanceof APIStatusError) || !error.retryable) return;
+    const retryAfterMs = error.retryAfterMs;
+    if (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_AFTER_MS) return;
+    const retryAt = performance.now() + retryAfterMs;
+    this.retryNotBefore.set(model, Math.max(retryAt, this.retryNotBefore.get(model) ?? 0));
   }
 
   private setAvailable(model: DecisionModel, status: ModelStatus, available: boolean): void {
@@ -230,14 +270,14 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     decisions: Readonly<Record<string, Decision>>,
     connOptions: APIConnectOptions,
   ): void {
-    if (this.closed || status.recoveringTask) return;
+    if (this.closed || status.recoveringTask || this.isCoolingDown(model)) return;
     const controller = new AbortController();
     status.recoveryController = controller;
     status.recoveringTask = Promise.resolve()
       .then(() =>
         tracer.startActiveSpan(
           async () => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || this.isCoolingDown(model)) return;
             try {
               await model.evaluate({
                 input,
@@ -245,12 +285,13 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
                 connOptions,
                 abortSignal: controller.signal,
               });
-              if (!this.closed) {
+              if (!this.closed && !this.isCoolingDown(model)) {
                 this.logger.info({ model: name(model) }, 'decision model recovered');
                 this.setAvailable(model, status, true);
               }
             } catch (error) {
               if (!controller.signal.aborted) {
+                this.deferRecovery(model, error);
                 this.logger.debug({ model: name(model), error }, 'decision model recovery failed');
               }
             }

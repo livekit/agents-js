@@ -308,19 +308,20 @@ describe('DecisionModel', () => {
   });
 
   it.each([
-    ['2', 2000],
-    ['Thu, 01 Jan 2026 00:00:02 GMT', 2000],
-    ['invalid', 100],
+    [429, '2', 2000],
+    [429, 'Thu, 01 Jan 2026 00:00:02 GMT', 2000],
+    [429, 'invalid', 100],
+    [499, '2', 100],
   ])(
-    'waits for the applicable rate-limit delay with Retry-After %s',
-    async (header, expectedMs) => {
+    'uses the applicable delay after OpenRouter status %i with Retry-After %s',
+    async (status, header, expectedMs) => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       const [model, fetchMock] = modelFor(responseBody());
       const cancel = vi.fn(async () => {});
       fetchMock.mockResolvedValueOnce({
         ok: false,
-        status: 429,
+        status,
         headers: new Headers({ 'retry-after': header }),
         body: { cancel },
       });
@@ -341,6 +342,8 @@ describe('DecisionModel', () => {
 
   it.each([
     [529, { 'retry-after': '5' }, 5000],
+    [499, { 'retry-after': '5' }, 5000],
+    [499, { 'retry-after-ms': '500' }, 500],
     [429, { 'retry-after': '3', 'retry-after-ms': '500' }, 500],
     [429, { 'retry-after': '2', 'retry-after-ms': 'invalid' }, 2000],
   ] as const)(

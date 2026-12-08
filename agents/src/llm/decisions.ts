@@ -362,7 +362,16 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
-const MAX_RETRY_AFTER_MS = 60_000;
+/** The largest provider retry hint an automatic decision retry will honor. @internal */
+export const MAX_RETRY_AFTER_MS = 60_000;
+
+/** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
+export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
+
+/** @internal */
+export type DecisionConnectOptions = APIConnectOptions & {
+  [beforeDecisionAttempt]?: () => void;
+};
 
 export type DecisionModelCallbacks = {
   ['metrics_collected']: (metrics: DecisionMetrics) => void;
@@ -447,9 +456,11 @@ export abstract class DecisionModel<
           }
 
           const started = performance.now();
+          const beforeAttempt = (connOptions as DecisionConnectOptions)[beforeDecisionAttempt];
           let response: DecisionResponse | undefined;
           for (let attempt = 0; attempt <= connOptions.maxRetry; attempt++) {
             abortSignal?.throwIfAborted();
+            beforeAttempt?.();
             const abortController = new AbortController();
             const signal = abortSignal
               ? AbortSignal.any([abortSignal, abortController.signal])
