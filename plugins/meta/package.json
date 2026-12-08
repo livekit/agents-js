@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-meta",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "Meta Muse Voice Transcribe plugin for LiveKit Agents for Node.js",
   "main": "dist/index.js",
