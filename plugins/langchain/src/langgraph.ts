@@ -182,6 +182,8 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
     const tracker = trackRun(randomUUID());
     try {
       await previous;
+      // cancelled while it waited: the graph never sees this turn
+      if (this.abortController.signal.aborted) return;
       await this.#stream(graph, config, tracker);
     } finally {
       void tracker.settled().then(settle);
@@ -211,10 +213,13 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
 
     try {
       if (checkpointed) start = await this.#startPoint();
+      // cancelled while reading the thread: nothing was sent, so there is nothing to undo
+      if (this.abortController.signal.aborted) return;
       input = this.#toInput(checkpointed && !replacesMessages(graph), start.values);
       const runConfig = tracker
         ? mergeConfigs(start.config, { callbacks: [tracker.handler], runId: tracker.runId })
         : start.config;
+      tracker?.start();
       const stream = await graph.stream(
         { messages: input.messages },
         { ...runConfig, context, streamMode, subgraphs, signal: this.abortController.signal },
@@ -323,7 +328,7 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
     const graphReplies = delta ? this.#graphReplies(stored) : [];
     let nextReply = 0;
     const input: GraphInput = { messages: [], sent: [], absorbed: [] };
-    const last = this.chatCtx.items.at(-1);
+    const turn = lastTurn(this.chatCtx.items);
     for (const msg of this.chatCtx.items) {
       if (msg.type !== 'message') continue;
       const content = msg.rawTextContent;
@@ -346,8 +351,7 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
         input.messages.push(new AIMessage({ content, id }));
       } else if (msg.role === 'user') {
         input.messages.push(new HumanMessage({ content, id }));
-        // the run answers the user message that ends the chat context
-        if (msg === last) input.userId = id;
+        if (msg === turn) input.userId = id;
       } else if (msg.role === 'system' || msg.role === 'developer') {
         input.messages.push(new SystemMessage({ content, id }));
       } else {
@@ -379,28 +383,45 @@ interface GraphInput {
   messages: BaseMessage[];
   sent: [id: string, text: string][];
   absorbed: [id: string, replyId: string][];
-  /** The user message the run answers, if the chat context ends with one. */
+  /** The user message the run answers, if the conversation ends with one. */
   userId?: string;
+}
+
+/**
+ * The last conversational item: trailing system or developer messages (e.g. the expressive markup
+ * guide) and handoff or config records are skipped. A user message here is the one the run answers.
+ */
+function lastTurn(items: llm.ChatItem[]): llm.ChatItem | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.type === 'agent_handoff' || item.type === 'agent_config_update') continue;
+    if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) continue;
+    return item;
+  }
+  return undefined;
 }
 
 interface RunTracker {
   runId: string;
   handler: CallbackHandlerMethods;
+  /** Marks that `graph.stream()` was called, so a graph run exists and will report its end. */
+  start(): void;
   /** Resolves once the graph run has ended and finished writing, or right away if it never started. */
   settled(): Promise<void>;
 }
 
 /** Tracks one graph run through its callbacks, which report its end after its last write. */
 function trackRun(runId: string): RunTracker {
+  // set when the graph is called, not from the start callback, which may be delivered late
   let started = false;
   let end!: () => void;
   const ended = new Promise<void>((resolve) => (end = resolve));
   return {
     runId,
+    start: () => {
+      started = true;
+    },
     handler: {
-      handleChainStart: (_chain, _inputs, id) => {
-        if (id === runId) started = true;
-      },
       handleChainEnd: (_outputs, id) => {
         if (id === runId) end();
       },

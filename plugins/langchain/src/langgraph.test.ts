@@ -638,6 +638,64 @@ describe('LLMAdapter', () => {
         });
       });
 
+      it('undoes a discarded run whose chat context ends with system instructions', async () => {
+        const { graph, state } = bookingGraph();
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('hi');
+        for await (const _ of adapter.chat({ chatCtx }));
+        chatCtx.addMessage({ role: 'assistant', content: 'step 1' });
+
+        // expressive TTS appends its markup guide after the draft transcript
+        const early = chatCtx.copy();
+        early.addMessage({ role: 'user', content: 'book Thursday' });
+        early.addMessage({ role: 'system', content: 'Use <expr/> tags.' });
+        await abortedTurn(adapter, state, early);
+
+        chatCtx.addMessage({ role: 'user', content: 'book Friday' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        const v = await values(graph);
+        expect(v.bookingStep).toBe(2);
+        expect(v.log).toEqual(['hi', 'book Friday']);
+        expect(v.messages).not.toContain('book Thursday');
+      });
+
+      it('never runs the graph for a turn cancelled while it waits for the previous run', async () => {
+        const saver = new SlowSaver();
+        const { graph, state } = bookingGraph(saver);
+        const inputs: string[][] = [];
+        const stream = graph.stream.bind(graph);
+        graph.stream = ((input: { messages: BaseMessage[] }, options) => {
+          inputs.push(input.messages.map((m) => m.text));
+          return stream(input, options);
+        }) as typeof graph.stream;
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('hi');
+
+        // a first draft is cancelled and settles slowly
+        const first = chatCtx.copy();
+        first.addMessage({ role: 'user', content: 'book' });
+        state.held = true;
+        saver.delay = 150;
+        const draft1 = adapter.chat({ chatCtx: first });
+        await draft1.next();
+        draft1.close();
+        state.held = false;
+
+        // a second draft queues behind it and is cancelled before it starts
+        const second = chatCtx.copy();
+        second.addMessage({ role: 'user', content: 'book Thursday' });
+        const draft2 = adapter.chat({ chatCtx: second });
+        await new Promise((r) => setTimeout(r, 10));
+        draft2.close();
+        saver.delay = 0;
+
+        chatCtx.addMessage({ role: 'user', content: 'book Friday' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        expect(inputs.flat()).not.toContain('book Thursday');
+      });
+
       it('keeps an interrupted run whose user message the session kept', async () => {
         const { graph, state } = bookingGraph();
         const adapter = new LLMAdapter({ graph, config: thread });
