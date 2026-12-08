@@ -22,7 +22,7 @@ import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
 import { RemoteParticipant } from '@livekit/rtc-node';
 import { Room } from '@livekit/rtc-node';
-import type { RunnableConfig } from '@langchain/core/runnables';
+import { RunnableConfig } from '@langchain/core/runnables';
 import { Span } from '@opentelemetry/api';
 import type { TextStreamInfo } from '@livekit/rtc-node';
 import { Throws } from '@livekit/throws-transformer/throws';
@@ -91,7 +91,7 @@ export type StreamMode = 'messages' | 'custom';
 
 // Warnings were encountered during analysis:
 //
-// src/langgraph.ts:141:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/langgraph.ts:165:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

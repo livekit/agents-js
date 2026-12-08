@@ -440,6 +440,30 @@ describe('LLMAdapter', () => {
       expect(seen[1]).toEqual(['book the flight for Friday', 'ok']);
     });
 
+    it('sends the full conversation to a graph whose messages channel replaces its value', async () => {
+      const seen: string[][] = [];
+      const graph = new StateGraph(Annotation.Root({ messages: Annotation<BaseMessage[]>() }))
+        .addNode('chat', (state, config: LangGraphRunnableConfig) => {
+          seen.push(state.messages.map((m) => m.text));
+          config.writer?.('ok');
+          return {};
+        })
+        .addEdge(START, 'chat')
+        .addEdge('chat', END)
+        .compile({ checkpointer: new MemorySaver() });
+      const adapter = new LLMAdapter({ graph, config: thread, streamMode: 'custom' });
+
+      const chatCtx = new llm.ChatContext();
+      chatCtx.addMessage({ role: 'system', content: 'Be brief.' });
+      chatCtx.addMessage({ role: 'user', content: "I'm flying from Boston" });
+      for await (const _ of adapter.chat({ chatCtx }));
+      chatCtx.addMessage({ role: 'assistant', content: 'ok' });
+      chatCtx.addMessage({ role: 'user', content: 'to Paris' });
+      for await (const _ of adapter.chat({ chatCtx }));
+
+      expect(seen[1]).toEqual(['Be brief.', "I'm flying from Boston", 'ok', 'to Paris']);
+    });
+
     describe('aborted runs', () => {
       const BookingState = Annotation.Root({
         ...MessagesAnnotation.spec,
@@ -451,7 +475,25 @@ describe('LLMAdapter', () => {
        * `chat` stores a reply and changes every field; `hold` then blocks while `held` is set, so a
        * run can be aborted after the graph has stored its changes.
        */
-      function bookingGraph() {
+      /** A `MemorySaver` whose reads and writes take `delay` ms, as set when each one starts. */
+      class SlowSaver extends MemorySaver {
+        delay = 0;
+        async #wait() {
+          const delay = this.delay;
+          if (delay) await new Promise((r) => setTimeout(r, delay));
+        }
+        override async getTuple(...args: Parameters<MemorySaver['getTuple']>) {
+          const tuple = await super.getTuple(...args); // read now, answer late
+          await this.#wait();
+          return tuple;
+        }
+        override async put(...args: Parameters<MemorySaver['put']>) {
+          await this.#wait();
+          return super.put(...args);
+        }
+      }
+
+      function bookingGraph(saver: MemorySaver = new MemorySaver()) {
         const state = { held: false, aborted: false };
         const graph = new StateGraph(BookingState)
           .addNode('chat', (s) => ({
@@ -472,7 +514,7 @@ describe('LLMAdapter', () => {
           .addEdge(START, 'chat')
           .addEdge('chat', 'hold')
           .addEdge('hold', END)
-          .compile({ checkpointer: new MemorySaver() });
+          .compile({ checkpointer: saver });
         return { graph, state };
       }
 
@@ -534,6 +576,65 @@ describe('LLMAdapter', () => {
           messages: ['book the flight for Friday', 'step 1'],
           bookingStep: 1,
           log: ['book the flight for Friday'],
+        });
+      });
+
+      it('undoes a discarded run that also resent an interrupted message', async () => {
+        const { graph, state } = bookingGraph();
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('find a flight');
+        await abortedTurn(adapter, state, chatCtx); // interrupted; the session keeps the message
+
+        const early = chatCtx.copy();
+        early.addMessage({ role: 'user', content: 'Thursday' });
+        await abortedTurn(adapter, state, early); // resends "find a flight", then is discarded
+
+        chatCtx.addMessage({ role: 'user', content: 'Friday' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        expect(await values(graph)).toEqual({
+          messages: ['find a flight', 'step 1', 'Friday', 'step 2'],
+          bookingStep: 2,
+          log: ['find a flight', 'Friday'],
+        });
+      });
+
+      it('waits for a cancelled run to settle before the next run starts', async () => {
+        const saver = new SlowSaver();
+        const { graph } = bookingGraph(saver);
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('hi');
+        for await (const _ of adapter.chat({ chatCtx }));
+        chatCtx.addMessage({ role: 'assistant', content: 'step 1' });
+
+        // the discarded run is closed while it is still reading the thread and writing
+        const early = chatCtx.copy();
+        early.addMessage({ role: 'user', content: 'book the flight' });
+        saver.delay = 200;
+        const discarded = adapter.chat({ chatCtx: early });
+        await new Promise((r) => setTimeout(r, 50));
+        discarded.close();
+        saver.delay = 0;
+
+        // the replacement starts right away
+        chatCtx.addMessage({ role: 'user', content: 'book it for Friday' });
+        for await (const _ of adapter.chat({ chatCtx }));
+        await new Promise((r) => setTimeout(r, 300)); // the discarded run settles
+        chatCtx.addMessage({ role: 'assistant', content: 'step 2' });
+        chatCtx.addMessage({ role: 'user', content: 'make it refundable' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        expect(await values(graph)).toEqual({
+          messages: [
+            'hi',
+            'step 1',
+            'book it for Friday',
+            'step 2',
+            'make it refundable',
+            'step 3',
+          ],
+          bookingStep: 3,
+          log: ['hi', 'book it for Friday', 'make it refundable'],
         });
       });
 

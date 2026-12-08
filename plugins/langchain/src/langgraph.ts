@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import {
   AIMessage,
   type BaseMessage,
@@ -9,13 +10,14 @@ import {
   SystemMessage,
   type UsageMetadata,
 } from '@langchain/core/messages';
-import type { RunnableConfig } from '@langchain/core/runnables';
+import { type RunnableConfig, mergeConfigs } from '@langchain/core/runnables';
 import {
   type APIConnectOptions,
   DEFAULT_API_CONNECT_OPTIONS,
   llm,
   shortuuid,
 } from '@livekit/agents';
+import { randomUUID } from 'node:crypto';
 
 /**
  * LangGraph stream modes the adapter can turn into speech.
@@ -67,12 +69,34 @@ interface ThreadState {
   aborted?: {
     /** The checkpoint the run started from; `undefined` if the thread was empty. */
     checkpointId?: string;
-    /** User messages the run sent. */
-    userIds: string[];
+    /** The user message the run answered. */
+    userId: string;
   };
+  /**
+   * Resolves once the last run has finished its bookkeeping and the graph has finished writing
+   * checkpoints. Runs on one thread wait for it, so they never overlap.
+   */
+  settled: Promise<void>;
 }
 
-const newThreadState = (): ThreadState => ({ sent: new Map(), absorbed: new Map() });
+const newThreadState = (): ThreadState => ({
+  sent: new Map(),
+  absorbed: new Map(),
+  settled: Promise.resolve(),
+});
+
+/** Channels that replace their value on each write instead of merging into it. */
+const REPLACING_CHANNELS = new Set([
+  'LastValue',
+  'LastValueAfterFinish',
+  'AnyValue',
+  'EphemeralValue',
+  'UntrackedValue',
+]);
+
+// ponytail: a graph run that never reports its end (a custom `LangGraphLike`) holds the next run
+// for at most this long.
+const SETTLE_TIMEOUT_MS = 5000;
 
 // kept outside the classes so it is not part of the public API
 const threadByAdapter = new WeakMap<llm.LLM, ThreadState>();
@@ -146,7 +170,32 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
   }
 
   protected async run(): Promise<void> {
-    const { graph, config, context, subgraphs, streamMode } = this.#opts;
+    const { graph, config } = this.#opts;
+    if (!hasCheckpointer(graph)) return this.#stream(graph, config, undefined);
+
+    // A cancelled run keeps writing checkpoints after it is closed, so the next run on the thread
+    // waits for it before choosing where to start.
+    const previous = this.#thread.settled;
+    let settle!: () => void;
+    this.#thread.settled = new Promise((resolve) => (settle = resolve));
+    // a fresh id per run: a config's fixed `runId` would let a late run's end settle the next one
+    const tracker = trackRun(randomUUID());
+    try {
+      await previous;
+      await this.#stream(graph, config, tracker);
+    } finally {
+      void tracker.settled().then(settle);
+    }
+  }
+
+  /** Runs the graph once. `tracker` is set for a checkpointed graph. */
+  async #stream(
+    graph: LangGraphLike,
+    config: RunnableConfig | undefined,
+    tracker: RunTracker | undefined,
+  ): Promise<void> {
+    const checkpointed = tracker !== undefined;
+    const { context, subgraphs, streamMode } = this.#opts;
     const multi = Array.isArray(streamMode);
     const usage: llm.CompletionUsage = {
       completionTokens: 0,
@@ -157,16 +206,18 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
       totalTokens: 0,
     };
     let hasUsage = false;
-    const checkpointed = hasCheckpointer(graph);
     let input: GraphInput | undefined;
     let start: { config?: RunnableConfig; values?: unknown; checkpointId?: string } = { config };
 
     try {
       if (checkpointed) start = await this.#startPoint();
-      input = this.#toInput(checkpointed, start.values);
+      input = this.#toInput(checkpointed && !replacesMessages(graph), start.values);
+      const runConfig = tracker
+        ? mergeConfigs(start.config, { callbacks: [tracker.handler], runId: tracker.runId })
+        : start.config;
       const stream = await graph.stream(
         { messages: input.messages },
-        { ...start.config, context, streamMode, subgraphs, signal: this.abortController.signal },
+        { ...runConfig, context, streamMode, subgraphs, signal: this.abortController.signal },
       );
       this.#thread.aborted = undefined;
 
@@ -212,8 +263,8 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
       // Nothing is recorded: the run may not have stored its input, so that input is sent again
       // next turn, and resending a message the graph still holds replaces it by id. The start
       // point is kept so the next run can undo this one if the session discards it.
-      if (checkpointed && input) {
-        this.#thread.aborted = { checkpointId: start.checkpointId, userIds: input.userIds };
+      if (checkpointed && input?.userId) {
+        this.#thread.aborted = { checkpointId: start.checkpointId, userId: input.userId };
       }
       return;
     }
@@ -235,8 +286,7 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
   }> {
     const { graph, config } = this.#opts;
     const aborted = this.#thread.aborted;
-    const ids = new Set(this.chatCtx.items.map((item) => item.id));
-    if (aborted?.userIds.length && !aborted.userIds.some((id) => ids.has(id))) {
+    if (aborted && !this.chatCtx.items.some((item) => item.id === aborted.userId)) {
       if (aborted.checkpointId) {
         const forked: RunnableConfig = {
           ...config,
@@ -260,15 +310,20 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
     };
   }
 
-  /** Converts the chat context to the graph's `{ messages }` input. */
-  #toInput(checkpointed: boolean, stored: unknown): GraphInput {
+  /**
+   * Converts the chat context to the graph's `{ messages }` input. With `delta`, the graph merges
+   * input into the messages it stores, so only what it doesn't hold is sent. Otherwise the whole
+   * conversation is sent, as the input replaces what the graph stored.
+   */
+  #toInput(delta: boolean, stored: unknown): GraphInput {
     // A checkpointed graph already stores its own replies, and the chat context's copies have
     // different ids, so the messages reducer would keep both. Each stored reply absorbs at most
     // one copy, in order; an interrupted copy is a prefix of the stored reply. Other assistant
     // turns (e.g. session.say()) are sent.
-    const graphReplies = checkpointed ? this.#graphReplies(stored) : [];
+    const graphReplies = delta ? this.#graphReplies(stored) : [];
     let nextReply = 0;
-    const input: GraphInput = { messages: [], sent: [], absorbed: [], userIds: [] };
+    const input: GraphInput = { messages: [], sent: [], absorbed: [] };
+    const last = this.chatCtx.items.at(-1);
     for (const msg of this.chatCtx.items) {
       if (msg.type !== 'message') continue;
       const content = msg.rawTextContent;
@@ -276,10 +331,7 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
       const id = msg.id;
       // A checkpointed graph keeps what it was given, or removed it on purpose, so only new
       // messages and messages whose text changed are sent.
-      if (
-        checkpointed &&
-        (this.#thread.sent.get(id) === content || this.#thread.absorbed.has(id))
-      ) {
+      if (delta && (this.#thread.sent.get(id) === content || this.#thread.absorbed.has(id))) {
         continue;
       }
       if (msg.role === 'assistant') {
@@ -294,7 +346,8 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
         input.messages.push(new AIMessage({ content, id }));
       } else if (msg.role === 'user') {
         input.messages.push(new HumanMessage({ content, id }));
-        input.userIds.push(id);
+        // the run answers the user message that ends the chat context
+        if (msg === last) input.userId = id;
       } else if (msg.role === 'system' || msg.role === 'developer') {
         input.messages.push(new SystemMessage({ content, id }));
       } else {
@@ -326,8 +379,53 @@ interface GraphInput {
   messages: BaseMessage[];
   sent: [id: string, text: string][];
   absorbed: [id: string, replyId: string][];
-  /** User messages in `messages`. */
-  userIds: string[];
+  /** The user message the run answers, if the chat context ends with one. */
+  userId?: string;
+}
+
+interface RunTracker {
+  runId: string;
+  handler: CallbackHandlerMethods;
+  /** Resolves once the graph run has ended and finished writing, or right away if it never started. */
+  settled(): Promise<void>;
+}
+
+/** Tracks one graph run through its callbacks, which report its end after its last write. */
+function trackRun(runId: string): RunTracker {
+  let started = false;
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => (end = resolve));
+  return {
+    runId,
+    handler: {
+      handleChainStart: (_chain, _inputs, id) => {
+        if (id === runId) started = true;
+      },
+      handleChainEnd: (_outputs, id) => {
+        if (id === runId) end();
+      },
+      handleChainError: (_error, id) => {
+        if (id === runId) end();
+      },
+    },
+    settled: () =>
+      started
+        ? new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, SETTLE_TIMEOUT_MS);
+            timer.unref();
+            void ended.then(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          })
+        : Promise.resolve(),
+  };
+}
+
+function replacesMessages(graph: LangGraphLike): boolean {
+  const channels = (graph as { channels?: Record<string, { lc_graph_name?: string }> }).channels;
+  const name = channels?.messages?.lc_graph_name;
+  return name !== undefined && REPLACING_CHANNELS.has(name);
 }
 
 interface Spoken {
