@@ -36,6 +36,7 @@ jobs:
           lk --version
       - name: Run simulation
         env:
+          LIVEKIT_LEGACY_AUTH: '1'
           LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
           LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
