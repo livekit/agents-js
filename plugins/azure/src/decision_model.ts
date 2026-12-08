@@ -88,7 +88,7 @@ export class DecisionModel extends BaseDecisionModel {
           options: {
             statusCode: response.status,
             requestId,
-            body: await response.text(),
+            body: await response.text().catch(() => null),
             retryable:
               response.status === 408 ||
               response.status === 429 ||

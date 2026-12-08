@@ -347,6 +347,33 @@ describe('Azure DecisionModel', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('preserves the status and request ID when an authentication error body is interrupted', async () => {
+    const { model, fetch } = modelFor({}, 401);
+    const broken = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('response body disconnected'));
+      },
+    });
+    fetch.mockResolvedValueOnce(
+      new Response(broken, { status: 401, headers: { 'x-request-id': 'error-id' } }),
+    );
+
+    await expect(
+      model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      }),
+    ).rejects.toMatchObject({
+      name: 'APIStatusError',
+      statusCode: 401,
+      requestId: 'error-id',
+      body: null,
+      retryable: false,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('does not retry a non-JSON success response', async () => {
     const { model, fetch } = modelFor({});
     fetch.mockResolvedValueOnce(new Response('<html>', { status: 200 }));
