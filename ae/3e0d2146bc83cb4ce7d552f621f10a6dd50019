@@ -1,0 +1,28 @@
+plugins/typesafe/README.md
+  s_a32d1e07e19d9d::t_b129816d22e80c 67-68
+agents/src/llm/decisions.test.ts
+  s_a32d1e07e19d9d::t_3c76afce417cf5 621-623,751,755
+  s_a32d1e07e19d9d::t_a710ba440f0bae 624-630,632-660,756
+agents/src/llm/decision_fallback_adapter.ts
+  s_a32d1e07e19d9d::t_7966e8f2e0c73e 58,245
+agents/src/llm/decisions.ts
+  s_a32d1e07e19d9d::t_7966e8f2e0c73e 365-366
+.changeset/tidy-cats-decide.md
+  s_a32d1e07e19d9d::t_7966e8f2e0c73e 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae3e0d2146bc83cb4ce7d552f621f10a6dd50019",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
