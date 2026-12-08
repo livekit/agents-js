@@ -16,6 +16,7 @@ import {
   ChatMessage,
   FunctionCall,
   FunctionCallOutput,
+  Instructions,
   createImageContent,
 } from './chat_context.js';
 import { DecisionModelFallbackAdapter } from './decision_fallback_adapter.js';
@@ -535,6 +536,25 @@ describe('formatTranscript', () => {
         '[function error: No tables]\n' +
         '[agent handoff: booking -> receptionist]\n' +
         'assistant: I can offer seven. [interrupted]',
+    );
+  });
+
+  it('omits instructions embedded in user and assistant messages', () => {
+    const chatCtx = new ChatContext([
+      new ChatMessage({
+        role: 'user',
+        content: [new Instructions({ audio: 'Speak slowly.' }), 'Book a table.'],
+      }),
+      new ChatMessage({ role: 'user', content: [new Instructions({ audio: 'Hidden.' })] }),
+      new ChatMessage({
+        role: 'assistant',
+        content: ['<expr value="warm"/>I can', new Instructions({ audio: 'Upsell.' }), 'offer it.'],
+      }),
+    ]);
+
+    expect(formatTranscript(chatCtx)).toBe('user: Book a table.\nassistant: I can\noffer it.');
+    expect(formatTranscript(chatCtx, { includeContextEvents: true })).toBe(
+      'user: Book a table.\nassistant: I can\noffer it.',
     );
   });
 });

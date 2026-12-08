@@ -204,6 +204,10 @@ describe('inference.DecisionModel', () => {
 
   it.each([
     ['+01.00', ' 0_1 ', true],
+    ['1.0', '1', true],
+    ['', '1', false],
+    [' ', '1', false],
+    ['1', '1.5', false],
     ['0x1', '1', false],
     ['1', '1e0', false],
   ] as const)(

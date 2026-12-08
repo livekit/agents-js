@@ -6,9 +6,10 @@ import { EventEmitter } from 'node:events';
 import { APIError, APITimeoutError, isAPIError } from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
+import { stripExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
 import { delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
-import type { ChatContext } from './chat_context.js';
+import type { ChatContext, ChatMessage } from './chat_context.js';
 
 export type DecisionKind = 'probability' | 'choice' | 'score';
 
@@ -172,6 +173,14 @@ export class DecisionResponse {
   }
 }
 
+function transcriptText(message: ChatMessage): string | undefined {
+  // Instructions are model-facing prompts, not conversation, so only plain strings count.
+  const parts = message.content.filter((c): c is string => typeof c === 'string');
+  if (parts.length === 0) return undefined;
+  const text = parts.join('\n');
+  return message.role === 'assistant' ? stripExprMarkup(text) : text;
+}
+
 /** @internal */
 export function formatTranscript(
   chatCtx: ChatContext,
@@ -180,9 +189,11 @@ export function formatTranscript(
   const lines: string[] = [];
   for (const item of chatCtx.items) {
     if (item.type === 'message') {
-      if (!['user', 'assistant'].includes(item.role) || !item.textContent) continue;
+      if (!['user', 'assistant'].includes(item.role)) continue;
+      const text = transcriptText(item);
+      if (!text) continue;
       const interrupted = includeContextEvents && item.interrupted ? ' [interrupted]' : '';
-      lines.push(`${item.role}: ${item.textContent}${interrupted}`);
+      lines.push(`${item.role}: ${text}${interrupted}`);
     } else if (!includeContextEvents) {
       continue;
     } else if (item.type === 'function_call') {
