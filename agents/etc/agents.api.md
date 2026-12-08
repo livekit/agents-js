@@ -431,6 +431,21 @@ export class AgentsConsole {
     transport?: SessionTransport;
 }
 
+// @public (undocumented)
+interface AgentSentenceCheckOptions {
+    // (undocumented)
+    decisions: Readonly<Record<string, Decision>>;
+    // (undocumented)
+    input?: GuardrailInput;
+    // (undocumented)
+    onError?: GuardrailOnError;
+    // (undocumented)
+    timeout?: number;
+}
+
+// @public (undocumented)
+type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined | PromiseLike<BlockResponse | undefined>;
+
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
 // @public
@@ -528,6 +543,9 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     _generateReply(options?: Parameters<AgentSession['generateReply']>[0]): SpeechHandle;
     // @internal
     _globalRunState?: RunResult;
+    get guardrail(): DecisionGuardrail | undefined;
+    // @internal
+    _guardrail: DecisionGuardrail | undefined;
     // (undocumented)
     get history(): ChatContext;
     // Warning: (ae-forgotten-export) The symbol "AgentInput" needs to be exported by the entry point index.d.ts
@@ -806,6 +824,19 @@ export interface AgentTaskContext<ResultT = unknown, UserData = unknown> extends
 // @public (undocumented)
 export interface AgentTaskCreateOptions<ResultT = unknown, UserData = any> extends AgentTaskOptions<UserData>, AgentHooks<UserData, AgentTaskContext<ResultT, UserData>> {
 }
+
+// @public (undocumented)
+interface AgentTurnCheckOptions {
+    // (undocumented)
+    decisions: Readonly<Record<string, Decision>>;
+    // (undocumented)
+    input?: GuardrailInput;
+    // (undocumented)
+    timeout?: number;
+}
+
+// @public (undocumented)
+type AgentTurnHandler = (event: GuardrailDecisionEvent) => void | PromiseLike<void>;
 
 // @public
 export interface AgentUpdateOptions {
@@ -2088,6 +2119,21 @@ declare namespace beta {
         WarmTransferTaskOptions,
         InstructionParts,
         Instructions,
+        BlockResponse,
+        DecisionGuardrail,
+        GuardrailDecisionEvent,
+        SteerResponse,
+        AgentSentenceCheckOptions,
+        AgentSentenceHandler,
+        AgentTurnCheckOptions,
+        AgentTurnHandler,
+        DirectToolCalls,
+        GuardrailCheckUpdate,
+        GuardrailHook,
+        GuardrailInput,
+        GuardrailOnError,
+        UserTurnCheckOptions,
+        UserTurnHandler,
         END_CALL_DESCRIPTION,
         createEndCallTool,
         sendDtmfEvents,
@@ -2121,6 +2167,15 @@ interface BlockedReport {
     warnThreshold: number;
     watchdogGap: number;
     windowStart: number;
+}
+
+// @public
+class BlockResponse {
+    constructor(options?: string | {
+        say?: string;
+    });
+    // (undocumented)
+    readonly say?: string;
 }
 
 // @public (undocumented)
@@ -2990,6 +3045,47 @@ interface DecisionEventEnvelope {
     type: 'decision.event';
 }
 
+// @public
+class DecisionGuardrail {
+    constructor(session: AgentSession, options: {
+        model: string | DecisionModel;
+        timeout?: number;
+    });
+    // (undocumented)
+    aclose(): Promise<void>;
+    // @internal
+    _gateAgentSentences(text: AsyncIterable<string | FlushSentinel>, options: {
+        chatCtx: ChatContext;
+        speechId: string;
+        onBlock: (response: BlockResponse) => Promise<void>;
+    }): AsyncGenerator<string | FlushSentinel>;
+    // @internal
+    _hasChecks(hook: GuardrailHook): boolean;
+    // (undocumented)
+    get model(): DecisionModel;
+    // (undocumented)
+    onAgentSentence(options: AgentSentenceCheckOptions): <Handler extends AgentSentenceHandler>(handler: Handler) => Handler;
+    // (undocumented)
+    onAgentTurn(options: AgentTurnCheckOptions): <Handler extends AgentTurnHandler>(handler: Handler) => Handler;
+    // (undocumented)
+    onUserTurn(options: UserTurnCheckOptions): <Handler extends UserTurnHandler>(handler: Handler) => Handler;
+    // @internal
+    _runUserTurnChecks(options: {
+        chatCtx: ChatContext;
+        userMessage: ChatMessage;
+        eager: Map<GuardrailCheck, GuardrailEvaluation>;
+        toolCtx: ToolContext;
+        directToolCalls: boolean;
+    }): Promise<BlockResponse | SteerResponse | undefined>;
+    // Warning: (ae-forgotten-export) The symbol "GuardrailCheck" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "GuardrailEvaluation" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    _takeTurn(): Map<GuardrailCheck, GuardrailEvaluation>;
+    // (undocumented)
+    updateOptions(handler: (...args: never[]) => unknown, options: GuardrailCheckUpdate): void;
+}
+
 // @public (undocumented)
 export type DecisionKind = 'probability' | 'choice' | 'score';
 
@@ -3289,6 +3385,9 @@ export { DelayOptions_2 as DelayOptions }
 interface DescribesOptions {
     describeOptions(): Readonly<Record<string, unknown>>;
 }
+
+// @public (undocumented)
+type DirectToolCalls = string | readonly string[] | Readonly<Record<string, Readonly<JSONObject>>>;
 
 // @internal
 function discardPreparedCloudTracer(jobId: string): void;
@@ -4494,6 +4593,56 @@ type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-f
 interface GoogleTTSOptions {
     style?: string;
 }
+
+// @public (undocumented)
+interface GuardrailCheckUpdate {
+    // (undocumented)
+    decisions?: Readonly<Record<string, Decision>>;
+    // (undocumented)
+    enabled?: boolean;
+    // (undocumented)
+    input?: GuardrailInput;
+    // (undocumented)
+    onError?: GuardrailOnError;
+    // (undocumented)
+    timeout?: number;
+}
+
+// @public (undocumented)
+class GuardrailDecisionEvent {
+    constructor(options: {
+        hook: GuardrailHook;
+        response: DecisionResponse;
+        inputText: string;
+        speechId?: string;
+        itemId?: string;
+    });
+    // (undocumented)
+    get(name: string): DecisionResult['value'] | undefined;
+    // (undocumented)
+    get<T>(name: string, defaultValue: T): DecisionResult['value'] | T;
+    // (undocumented)
+    readonly hook: GuardrailHook;
+    // (undocumented)
+    readonly inputText: string;
+    // (undocumented)
+    readonly itemId?: string;
+    // (undocumented)
+    readonly response: DecisionResponse;
+    // (undocumented)
+    readonly speechId?: string;
+    // (undocumented)
+    readonly type: "guardrail_decision";
+}
+
+// @public (undocumented)
+type GuardrailHook = 'user_turn' | 'agent_sentence' | 'agent_turn';
+
+// @public (undocumented)
+type GuardrailInput = 'turn' | 'history';
+
+// @public (undocumented)
+type GuardrailOnError = 'allow' | 'block';
 
 // @public (undocumented)
 export function handoff(options: {
@@ -8076,6 +8225,26 @@ interface StartSpanOptions {
 // @public
 function steeringInstructions(provider: string, steering: SpeechSteeringOptions): string;
 
+// @public
+class SteerResponse {
+    constructor(options?: {
+        instructions?: string;
+        toolCalls?: DirectToolCalls;
+        toolChoice?: string;
+    });
+    constructor(instructions?: string);
+    // (undocumented)
+    readonly instructions?: string;
+    // @internal
+    get _llmToolChoice(): ToolChoice | undefined;
+    // @internal
+    _toolCallArguments(): Record<string, JSONObject>;
+    // (undocumented)
+    readonly toolCalls?: DirectToolCalls;
+    // (undocumented)
+    readonly toolChoice?: string;
+}
+
 // @public (undocumented)
 function stopMonitoring(monitor?: EventLoopMonitor): void;
 
@@ -9734,6 +9903,20 @@ export type UserTranscriptionTimeoutEvent = {
 };
 
 // @public (undocumented)
+interface UserTurnCheckOptions {
+    // (undocumented)
+    decisions: Readonly<Record<string, Decision>>;
+    // (undocumented)
+    eager?: boolean;
+    // (undocumented)
+    input?: GuardrailInput;
+    // (undocumented)
+    onError?: GuardrailOnError;
+    // (undocumented)
+    timeout?: number;
+}
+
+// @public (undocumented)
 export type UserTurnExceededEvent = {
     type: 'user_turn_exceeded';
     transcript: string;
@@ -9742,6 +9925,9 @@ export type UserTurnExceededEvent = {
     duration: number;
     createdAt: number;
 };
+
+// @public (undocumented)
+type UserTurnHandler = (event: GuardrailDecisionEvent) => BlockResponse | SteerResponse | undefined | PromiseLike<BlockResponse | SteerResponse | undefined>;
 
 // @public
 export interface UserTurnLimitOptions {
@@ -10343,11 +10529,11 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:428:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1105:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:429:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1114:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1892:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1892:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1892:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:183:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts

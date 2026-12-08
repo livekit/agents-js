@@ -31,6 +31,23 @@ export type {
 } from './workflows/index.js';
 export { Instructions } from '../llm/index.js';
 export {
+  BlockResponse,
+  DecisionGuardrail,
+  GuardrailDecisionEvent,
+  SteerResponse,
+  type AgentSentenceCheckOptions,
+  type AgentSentenceHandler,
+  type AgentTurnCheckOptions,
+  type AgentTurnHandler,
+  type DirectToolCalls,
+  type GuardrailCheckUpdate,
+  type GuardrailHook,
+  type GuardrailInput,
+  type GuardrailOnError,
+  type UserTurnCheckOptions,
+  type UserTurnHandler,
+} from './guardrail.js';
+export {
   END_CALL_DESCRIPTION,
   createEndCallTool,
   sendDtmfEvents,

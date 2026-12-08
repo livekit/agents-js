@@ -6,7 +6,7 @@ import { AudioResampler } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import type { Span } from '@opentelemetry/api';
 import { context as otelContext } from '@opentelemetry/api';
-import type { ReadableStream, ReadableStreamDefaultReader } from 'stream/web';
+import { ReadableStream, type ReadableStreamDefaultReader } from 'stream/web';
 import type { Instructions } from '../llm/chat_context.js';
 import {
   type ChatContext,
@@ -916,6 +916,43 @@ export function performLLMInference(
     Task.from((controller) => inferenceTask(controller.signal), controller, 'performLLMInference'),
     data,
   ];
+}
+
+/**
+ * Stand in for an LLM step whose whole output is calls to `toolCalls`.
+ *
+ * No request is made and no `llm_node` span is recorded, so the calls reach the normal tool
+ * executor without being attributed to the LLM.
+ */
+export function performDirectToolCalls(
+  toolCalls: Readonly<Record<string, JSONObject>>,
+): [Task<void>, _LLMGenerationData] {
+  let toolCallController!: ReadableStreamDefaultController<FunctionCall>;
+  const textStream = new ReadableStream<string | FlushSentinel>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  const toolCallStream = new ReadableStream<FunctionCall>({
+    start(controller) {
+      toolCallController = controller;
+    },
+  });
+  const data = new _LLMGenerationData(textStream, toolCallStream);
+
+  for (const [name, args] of Object.entries(toolCalls)) {
+    const toolCall = FunctionCall.create({
+      id: `${data.id}/fnc_${data.generatedToolCalls.length}`,
+      callId: shortuuid('call_'),
+      name,
+      args: JSON.stringify(args),
+    });
+    data.generatedToolCalls.push(toolCall);
+    toolCallController.enqueue(toolCall);
+  }
+  toolCallController.close();
+
+  return [Task.from(async () => {}, undefined, 'performDirectToolCalls'), data];
 }
 
 export function performTTSInference(

@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events';
 import type { ReadableStream } from 'node:stream/web';
 import type { z } from 'zod';
 import { isAPIError } from '../_exceptions.js';
+import type { DecisionGuardrail } from '../beta/guardrail.js';
 import type { BaseStreamingTurnDetector } from '../inference/eot/base.js';
 import {
   STT as InferenceSTT,
@@ -677,6 +678,9 @@ export class AgentSession<
   /** @internal Hooks that observe committed turns and control their replies. */
   _turnHooks: TurnHooks | undefined = undefined;
 
+  /** @internal A DecisionGuardrail registers itself here; one per session. */
+  _guardrail: DecisionGuardrail | undefined = undefined;
+
   /** @internal */
   _aecWarmupRemaining = 0;
 
@@ -884,6 +888,11 @@ export class AgentSession<
 
   get history(): ChatContext {
     return this._chatCtx;
+  }
+
+  /** The session's DecisionGuardrail, if one is registered. */
+  get guardrail(): DecisionGuardrail | undefined {
+    return this._guardrail;
   }
 
   /** The effective keyterms (user-defined + auto-detected) currently applied to the STT. */
@@ -1495,7 +1504,7 @@ export class AgentSession<
     const userMessage =
       options?.userInput instanceof ChatMessage
         ? options.userInput
-        : options?.userInput
+        : typeof options?.userInput === 'string'
           ? new ChatMessage({
               role: 'user',
               content: options.userInput,
@@ -1505,17 +1514,24 @@ export class AgentSession<
     const inputDetails = { modality: options?.inputModality ?? 'text' } as const;
 
     const doGenerateReply = (activity: AgentActivity, nextActivity?: AgentActivity) => {
+      const replyOptions: Parameters<AgentActivity['generateReply']>[0] = {
+        userMessage,
+        ...options,
+        inputDetails,
+        // Typed input is a complete user turn. Audio turns are checked when they complete.
+        checkUserTurn: userMessage !== undefined,
+      };
       if (activity.schedulingPaused) {
         if (!nextActivity) {
           throw new Error('AgentSession is closing, cannot use generateReply()');
         }
-        return nextActivity.generateReply({ userMessage, ...options, inputDetails });
+        return nextActivity.generateReply(replyOptions);
       }
 
       // Handoff can race with scheduling pause between the check above and generateReply().
       // If that happens, retry on the next activity instead of surfacing an avoidable error.
       try {
-        return activity.generateReply({ userMessage, ...options, inputDetails });
+        return activity.generateReply(replyOptions);
       } catch (error) {
         const canFallback = nextActivity !== undefined && isSchedulingPausedError(error);
         if (!canFallback) {
@@ -1525,7 +1541,7 @@ export class AgentSession<
           { error },
           'generateReply scheduling raced with handoff drain; retrying on next activity',
         );
-        return nextActivity.generateReply({ userMessage, ...options, inputDetails });
+        return nextActivity.generateReply(replyOptions);
       }
     };
 
@@ -2348,6 +2364,15 @@ export class AgentSession<
     }
     this.activity = undefined;
 
+    // Speech that was allowed to finish above may still need its guardrail checks.
+    if (this._guardrail) {
+      try {
+        await this._guardrail.aclose();
+      } catch (e) {
+        failures.push(e);
+      }
+    }
+
     // the session's own use of its TTS is over; other sessions sharing it keep it alive
     try {
       await releaseTts(this.tts);
@@ -2368,6 +2393,7 @@ export class AgentSession<
   ): Promise<void> {
     const wasStarted = this.started;
     if (!wasStarted && !this.activity && !this.sessionSpan) {
+      await this._guardrail?.aclose();
       return;
     }
 
