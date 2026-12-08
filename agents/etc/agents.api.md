@@ -6939,11 +6939,18 @@ export function resolveExpressiveOptions(expr: ExpressiveOptions, options: {
     defaults: ExpressiveOptions;
 }): ExpressiveOptions;
 
+// @public
+interface RimeCustomLexiconEntry {
+    pronunciation: string;
+    spelling: string;
+}
+
 // @public (undocumented)
 type RimeModels = 'rime/coda' | 'rime/mistv2' | 'rime/mistv3' | 'rime/mist';
 
 // @public (undocumented)
 interface RimeOptions {
+    custom_lexicon?: RimeCustomLexiconEntry[];
     inline_speed_alpha?: string;
     max_tokens?: number;
     no_text_normalization?: boolean;
@@ -9440,6 +9447,7 @@ declare namespace tts_2 {
         GoogleTTSModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
+        RimeCustomLexiconEntry,
         RimeOptions,
         InworldOptions,
         XaiTTSOptions,
@@ -10334,7 +10342,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:431:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
