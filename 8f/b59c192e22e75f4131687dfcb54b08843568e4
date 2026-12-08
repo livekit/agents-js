@@ -1,0 +1,21 @@
+plugins/azure/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_2f18ad7d0432a2 350-376
+plugins/azure/src/decision_model.ts
+  s_a32d1e07e19d9d::t_2f18ad7d0432a2 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8fb59c192e22e75f4131687dfcb54b08843568e4",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
