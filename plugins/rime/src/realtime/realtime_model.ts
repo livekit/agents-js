@@ -15,7 +15,7 @@ import { validateEndpoint } from '../options.js';
 import { RimeSDKLoadError, loadRimeSDK } from '../sdk.js';
 import { HistoryUpdateError, PrismHistory } from './history.js';
 import { Playback, type PlaybackMode } from './playback.js';
-import { OutputQueue, SerialQueue } from './streams.js';
+import { OutputQueue, type ReleasedOutput, SerialQueue, discardReleased } from './streams.js';
 
 /** Connection settings. A supplied SDK client remains caller-owned. */
 export interface RealtimeModelOptions {
@@ -211,8 +211,12 @@ export class RealtimeModel extends llm.RealtimeModel {
 
 interface Message {
   output: r.OutputRef;
-  text: OutputQueue<string>;
-  audio: OutputQueue<AudioFrame>;
+  // Prism sends reply audio faster than real time, and playback reads it at real time,
+  // so unread output can be most of a reply. The session holds the queues only until
+  // the reply ends. Like other realtime plugins, LiveKit's reference then keeps what it
+  // still plays, and a reply it skips is freed with it.
+  text?: OutputQueue<string>;
+  audio?: OutputQueue<AudioFrame>;
   transcript: string;
   playedTranscript?: string;
   // Keep server history through completion: queued playback can still be interrupted.
@@ -225,9 +229,14 @@ interface Generation {
   started: number;
   firstAudio?: number;
   providerEnded: boolean;
-  event: llm.GenerationCreatedEvent;
-  messages: OutputQueue<llm.MessageGeneration>;
-  functions: OutputQueue<llm.FunctionCall>;
+  // Held until requestReply hands it to the caller.
+  event?: llm.GenerationCreatedEvent;
+  // Dropped when the reply ends, like the message queues.
+  messages?: OutputQueue<llm.MessageGeneration>;
+  functions?: OutputQueue<llm.FunctionCall>;
+  // Queues closed when the reply ended, so interruption, truncation and close can still
+  // drop output that LiveKit holds but will not play.
+  released: ReleasedOutput[];
   outputs: Map<string, Message>;
   ended: boolean;
   abandoned: boolean;
@@ -852,6 +861,8 @@ export class RealtimeSession extends llm.RealtimeSession {
         this.generationWaiters.set(ref.responseId, { resolve, reject });
       }));
     if (signal?.aborted) {
+      // The caller never receives this reply.
+      generation.event = undefined;
       await this.abandon(generation);
       signal.throwIfAborted();
     }
@@ -867,7 +878,12 @@ export class RealtimeSession extends llm.RealtimeSession {
       this.setToolReply();
     }
     for (const event of pending ?? []) this.handleEvent(event);
-    return generation.event;
+    // The SDK resolves a request only from the response.started that echoes it, so a
+    // requested reply always keeps its event until this hands it off.
+    const created = generation.event;
+    if (!created) throw new llm.RealtimeError('Prism reply was already handed off');
+    generation.event = undefined;
+    return created;
   }
   private async abandon(generation: Generation): Promise<void> {
     if (generation.abandoned || this.closed) return;
@@ -912,8 +928,9 @@ export class RealtimeSession extends llm.RealtimeSession {
     const message = generation?.outputs.get(options.messageId);
     if (!generation || !message) return;
     message.discarded = true;
-    message.text.discard();
-    message.audio.discard();
+    // After the reply ends, abandoning it below drops the released output.
+    message.text?.discard();
+    message.audio?.discard();
     if (options.audioTranscript !== undefined || options.audioEndMs === 0) {
       message.playedTranscript = options.audioTranscript ?? '';
       this.history!.recordAssistant(options.messageId, message.playedTranscript, true);
@@ -1054,9 +1071,11 @@ export class RealtimeSession extends llm.RealtimeSession {
           createdAt: Date.now(),
           started: performance.now(),
           providerEnded: false,
-          event: created,
+          // An automatic reply's event goes to LiveKit below and is not kept.
+          event: event.requestId === null ? undefined : created,
           messages,
           functions,
+          released: [],
           outputs: new Map(),
           ended: false,
           abandoned: false,
@@ -1086,28 +1105,27 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
       case 'message.started': {
         const generation = this.generations.get(payload.output.response.responseId);
-        if (!generation || generation.abandoned || generation.ended) return;
+        const messages = generation?.messages;
+        if (!generation || !messages || generation.abandoned || generation.ended) return;
         if (generation.outputs.size >= 128)
           throw new llm.RealtimeError('Prism output record limit exceeded');
         const cancel = () => {
           if (!generation.ended) this.background(this.abandon(generation));
         };
-        const message: Message = {
+        const text = new OutputQueue<string>(cancel);
+        const audio = new OutputQueue<AudioFrame>(cancel);
+        if (this.options.playback === 'discard') audio.close();
+        generation.outputs.set(payload.output.itemId, {
           output: payload.output,
-          // Prism sends reply audio faster than real time, and playback reads it at
-          // real time. Like other realtime plugins, keep unread output until it is read
-          // or the reply is discarded.
-          text: new OutputQueue(cancel),
-          audio: new OutputQueue(cancel),
+          text,
+          audio,
           transcript: '',
           discarded: false,
-        };
-        if (this.options.playback === 'discard') message.audio.close();
-        generation.outputs.set(payload.output.itemId, message);
-        generation.messages.push({
+        });
+        messages.push({
           messageId: payload.output.itemId,
-          textStream: message.text.stream,
-          audioStream: message.audio.stream,
+          textStream: text.stream,
+          audioStream: audio.stream,
           modalities: Promise.resolve(['text', 'audio']),
         });
         break;
@@ -1118,24 +1136,28 @@ export class RealtimeSession extends llm.RealtimeSession {
       case 'audio.done': {
         const generation = this.generations.get(payload.output.response.responseId);
         const message = generation?.outputs.get(payload.output.itemId);
+        const text = message?.text;
+        const audio = message?.audio;
         if (
           !generation ||
           generation.abandoned ||
           generation.ended ||
           !message ||
-          message.discarded
+          message.discarded ||
+          !text ||
+          !audio
         )
           return;
         if (payload.kind === 'text.delta') {
           message.transcript += payload.delta;
           if (message.transcript.length > 65536)
             throw new llm.RealtimeError('Prism text limit exceeded');
-          message.text.push(payload.delta);
+          text.push(payload.delta);
         } else if (payload.kind === 'text.done') {
           if (payload.text.length > 65536) throw new llm.RealtimeError('Prism text limit exceeded');
-          if (!message.transcript && payload.text) message.text.push(payload.text);
+          if (!message.transcript && payload.text) text.push(payload.text);
           message.transcript = payload.text;
-          message.text.close();
+          text.close();
         } else if (payload.kind === 'audio.delta') {
           const data = payload.audio.data;
           if (data.length && this.options.playback !== 'discard') {
@@ -1143,17 +1165,18 @@ export class RealtimeSession extends llm.RealtimeSession {
             const samples = new Int16Array(data.length / 2);
             for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i * 2, true);
             const frame = new AudioFrame(samples, 24000, 1, samples.length);
-            message.audio.push(frame);
+            audio.push(frame);
           }
-        } else message.audio.close();
+        } else audio.close();
         break;
       }
       case 'tool.call': {
         const generation = this.generations.get(payload.call.responseId);
-        if (!generation || generation.abandoned || generation.ended) return;
+        const functions = generation?.functions;
+        if (!generation || !functions || generation.abandoned || generation.ended) return;
         if (generation.toolsDisabled)
           throw new llm.RealtimeError('Prism emitted a tool during a tool-disabled reply');
-        generation.functions.push(this.history!.recordToolCall(payload));
+        functions.push(this.history!.recordToolCall(payload));
         break;
       }
       case 'item.truncated':
@@ -1223,6 +1246,13 @@ export class RealtimeSession extends llm.RealtimeSession {
     const alreadyEnded = generation.ended;
     generation.ended = true;
     generation.pendingEvents = undefined;
+    // Drop the session's references to the reply's queues. LiveKit's own references keep
+    // the output it still reads; a reply it skips is freed with them.
+    const released: ReleasedOutput[] = [];
+    const release = (queue?: OutputQueue<unknown>) => {
+      const output = queue?.release(discard);
+      if (output) released.push(output);
+    };
     for (const [id, message] of generation.outputs) {
       if (!alreadyEnded) {
         this.history?.recordAssistant(id, message.transcript);
@@ -1231,21 +1261,15 @@ export class RealtimeSession extends llm.RealtimeSession {
         if (message.playedTranscript !== undefined)
           this.history?.recordAssistant(id, message.playedTranscript, true);
       }
-      if (discard) {
-        message.text.discard();
-        message.audio.discard();
-      } else {
-        message.text.close();
-        message.audio.close();
-      }
+      release(message.text);
+      release(message.audio);
+      message.text = message.audio = undefined;
     }
-    if (discard) {
-      generation.messages.discard();
-      generation.functions.discard();
-    } else {
-      generation.messages.close();
-      generation.functions.close();
-    }
+    release(generation.messages);
+    release(generation.functions);
+    generation.messages = generation.functions = undefined;
+    if (discard) for (const output of generation.released) discardReleased(output);
+    generation.released = released;
   }
   private emitError(
     error: Error,

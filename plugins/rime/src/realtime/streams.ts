@@ -46,10 +46,38 @@ export class OutputQueue<T> {
   }
 
   discard(): void {
-    // Erroring releases queued audio as well as pending reads.
-    this.controller.error(new llm.RealtimeError('Prism output was interrupted'));
+    discardOutput(this.controller);
     this.ended = true;
   }
+
+  /**
+   * End the queue for its owner. With `discard`, drop its unread output. Otherwise close
+   * it and return a weak handle: the reader's stream keeps the output and the handle alive,
+   * so `discardReleased` can still drop it, and a stream nobody holds is freed.
+   */
+  release(discard: boolean): ReleasedOutput | undefined {
+    if (discard) {
+      this.discard();
+      return undefined;
+    }
+    this.close();
+    return new WeakRef(this.controller);
+  }
+}
+
+/** A closed queue's output that its reader may still hold. */
+export type ReleasedOutput = WeakRef<ReadableStreamDefaultController<unknown>>;
+
+/** Drop a released queue's unread output if a reader still holds it. */
+export function discardReleased(output: ReleasedOutput): void {
+  const controller = output.deref();
+  if (controller) discardOutput(controller);
+}
+
+function discardOutput(controller: ReadableStreamDefaultController<unknown>): void {
+  // Erroring releases queued audio as well as pending reads. A drained or errored
+  // stream ignores it.
+  controller.error(new llm.RealtimeError('Prism output was interrupted'));
 }
 
 /** FIFO for acknowledged mutations. Rejections do not poison later operations. */

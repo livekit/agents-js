@@ -8,6 +8,8 @@ import { execFile } from 'node:child_process';
 import { ReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrismHistoryUpdateError } from './history.js';
 import {
@@ -86,6 +88,54 @@ function onRawPayload<K extends 'item.truncated' | 'response.ended'>(
     if (event.payload.kind === kind)
       listener(event.payload as Extract<r.SessionEvent['payload'], { kind: K }>);
   });
+}
+setFlagsFromString('--expose-gc');
+const gc = runInNewContext('gc') as () => void;
+/** Collect garbage after the current job, which keeps WeakRef targets alive. */
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 2; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+  }
+}
+interface GenerationState {
+  event?: unknown;
+  messages?: unknown;
+  functions?: unknown;
+  ended: boolean;
+  outputs: Map<string, { text?: OutputQueue<string>; audio?: OutputQueue<AudioFrame> }>;
+}
+function generationState(session: unknown, id = 'reply-1'): GenerationState | undefined {
+  return (session as { generations: Map<string, GenerationState> }).generations.get(id);
+}
+/** Request a reply and queue one minute of its audio, unread. */
+async function streamEndedLongReply(
+  peer: PrismPeer,
+  session: llm.RealtimeSession,
+  receive: (generation: llm.GenerationCreatedEvent) => void,
+) {
+  const pending = session.generateReply();
+  peer.accepted(await request(peer));
+  peer.message();
+  receive(await pending);
+  await vi.waitFor(() => expect(generationState(session)?.outputs.size).toBe(1));
+  const audio = new WeakRef(
+    generationState(session)!.outputs.get('message-reply-1')!.audio!.stream,
+  );
+  for (let i = 0; i < 600; i++) {
+    peer.text(`${i} `);
+    peer.audio();
+  }
+  peer.text('', 'reply-1', true);
+  peer.emit('response.audio.done', {
+    response_id: 'reply-1',
+    item_id: 'message-reply-1',
+    output_index: 0,
+    content_index: 0,
+  });
+  peer.ended();
+  await vi.waitFor(() => expect(generationState(session)?.ended).toBe(true));
+  return { audio };
 }
 async function request(peer: PrismPeer, count = 1) {
   await vi.waitFor(() =>
@@ -547,6 +597,65 @@ describe('Prism SDK adapter', () => {
     expect(errors.filter((value) => !value.recoverable)).toEqual([]);
     expect(session.isClosed).toBe(false);
   });
+  it.each([true, false])(
+    'frees an ended long reply that LiveKit skips (message received: %s)',
+    async (received) => {
+      const { peer, session, errors } = await setup();
+      // Held as LiveKit holds it, so the test can drop it.
+      let generation: llm.GenerationCreatedEvent | undefined;
+      const { audio } = await streamEndedLongReply(peer, session, (created) => {
+        generation = created;
+      });
+      const state = generationState(session)!;
+      expect(state.event).toBeUndefined();
+      expect(state.messages).toBeUndefined();
+      expect(state.functions).toBeUndefined();
+      expect(state.outputs.get('message-reply-1')).toMatchObject({
+        text: undefined,
+        audio: undefined,
+      });
+      if (received) {
+        // LiveKit takes the message but skips its playback.
+        let message: llm.MessageGeneration | undefined = (
+          await generation!.messageStream.getReader().read()
+        ).value;
+        expect(message?.messageId).toBe('message-reply-1');
+        message = undefined;
+      }
+      generation = undefined;
+      await collectGarbage();
+      expect(audio.deref()).toBeUndefined();
+      expect(errors).toEqual([]);
+      expect(session.isClosed).toBe(false);
+    },
+  );
+  it('does not keep the event of an automatic reply', async () => {
+    const { peer, session } = await setup();
+    const created = new Promise((resolve) => session.once('generation_created', resolve));
+    peer.accepted(undefined, 'auto');
+    await created;
+    expect(generationState(session, 'auto')?.event).toBeUndefined();
+  });
+  it.each(['truncate', 'close'])(
+    'drops unread output of an ended long reply on %s',
+    async (mode) => {
+      const { peer, session, errors } = await setup();
+      let generation: llm.GenerationCreatedEvent | undefined;
+      await streamEndedLongReply(peer, session, (created) => {
+        generation = created;
+      });
+      const { value: message } = await generation!.messageStream.getReader().read();
+      const audio = message!.audioStream.getReader();
+      // LiveKit plays the first 500 ms, then the caller interrupts or the session closes.
+      for (let i = 0; i < 5; i++) expect((await audio.read()).done).toBe(false);
+      if (mode === 'truncate')
+        await session.truncate({ messageId: message!.messageId, audioEndMs: 500 });
+      else await session.close();
+      await expect(audio.read()).rejects.toThrow('Prism output was interrupted');
+      await expect(collect(message!.textStream)).rejects.toThrow('Prism output was interrupted');
+      expect(errors.filter((value) => !value.recoverable)).toEqual([]);
+    },
+  );
   it('bounds input before connection and closes without unhandled work', async () => {
     const peer = await new PrismPeer().start();
     cleanup.push(() => peer.close());

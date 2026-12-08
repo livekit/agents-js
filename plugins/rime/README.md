@@ -140,9 +140,12 @@ These limits apply:
   in a fresh session. Typed input enters history before the reply request.
 - PCM16 input is downmixed or resampled when needed. Output is 24 kHz mono PCM16.
   Reply text and audio queue until playback reads them, since Prism sends reply audio
-  faster than real time. Without an audio output, use `playback: 'discard'`; otherwise
-  unread reply audio stays queued until its reply is evicted or the session closes.
-  Other queues are bounded; overflow closes the session.
+  faster than real time. When a reply ends, the session drops its references to the
+  reply's queues, so unread audio of a reply that LiveKit skips is freed with LiveKit's
+  own reference. A requested reply whose request was cancelled before Prism acknowledged
+  it stays queued until it is evicted or the session closes. Without an audio output,
+  `playback: 'discard'` avoids buffering reply audio at all. Other queues are bounded;
+  overflow closes the session.
 
 `rime_server_event_received` exposes each SDK event before plugin processing, so
 `chatCtx` may not reflect the event yet when a listener runs, or ever for a discarded reply.
