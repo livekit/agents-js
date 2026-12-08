@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   AudioFrame,
+  DisconnectReason,
   ParticipantKind,
   type RemoteParticipant,
   type RemoteTrackPublication,
@@ -877,6 +878,27 @@ describe('track-based translation room selection', () => {
     ).onTrackUnpublished(oldMic, bob);
     expect(io.linkedTrack?.publication.sid).toBe('TR_new');
     expect(audio.setTrackSid).toHaveBeenLastCalledWith('TR_new');
+  });
+
+  it('still closes on disconnect after the linked microphone was unpublished', () => {
+    const io = roomIO();
+    const closeSoon = vi.fn();
+    Object.assign(io as unknown as Record<string, unknown>, {
+      initTask: { done: true },
+      session: { _closeSoon: closeSoon, off: vi.fn(), on: vi.fn() },
+    });
+    const bob = participant('bob');
+    const mic = publication('TR_mic');
+    io._onTrackPublished(mic, bob);
+    const internals = io as unknown as {
+      onTrackUnpublished: (p: RemoteTrackPublication, who: RemoteParticipant) => void;
+      onParticipantDisconnected: (who: RemoteParticipant) => void;
+    };
+    internals.onTrackUnpublished(mic, bob);
+    expect(io.linkedTrack).toBeNull();
+    Object.assign(bob, { disconnectReason: DisconnectReason.CLIENT_INITIATED });
+    internals.onParticipantDisconnected(bob);
+    expect(closeSoon).toHaveBeenCalledOnce();
   });
 
   it('keeps an exact track selection pinned when it is unpublished', () => {

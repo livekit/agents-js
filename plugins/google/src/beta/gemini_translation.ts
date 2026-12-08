@@ -533,6 +533,8 @@ export class GeminiTranslationSession extends beta.translation.TranslationModelS
         connecting.then((s) => s.close()).catch(() => {});
         if (first === 'timeout') throw connectTimeout.signal.reason;
         if (first === 'closed') throw new Error('Gemini Live connection closed during setup');
+        // Unsent audio is discarded: retrying would spin against the aborted shutdown signal.
+        if (first === 'shutdown') throw this.#shutdown.signal.reason;
         return;
       }
       session = first.session;

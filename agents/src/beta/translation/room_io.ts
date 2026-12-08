@@ -611,7 +611,9 @@ export class TranslationRoomIO {
   };
 
   private onParticipantDisconnected = (participant: RemoteParticipant): void => {
-    if (participant.identity !== this.linkedParticipant?.identity) return;
+    // The applied source participant outlives an unpublish that cleared the pending link.
+    const sourceIdentity = this.linkedParticipant?.identity ?? this.participantIdentity;
+    if (participant.identity !== sourceIdentity) return;
     this.trackAvailable = new Future();
     if (
       this.options.closeOnDisconnect !== false &&

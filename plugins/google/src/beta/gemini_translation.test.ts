@@ -351,6 +351,20 @@ describe('Gemini Live translation', () => {
     await session.close();
   });
 
+  it('does not spin when closed during setup with audio queued', async () => {
+    live.callbackErrors.push(new Error('never reported'));
+    const session = model({
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, timeoutMs: 60000 },
+    }).session();
+    session.pushAudio(frame(0.1, 1));
+    await expect(
+      Promise.race([
+        session.close(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('close hung')), 1000)),
+      ]),
+    ).resolves.toBeUndefined();
+  });
+
   it('downmixes stereo input to mono before resampling', async () => {
     const session = model().session();
     await waitFor(() => live.connections.length === 1);
