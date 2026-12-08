@@ -154,6 +154,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     // (undocumented)
     protected onStreamDone(): void;
     // (undocumented)
+    protected get responseModel(): string;
+    // (undocumented)
     protected run(): Promise<void>;
 }
 
@@ -201,12 +203,12 @@ export interface TTSOptions {
     apiKey?: string;
     baseUrl?: string;
     language?: string | null;
-    model?: string;
+    model?: string | null;
     sampleRate?: number;
     textPacing?: boolean;
     // Warning: (ae-forgotten-export) The symbol "tokenize" needs to be exported by the entry point index.d.ts
     tokenizer?: tokenize.SentenceTokenizer;
-    voice?: string;
+    voice?: string | null;
     wordTimestamps?: boolean;
 }
 
