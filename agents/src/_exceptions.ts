@@ -75,6 +75,8 @@ interface APIStatusErrorOptions extends APIErrorOptions {
   requestId?: string | null;
   /** HTTP Retry-After header value, if present. */
   retryAfter?: string | null;
+  /** Provider delay in milliseconds. Takes precedence over the HTTP header. */
+  retryAfterMs?: number;
 }
 
 /**
@@ -106,7 +108,11 @@ export class APIStatusError extends APIError {
 
     this.statusCode = statusCode;
     this.requestId = options.requestId ?? null;
-    this.retryAfterMs = parseRetryAfterMs(options.retryAfter);
+    const retryAfterMs = options.retryAfterMs;
+    this.retryAfterMs =
+      typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+        ? retryAfterMs
+        : parseRetryAfterMs(options.retryAfter);
     Error.captureStackTrace(this, APIStatusError);
   }
 

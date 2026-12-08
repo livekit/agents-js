@@ -60,7 +60,10 @@ overall; TypeSafe moves both aliases as new versions ship. Pin `jev-1.14.0` or
 
 - Jev rounds probabilities and scores to two decimal places. Results keep the provider's
   values.
-- Score answers must return a legend that matches the requested levels.
+- Score legends must match the requested levels. If OpenRouter sends score
+  probabilities without a legend, the score uses the requested levels.
+- For retryable TypeSafe errors and OpenRouter 429 responses, the model honors
+  retry hints up to 60 seconds. For a longer delay, it returns the provider's status error.
 - `providerData.confidence` describes how concentrated the distribution is, not the
   probability that the answer is correct.
 - A conversation is sent as a `role: text` transcript of user and assistant messages.

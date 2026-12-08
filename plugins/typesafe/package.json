@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-typesafe",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "TypeSafe Jev decision model plugin for LiveKit Node Agents",
   "main": "dist/index.js",

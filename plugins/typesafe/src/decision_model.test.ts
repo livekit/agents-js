@@ -18,7 +18,7 @@ interface TestAnswer {
   probabilities?: Record<string, number>;
   confidence?: number;
   score?: number;
-  legend?: Record<string, string>;
+  legend?: Record<string, string> | string[];
 }
 
 interface TestResponseBody {
@@ -339,6 +339,56 @@ describe('DecisionModel', () => {
     },
   );
 
+  it.each([
+    [529, { 'retry-after': '5' }, 5000],
+    [429, { 'retry-after': '3', 'retry-after-ms': '500' }, 500],
+    [429, { 'retry-after': '2', 'retry-after-ms': 'invalid' }, 2000],
+  ] as const)(
+    'honors TypeSafe status %d and delay headers %j',
+    async (status, headers, delayMs) => {
+      vi.useFakeTimers();
+      const [, fetchMock] = modelFor(responseBody());
+      const model = new DecisionModel({ apiKey: 'test-key' });
+      fetchMock.mockResolvedValueOnce({ ok: false, status, headers: new Headers(headers) });
+
+      const result = model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 1, retryIntervalMs: 2000, timeoutMs: 1000 },
+      });
+
+      await vi.advanceTimersByTimeAsync(delayMs - 1);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).errors).toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('keeps TypeSafe request IDs on success and authentication failure', async () => {
+    const [, fetchMock] = modelFor(responseBody());
+    const model = new DecisionModel({ apiKey: 'test-key' });
+    fetchMock.mockResolvedValueOnce(
+      Response.json(responseBody(), {
+        headers: { 'x-typesafe-request-id': 'typesafe-id', 'x-request-id': 'common-id' },
+      }),
+    );
+    expect((await model.evaluate({ input: '', decisions: QUESTIONS })).requestId).toBe(
+      'typesafe-id',
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response('denied', {
+        status: 401,
+        headers: { 'x-typesafe-request-id': 'auth-id' },
+      }),
+    );
+    await expect(model.evaluate({ input: '', decisions: QUESTIONS })).rejects.toMatchObject({
+      statusCode: 401,
+      requestId: 'auth-id',
+    });
+  });
+
   it('stops a rate-limit delay when the caller cancels', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
@@ -363,17 +413,17 @@ describe('DecisionModel', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it('keeps the original error if the requested delay exceeds the timer limit', async () => {
+  it('keeps the original error if the requested delay exceeds one minute', async () => {
     const [model, fetchMock] = modelFor(responseBody());
     fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 429,
-      headers: new Headers({ 'retry-after': '2147484' }),
+      headers: new Headers({ 'retry-after': '61' }),
     });
 
     await expect(model.evaluate({ input: '', decisions: QUESTIONS })).rejects.toMatchObject({
       statusCode: 429,
-      retryAfterMs: 2_147_484_000,
+      retryAfterMs: 61_000,
     });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -535,18 +585,60 @@ describe('DecisionModel', () => {
     },
   );
 
-  it.each([undefined, { 0: 'Angry', 1: 'Annoyed', 2: 'Calm' }])(
-    'rejects a missing or mismatched legend',
-    async (legend) => {
-      const body = responseBody();
-      if (legend === undefined) delete body.answers.frustration!.legend;
-      else body.answers.frustration!.legend = legend;
-      const [model] = modelFor(body);
-      const response = await model.evaluate({ input: '', decisions: QUESTIONS });
-      expect(Object.keys(response.errors)).toEqual(['frustration']);
-      expect(Object.keys(response.results)).toEqual(['human', 'intent']);
-    },
-  );
+  it('uses the requested levels when OpenRouter omits the score legend', async () => {
+    const body = responseBody();
+    delete body.answers.frustration!.legend;
+    const [model] = modelFor(body);
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(response.errors).toEqual({});
+    expect(response.results.frustration).toMatchObject({
+      levels: ['Calm', 'Annoyed', 'Angry'],
+      probabilities: { 0: 0.1, 1: 0.4, 2: 0.5 },
+    });
+  });
+
+  it('rejects an OpenRouter score without a legend or probabilities', async () => {
+    const body = responseBody();
+    delete body.answers.frustration!.legend;
+    delete body.answers.frustration!.probabilities;
+    const [model] = modelFor(body);
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(response.errors.frustration).toBe('invalid Jev decision answer');
+    expect(Object.keys(response.results)).toEqual(['human', 'intent']);
+  });
+
+  it('rejects a score without a legend from direct TypeSafe', async () => {
+    const body = responseBody();
+    delete body.answers.frustration!.legend;
+    modelFor(body);
+    const model = new DecisionModel({ apiKey: 'test-key' });
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(Object.keys(response.errors)).toEqual(['frustration']);
+    expect(Object.keys(response.results)).toEqual(['human', 'intent']);
+  });
+
+  it('rejects a mismatched OpenRouter legend', async () => {
+    const body = responseBody();
+    body.answers.frustration!.legend = { 0: 'Angry', 1: 'Annoyed', 2: 'Calm' };
+    const [model] = modelFor(body);
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(Object.keys(response.errors)).toEqual(['frustration']);
+  });
+
+  it('decodes positional legends, decimal indices, and refusals from direct TypeSafe', async () => {
+    const body = responseBody();
+    body.answers.frustration!.legend = ['Calm', 'Annoyed', 'Angry'];
+    body.answers.frustration!.probabilities = { '0': 0.1, '1.0': 0.4, '+2': 0.5 };
+    body.answers.intent = { type: 'refusal' };
+    modelFor(body);
+    const model = new DecisionModel({ apiKey: 'test-key' });
+    const response = await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(response.results.frustration).toMatchObject({
+      levels: ['Calm', 'Annoyed', 'Angry'],
+      probabilities: { 0: 0.1, 1: 0.4, 2: 0.5 },
+    });
+    expect(response.errors).toEqual({ intent: 'the model declined this decision' });
+  });
 
   it('does not let legend key order change level order', async () => {
     const body = responseBody();
@@ -609,6 +701,7 @@ describe('DecisionModel', () => {
         role: 'user',
         content: [
           'Book a table.',
+          new llm.Instructions({ audio: 'Keep this out of the transcript.' }),
           llm.createImageContent({ image: 'https://example.com/image.png' }),
           { type: 'audio_content', frame: [] } as unknown as llm.AudioContent,
         ],
@@ -631,6 +724,6 @@ describe('DecisionModel', () => {
     await model.evaluate({ input: context, decisions: QUESTIONS });
     expect(payload(fetchMock).state).toBe('user: Book a table.\nassistant: I can offer');
     expect(context.items).toHaveLength(8);
-    expect((context.items[3] as llm.ChatMessage).content).toHaveLength(3);
+    expect((context.items[3] as llm.ChatMessage).content).toHaveLength(4);
   });
 });

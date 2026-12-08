@@ -68,7 +68,7 @@ export type OpenRouterDecisionModels = 'typesafe/jev-1.13';
 
 // Warnings were encountered during analysis:
 //
-// src/decision_model.ts:101:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/decision_model.ts:95:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
