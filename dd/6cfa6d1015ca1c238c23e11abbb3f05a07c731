@@ -1,0 +1,104 @@
+plugins/did/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/assemblyai/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/speechify/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/cartesia/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/sarvam/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/phonic/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/neuphonic/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/rime/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/protoface/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/anthropic/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/resemble/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+agents/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/azure/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/mistralai/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/bey/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/hume/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/krisp/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/liveavatar/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/livekit/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/openai/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/synthesia/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/meta/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/trugen/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/xai/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/deepgram/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/baseten/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/anam/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/fishaudio/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/nvidia/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/tavus/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/soniox/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/mistral/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/elevenlabs/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/cerebras/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/perplexity/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/inworld/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/minimax/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+plugins/silero/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+README.md
+  s_a32d1e07e19d9d::t_e1d5d79588297e 44-45
+plugins/lemonslice/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+.changeset/google-decision-model.md
+  s_a32d1e07e19d9d::t_93c6a598dd848c 3-14,16-42
+  s_a32d1e07e19d9d::t_80bcf7bda1b6a0 2,15,45
+plugins/runway/package.json
+  s_a32d1e07e19d9d::t_e1d5d79588297e 3-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd6cfa6d1015ca1c238c23e11abbb3f05a07c731",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
