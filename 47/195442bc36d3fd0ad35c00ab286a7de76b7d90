@@ -1,0 +1,39 @@
+plugins/typesafe/src/decision_model.ts
+  s_a32d1e07e19d9d::t_852cc980f2672a 119-120
+plugins/typesafe/src/decision_model.test.ts
+  s_a32d1e07e19d9d::t_852cc980f2672a 345-346
+  s_a32d1e07e19d9d::t_0ced6bc32f0d0a 311-314,316-317,324
+.changeset/tidy-cats-decide.md
+  s_a32d1e07e19d9d::t_7ebe4f3864b395 6
+agents/src/llm/decision_fallback_adapter.ts
+  s_a32d1e07e19d9d::t_f0c49337d2ba5c 106-108,175-178
+  s_a32d1e07e19d9d::t_852cc980f2672a 5,16,59-60,69,185,207,239-250,273,280,294
+  s_a32d1e07e19d9d::t_7ebe4f3864b395 12,17,109-110,171,182,186-194,206,219,227,288
+  s_a32d1e07e19d9d::t_abef305ef2ffad 198-203
+agents/src/llm/decisions.ts
+  s_a32d1e07e19d9d::t_7ebe4f3864b395 365,369-374,459,463
+  s_a32d1e07e19d9d::t_852cc980f2672a 366
+  s_a32d1e07e19d9d::t_63698a970db918 368
+  s_a32d1e07e19d9d::t_2ae79980124d7c 367
+agents/src/llm/decisions.test.ts
+  s_a32d1e07e19d9d::t_0ced6bc32f0d0a 675-704,708-744
+  s_a32d1e07e19d9d::t_3bc962eb1e4eec 621-674,745-749,753-764
+  s_a32d1e07e19d9d::t_a0872dca568332 750-752
+  s_a32d1e07e19d9d::t_abef305ef2ffad 705-707
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "47195442bc36d3fd0ad35c00ab286a7de76b7d90",
+  "prompts": {},
+  "sessions": {
+    "s_a32d1e07e19d9d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2511c-3d55-7c41-b507-0dcd982544c2",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
