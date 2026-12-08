@@ -1,7 +1,7 @@
 {
   "name": "@livekit/agents-monorepo",
   "engines": {
-    "node": ">=22"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "private": true,
   "type": "module",
