@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-minimax",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "MiniMax plugin for LiveKit Node Agents",
   "main": "dist/index.js",

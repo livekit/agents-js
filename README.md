@@ -41,6 +41,8 @@ originally written in Python.
 
 ## Installation
 
+LiveKit Agents for Node.js and its plugins require Node.js 22 or later.
+
 The framework includes a variety of plugins that make it easy to process streaming input or generate
 output. For example, there are plugins for converting text-to-speech or running inference with
 popular LLMs.

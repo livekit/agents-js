@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "LiveKit Agents - Node.js",
   "main": "dist/index.js",

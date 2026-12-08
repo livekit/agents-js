@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-monorepo",
+  "engines": {
+    "node": ">=22"
+  },
   "private": true,
   "type": "module",
   "scripts": {

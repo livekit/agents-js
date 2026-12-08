@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-elevenlabs",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "ElevenLabs plugin for LiveKit Node Agents",
   "main": "dist/index.js",

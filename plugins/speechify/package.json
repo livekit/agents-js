@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-speechify",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "Speechify plugin for LiveKit Node Agents",
   "main": "dist/index.js",
