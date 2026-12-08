@@ -20,6 +20,12 @@ const NO_FORCED_TOOL_CHOICE_PATTERNS = [
   'claude-mythos-5-1',
 ];
 
+// Stop reasons that end a reply before the model finished it, with what fixes each.
+const TRUNCATION_REMEDY: Record<string, string> = {
+  max_tokens: 'raise maxTokens on anthropic.LLM to let the model finish',
+  model_context_window_exceeded: "the chat context fills the model's window; shorten it",
+};
+
 /** Configuration options for the Anthropic LLM plugin. */
 export interface LLMOptions {
   /** The model identifier to use. */
@@ -320,6 +326,10 @@ export class LLMStream extends llm.LLMStream {
   #toolCallId?: string;
   #fncName?: string;
   #fncRawArgs?: string;
+  // Anthropic reports a tool block stopping before the following delta says whether it was cut off.
+  #pendingToolCall?: llm.FunctionCall;
+  #truncatedToolCall?: llm.FunctionCall;
+  #stopReason?: string;
   #requestId = '';
   #ignoringCoT = false;
   #inputTokens = 0;
@@ -347,6 +357,10 @@ export class LLMStream extends llm.LLMStream {
     this.#toolCallId = undefined;
     this.#fncName = undefined;
     this.#fncRawArgs = undefined;
+    // A held call was not emitted, so it must not leak from a failed attempt into its retry.
+    this.#pendingToolCall = undefined;
+    this.#truncatedToolCall = undefined;
+    this.#stopReason = undefined;
     this.#requestId = '';
     this.#ignoringCoT = false;
     this.#inputTokens = 0;
@@ -367,13 +381,36 @@ export class LLMStream extends llm.LLMStream {
           this.#cacheReadTokens = event.message.usage.cache_read_input_tokens ?? 0;
         } else if (event.type === 'message_delta') {
           this.#outputTokens = event.usage.output_tokens;
-        } else if (
-          event.type === 'content_block_start' &&
-          event.content_block.type === 'tool_use'
-        ) {
-          this.#toolCallId = event.content_block.id;
-          this.#fncName = event.content_block.name;
-          this.#fncRawArgs = '';
+          if (event.delta.stop_reason === null) {
+            // A message may carry usage-only deltas before the delta with its stop reason.
+            continue;
+          }
+
+          this.#stopReason = event.delta.stop_reason;
+          if (this.#stopReason in TRUNCATION_REMEDY) {
+            if (this.#pendingToolCall) {
+              this.#truncatedToolCall = this.#pendingToolCall;
+              this.#pendingToolCall = undefined;
+            } else {
+              log().warn(
+                { outputTokens: this.#outputTokens },
+                `anthropic llm: the reply was cut off (stop_reason=${this.#stopReason}); ${TRUNCATION_REMEDY[this.#stopReason]}`,
+              );
+            }
+          }
+          if (this.#flushPendingToolCall()) {
+            retryable = false;
+          }
+        } else if (event.type === 'content_block_start') {
+          // A new block proves that the preceding tool block ran to completion.
+          if (this.#flushPendingToolCall()) {
+            retryable = false;
+          }
+          if (event.content_block.type === 'tool_use') {
+            this.#toolCallId = event.content_block.id;
+            this.#fncName = event.content_block.name;
+            this.#fncRawArgs = '';
+          }
         } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
           let text = event.delta.text;
 
@@ -420,24 +457,20 @@ export class LLMStream extends llm.LLMStream {
         ) {
           this.#fncRawArgs += event.delta.partial_json;
         } else if (event.type === 'content_block_stop' && this.#toolCallId) {
-          this.queue.put({
-            id: this.#requestId,
-            delta: {
-              role: 'assistant',
-              toolCalls: [
-                llm.FunctionCall.create({
-                  callId: this.#toolCallId,
-                  name: this.#fncName || '',
-                  args: this.#fncRawArgs || '',
-                }),
-              ],
-            },
+          this.#pendingToolCall = llm.FunctionCall.create({
+            callId: this.#toolCallId,
+            name: this.#fncName || '',
+            args: this.#fncRawArgs || '',
           });
           this.#toolCallId = undefined;
           this.#fncName = undefined;
           this.#fncRawArgs = undefined;
-          retryable = false;
         }
+      }
+
+      // Preserve the old behavior when a stream ends without reporting a stop reason.
+      if (this.#flushPendingToolCall()) {
+        retryable = false;
       }
 
       // Emit final usage chunk. Anthropic reports cached tokens separately from
@@ -475,5 +508,30 @@ export class LLMStream extends llm.LLMStream {
         options: { retryable },
       });
     }
+
+    if (this.#truncatedToolCall) {
+      // Running half a call is unsafe, while retrying would hit the same deterministic limit.
+      throw new APIStatusError({
+        message:
+          `anthropic llm: the tool call ${JSON.stringify(this.#truncatedToolCall.name)} was cut off ` +
+          `(stop_reason=${this.#stopReason}) after ${this.#outputTokens} output tokens; ` +
+          TRUNCATION_REMEDY[this.#stopReason ?? ''],
+        options: { requestId: this.#requestId || null, retryable: false },
+      });
+    }
+  }
+
+  #flushPendingToolCall(): boolean {
+    if (!this.#pendingToolCall) {
+      return false;
+    }
+
+    const toolCall = this.#pendingToolCall;
+    this.#pendingToolCall = undefined;
+    this.queue.put({
+      id: this.#requestId,
+      delta: { role: 'assistant', toolCalls: [toolCall] },
+    });
+    return true;
   }
 }
