@@ -106,7 +106,8 @@ function toolUseEvents(
 }
 
 type TestStreamEvent =
-  Anthropic.MessageStreamEvent | { type: 'error'; error: { type: string; message: string } };
+  | Anthropic.MessageStreamEvent
+  | { type: 'error'; error: { type: string; message: string } };
 
 function streamingLlm(eventAttempts: TestStreamEvent[][]): LLM {
   const client = {
