@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import { awaitAllCallbacks } from '@langchain/core/callbacks/promises';
 import {
   AIMessage,
   type BaseMessage,
@@ -220,10 +221,16 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
         ? mergeConfigs(start.config, { callbacks: [tracker.handler], runId: tracker.runId })
         : start.config;
       tracker?.start();
-      const stream = await graph.stream(
-        { messages: input.messages },
-        { ...runConfig, context, streamMode, subgraphs, signal: this.abortController.signal },
-      );
+      const stream = await graph
+        .stream(
+          { messages: input.messages },
+          { ...runConfig, context, streamMode, subgraphs, signal: this.abortController.signal },
+        )
+        .catch((e: unknown) => {
+          // rejected before the run began (e.g. input validation): nothing will be written
+          if (!this.abortController.signal.aborted) tracker?.rejectedBeforeStart();
+          throw e;
+        });
       this.#thread.aborted = undefined;
 
       for await (let item of stream) {
@@ -403,9 +410,14 @@ function lastTurn(items: llm.ChatItem[]): llm.ChatItem | undefined {
 
 interface RunTracker {
   runId: string;
-  handler: CallbackHandlerMethods;
+  handler: BaseCallbackHandler;
   /** Marks that `graph.stream()` was called, so a graph run exists and will report its end. */
   start(): void;
+  /**
+   * Marks that `graph.stream()` rejected without an abort. If LangGraph never reported the run's
+   * start, the run never began and nothing will be written.
+   */
+  rejectedBeforeStart(): void;
   /** Resolves once the graph run has ended and finished writing, or right away if it never started. */
   settled(): Promise<void>;
 }
@@ -414,20 +426,32 @@ interface RunTracker {
 function trackRun(runId: string): RunTracker {
   // set when the graph is called, not from the start callback, which may be delivered late
   let started = false;
+  let chainStarted = false;
   let end!: () => void;
   const ended = new Promise<void>((resolve) => (end = resolve));
+  const handler = BaseCallbackHandler.fromMethods({
+    handleChainStart: (_chain, _inputs, id) => {
+      if (id === runId) chainStarted = true;
+    },
+    handleChainEnd: (_outputs, id) => {
+      if (id === runId) end();
+    },
+    handleChainError: (_error, id) => {
+      if (id === runId) end();
+    },
+  });
   return {
     runId,
+    handler,
     start: () => {
       started = true;
     },
-    handler: {
-      handleChainEnd: (_outputs, id) => {
-        if (id === runId) end();
-      },
-      handleChainError: (_error, id) => {
-        if (id === runId) end();
-      },
+    rejectedBeforeStart: () => {
+      // LangChain delivers callbacks from a background queue, so flush it before trusting that
+      // the run never reported its start
+      void awaitAllCallbacks().then(() => {
+        if (!chainStarted) end();
+      });
     },
     settled: () =>
       started

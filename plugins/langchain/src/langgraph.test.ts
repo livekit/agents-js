@@ -696,6 +696,27 @@ describe('LLMAdapter', () => {
         expect(inputs.flat()).not.toContain('book Thursday');
       });
 
+      it('does not hold the next turn after the graph rejects its input', async () => {
+        const { graph } = bookingGraph();
+        const stream = graph.stream.bind(graph);
+        let reject = true;
+        graph.stream = ((input, options) => {
+          if (reject) return Promise.reject(new Error('invalid input')); // before the run starts
+          return stream(input, options);
+        }) as typeof graph.stream;
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const errors: unknown[] = [];
+        adapter.on('error', (e) => errors.push(e));
+
+        for await (const _ of adapter.chat({ chatCtx: userCtx('bad') }));
+        expect(errors).toHaveLength(1);
+
+        reject = false;
+        const started = Date.now();
+        for await (const _ of adapter.chat({ chatCtx: userCtx('good') }));
+        expect(Date.now() - started).toBeLessThan(1000);
+      });
+
       it('keeps an interrupted run whose user message the session kept', async () => {
         const { graph, state } = bookingGraph();
         const adapter = new LLMAdapter({ graph, config: thread });

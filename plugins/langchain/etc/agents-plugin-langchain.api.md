@@ -91,7 +91,7 @@ export type StreamMode = 'messages' | 'custom';
 
 // Warnings were encountered during analysis:
 //
-// src/langgraph.ts:165:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/langgraph.ts:166:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
