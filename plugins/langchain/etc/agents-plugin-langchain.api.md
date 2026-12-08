@@ -41,6 +41,7 @@ export interface LangGraphLike {
     // (undocumented)
     getState(config: RunnableConfig): Promise<{
         values: unknown;
+        config?: RunnableConfig;
     }>;
     // (undocumented)
     stream(input: any, options?: any): Promise<AsyncIterable<unknown>>;
@@ -90,7 +91,7 @@ export type StreamMode = 'messages' | 'custom';
 
 // Warnings were encountered during analysis:
 //
-// src/langgraph.ts:112:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/langgraph.ts:141:59 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

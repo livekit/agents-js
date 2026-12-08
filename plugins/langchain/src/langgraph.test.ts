@@ -2,7 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, AIMessageChunk, type BaseMessage, ToolMessage } from '@langchain/core/messages';
+import {
+  AIMessage,
+  AIMessageChunk,
+  type BaseMessage,
+  RemoveMessage,
+  ToolMessage,
+} from '@langchain/core/messages';
 import { ChatGenerationChunk, type ChatResult } from '@langchain/core/outputs';
 import { FakeListChatModel } from '@langchain/core/utils/testing';
 import {
@@ -16,7 +22,7 @@ import {
 } from '@langchain/langgraph';
 import { initializeLogger, llm } from '@livekit/agents';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { LLMAdapter, type LLMAdapterOptions } from './langgraph.js';
+import { LLMAdapter, type LLMAdapterOptions, type LangGraphLike } from './langgraph.js';
 
 const CustomState = Annotation.Root({
   ...MessagesAnnotation.spec,
@@ -102,6 +108,17 @@ class ChunkModel extends BaseChatModel {
     for (const message of this.chunks)
       yield new ChatGenerationChunk({ message, text: message.text });
   }
+}
+
+/** Stands in for a `RemoteGraph`, which yields messages as plain JSON. */
+function remoteGraph(items: unknown[]): LangGraphLike {
+  return {
+    stream: async () =>
+      (async function* () {
+        yield* items;
+      })(),
+    getState: async () => ({ values: {} }),
+  };
 }
 
 const thread = { configurable: { thread_id: 't1' } };
@@ -215,6 +232,53 @@ describe('LLMAdapter', () => {
     expect(first.value?.delta?.content).toBe('first');
     stream.close();
     await expect.poll(() => aborted).toBe(true);
+  });
+
+  it('speaks serialized AI messages from a remote graph', async () => {
+    const graph = remoteGraph([
+      [{ type: 'AIMessageChunk', content: 'Hello', id: 'run-1' }, {}],
+      [{ type: 'tool', content: 'tool result', tool_call_id: 'call_1' }, {}],
+    ]);
+    expect(await collectText({ graph })).toEqual(['Hello']);
+  });
+
+  it('speaks serialized AI messages from a remote graph with several modes', async () => {
+    const graph = remoteGraph([
+      ['messages', [{ type: 'ai', content: [{ type: 'text', text: 'Hi' }], id: 'run-1' }, {}]],
+      ['messages', [{ type: 'tool', content: 'tool result', tool_call_id: 'call_1' }, {}]],
+      ['custom', ' there'],
+    ]);
+    expect(await collectText({ graph, streamMode: ['messages', 'custom'] })).toEqual([
+      'Hi',
+      ' there',
+    ]);
+  });
+
+  it('emits no error when closed before the first graph event', async () => {
+    let aborted = false;
+    const graph = new StateGraph(MessagesAnnotation)
+      .addNode('chat', async (_state, config: LangGraphRunnableConfig) => {
+        await new Promise<void>((resolve) => {
+          config.signal?.addEventListener('abort', () => {
+            aborted = true;
+            resolve();
+          });
+        });
+        return { messages: [] };
+      })
+      .addEdge(START, 'chat')
+      .addEdge('chat', END)
+      .compile();
+    const adapter = new LLMAdapter({ graph });
+    const errors: unknown[] = [];
+    adapter.on('error', (e) => errors.push(e));
+
+    const stream = adapter.chat({ chatCtx: userCtx() });
+    await new Promise((r) => setTimeout(r, 20));
+    stream.close();
+    await expect.poll(() => aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(errors).toEqual([]);
   });
 
   describe('token usage', () => {
@@ -332,6 +396,163 @@ describe('LLMAdapter', () => {
       for await (const _ of adapter.chat({ chatCtx }));
 
       expect(seen[1]).toEqual(['first', 'Hello there', 'Hello', 'second']);
+    });
+
+    it('does not restore messages the graph removed', async () => {
+      const seen: string[][] = [];
+      const graph = new StateGraph(MessagesAnnotation)
+        .addNode('chat', (state) => {
+          seen.push(state.messages.map((m) => m.text));
+          const n = seen.length;
+          const reply = new AIMessage({ content: `reply ${n}`, id: `graph-reply-${n}` });
+          // on the second turn, keep only the newest exchange
+          const removed =
+            n === 2 ? state.messages.slice(0, 2).map((m) => new RemoveMessage({ id: m.id! })) : [];
+          return { messages: [...removed, reply] };
+        })
+        .addEdge(START, 'chat')
+        .addEdge('chat', END)
+        .compile({ checkpointer: new MemorySaver() });
+      const adapter = new LLMAdapter({ graph, config: thread });
+
+      const chatCtx = userCtx('first');
+      for await (const _ of adapter.chat({ chatCtx }));
+      chatCtx.addMessage({ role: 'assistant', content: 'reply 1' });
+      chatCtx.addMessage({ role: 'user', content: 'second' });
+      for await (const _ of adapter.chat({ chatCtx }));
+      chatCtx.addMessage({ role: 'assistant', content: 'reply 2' });
+      chatCtx.addMessage({ role: 'user', content: 'third' });
+      for await (const _ of adapter.chat({ chatCtx }));
+
+      expect(seen[2]).toEqual(['second', 'reply 2', 'third']);
+    });
+
+    it('resends a message whose text changed', async () => {
+      const seen: string[][] = [];
+      const adapter = new LLMAdapter({ graph: recordingGraph('ok', seen), config: thread });
+
+      const chatCtx = userCtx('book the flight');
+      for await (const _ of adapter.chat({ chatCtx }));
+      const msg = chatCtx.items[0] as llm.ChatMessage;
+      msg.content = ['book the flight for Friday'];
+      for await (const _ of adapter.chat({ chatCtx }));
+
+      expect(seen[1]).toEqual(['book the flight for Friday', 'ok']);
+    });
+
+    describe('aborted runs', () => {
+      const BookingState = Annotation.Root({
+        ...MessagesAnnotation.spec,
+        bookingStep: Annotation<number>({ reducer: (_a, b) => b, default: () => 0 }),
+        log: Annotation<string[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+      });
+
+      /**
+       * `chat` stores a reply and changes every field; `hold` then blocks while `held` is set, so a
+       * run can be aborted after the graph has stored its changes.
+       */
+      function bookingGraph() {
+        const state = { held: false, aborted: false };
+        const graph = new StateGraph(BookingState)
+          .addNode('chat', (s) => ({
+            messages: [new AIMessage({ content: `step ${s.bookingStep + 1}` })],
+            bookingStep: s.bookingStep + 1,
+            log: [s.messages.at(-1)!.text],
+          }))
+          .addNode('hold', async (_s, config: LangGraphRunnableConfig) => {
+            if (!state.held) return {};
+            await new Promise<void>((resolve) =>
+              config.signal?.addEventListener('abort', () => {
+                state.aborted = true;
+                resolve();
+              }),
+            );
+            return {};
+          })
+          .addEdge(START, 'chat')
+          .addEdge('chat', 'hold')
+          .addEdge('hold', END)
+          .compile({ checkpointer: new MemorySaver() });
+        return { graph, state };
+      }
+
+      /** Runs a turn that the session aborts once the graph has stored its changes. */
+      async function abortedTurn(
+        adapter: LLMAdapter,
+        state: { held: boolean; aborted: boolean },
+        chatCtx: llm.ChatContext,
+      ) {
+        state.held = true;
+        state.aborted = false;
+        const stream = adapter.chat({ chatCtx });
+        await stream.next(); // the stored reply
+        stream.close();
+        await expect.poll(() => state.aborted).toBe(true);
+        await new Promise((r) => setTimeout(r, 10));
+        state.held = false;
+      }
+
+      async function values(graph: LangGraphLike) {
+        const v = (await graph.getState(thread)).values as {
+          messages: BaseMessage[];
+          bookingStep: number;
+          log: string[];
+        };
+        return { messages: v.messages.map((m) => m.text), bookingStep: v.bookingStep, log: v.log };
+      }
+
+      it('undoes every field a discarded run stored', async () => {
+        const { graph, state } = bookingGraph();
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('hi');
+        for await (const _ of adapter.chat({ chatCtx }));
+        chatCtx.addMessage({ role: 'assistant', content: 'step 1' });
+
+        // preemptive generation on an early transcript, then thrown away
+        const early = chatCtx.copy();
+        early.addMessage({ role: 'user', content: 'book the flight' });
+        await abortedTurn(adapter, state, early);
+
+        chatCtx.addMessage({ role: 'user', content: 'book the flight for Friday' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        expect(await values(graph)).toEqual({
+          messages: ['hi', 'step 1', 'book the flight for Friday', 'step 2'],
+          bookingStep: 2,
+          log: ['hi', 'book the flight for Friday'],
+        });
+      });
+
+      it('undoes a discarded run on the first turn', async () => {
+        const { graph, state } = bookingGraph();
+        const adapter = new LLMAdapter({ graph, config: thread });
+        await abortedTurn(adapter, state, userCtx('book the flight'));
+
+        for await (const _ of adapter.chat({ chatCtx: userCtx('book the flight for Friday') }));
+
+        expect(await values(graph)).toEqual({
+          messages: ['book the flight for Friday', 'step 1'],
+          bookingStep: 1,
+          log: ['book the flight for Friday'],
+        });
+      });
+
+      it('keeps an interrupted run whose user message the session kept', async () => {
+        const { graph, state } = bookingGraph();
+        const adapter = new LLMAdapter({ graph, config: thread });
+        const chatCtx = userCtx('hi');
+        await abortedTurn(adapter, state, chatCtx);
+
+        chatCtx.addMessage({ role: 'assistant', content: 'step' }); // played before the interruption
+        chatCtx.addMessage({ role: 'user', content: 'wait' });
+        for await (const _ of adapter.chat({ chatCtx }));
+
+        expect(await values(graph)).toEqual({
+          messages: ['hi', 'step 1', 'wait', 'step 2'],
+          bookingStep: 2,
+          log: ['hi', 'wait'],
+        });
+      });
     });
 
     it('sends all prior replies to a graph without a checkpointer', async () => {

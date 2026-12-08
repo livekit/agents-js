@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { AIMessage, type BaseMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
+import {
+  AIMessage,
+  type BaseMessage,
+  HumanMessage,
+  type MessageContent,
+  SystemMessage,
+  type UsageMetadata,
+} from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
   type APIConnectOptions,
@@ -28,7 +35,7 @@ const SUPPORTED_MODES: readonly string[] = ['messages', 'custom'];
 export interface LangGraphLike {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   stream(input: any, options?: any): Promise<AsyncIterable<unknown>>;
-  getState(config: RunnableConfig): Promise<{ values: unknown }>;
+  getState(config: RunnableConfig): Promise<{ values: unknown; config?: RunnableConfig }>;
   checkpointer?: unknown;
 }
 
@@ -49,6 +56,26 @@ export interface LLMAdapterOptions<ContextT = unknown> {
   /** Which LangGraph stream modes to speak. Defaults to `'messages'`. */
   streamMode?: StreamMode | StreamMode[];
 }
+
+/** What an adapter knows about its checkpointed graph's thread, by LiveKit message id. */
+interface ThreadState {
+  /** Messages sent as graph input, with the text that was sent. */
+  sent: Map<string, string>;
+  /** Assistant copies matched to a stored graph reply, with that reply's id. */
+  absorbed: Map<string, string>;
+  /** The last run, if it was aborted after the graph started. */
+  aborted?: {
+    /** The checkpoint the run started from; `undefined` if the thread was empty. */
+    checkpointId?: string;
+    /** User messages the run sent. */
+    userIds: string[];
+  };
+}
+
+const newThreadState = (): ThreadState => ({ sent: new Map(), absorbed: new Map() });
+
+// kept outside the classes so it is not part of the public API
+const threadByAdapter = new WeakMap<llm.LLM, ThreadState>();
 
 /**
  * Wraps a LangGraph graph as a LiveKit LLM. Tools run inside the graph, so tools passed to
@@ -73,6 +100,7 @@ export class LLMAdapter<ContextT = unknown> extends llm.LLM {
       );
     }
     this.#opts = { ...opts, subgraphs: opts.subgraphs ?? false, streamMode };
+    threadByAdapter.set(this, newThreadState());
   }
 
   label(): string {
@@ -105,6 +133,7 @@ export class LLMAdapter<ContextT = unknown> extends llm.LLM {
  */
 export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
   #opts: LLMAdapterOptions<ContextT>;
+  #thread: ThreadState;
 
   constructor(
     adapter: LLMAdapter<ContextT>,
@@ -113,6 +142,7 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
   ) {
     super(adapter, { chatCtx, connOptions });
     this.#opts = opts;
+    this.#thread = threadByAdapter.get(adapter) ?? newThreadState();
   }
 
   protected async run(): Promise<void> {
@@ -127,29 +157,31 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
       totalTokens: 0,
     };
     let hasUsage = false;
-
-    const stream = await graph.stream(await this.#toState(), {
-      ...config,
-      context,
-      streamMode,
-      subgraphs,
-      signal: this.abortController.signal,
-    });
+    const checkpointed = hasCheckpointer(graph);
+    let input: GraphInput | undefined;
+    let start: { config?: RunnableConfig; values?: unknown; checkpointId?: string } = { config };
 
     try {
+      if (checkpointed) start = await this.#startPoint();
+      input = this.#toInput(checkpointed, start.values);
+      const stream = await graph.stream(
+        { messages: input.messages },
+        { ...start.config, context, streamMode, subgraphs, signal: this.abortController.signal },
+      );
+      this.#thread.aborted = undefined;
+
       for await (let item of stream) {
         // [namespace, data] or, with several modes, [namespace, mode, data]
         if (subgraphs) item = multi ? (item as unknown[]).slice(1) : (item as unknown[])[1];
         const [mode, data] = multi ? (item as [string, unknown]) : [streamMode, item];
 
-        let payload: unknown;
+        let out: Spoken | undefined;
         if (mode === 'custom') {
-          payload = data;
+          out = customOutput(data);
         } else if (mode === 'messages') {
           // [token, metadata]; only AI text is spoken
-          const token = (data as unknown[])[0];
-          if (!AIMessage.isInstance(token)) continue;
-          const u = token.usage_metadata;
+          out = aiOutput((data as unknown[])[0]);
+          const u = out?.usage;
           if (u) {
             hasUsage = true;
             usage.promptTokens += u.input_tokens;
@@ -159,79 +191,176 @@ export class LangGraphStream<ContextT = unknown> extends llm.LLMStream {
             usage.cacheCreationTokens! += u.input_token_details?.cache_creation ?? 0;
             usage.reasoningTokens! += u.output_token_details?.reasoning ?? 0;
           }
-          payload = token;
-        } else {
-          continue;
         }
 
-        const chunk = toChatChunk(payload);
-        if (chunk) this.queue.put(chunk);
+        if (out?.text) {
+          this.queue.put({
+            id: out.id || shortuuid('LC_'),
+            delta: { role: 'assistant', content: out.text },
+          });
+        }
       }
     } catch (e) {
-      // closing the stream aborts the graph run; that is not an error
-      if (this.abortController.signal.aborted) return;
-      throw e;
+      // closing the stream aborts the graph run at any point, including before its first event;
+      // that is not an error
+      if (!this.abortController.signal.aborted) throw e;
     }
 
     if (hasUsage) this.queue.put({ id: shortuuid('LC_'), usage });
+
+    if (this.abortController.signal.aborted) {
+      // Nothing is recorded: the run may not have stored its input, so that input is sent again
+      // next turn, and resending a message the graph still holds replaces it by id. The start
+      // point is kept so the next run can undo this one if the session discards it.
+      if (checkpointed && input) {
+        this.#thread.aborted = { checkpointId: start.checkpointId, userIds: input.userIds };
+      }
+      return;
+    }
+    for (const [id, text] of input!.sent) this.#thread.sent.set(id, text);
+    for (const [id, replyId] of input!.absorbed) this.#thread.absorbed.set(id, replyId);
+  }
+
+  /**
+   * Where a checkpointed graph's run starts. Normally that is the thread's latest checkpoint. If
+   * the last run was aborted and the session has since dropped its user message (preemptive
+   * generation on a transcript that changed), the run starts from the checkpoint before that run
+   * instead, which undoes everything it stored, in every state field. A thread that was empty
+   * before that run is cleared.
+   */
+  async #startPoint(): Promise<{
+    config?: RunnableConfig;
+    values: unknown;
+    checkpointId?: string;
+  }> {
+    const { graph, config } = this.#opts;
+    const aborted = this.#thread.aborted;
+    const ids = new Set(this.chatCtx.items.map((item) => item.id));
+    if (aborted?.userIds.length && !aborted.userIds.some((id) => ids.has(id))) {
+      if (aborted.checkpointId) {
+        const forked: RunnableConfig = {
+          ...config,
+          configurable: { ...config?.configurable, checkpoint_id: aborted.checkpointId },
+        };
+        const snapshot = await graph.getState(forked);
+        return { config: forked, values: snapshot.values, checkpointId: aborted.checkpointId };
+      }
+      const threadId = config?.configurable?.thread_id;
+      const saver = graph.checkpointer as { deleteThread?: (threadId: string) => Promise<void> };
+      if (threadId !== undefined && typeof saver.deleteThread === 'function') {
+        await saver.deleteThread(String(threadId));
+      }
+    }
+    const snapshot = await graph.getState(config ?? {});
+    const checkpointId = snapshot.config?.configurable?.checkpoint_id;
+    return {
+      config,
+      values: snapshot.values,
+      checkpointId: typeof checkpointId === 'string' ? checkpointId : undefined,
+    };
   }
 
   /** Converts the chat context to the graph's `{ messages }` input. */
-  async #toState(): Promise<{ messages: BaseMessage[] }> {
+  #toInput(checkpointed: boolean, stored: unknown): GraphInput {
     // A checkpointed graph already stores its own replies, and the chat context's copies have
     // different ids, so the messages reducer would keep both. Each stored reply absorbs at most
     // one copy, in order; an interrupted copy is a prefix of the stored reply. Other assistant
     // turns (e.g. session.say()) are sent.
-    const graphReplies = await this.#graphReplies();
+    const graphReplies = checkpointed ? this.#graphReplies(stored) : [];
     let nextReply = 0;
-    const messages: BaseMessage[] = [];
+    const input: GraphInput = { messages: [], sent: [], absorbed: [], userIds: [] };
     for (const msg of this.chatCtx.items) {
       if (msg.type !== 'message') continue;
       const content = msg.rawTextContent;
       if (!content) continue;
       const id = msg.id;
-      if (msg.role === 'assistant') {
-        const match = graphReplies.findIndex((r, i) => i >= nextReply && r.startsWith(content));
-        if (match === -1) messages.push(new AIMessage({ content, id }));
-        else nextReply = match + 1;
-      } else if (msg.role === 'user') {
-        messages.push(new HumanMessage({ content, id }));
-      } else if (msg.role === 'system' || msg.role === 'developer') {
-        messages.push(new SystemMessage({ content, id }));
+      // A checkpointed graph keeps what it was given, or removed it on purpose, so only new
+      // messages and messages whose text changed are sent.
+      if (
+        checkpointed &&
+        (this.#thread.sent.get(id) === content || this.#thread.absorbed.has(id))
+      ) {
+        continue;
       }
+      if (msg.role === 'assistant') {
+        const match = graphReplies.findIndex(
+          (r, i) => i >= nextReply && r.text.startsWith(content),
+        );
+        if (match !== -1) {
+          nextReply = match + 1;
+          input.absorbed.push([id, graphReplies[match]!.id]);
+          continue;
+        }
+        input.messages.push(new AIMessage({ content, id }));
+      } else if (msg.role === 'user') {
+        input.messages.push(new HumanMessage({ content, id }));
+        input.userIds.push(id);
+      } else if (msg.role === 'system' || msg.role === 'developer') {
+        input.messages.push(new SystemMessage({ content, id }));
+      } else {
+        continue;
+      }
+      input.sent.push([id, content]);
     }
-    return { messages };
+    return input;
   }
 
-  /** Replies the graph produced itself, in order, as stored in its checkpoint. */
-  async #graphReplies(): Promise<string[]> {
-    const { graph, config } = this.#opts;
-    if (!graph.checkpointer || typeof graph.checkpointer !== 'object') return [];
-    const snapshot = await graph.getState(config ?? {});
-    const stored = (snapshot.values as { messages?: unknown[] } | undefined)?.messages ?? [];
+  /**
+   * Replies the graph produced itself, in order, as stored in its checkpoint. Replies that
+   * already absorbed a copy are left out.
+   */
+  #graphReplies(values: unknown): { id: string; text: string }[] {
+    const stored = (values as { messages?: unknown[] } | undefined)?.messages ?? [];
     const sentIds = new Set(this.chatCtx.items.map((item) => item.id));
-    return stored.flatMap((m) =>
-      AIMessage.isInstance(m) &&
-      typeof m.content === 'string' &&
-      m.content &&
-      !(m.id && sentIds.has(m.id))
-        ? [m.content]
-        : [],
-    );
+    const absorbedIds = new Set(this.#thread.absorbed.values());
+    return stored.flatMap((m) => {
+      const ai = aiOutput(m);
+      return ai?.text && ai.id && !sentIds.has(ai.id) && !absorbedIds.has(ai.id)
+        ? [{ id: ai.id, text: ai.text }]
+        : [];
+    });
   }
 }
 
-function toChatChunk(payload: unknown): llm.ChatChunk | undefined {
-  let id: string | undefined;
-  let content: unknown;
-  if (typeof payload === 'string') {
-    content = payload;
-  } else if (AIMessage.isInstance(payload)) {
-    content = payload.text;
-    id = payload.id;
-  } else if (payload && typeof payload === 'object') {
-    content = (payload as { content?: unknown }).content;
-  }
-  if (typeof content !== 'string' || !content) return undefined;
-  return { id: id || shortuuid('LC_'), delta: { role: 'assistant', content } };
+interface GraphInput {
+  messages: BaseMessage[];
+  sent: [id: string, text: string][];
+  absorbed: [id: string, replyId: string][];
+  /** User messages in `messages`. */
+  userIds: string[];
+}
+
+interface Spoken {
+  text: string;
+  id?: string;
+  usage?: UsageMetadata;
+}
+
+function hasCheckpointer(graph: LangGraphLike): boolean {
+  return !!graph.checkpointer && typeof graph.checkpointer === 'object';
+}
+
+/**
+ * Reads an AI message: a LangChain message from a local graph, or the plain JSON a `RemoteGraph`
+ * yields. Any other message type gives `undefined`.
+ */
+function aiOutput(msg: unknown): Spoken | undefined {
+  if (AIMessage.isInstance(msg)) return { text: msg.text, id: msg.id, usage: msg.usage_metadata };
+  if (!msg || typeof msg !== 'object') return undefined;
+  const m = msg as { type?: unknown; content?: unknown; id?: unknown; usage_metadata?: unknown };
+  if (m.type !== 'ai' && m.type !== 'AIMessageChunk') return undefined;
+  return {
+    text: new AIMessage({ content: (m.content ?? '') as MessageContent }).text,
+    id: typeof m.id === 'string' ? m.id : undefined,
+    usage: m.usage_metadata as UsageMetadata | undefined,
+  };
+}
+
+/** Reads a `custom` mode payload: a string, an AI message, or an object with string `content`. */
+function customOutput(payload: unknown): Spoken | undefined {
+  if (typeof payload === 'string') return { text: payload };
+  const ai = aiOutput(payload);
+  if (ai) return ai;
+  const content = (payload as { content?: unknown } | null | undefined)?.content;
+  return typeof content === 'string' ? { text: content } : undefined;
 }
