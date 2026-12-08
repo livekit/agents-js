@@ -122,11 +122,13 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     decisions,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
+    extraHeaders = {},
   }: {
     input: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     return tracer.startActiveSpan(
       async (span) => {
@@ -148,7 +150,13 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
             timeoutMs: this.attemptTimeoutMs,
             retryIntervalMs: this.retryIntervalMs,
           };
-          return await this.evaluateImpl(text, definitions, childOptions, abortSignal);
+          return await this.evaluateImpl(
+            text,
+            definitions,
+            childOptions,
+            abortSignal,
+            extraHeaders,
+          );
         } catch (error) {
           if (!abortSignal?.aborted || error !== abortSignal.reason) {
             recordException(span, error instanceof Error ? error : new Error(String(error)));
@@ -169,6 +177,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     decisions: Readonly<Record<string, Decision>>,
     connOptions: DecisionConnectOptions,
     abortSignal?: AbortSignal,
+    extraHeaders: Readonly<Record<string, string>> = {},
   ): Promise<DecisionResponse> {
     const started = performance.now();
     const allFailed = this.status.every(
@@ -199,6 +208,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
             decisions,
             connOptions: modelOptions,
             abortSignal,
+            extraHeaders,
           });
         } catch (error) {
           if (abortSignal?.aborted) throw abortSignal.reason;
@@ -223,7 +233,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
           return response;
         }
       }
-      this.tryRecovery(model, status, input, decisions, modelOptions);
+      this.tryRecovery(model, status, input, decisions, modelOptions, extraHeaders);
     }
 
     const names = this.#models.map(name);
@@ -268,6 +278,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     input: string,
     decisions: Readonly<Record<string, Decision>>,
     connOptions: APIConnectOptions,
+    extraHeaders: Readonly<Record<string, string>>,
   ): void {
     if (this.closed || status.recoveringTask || this.isCoolingDown(model)) return;
     const controller = new AbortController();
@@ -283,6 +294,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
                 decisions,
                 connOptions,
                 abortSignal: controller.signal,
+                extraHeaders,
               });
               if (!this.closed && !this.isCoolingDown(model)) {
                 this.logger.info({ model: name(model) }, 'decision model recovered');
