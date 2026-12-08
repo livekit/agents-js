@@ -40,6 +40,7 @@ export {
   type AgentTurnCheckOptions,
   type AgentTurnHandler,
   type DirectToolCalls,
+  type SteerOptions,
   type GuardrailCheckUpdate,
   type GuardrailHook,
   type GuardrailInput,

@@ -433,13 +433,9 @@ export class AgentsConsole {
 
 // @public (undocumented)
 interface AgentSentenceCheckOptions {
-    // (undocumented)
     decisions: Readonly<Record<string, Decision>>;
-    // (undocumented)
     input?: GuardrailInput;
-    // (undocumented)
     onError?: GuardrailOnError;
-    // (undocumented)
     timeout?: number;
 }
 
@@ -827,11 +823,8 @@ export interface AgentTaskCreateOptions<ResultT = unknown, UserData = any> exten
 
 // @public (undocumented)
 interface AgentTurnCheckOptions {
-    // (undocumented)
     decisions: Readonly<Record<string, Decision>>;
-    // (undocumented)
     input?: GuardrailInput;
-    // (undocumented)
     timeout?: number;
 }
 
@@ -2128,6 +2121,7 @@ declare namespace beta {
         AgentTurnCheckOptions,
         AgentTurnHandler,
         DirectToolCalls,
+        SteerOptions,
         GuardrailCheckUpdate,
         GuardrailHook,
         GuardrailInput,
@@ -2174,7 +2168,6 @@ class BlockResponse {
     constructor(options?: string | {
         say?: string;
     });
-    // (undocumented)
     readonly say?: string;
 }
 
@@ -3051,23 +3044,20 @@ class DecisionGuardrail {
         model: string | DecisionModel;
         timeout?: number;
     });
-    // (undocumented)
     aclose(): Promise<void>;
     // @internal
     _gateAgentSentences(text: AsyncIterable<string | FlushSentinel>, options: {
         chatCtx: ChatContext;
         speechId: string;
         onBlock: (response: BlockResponse) => Promise<void>;
+        signal?: AbortSignal;
     }): AsyncGenerator<string | FlushSentinel>;
     // @internal
     _hasChecks(hook: GuardrailHook): boolean;
     // (undocumented)
     get model(): DecisionModel;
-    // (undocumented)
     onAgentSentence(options: AgentSentenceCheckOptions): <Handler extends AgentSentenceHandler>(handler: Handler) => Handler;
-    // (undocumented)
     onAgentTurn(options: AgentTurnCheckOptions): <Handler extends AgentTurnHandler>(handler: Handler) => Handler;
-    // (undocumented)
     onUserTurn(options: UserTurnCheckOptions): <Handler extends UserTurnHandler>(handler: Handler) => Handler;
     // @internal
     _runUserTurnChecks(options: {
@@ -3082,7 +3072,6 @@ class DecisionGuardrail {
     //
     // @internal
     _takeTurn(): Map<GuardrailCheck, GuardrailEvaluation>;
-    // (undocumented)
     updateOptions(handler: (...args: never[]) => unknown, options: GuardrailCheckUpdate): void;
 }
 
@@ -3386,7 +3375,7 @@ interface DescribesOptions {
     describeOptions(): Readonly<Record<string, unknown>>;
 }
 
-// @public (undocumented)
+// @public
 type DirectToolCalls = string | readonly string[] | Readonly<Record<string, Readonly<JSONObject>>>;
 
 // @internal
@@ -4594,21 +4583,17 @@ interface GoogleTTSOptions {
     style?: string;
 }
 
-// @public (undocumented)
+// @public
 interface GuardrailCheckUpdate {
-    // (undocumented)
     decisions?: Readonly<Record<string, Decision>>;
-    // (undocumented)
     enabled?: boolean;
     // (undocumented)
     input?: GuardrailInput;
-    // (undocumented)
     onError?: GuardrailOnError;
-    // (undocumented)
     timeout?: number;
 }
 
-// @public (undocumented)
+// @public
 class GuardrailDecisionEvent {
     constructor(options: {
         hook: GuardrailHook;
@@ -4617,31 +4602,27 @@ class GuardrailDecisionEvent {
         speechId?: string;
         itemId?: string;
     });
-    // (undocumented)
     get(name: string): DecisionResult['value'] | undefined;
     // (undocumented)
     get<T>(name: string, defaultValue: T): DecisionResult['value'] | T;
     // (undocumented)
     readonly hook: GuardrailHook;
-    // (undocumented)
     readonly inputText: string;
-    // (undocumented)
     readonly itemId?: string;
     // (undocumented)
     readonly response: DecisionResponse;
-    // (undocumented)
     readonly speechId?: string;
     // (undocumented)
     readonly type: "guardrail_decision";
 }
 
-// @public (undocumented)
+// @public
 type GuardrailHook = 'user_turn' | 'agent_sentence' | 'agent_turn';
 
-// @public (undocumented)
+// @public
 type GuardrailInput = 'turn' | 'history';
 
-// @public (undocumented)
+// @public
 type GuardrailOnError = 'allow' | 'block';
 
 // @public (undocumented)
@@ -8226,13 +8207,15 @@ interface StartSpanOptions {
 function steeringInstructions(provider: string, steering: SpeechSteeringOptions): string;
 
 // @public
+interface SteerOptions {
+    instructions?: string;
+    toolCalls?: DirectToolCalls;
+    toolChoice?: string;
+}
+
+// @public
 class SteerResponse {
-    constructor(options?: {
-        instructions?: string;
-        toolCalls?: DirectToolCalls;
-        toolChoice?: string;
-    });
-    constructor(instructions?: string);
+    constructor(options: string | SteerOptions);
     // (undocumented)
     readonly instructions?: string;
     // @internal
@@ -9904,15 +9887,10 @@ export type UserTranscriptionTimeoutEvent = {
 
 // @public (undocumented)
 interface UserTurnCheckOptions {
-    // (undocumented)
     decisions: Readonly<Record<string, Decision>>;
-    // (undocumented)
     eager?: boolean;
-    // (undocumented)
     input?: GuardrailInput;
-    // (undocumented)
     onError?: GuardrailOnError;
-    // (undocumented)
     timeout?: number;
 }
 

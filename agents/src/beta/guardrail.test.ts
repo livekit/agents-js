@@ -180,7 +180,7 @@ describe('DecisionGuardrail', () => {
   });
 
   it('requires a steering change', () => {
-    expect(() => new SteerResponse()).toThrow('instructions, toolCalls or toolChoice');
+    expect(() => new SteerResponse({})).toThrow('instructions, toolCalls or toolChoice');
     expect(() => new SteerResponse({ toolCalls: {} })).toThrow(
       'instructions, toolCalls or toolChoice',
     );
@@ -984,6 +984,114 @@ describe('DecisionGuardrail', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(model.inputs).toEqual([]);
     expect(guardrail._takeTurn()).toEqual(new Map());
+    await guardrail.aclose();
+  });
+
+  it('applies onError to an empty tool choice', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 1));
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(
+      () => new SteerResponse({ toolChoice: '' }),
+    );
+    await expect(checkTurn(session, 'hello')).resolves.toEqual(new BlockResponse());
+    await guardrail.aclose();
+  });
+
+  it('keeps direct calls to tools named like Object.prototype members', () => {
+    const combined = combine([
+      new SteerResponse({ toolCalls: ['constructor', '__proto__'] }),
+      new SteerResponse('Be brief.'),
+    ]) as SteerResponse;
+    expect(Object.keys(combined._toolCallArguments())).toEqual(['constructor', '__proto__']);
+    expect(combined.instructions).toBe('Be brief.');
+  });
+
+  it('accepts a direct call to a Zod tool that confirms duplicates', async () => {
+    const cancel = tool({
+      name: 'cancel',
+      description: 'Cancel an order.',
+      parameters: z.object({ orderId: z.number() }),
+      onDuplicate: 'confirm',
+      execute: async () => 'cancelled',
+    });
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 1));
+    // the confirmation parameter is the LLM's to set, so a direct call leaves it out
+    const steer = new SteerResponse({ toolCalls: { cancel: { orderId: 7 } } });
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(() => steer);
+    await expect(checkTurn(session, 'hello', new ToolContext([cancel]))).resolves.toBe(steer);
+    await guardrail.aclose();
+  });
+
+  it('counts tool argument validation against the check timeout', async () => {
+    const slow = tool({
+      name: 'slow',
+      description: 'Validates slowly.',
+      parameters: z.object({
+        id: z.number().refine(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return true;
+        }),
+      }),
+      execute: async () => 'ok',
+    });
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 1));
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block', timeout: 50 })(
+      () => new SteerResponse({ toolCalls: { slow: { id: 1 } } }),
+    );
+    await expect(checkTurn(session, 'hello', new ToolContext([slow]))).resolves.toEqual(
+      new BlockResponse(),
+    );
+    await guardrail.aclose();
+  });
+
+  it('leaves the text stream usable by its writer after a block', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(
+      session,
+      new TestModel((text) => Number(text.includes('refund'))),
+    );
+    guardrail.onAgentSentence({ decisions: OFF_POLICY })((event) =>
+      Number(event.get('offPolicy')) > 0.5 ? new BlockResponse('Let me check.') : undefined,
+    );
+    // the LLM is still generating when the block lands: its writer has to close cleanly
+    const text = new TransformStream<string, string>();
+    const writer = text.writable.getWriter();
+    void writer.write('Thanks for waiting. You will get a refund. One more thing');
+    const output: unknown[] = [];
+    for await (const chunk of guardrail._gateAgentSentences(text.readable, {
+      chatCtx: ChatContext.empty(),
+      speechId: 'speech-1',
+      onBlock: async () => undefined,
+    })) {
+      output.push(chunk);
+    }
+    expect(output).toEqual(['Thanks for waiting.']);
+    await expect(writer.close()).resolves.toBeUndefined();
+    await guardrail.aclose();
+  });
+
+  it('stops waiting for a sentence check when the reply is aborted', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 0, 5000));
+    const handler = vi.fn(() => undefined);
+    guardrail.onAgentSentence({ decisions: OFF_POLICY, timeout: 10_000 })(handler);
+    const controller = new AbortController();
+    const gate = guardrail._gateAgentSentences(stream('One here. ', 'Two here.'), {
+      chatCtx: ChatContext.empty(),
+      speechId: 'speech-1',
+      onBlock: async () => undefined,
+      signal: controller.signal,
+    });
+    const first = gate.next();
+    setTimeout(() => controller.abort(), 20);
+    const started = performance.now();
+    await expect(first).resolves.toEqual({ done: true, value: undefined });
+    expect(performance.now() - started).toBeLessThan(1000);
+    // the cancelled check doesn't reach its handler
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(handler).not.toHaveBeenCalled();
     await guardrail.aclose();
   });
 });

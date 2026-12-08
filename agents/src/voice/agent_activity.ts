@@ -4315,7 +4315,7 @@ export class AgentActivity implements RecognitionHooks {
         this.llm?.provider,
       );
     const [llmTask, llmGenData] = directToolCalls
-      ? performDirectToolCalls(directToolCalls)
+      ? performDirectToolCalls(directToolCalls, toolCtx)
       : deltaScope
         ? inputDelta.runWithScope(deltaScope, startLlmInference)
         : startLlmInference();
@@ -4402,6 +4402,8 @@ export class AgentActivity implements RecognitionHooks {
         if (failed?.status === 'rejected') throw failed.reason;
       };
 
+      // Leaving the loop early must not cancel the LLM's text stream: that errors its writer,
+      // and the LLM task then fails to close its tool-call stream.
       const textSource: AsyncIterable<string | FlushSentinel> = guardrail?._hasChecks(
         'agent_sentence',
       )
@@ -4409,8 +4411,9 @@ export class AgentActivity implements RecognitionHooks {
             chatCtx,
             speechId: speechHandle.id,
             onBlock: onSentenceBlocked,
+            signal: controller.signal,
           })
-        : llmGenData.textStream;
+        : llmGenData.textStream.values({ preventCancel: true });
       try {
         for await (const value of textSource) {
           if (controller.signal.aborted) break;
@@ -5935,7 +5938,10 @@ export class AgentActivity implements RecognitionHooks {
       if (verdict instanceof SteerResponse) {
         toolChoice = verdict._llmToolChoice ?? toolChoice;
         if (verdict.instructions) {
-          instructions = [instructions && renderInstructions(instructions), verdict.instructions]
+          instructions = [
+            instructions && renderInstructions(instructions, speechHandle.inputDetails.modality),
+            verdict.instructions,
+          ]
             .filter(Boolean)
             .join('\n');
         }

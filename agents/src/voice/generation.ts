@@ -18,6 +18,7 @@ import {
 import type { ChatChunk } from '../llm/llm.js';
 import { hasResponse } from '../llm/llm.js';
 import {
+  CONFIRM_DUPLICATE_PARAM,
   type JSONObject,
   type ToolChoice,
   type ToolContext,
@@ -895,8 +896,12 @@ export function performLLMInference(
       }
       llmStreamReader?.releaseLock();
       await llmStream?.cancel();
-      await textWriter.close();
-      await toolCallWriter.close();
+      try {
+        await textWriter.close();
+      } finally {
+        // the tool executor waits for this stream to end, whatever happened to the text
+        await toolCallWriter.close();
+      }
     }
   };
 
@@ -926,6 +931,7 @@ export function performLLMInference(
  */
 export function performDirectToolCalls(
   toolCalls: Readonly<Record<string, JSONObject>>,
+  toolCtx: ToolContext,
 ): [Task<void>, _LLMGenerationData] {
   let toolCallController!: ReadableStreamDefaultController<FunctionCall>;
   const textStream = new ReadableStream<string | FlushSentinel>({
@@ -941,11 +947,16 @@ export function performDirectToolCalls(
   const data = new _LLMGenerationData(textStream, toolCallStream);
 
   for (const [name, args] of Object.entries(toolCalls)) {
+    // onDuplicate: 'confirm' adds a required parameter that only the LLM answers. A direct
+    // call leaves it unset, as the LLM does for a call it hasn't been asked to confirm.
+    const unconfirmed =
+      toolCtx.getFunctionTool(name)?.onDuplicate === 'confirm' &&
+      !Object.hasOwn(args, CONFIRM_DUPLICATE_PARAM);
     const toolCall = FunctionCall.create({
       id: `${data.id}/fnc_${data.generatedToolCalls.length}`,
       callId: shortuuid('call_'),
       name,
-      args: JSON.stringify(args),
+      args: JSON.stringify(unconfirmed ? { ...args, [CONFIRM_DUPLICATE_PARAM]: null } : args),
     });
     data.generatedToolCalls.push(toolCall);
     toolCallController.enqueue(toolCall);

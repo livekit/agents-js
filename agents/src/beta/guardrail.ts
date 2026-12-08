@@ -25,14 +25,22 @@ import { log } from '../log.js';
 import { SentenceTokenizer } from '../tokenize/blingfire.js';
 import { type FlushSentinel, isFlushSentinel } from '../types.js';
 import type { AgentSession } from '../voice/agent_session.js';
-import type { ConversationItemAddedEvent, UserInputTranscribedEvent } from '../voice/events.js';
+import {
+  AgentSessionEventTypes,
+  type ConversationItemAddedEvent,
+  type UserInputTranscribedEvent,
+} from '../voice/events.js';
 
+/** The point in a turn where a check runs. */
 export type GuardrailHook = 'user_turn' | 'agent_sentence' | 'agent_turn';
+/** What a check sends to the decision model: the turn alone, or the conversation up to it. */
 export type GuardrailInput = 'turn' | 'history';
+/** What happens to the reply when a check fails or times out. */
 export type GuardrailOnError = 'allow' | 'block';
 
 /** Do not let the reply, or the rest of it, be spoken. */
 export class BlockResponse {
+  /** Optional replacement spoken in place of the blocked reply. */
   readonly say?: string;
 
   constructor(options?: string | { say?: string }) {
@@ -40,32 +48,50 @@ export class BlockResponse {
   }
 }
 
+/** Tools to run before the LLM replies: one name, a list of names, or each name's arguments. */
 export type DirectToolCalls =
   | string
   | readonly string[]
   | Readonly<Record<string, Readonly<JSONObject>>>;
 
-/** Change the next reply for this turn only. */
+/** What a `SteerResponse` changes. Set at least one field. */
+export interface SteerOptions {
+  /** Extra instructions for the LLM. Empty instructions add nothing. */
+  instructions?: string;
+  /**
+   * Tools to run before the LLM replies, without asking the LLM. They run concurrently, are
+   * recorded like the LLM's own tool calls, and count as one step towards `maxToolSteps`.
+   * The LLM then answers a tool that returns a result, and says nothing when no tool
+   * returns one. Not supported with a realtime model.
+   */
+  toolCalls?: DirectToolCalls;
+  /**
+   * Name of the one tool the LLM has to call in its first step. The LLM writes the
+   * arguments. It gets that step after `toolCalls` whatever they return, unless one of
+   * them hands off.
+   */
+  toolChoice?: string;
+}
+
+/**
+ * Let the reply go ahead, changed for this turn only.
+ *
+ * With all three fields, the tools in `toolCalls` run first, then the LLM replies with
+ * `instructions` and has to call `toolChoice`. A steered turn never uses a reply that was
+ * generated before the end of the turn, so its reply starts later than an unsteered one.
+ *
+ * A response with nothing in it, such as `new SteerResponse('')`, is ignored with a
+ * warning. A tool the active agent doesn't have, or arguments the tool rejects, fail the
+ * check: the handler's `onError` decides whether the reply goes ahead unsteered.
+ *
+ * @throws Error if no field is set.
+ */
 export class SteerResponse {
   readonly instructions?: string;
   readonly toolCalls?: DirectToolCalls;
   readonly toolChoice?: string;
 
-  constructor(options?: {
-    instructions?: string;
-    toolCalls?: DirectToolCalls;
-    toolChoice?: string;
-  });
-  constructor(instructions?: string);
-  constructor(
-    options:
-      | string
-      | {
-          instructions?: string;
-          toolCalls?: DirectToolCalls;
-          toolChoice?: string;
-        } = {},
-  ) {
+  constructor(options: string | SteerOptions) {
     const normalized = typeof options === 'string' ? { instructions: options } : options;
     if (
       normalized.instructions === undefined &&
@@ -90,12 +116,13 @@ export class SteerResponse {
     if (this.toolCalls === undefined) return {};
     if (typeof this.toolCalls === 'string') return { [this.toolCalls]: {} };
     if (Array.isArray(this.toolCalls)) {
-      const calls: Record<string, JSONObject> = {};
-      for (const name of this.toolCalls) {
-        if (typeof name !== 'string') throw new TypeError('tool call names must be strings');
-        calls[name] = {};
-      }
-      return calls;
+      // fromEntries defines own properties, so a name like `__proto__` stays a tool name
+      return Object.fromEntries(
+        this.toolCalls.map((name) => {
+          if (typeof name !== 'string') throw new TypeError('tool call names must be strings');
+          return [name, {}];
+        }),
+      );
     }
     if (this.toolCalls === null || typeof this.toolCalls !== 'object') {
       throw new TypeError('tool calls must be an object');
@@ -111,12 +138,16 @@ export class SteerResponse {
   }
 }
 
+/** What a check's handler receives: the decision model's results for one input. */
 export class GuardrailDecisionEvent {
   readonly type = 'guardrail_decision' as const;
   readonly hook: GuardrailHook;
   readonly response: DecisionResponse;
+  /** The text that was checked. It is conversation content: don't log it unredacted. */
   readonly inputText: string;
+  /** The reply being checked, for `agent_sentence` and `agent_turn` checks. */
   readonly speechId?: string;
+  /** The chat item being checked, for `agent_turn` checks. */
   readonly itemId?: string;
 
   constructor(options: {
@@ -133,6 +164,7 @@ export class GuardrailDecisionEvent {
     this.itemId = options.itemId;
   }
 
+  /** The result for `name`, or `defaultValue` if that decision has no result. */
   get(name: string): DecisionResult['value'] | undefined;
   get<T>(name: string, defaultValue: T): DecisionResult['value'] | T;
   get<T>(name: string, defaultValue?: T): DecisionResult['value'] | T | undefined {
@@ -176,66 +208,91 @@ export interface GuardrailEvaluation {
   error?: unknown;
 }
 
-interface GuardrailSessionInternals {
-  _guardrail?: DecisionGuardrail | null;
-  history: ChatContext;
-  currentAgent: { chatCtx: ChatContext };
-  _activity?: {
-    _rtTurnDetectionEnabled?: boolean;
-    currentSpeech?: { id: string };
-  };
-  on(
-    event: 'user_input_transcribed',
-    listener: (event: UserInputTranscribedEvent) => void,
-  ): unknown;
-  on(
-    event: 'conversation_item_added',
-    listener: (event: ConversationItemAddedEvent) => void,
-  ): unknown;
-  off(
-    event: 'user_input_transcribed',
-    listener: (event: UserInputTranscribedEvent) => void,
-  ): unknown;
-  off(
-    event: 'conversation_item_added',
-    listener: (event: ConversationItemAddedEvent) => void,
-  ): unknown;
-}
-
 export interface UserTurnCheckOptions {
+  /** Evaluated together in one request. */
   decisions: Readonly<Record<string, Decision>>;
+  /** `'turn'` (default) sends the user's turn; `'history'` also sends the conversation before it. */
   input?: GuardrailInput;
+  /** Longest the check may delay the reply, in milliseconds. Defaults to the guardrail's. */
   timeout?: number;
+  /**
+   * `'block'` treats a failed or timed-out check as a `BlockResponse`; `'allow'`
+   * (default) lets the reply go ahead. A `SteerResponse` the reply can't apply fails
+   * the check too.
+   */
   onError?: GuardrailOnError;
+  /**
+   * Re-evaluate on every final transcript, so the result is usually ready by the end of
+   * the turn. Defaults to `true`.
+   */
   eager?: boolean;
 }
 
 export interface AgentSentenceCheckOptions {
+  /** Evaluated together in one request per sentence. */
   decisions: Readonly<Record<string, Decision>>;
+  /** `'turn'` (default) sends the reply so far; `'history'` also sends the conversation before it. */
   input?: GuardrailInput;
+  /** Longest one sentence may wait, in milliseconds. Defaults to the guardrail's. */
   timeout?: number;
+  /**
+   * `'block'` treats a failed or timed-out check as a `BlockResponse`; `'allow'`
+   * (default) lets the sentence through.
+   */
   onError?: GuardrailOnError;
 }
 
 export interface AgentTurnCheckOptions {
+  /** Evaluated together in one request per message. */
   decisions: Readonly<Record<string, Decision>>;
+  /** `'turn'` (default) sends the message; `'history'` sends the conversation ending with it. */
   input?: GuardrailInput;
+  /** Longest the evaluation may take, in milliseconds. Defaults to the guardrail's. */
   timeout?: number;
 }
 
+/** Options `DecisionGuardrail.updateOptions` can change. Options left out keep their value. */
 export interface GuardrailCheckUpdate {
+  /** The new decisions, evaluated together in one request. */
   decisions?: Readonly<Record<string, Decision>>;
   input?: GuardrailInput;
+  /** The new timeout, in milliseconds. */
   timeout?: number;
+  /** `agent_turn` checks don't use it. */
   onError?: GuardrailOnError;
+  /** `false` stops running the check until it is enabled again. */
   enabled?: boolean;
 }
 
 const runningCheck = new AsyncLocalStorage<object>();
 
-/** Runs decision-model checks that can block or steer a session's replies. */
+/**
+ * Runs decision-model checks on a session and lets them block or steer replies.
+ *
+ * A session has at most one guardrail. Register all its checks on it:
+ *
+ * - `DecisionGuardrail.onUserTurn` runs before the agent replies to a user turn.
+ * - `DecisionGuardrail.onAgentSentence` runs on each sentence of the reply before it
+ *   is spoken.
+ * - `DecisionGuardrail.onAgentTurn` runs on each complete agent message. It can't
+ *   change anything.
+ *
+ * @example
+ * ```ts
+ * const guardrail = new beta.DecisionGuardrail(session, { model: 'openai/gpt-6-luna-decisions' });
+ *
+ * guardrail.onUserTurn({
+ *   decisions: { abusive: new llm.Probability('The user is abusive or threatening.') },
+ * })((event) => {
+ *   if (Number(event.get('abusive', 0)) > 0.8) {
+ *     return new beta.BlockResponse("I'm going to end the call here.");
+ *   }
+ *   return undefined;
+ * });
+ * ```
+ */
 export class DecisionGuardrail {
-  readonly #session: GuardrailSessionInternals;
+  readonly #session: AgentSession;
   readonly #ownsModel: boolean;
   readonly #model: DecisionModel;
   readonly #timeout: number;
@@ -247,9 +304,15 @@ export class DecisionGuardrail {
   #warnedRealtimeTurnDetection = false;
   #warnedEmptyTurn = false;
 
+  /**
+   * @param session - The session to check.
+   * @param options - `model` is the decision model, or an inference model string. `timeout`
+   * is the default time a check may hold up the reply, in milliseconds (default `1000`).
+   * @throws Error if the session already has a guardrail.
+   */
   constructor(session: AgentSession, options: { model: string | DecisionModel; timeout?: number }) {
-    this.#session = session as unknown as GuardrailSessionInternals;
-    if (this.#session._guardrail != null) {
+    this.#session = session;
+    if (this.#session._guardrail !== undefined) {
       throw new Error('this session already has a DecisionGuardrail, register the checks on it');
     }
     this.#ownsModel = typeof options.model === 'string';
@@ -258,8 +321,8 @@ export class DecisionGuardrail {
         ? new InferenceDecisionModel({ model: options.model })
         : options.model;
     this.#timeout = options.timeout ?? 1000;
-    this.#session.on('user_input_transcribed', this.#onUserInputTranscribed);
-    this.#session.on('conversation_item_added', this.#onConversationItemAdded);
+    this.#session.on(AgentSessionEventTypes.UserInputTranscribed, this.#onUserInputTranscribed);
+    this.#session.on(AgentSessionEventTypes.ConversationItemAdded, this.#onConversationItemAdded);
     this.#session._guardrail = this;
   }
 
@@ -267,6 +330,16 @@ export class DecisionGuardrail {
     return this.#model;
   }
 
+  /**
+   * Check each user turn before the agent replies. The handler can return a
+   * `BlockResponse` (no reply for this turn) or a `SteerResponse`.
+   *
+   * Spoken turns and typed ones are checked: `generateReply({ userInput })` and
+   * `run({ userInput })` count as a user turn. With a realtime model that detects turns
+   * itself, these checks don't run.
+   *
+   * @returns A function that registers the handler and returns it.
+   */
   onUserTurn(options: UserTurnCheckOptions) {
     return <Handler extends UserTurnHandler>(handler: Handler): Handler => {
       this.#addCheck(
@@ -280,6 +353,15 @@ export class DecisionGuardrail {
     };
   }
 
+  /**
+   * Check each sentence of the agent's reply before it is spoken. The handler can return a
+   * `BlockResponse` to stop the reply at that sentence.
+   *
+   * The input is the reply so far, ending with the sentence being checked. Write the
+   * decisions about its last sentence.
+   *
+   * @returns A function that registers the handler and returns it.
+   */
   onAgentSentence(options: AgentSentenceCheckOptions) {
     return <Handler extends AgentSentenceHandler>(handler: Handler): Handler => {
       this.#addCheck('agent_sentence', handler, options, options.onError ?? 'allow', false);
@@ -287,6 +369,14 @@ export class DecisionGuardrail {
     };
   }
 
+  /**
+   * Check each complete agent message, after it was spoken. The handler can only observe.
+   *
+   * A closing session waits for the checks still running, so a handler must not await
+   * `session.close()`: the close would wait for that handler until the check times out.
+   *
+   * @returns A function that registers the handler and returns it.
+   */
   onAgentTurn(options: AgentTurnCheckOptions) {
     return <Handler extends AgentTurnHandler>(handler: Handler): Handler => {
       this.#addCheck('agent_turn', handler, options, 'allow', false);
@@ -294,6 +384,14 @@ export class DecisionGuardrail {
     };
   }
 
+  /**
+   * Change a registered check. It can be called from any handler, including the check's
+   * own. A request already sent keeps its `decisions` and `input`; the new ones apply from
+   * the next evaluation.
+   *
+   * @param handler - The function the check was registered with.
+   * @throws Error if no check is registered with `handler`.
+   */
   updateOptions(handler: (...args: never[]) => unknown, options: GuardrailCheckUpdate): void {
     if (options.decisions !== undefined) this.#validate(options.decisions);
     const checks = this.#checks.filter((check) => check.handler === handler);
@@ -315,11 +413,12 @@ export class DecisionGuardrail {
     }
   }
 
+  /** Detach from the session. Waits for the `agent_turn` checks still running. */
   async aclose(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#session.off('user_input_transcribed', this.#onUserInputTranscribed);
-    this.#session.off('conversation_item_added', this.#onConversationItemAdded);
+    this.#session.off(AgentSessionEventTypes.UserInputTranscribed, this.#onUserInputTranscribed);
+    this.#session.off(AgentSessionEventTypes.ConversationItemAdded, this.#onConversationItemAdded);
     if (this.#session._guardrail === this) this.#session._guardrail = undefined;
     for (const evaluation of this._takeTurn().values()) this.#cancelEvaluation(evaluation);
     const own = runningCheck.getStore();
@@ -392,6 +491,8 @@ export class DecisionGuardrail {
       chatCtx: ChatContext;
       speechId: string;
       onBlock: (response: BlockResponse) => Promise<void>;
+      /** Aborts when the reply is interrupted, so a pending check doesn't hold it up. */
+      signal?: AbortSignal;
     },
   ): AsyncGenerator<string | FlushSentinel> {
     const tokenizer = new SentenceTokenizer({ minSentenceLength: 1, retainFormat: true });
@@ -444,11 +545,15 @@ export class DecisionGuardrail {
       for (const sentence of split.join('') === pending ? split : [pending]) submit(sentence);
     };
     const reader = text instanceof ReadableStream ? text.getReader() : undefined;
+    let released = false;
     const iterator = reader
       ? {
           next: () => reader.read(),
           return: async () => {
-            await reader.cancel();
+            // Release, don't cancel: cancelling errors the writable side, and the LLM task
+            // then fails to close its streams. A read still pending rejects, see below.
+            released = true;
+            reader.releaseLock();
             return { done: true as const, value: undefined };
           },
         }
@@ -482,26 +587,42 @@ export class DecisionGuardrail {
           }
         }
         if (pending) submitAll(pending);
+      } catch (error) {
+        // releasing the reader rejects the read that was pending
+        if (!released) throw error;
       } finally {
         splitDone = true;
         wake?.();
         wake = undefined;
       }
     })();
+    const signal = options.signal;
+    const aborted = new Promise<typeof ABORTED>((resolve) => {
+      if (signal?.aborted) resolve(ABORTED);
+      else signal?.addEventListener('abort', () => resolve(ABORTED), { once: true });
+    });
     try {
       while (!splitDone || queue.length > 0) {
+        if (signal?.aborted) return;
         if (queue.length === 0) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
+          await Promise.race([
+            new Promise<void>((resolve) => {
+              wake = resolve;
+            }),
+            aborted,
+          ]);
           continue;
         }
-        const item = queue.shift()!;
+        const item = queue[0]!;
         if (isFlushSentinel(item)) {
+          queue.shift();
           yield item;
           continue;
         }
-        const block = await item.check;
+        const block = await Promise.race([item.check, aborted]);
+        // The interrupted reply leaves this sentence in the queue: its check is cancelled below.
+        if (block === ABORTED) return;
+        queue.shift();
         if (block) {
           await options.onBlock(block);
           return;
@@ -618,12 +739,18 @@ export class DecisionGuardrail {
     const evaluation = options.evaluation ?? this.#startEvaluation(evaluateInput, check.decisions);
     const deadline = performance.now() + check.timeout;
     let response: DecisionResponse;
+    let timedOut = false;
     try {
       response = await withTimeout(evaluation.promise, check.timeout, () => {
+        timedOut = true;
         this.#cancelEvaluation(evaluation);
       });
     } catch (error) {
-      log().warn({ error, hook: check.hook }, 'guardrail check failed');
+      // An evaluation its owner cancelled (a block, an interruption, a newer transcript) did
+      // not fail: nobody is waiting for this verdict.
+      if (timedOut || !evaluation.controller.signal.aborted) {
+        log().warn({ error, hook: check.hook }, 'guardrail check failed');
+      }
       return this.#failedVerdict(check);
     }
     if (Object.keys(response.errors).length > 0) {
@@ -665,7 +792,11 @@ export class DecisionGuardrail {
         return undefined;
       }
       try {
-        await options.validateSteer?.(verdict);
+        // A tool's schema can validate asynchronously: the check's timeout covers that too.
+        await withTimeout(
+          Promise.resolve(options.validateSteer?.(verdict)),
+          Math.max(0, deadline - performance.now()),
+        );
       } catch (error) {
         log().error(
           { error, hook: check.hook },
@@ -743,13 +874,14 @@ export function combine(verdicts: readonly Verdict[]): Verdict {
     (verdict): verdict is SteerResponse => verdict instanceof SteerResponse,
   );
   if (steers.length <= 1) return steers[0];
-  const toolCalls: Record<string, JSONObject> = {};
+  // A Map, not an object: a tool can be named like an Object.prototype member.
+  const toolCalls = new Map<string, JSONObject>();
   let toolChoice: string | undefined;
   for (const steer of steers) {
     for (const [name, args] of Object.entries(steer._toolCallArguments())) {
-      if (!(name in toolCalls)) {
-        toolCalls[name] = args;
-      } else if (!isDeepStrictEqual(toolCalls[name], args)) {
+      if (!toolCalls.has(name)) {
+        toolCalls.set(name, args);
+      } else if (!isDeepStrictEqual(toolCalls.get(name), args)) {
         log().warn(
           { tool: name },
           'guardrail handlers called the same tool with different arguments; keeping the first',
@@ -771,7 +903,7 @@ export function combine(verdicts: readonly Verdict[]): Verdict {
         .map((steer) => steer.instructions)
         .filter(Boolean)
         .join('\n') || undefined,
-    toolCalls: Object.keys(toolCalls).length > 0 ? toolCalls : undefined,
+    toolCalls: toolCalls.size > 0 ? Object.fromEntries(toolCalls) : undefined,
     toolChoice,
   });
 }
@@ -798,7 +930,10 @@ async function validateSteer(
   if (Object.keys(calls).length > 0 && !directToolCalls) {
     throw new Error('toolCalls is not supported with a realtime model');
   }
-  for (const name of [...Object.keys(calls), ...(steer.toolChoice ? [steer.toolChoice] : [])]) {
+  for (const name of [
+    ...Object.keys(calls),
+    ...(steer.toolChoice !== undefined ? [steer.toolChoice] : []),
+  ]) {
     if (!toolCtx.getFunctionTool(name)) {
       throw new Error(
         `the active agent has no function tool \`${name}\`, available tools: ${Object.keys(toolCtx.functionTools).join(', ')}`,
@@ -820,10 +955,15 @@ async function validateSteer(
 }
 
 async function validateToolArguments(tool: FunctionTool, args: JSONObject): Promise<void> {
+  if (tool.onDuplicate === 'confirm' && !Object.hasOwn(args, CONFIRM_DUPLICATE_PARAM)) {
+    // This mode adds a required parameter that only the LLM answers. A direct call is sent
+    // with it unset, see performDirectToolCalls.
+    args = { ...args, [CONFIRM_DUPLICATE_PARAM]: null };
+  }
   if (isZodSchema(tool.parameters)) {
     const properties = zodSchemaToJsonSchema(tool.parameters).properties ?? {};
     const unknown = Object.keys(args)
-      .filter((name) => !(name in properties))
+      .filter((name) => !Object.hasOwn(properties, name))
       .sort();
     if (unknown.length > 0) {
       throw new Error(
@@ -842,15 +982,16 @@ async function validateToolArguments(tool: FunctionTool, args: JSONObject): Prom
     return;
   }
   const schema = tool.parameters as Record<string, unknown>;
-  const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
-  if (tool.onDuplicate === 'confirm') required.delete(CONFIRM_DUPLICATE_PARAM);
-  const missing = [...required].filter((name) => !(name in args)).sort();
+  const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
+  const missing = required.filter((name) => !Object.hasOwn(args, name)).sort();
   if (missing.length > 0) {
     throw new Error(
       `invalid arguments for tool \`${tool.name}\`: missing parameters ${missing.join(', ')}`,
     );
   }
 }
+
+const ABORTED = Symbol('aborted');
 
 function normalizeWhitespace(text: string): string {
   return text.trim().split(/\s+/).join(' ');

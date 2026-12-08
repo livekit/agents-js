@@ -347,6 +347,48 @@ describe('DecisionGuardrail AgentSession integration', () => {
     }
   });
 
+  it('says the replacement when a sentence is blocked while the LLM is still streaming', async () => {
+    const session = await startSession(
+      new FakeLLM([
+        {
+          input: 'can I get my money back',
+          content: 'Thanks for asking. You will get a full refund today. Too late.',
+          duration: 300,
+        },
+      ]),
+    );
+    guard(session, 'refund').onAgentSentence({ decisions: FLAG })((event) =>
+      event.get('flag') ? new BlockResponse('Let me check with a colleague.') : undefined,
+    );
+    await session.run({ userInput: 'can I get my money back' }).wait();
+    expect(assistantMessages(session)).toEqual([
+      'Thanks for asking.',
+      'Let me check with a colleague.',
+    ]);
+  });
+
+  it('runs a direct call to a Zod tool that confirms duplicates', async () => {
+    const runs: unknown[] = [];
+    const cancel = tool({
+      description: 'Cancel an order.',
+      parameters: z.object({ orderId: z.number() }),
+      onDuplicate: 'confirm',
+      execute: async ({ orderId }) => {
+        runs.push(orderId);
+        return 'cancelled';
+      },
+    });
+    const llm = new RecordingLLM([{ input: '"cancelled"', content: 'It is cancelled.' }]);
+    const session = await startSession(
+      llm,
+      new Agent({ instructions: 'You handle orders.', tools: { cancel } }),
+    );
+    installSteer(session, new SteerResponse({ toolCalls: { cancel: { orderId: 7 } } }), 'block');
+    await session.run({ userInput: 'cancel my order' }).wait();
+    expect(runs).toEqual([7]);
+    expect(assistantMessages(session)).toEqual(['It is cancelled.']);
+  });
+
   it('runs agent-turn checks after each committed assistant reply', async () => {
     const session = await startSession(
       new FakeLLM([{ input: 'hello', content: 'Sorry for the wait, how can I help?' }]),

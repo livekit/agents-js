@@ -1504,7 +1504,7 @@ export class AgentSession<
     const userMessage =
       options?.userInput instanceof ChatMessage
         ? options.userInput
-        : typeof options?.userInput === 'string'
+        : options?.userInput
           ? new ChatMessage({
               role: 'user',
               content: options.userInput,
