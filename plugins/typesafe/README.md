@@ -64,6 +64,8 @@ overall; TypeSafe moves both aliases as new versions ship. Pin `jev-1.14.0` or
   probabilities without a legend, the score uses the requested levels.
 - For retryable TypeSafe errors and OpenRouter 429 responses, the model honors
   retry hints up to 60 seconds. For a longer delay, it returns the provider's status error.
+  The fallback adapter can try a backup immediately. It skips the affected model
+  until the retry hint expires.
 - `providerData.confidence` describes how concentrated the distribution is, not the
   probability that the answer is correct.
 - A conversation is sent as a `role: text` transcript of user and assistant messages.

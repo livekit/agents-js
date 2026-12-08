@@ -618,40 +618,46 @@ function fallback(
 }
 
 describe('DecisionModelFallbackAdapter', () => {
-  it('uses the backup until a long provider retry hint expires', async () => {
-    const now = vi.spyOn(performance, 'now').mockReturnValue(0);
-    const primary = new SwitchModel(
-      'primary',
-      new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } }),
-    );
-    const [adapter, events] = fallback([primary, new SwitchModel('secondary')], {
-      maxRetryPerModel: 1,
-    });
-
-    try {
-      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
-      expect(primary.requests).toHaveLength(1);
-
-      primary.failure = undefined;
-      now.mockReturnValue(60_999);
-      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
-      expect(primary.requests).toHaveLength(1);
-
-      now.mockReturnValue(61_000);
-      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
-      await vi.waitFor(() =>
-        expect(events).toEqual([
-          ['primary', false],
-          ['primary', true],
-        ]),
+  it.each([
+    { seconds: 60, maxRetryPerModel: 0 },
+    { seconds: 61, maxRetryPerModel: 1 },
+  ])(
+    'uses the backup until a $seconds-second provider retry hint expires',
+    async ({ seconds, maxRetryPerModel }) => {
+      const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+      const primary = new SwitchModel(
+        'primary',
+        new APIStatusError({ options: { statusCode: 429, retryAfter: String(seconds) } }),
       );
-      expect(primary.requests).toHaveLength(2);
-      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
-    } finally {
-      await adapter.aclose();
-      now.mockRestore();
-    }
-  });
+      const [adapter, events] = fallback([primary, new SwitchModel('secondary')], {
+        maxRetryPerModel,
+      });
+
+      try {
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        expect(primary.requests).toHaveLength(1);
+
+        primary.failure = undefined;
+        now.mockReturnValue(seconds * 1000 - 1);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        expect(primary.requests).toHaveLength(1);
+
+        now.mockReturnValue(seconds * 1000);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        await vi.waitFor(() =>
+          expect(events).toEqual([
+            ['primary', false],
+            ['primary', true],
+          ]),
+        );
+        expect(primary.requests).toHaveLength(2);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
+      } finally {
+        await adapter.aclose();
+        now.mockRestore();
+      }
+    },
+  );
 
   it('keeps waiting for a long retry hint when every model is unavailable', async () => {
     const primary = new SwitchModel(
@@ -742,14 +748,12 @@ describe('DecisionModelFallbackAdapter', () => {
     }
   });
 
-  it('uses a long retry hint returned by a background recovery check', async () => {
+  it('checks recovery after a zero hint and respects the positive hint it receives', async () => {
     const primary = new SwitchModel('primary');
     const requests = vi
       .spyOn(primary, 'evaluate')
-      .mockRejectedValueOnce(new APIStatusError({ options: { statusCode: 429, retryAfter: '60' } }))
-      .mockRejectedValueOnce(
-        new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } }),
-      );
+      .mockRejectedValueOnce(new APIStatusError({ options: { statusCode: 429, retryAfter: '0' } }))
+      .mockRejectedValueOnce(new APIStatusError({ options: { statusCode: 429, retryAfter: '2' } }));
     const [adapter] = fallback([primary, new SwitchModel('secondary')]);
 
     try {

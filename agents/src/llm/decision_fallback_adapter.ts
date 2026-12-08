@@ -13,7 +13,6 @@ import {
   DecisionModel,
   type DecisionModelCallbacks,
   DecisionResponse,
-  MAX_RETRY_AFTER_MS,
   beforeDecisionAttempt,
   copyDecisions,
   formatTranscript,
@@ -56,7 +55,7 @@ function name(model: DecisionModel): string {
  * Sends a batch of decisions to the next decision model when the current one fails.
  *
  * Models are tried in order. A failed model is skipped until a background copy of a request
- * succeeds on it. Long provider retry hints defer recovery until the requested time has passed.
+ * succeeds on it. A positive provider retry hint defers recovery until the requested time has passed.
  * Partial decision errors are returned without falling back.
  */
 export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFallbackCallbacks> {
@@ -243,7 +242,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
   private deferRecovery(model: DecisionModel, error: unknown): void {
     if (!(error instanceof APIStatusError) || !error.retryable) return;
     const retryAfterMs = error.retryAfterMs;
-    if (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_AFTER_MS) return;
+    if (retryAfterMs === undefined || retryAfterMs <= 0) return;
     const retryAt = performance.now() + retryAfterMs;
     this.retryNotBefore.set(model, Math.max(retryAt, this.retryNotBefore.get(model) ?? 0));
   }

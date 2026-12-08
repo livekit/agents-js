@@ -362,8 +362,8 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
-/** The largest provider retry hint an automatic decision retry will honor. @internal */
-export const MAX_RETRY_AFTER_MS = 60_000;
+/** The largest provider retry hint an automatic decision retry will honor. */
+const MAX_RETRY_AFTER_MS = 60_000;
 
 /** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
 export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
