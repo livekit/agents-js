@@ -66,6 +66,8 @@ Currently, only the following plugins are supported:
 | [@livekit/agents-plugin-openai](https://www.npmjs.com/package/@livekit/agents-plugin-openai)         | LLM, TTS, STT |
 | [@livekit/agents-plugin-google](https://www.npmjs.com/package/@livekit/agents-plugin-google)         | LLM, TTS      |
 | [@livekit/agents-plugin-typesafe](https://www.npmjs.com/package/@livekit/agents-plugin-typesafe)     | Decisions     |
+| [@livekit/agents-plugin-perplexity](https://www.npmjs.com/package/@livekit/agents-plugin-perplexity) | LLM, Decisions |
+| [@livekit/agents-plugin-zoom](https://www.npmjs.com/package/@livekit/agents-plugin-zoom)             | Decisions     |
 | [@livekit/agents-plugin-deepgram](https://www.npmjs.com/package/@livekit/agents-plugin-deepgram)     | STT, TTS      |
 | [@livekit/agents-plugin-elevenlabs](https://www.npmjs.com/package/@livekit/agents-plugin-elevenlabs) | TTS           |
 | [@livekit/agents-plugin-cartesia](https://www.npmjs.com/package/@livekit/agents-plugin-cartesia)     | STT, TTS      |

@@ -96,11 +96,13 @@ export class DecisionModel extends BaseDecisionModel {
     input,
     decisions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     const body: Record<string, unknown> = {
       model: this.configuredModel,
@@ -114,13 +116,18 @@ export class DecisionModel extends BaseDecisionModel {
     let response: Response;
     let text: string;
     try {
+      const headers = new Headers(extraHeaders);
+      for (const [name, value] of Object.entries(buildMetadataHeaders())) {
+        headers.set(name, value);
+      }
+      headers.set(
+        'Authorization',
+        `Bearer ${await createAccessToken(this.apiKey, this.apiSecret)}`,
+      );
+      headers.set('Content-Type', 'application/json');
       response = await this.fetch(`${this.baseURL.replace(/\/$/, '')}/decisions`, {
         method: 'POST',
-        headers: {
-          ...buildMetadataHeaders(),
-          Authorization: `Bearer ${await createAccessToken(this.apiKey, this.apiSecret)}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify(body),
         signal: abortSignal,
       });

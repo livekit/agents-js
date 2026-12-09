@@ -89,22 +89,24 @@ export class DecisionModel extends llm.DecisionModel {
     input,
     decisions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, llm.Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<llm.DecisionResponse> {
     const questions = systemone.encodeQuestions(decisions);
     const openRouter = this.#provider === 'openrouter';
 
     try {
+      const headers = new Headers(extraHeaders);
+      headers.set('Authorization', `Bearer ${this.#apiKey}`);
+      headers.set('Content-Type', 'application/json');
       const response = await fetch(this.#endpoint, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.#apiKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({ model: this.#model, state: input, questions }),
         signal: abortSignal,
       });

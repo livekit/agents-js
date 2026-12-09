@@ -3024,6 +3024,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected abstract _evaluateImpl(input: {
@@ -3031,6 +3032,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     label(): string;
@@ -3049,6 +3051,7 @@ class DecisionModel_2 extends DecisionModel {
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     get model(): string;
@@ -3074,6 +3077,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected _evaluateImpl(): Promise<DecisionResponse>;

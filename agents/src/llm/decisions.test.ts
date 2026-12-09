@@ -59,6 +59,7 @@ function validResults(): Record<string, DecisionResult> {
 class StaticModel extends DecisionModel {
   readonly outcomes: Array<DecisionResponse | Error>;
   readonly requests: Array<[string, Readonly<Record<string, Decision>>]> = [];
+  readonly requestHeaders: Readonly<Record<string, string>>[] = [];
 
   constructor(...outcomes: Array<DecisionResponse | Error>);
   constructor(outcomes: Array<DecisionResponse | Error>, kinds: DecisionKind[]);
@@ -87,13 +88,16 @@ class StaticModel extends DecisionModel {
   protected async _evaluateImpl({
     input,
     decisions,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     this.requests.push([input, decisions]);
+    this.requestHeaders.push({ ...extraHeaders });
     const outcome = this.outcomes.shift();
     if (outcome instanceof Error) throw outcome;
     if (!outcome) throw new Error('no queued outcome');
@@ -126,6 +130,7 @@ async function evaluate(
     decisions?: Readonly<Record<string, Decision>>;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   } = {},
 ): Promise<DecisionResponse> {
   return model.evaluate({
@@ -133,10 +138,19 @@ async function evaluate(
     decisions: options.decisions ?? QUESTIONS,
     connOptions: options.connOptions,
     abortSignal: options.abortSignal,
+    extraHeaders: options.extraHeaders,
   });
 }
 
 describe('DecisionModel', () => {
+  it('rejects invalid headers before a provider attempt', async () => {
+    const model = new StaticModel();
+    await expect(
+      evaluate(model, { extraHeaders: { 'invalid name': 'value' } }),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(model.requests).toHaveLength(0);
+  });
+
   it('reports results, usage, and identity once', async () => {
     const model = new StaticModel(
       new DecisionResponse({
@@ -278,9 +292,14 @@ describe('DecisionModel', () => {
       new APIStatusError({ message: 'unavailable', options: { statusCode: 503 } }),
       new DecisionResponse({ results: validResults() }),
     );
-    const response = await evaluate(model, {
+    const extraHeaders = { 'x-trace-id': 'first' };
+    const pending = evaluate(model, {
       connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      extraHeaders,
     });
+    extraHeaders['x-trace-id'] = 'later';
+    const response = await pending;
+    expect(model.requestHeaders).toEqual([{ 'x-trace-id': 'first' }, { 'x-trace-id': 'first' }]);
     expect(model.requests).toHaveLength(2);
     expect(response.errors).toEqual({});
   });
@@ -563,6 +582,7 @@ const CHECK: Record<string, Decision> = { check: new Probability('True?') };
 
 class SwitchModel extends DecisionModel {
   readonly requests: Array<[string, Readonly<Record<string, Decision>>]> = [];
+  readonly requestHeaders: Readonly<Record<string, string>>[] = [];
 
   constructor(
     readonly name: string,
@@ -584,13 +604,16 @@ class SwitchModel extends DecisionModel {
     input,
     decisions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     this.requests.push([input, decisions]);
+    this.requestHeaders.push({ ...extraHeaders });
     if (this.failure === 'hang') {
       return new Promise((_, reject) => {
         abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
@@ -618,6 +641,44 @@ function fallback(
 }
 
 describe('DecisionModelFallbackAdapter', () => {
+  it('keeps providers available when caller headers are invalid', async () => {
+    const primary = new SwitchModel('primary');
+    const backup = new SwitchModel('backup');
+    const [adapter, events] = fallback([primary, backup]);
+
+    try {
+      await expect(
+        evaluate(adapter, { decisions: CHECK, extraHeaders: { 'invalid name': 'value' } }),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(events).toEqual([]);
+      expect(primary.requests).toHaveLength(0);
+      expect(backup.requests).toHaveLength(0);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('uses the original headers for fallback and recovery', async () => {
+    const primary = new SwitchModel('primary', new APIConnectionError({ message: 'down' }));
+    const backup = new SwitchModel('backup');
+    const [adapter] = fallback([primary, backup]);
+    const extraHeaders = { 'x-trace-id': 'first' };
+    adapter.once('decision_availability_changed', () => {
+      extraHeaders['x-trace-id'] = 'later';
+    });
+
+    try {
+      expect((await evaluate(adapter, { decisions: CHECK, extraHeaders })).model).toBe('backup');
+      expect(backup.requestHeaders).toEqual([{ 'x-trace-id': 'first' }]);
+      expect(primary.requestHeaders).toEqual([
+        { 'x-trace-id': 'first' },
+        { 'x-trace-id': 'first' },
+      ]);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
   it.each([
     { seconds: 60, maxRetryPerModel: 0 },
     { seconds: 61, maxRetryPerModel: 1 },

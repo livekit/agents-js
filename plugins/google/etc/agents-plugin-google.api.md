@@ -205,6 +205,7 @@ export class DecisionModel extends llm.DecisionModel {
         decisions: Readonly<Record<string, llm.Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<llm.DecisionResponse>;
     // (undocumented)
     get model(): string;
