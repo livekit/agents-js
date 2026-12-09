@@ -1,0 +1,243 @@
+plugins/typesafe/tsconfig.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-14
+plugins/google/src/utils.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 4,7,9,178-224
+  s_6c3d61d22bc37a::t_d1474b761e2012 225
+agents/src/inference/avatar.ts
+  s_6c3d61d22bc37a::t_af00b077e009aa 458
+  s_6c3d61d22bc37a::t_de06ff9f54e414 489,491-495
+plugins/google/src/beta/gemini_translation.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-457
+agents/src/constants.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 8
+plugins/perplexity/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/google/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 5-7,50
+agents/src/beta/translation/room_io.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-633
+plugins/assemblyai/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/beta/translation/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-8
+agents/src/beta/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 33-35
+plugins/cartesia/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/fishaudio/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/google/src/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 16
+agents/src/llm/systemone.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-157
+agents/src/voice/room_io/_output.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 4,77-78,96-98,123,859-930
+plugins/openai/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/anam/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/tavus/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/trugen/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/llm/decision_fallback_adapter.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 5,12,16,58-59,68,105-109,170,174-177,181,184-193,197-202,205-206,218,226,238-249,272,279,287,293
+plugins/google/src/utils.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 270-296
+plugins/typesafe/src/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-19
+plugins/google/src/beta/gemini_tts.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 17,214
+plugins/google/src/decision_model.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-291
+plugins/soniox/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/voice/room_io/_input.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 7,355-443
+agents/src/beta/translation/translation_model.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-222
+plugins/azure/README.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 13-14,20-64
+plugins/google/src/llm_request.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 9,13,128-152
+  s_6c3d61d22bc37a::t_57c339d654805c 153
+plugins/google/src/beta/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 8-12
+  s_6c3d61d22bc37a::t_ead453e0b78da2 7
+plugins/google/src/beta/gemini_stt.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 21,336
+plugins/meta/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/azure/etc/agents-plugin-azure.api.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 7,10-16,18-21,23-25,27-30,35,47-81,220-223
+  s_6c3d61d22bc37a::t_b310bc76cdaf71 224
+plugins/cerebras/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+.github/workflows/evals.yml
+  s_6c3d61d22bc37a::t_de06ff9f54e414 42
+plugins/resemble/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/llm/decisions.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 6,9,12,176-183,192-194,196,365-375,459,463,502-509
+plugins/bey/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/voice/room_io/_input.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 29,35-36,60-61,67-70,76-78,90-110,150,152,195-200,344,399
+plugins/protoface/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/hume/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/beta/translation/translation_session.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-720
+agents/src/inference/stt.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 22,645-703
+plugins/deepgram/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/typesafe/README.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-72
+plugins/runway/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/azure/src/decision_model.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-435
+plugins/liveavatar/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/speechify/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/azure/src/index.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 7
+.changeset/quiet-rivers-translate.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-6
+plugins/google/src/decision_model.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-503
+.changeset/meta-muse-inference.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-5
+plugins/minimax/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/inference/stt.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 80-81,262-271,314-315,322,346-347,356-371,375-378,422-423,445-447,804
+plugins/elevenlabs/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/rime/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/src/beta/translation/translation_session.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-1103
+plugins/inworld/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5,31-39
+  s_6c3d61d22bc37a::t_8b474f0d49b0af 40
+plugins/baseten/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/livekit/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/silero/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+turbo.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 74-75,93
+plugins/typesafe/tsup.config.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-6
+agents/src/_exceptions.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 76-79,88-89,111-115,130-140
+  s_6c3d61d22bc37a::t_d72aa9d6798b96 141-142
+agents/src/inference/decision_model.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 207-210
+.changeset/tidy-cats-decide.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-6
+agents/src/inference/llm.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 81-82,129
+agents/src/llm/decisions.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 19,541-559,621-768
+agents/src/voice/room_io/_output.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 4,25,55-58,66,72,84-86,95-100,103-104,108-114,117-146,148-153,157-162,166,172-173,175,178-188,203-204,377-380,382-392,405-407,409,420,422-423,426,435,445-449,453,455-456,474-477,490-493,497,508-519,559,564-587,627-638,656-679,698-709,721-727,741,748-759,768-769,788-791,834-850,873-878,888,891-895,1035-1039,1050-1061,1068-1094
+plugins/azure/src/decision_model.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-195
+plugins/google/src/models.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 117-123
+plugins/google/README.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 9,13
+  s_6c3d61d22bc37a::t_5f90c0b7f7bb1e 14
+.changeset/microsoft-decision-model.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-6
+plugins/lemonslice/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/google/src/beta/gemini_tts.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 4,8,32-42
+plugins/sarvam/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/typesafe/etc/agents-plugin-typesafe.api.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-75
+plugins/typesafe/src/decision_model.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-210
+README.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 44-45,68
+agents/src/inference/decision_model.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 10,50,108,163
+plugins/typesafe/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-48
+agents/src/_exceptions.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 4,46-64
+  s_6c3d61d22bc37a::t_9b101a66a81a78 65
+plugins/synthesia/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/google/src/realtime/realtime_api.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 36,700-701
+plugins/mistralai/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/phonic/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/typesafe/src/models.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-17
+plugins/google/etc/agents-plugin-google.api.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 15,26,33,39,41-46,51,57,137-140,197-224,252-329
+  s_6c3d61d22bc37a::t_19cc01557c856b 330
+plugins/xai/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+.changeset/google-decision-model.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-45
+plugins/neuphonic/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+agents/etc/agents.api.md
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1029,1885,2092-2094,3230-3232,4829-4832,4836-4839,4846-4853,5271-5276,5496,5547,6005-6017,6236-6246,6254,6297,6308-6310,6315-6318,6323-6324,6347,8378,8387,8465,9361,9363,9374-9607,10640-10641,10656
+plugins/azure/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5,7
+plugins/did/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/google/src/beta/gemini_translation.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-713
+plugins/google/src/realtime/realtime_api.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 131-136
+plugins/google/src/llm.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 22,297
+plugins/nvidia/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/typesafe/src/decision_model.test.ts
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-732
+plugins/typesafe/api-extractor.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 1-5
+plugins/krisp/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/anthropic/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+plugins/mistral/package.json
+  s_6c3d61d22bc37a::t_de06ff9f54e414 3-5
+pnpm-lock.yaml
+  s_6c3d61d22bc37a::t_3eb8c6bc4efc0b 805-806,1623-1637,2097-2099,6311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09cc99b6674ea647ca9a34a59014930592de52b2",
+  "prompts": {},
+  "sessions": {
+    "s_6c3d61d22bc37a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-91b8-7093-bafe-c77768b61521",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
