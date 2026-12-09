@@ -621,9 +621,14 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (model instanceof DecisionModel && !model.capabilities.decisionKinds.includes('choice')) {
       throw new Error('amd requires a decision model that supports choice decisions');
     }
-    // unlike Python, JS realtime models cannot say() without a TTS model
-    if (this.openingText !== null && activity.tts === undefined) {
-      throw new Error('amd openingText requires a TTS model');
+    if (
+      this.openingText !== null &&
+      activity.tts === undefined &&
+      !(activity.llm instanceof RealtimeModel && activity.llm.capabilities.supportsSay)
+    ) {
+      throw new Error(
+        'amd openingText requires a TTS model or a realtime model that supports say()',
+      );
     }
     if (this.openingInstructions !== null && activity.llm === undefined) {
       throw new Error('amd openingInstructions requires an LLM on the session');

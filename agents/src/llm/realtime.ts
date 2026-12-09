@@ -58,6 +58,8 @@ export interface RealtimeCapabilities {
   autoToolReplyGeneration: boolean;
   /** Whether the model can produce audio output directly. */
   audioOutput: boolean;
+  /** Whether the realtime session can speak caller-provided text directly. */
+  supportsSay?: boolean;
   /** Whether function call items already in the chat context can be resumed. */
   manualFunctionCalls: boolean;
   /** Whether the chat context can be updated mid-session. */
@@ -201,6 +203,11 @@ export abstract class RealtimeSession extends EventEmitter {
     instructions?: string,
     options?: { signal?: AbortSignal; toolChoice?: ToolChoice; tools?: ToolContext },
   ): Promise<GenerationCreatedEvent>;
+
+  /** Speak caller-provided text directly through the realtime model. */
+  say(_text: string | AsyncIterable<string>): Promise<GenerationCreatedEvent> {
+    return Promise.reject(new RealtimeError('this realtime model does not support say()'));
+  }
 
   /**
    * Commit the input audio buffer to the server

@@ -4,11 +4,35 @@
 
 ```ts
 
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AgentSession as AgentSession_2 } from '@livekit/protocol';
+import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
-import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
-import type { Span } from '@opentelemetry/api';
+import { Context } from '@opentelemetry/api';
+import { EventEmitter } from 'events';
+import { EventEmitter as EventEmitter_2 } from 'node:events';
+import type { EventMap } from '@livekit/typed-emitter';
+import { FrameProcessor } from '@livekit/rtc-node';
+import { JsonObject } from '@bufbuild/protobuf';
+import type { JSONSchema7 } from 'json-schema';
+import { Logger } from 'pino';
+import { NoiseCancellationOptions } from '@livekit/rtc-node';
+import { Participant } from '@livekit/rtc-node';
+import { ParticipantKind } from '@livekit/rtc-node';
+import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import { RemoteParticipant } from '@livekit/rtc-node';
+import { Room } from '@livekit/rtc-node';
+import { Span } from '@opentelemetry/api';
+import type { TextStreamInfo } from '@livekit/rtc-node';
+import { Throws } from '@livekit/throws-transformer/throws';
+import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TrackPublishOptions } from '@livekit/rtc-node';
+import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
+import { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { WebSocket as WebSocket_2 } from 'ws';
+import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
+import { z } from 'zod';
 
 // Warning: (ae-forgotten-export) The symbol "tts" needs to be exported by the entry point index.d.ts
 //
@@ -23,6 +47,221 @@ export class ChunkedStream extends tts.ChunkedStream {
     protected run(): Promise<void>;
 }
 
+// @public
+export type ConverseLanguages = 'en' | 'zh' | 'ja' | 'es' | 'pt' | 'fr' | 'de' | 'ko';
+
+// Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
+//
+// @public
+class ConverseModel extends llm.RealtimeModel {
+    constructor(options: ConverseModelOptions);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    readonly _llm: llm.LLM;
+    // (undocumented)
+    get model(): string;
+    // Warning: (ae-forgotten-export) The symbol "RealtimeOptions" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    readonly _options: RealtimeOptions;
+    // (undocumented)
+    get provider(): string;
+    // @internal (undocumented)
+    _removeSession(session: ConverseSession): void;
+    // (undocumented)
+    session(options?: llm.RealtimeSessionOptions): ConverseSession;
+}
+
+// @public (undocumented)
+interface ConverseModelOptions {
+    // (undocumented)
+    answerAsides?: boolean;
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    backchannelStrength?: number;
+    // (undocumented)
+    baseURL?: string;
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    eagerTurns?: boolean;
+    // (undocumented)
+    language?: ConverseLanguages | string;
+    llm: llm.LLM | string;
+    // (undocumented)
+    noiseCancellation?: boolean;
+    // (undocumented)
+    ownSpeech?: OwnSpeech;
+    playbackDelay?: number;
+    // (undocumented)
+    textRules?: boolean;
+    // (undocumented)
+    voice?: string;
+}
+
+// @public
+class ConverseSession extends llm.RealtimeSession {
+    constructor(model: ConverseModel, options?: llm.RealtimeSessionOptions);
+    // (undocumented)
+    _ambient?: Reply;
+    // (undocumented)
+    _ambientMutedAt?: number;
+    // (undocumented)
+    _ambientSilenceMs: number;
+    // Warning: (ae-forgotten-export) The symbol "Task" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _asideTask?: Task<void>;
+    // (undocumented)
+    _callerHeardAt?: number;
+    // (undocumented)
+    get chatCtx(): llm.ChatContext;
+    // (undocumented)
+    _chatCtx: llm.ChatContext;
+    // (undocumented)
+    clearAudio(): Promise<void>;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    _closing: boolean;
+    // (undocumented)
+    commitAudio(): Promise<void>;
+    // (undocumented)
+    _connected: boolean;
+    // (undocumented)
+    _connectionTask: Task<void>;
+    // (undocumented)
+    _connectWebSocket(signal: AbortSignal): Promise<WebSocket_2>;
+    // (undocumented)
+    _connTag: string;
+    // Warning: (ae-forgotten-export) The symbol "Cut" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _cut?: Cut;
+    // (undocumented)
+    _failed: boolean;
+    // (undocumented)
+    generateReply(instructions?: string, options?: {
+        signal?: AbortSignal;
+        toolChoice?: llm.ToolChoice;
+        tools?: llm.ToolContext;
+    }): Promise<llm.GenerationCreatedEvent>;
+    // Warning: (ae-forgotten-export) The symbol "ServerEvent" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _handleEvent(event: ServerEvent): void;
+    // (undocumented)
+    _heldAsides: Array<[string, number]>;
+    // (undocumented)
+    _inputBuffer: Buffer<ArrayBuffer>;
+    // (undocumented)
+    _inputFloorBytes: number;
+    // (undocumented)
+    _inputFloorTicks: number;
+    // (undocumented)
+    _inputRate: number;
+    // (undocumented)
+    _inputResampler?: AudioResampler;
+    // (undocumented)
+    _instructions?: string;
+    // (undocumented)
+    interrupt(): Promise<void>;
+    // (undocumented)
+    _lastBackchannel: string;
+    // (undocumented)
+    _lastError: string;
+    // (undocumented)
+    _lastForwardAt: number;
+    // (undocumented)
+    readonly _llm: llm.LLM;
+    // (undocumented)
+    _mainConnectionTask(signal: AbortSignal): Promise<void>;
+    // (undocumented)
+    _maxTextBytes: number;
+    // (undocumented)
+    _onAudio(data: Uint8Array): void;
+    // (undocumented)
+    readonly _options: RealtimeOptions;
+    // (undocumented)
+    _pendingFrames: WireFrame[];
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // (undocumented)
+    pushVideo(_frame: VideoFrame_2): void;
+    // (undocumented)
+    _reconnecting: boolean;
+    // Warning: (ae-forgotten-export) The symbol "Reply" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _replies: Map<string, Reply>;
+    // (undocumented)
+    _retries: number;
+    // (undocumented)
+    _runConnection(signal: AbortSignal): Promise<void>;
+    // (undocumented)
+    say(text: string | AsyncIterable<string>): Promise<llm.GenerationCreatedEvent>;
+    // (undocumented)
+    _send(frame: WireFrame): void;
+    // Warning: (ae-forgotten-export) The symbol "AsyncIterableQueue" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "WireFrame" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _sendQueue?: AsyncIterableQueue<WireFrame>;
+    // (undocumented)
+    get sessionId(): string | undefined;
+    // (undocumented)
+    _sessionId?: string;
+    // (undocumented)
+    _sessionStartedAt: number;
+    // (undocumented)
+    _sessionStartFrame(): WireFrame;
+    // (undocumented)
+    _speculative?: Reply;
+    // (undocumented)
+    _takeCallerAudio(): Buffer[];
+    // (undocumented)
+    _tasks: Set<Task<void>>;
+    // (undocumented)
+    _textRules: Record<string, unknown>;
+    // (undocumented)
+    _toolChoice?: llm.ToolChoice | null;
+    // (undocumented)
+    get tools(): llm.ToolContext;
+    // (undocumented)
+    _tools: llm.ToolContext<unknown>;
+    // (undocumented)
+    truncate(_options: {
+        messageId: string;
+        audioEndMs: number;
+        modalities?: ('text' | 'audio')[];
+        audioTranscript?: string;
+    }): Promise<void>;
+    // (undocumented)
+    _turnStartedAt: Map<string, number>;
+    // (undocumented)
+    _unackedItems: Map<string, number>;
+    // (undocumented)
+    _unsentAudioFrames: number;
+    // (undocumented)
+    updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
+    // (undocumented)
+    updateInstructions(instructions: string): Promise<void>;
+    // (undocumented)
+    updateOptions(options: {
+        toolChoice?: llm.ToolChoice | null;
+    }): void;
+    // (undocumented)
+    _updateSession(instructions?: string, chatCtx?: llm.ChatContext, tools?: llm.ToolContext): Promise<void>;
+    // (undocumented)
+    updateTools(tools: llm.ToolContext): Promise<void>;
+    // (undocumented)
+    _wasConnected: boolean;
+}
+
 // @public (undocumented)
 type LatencyMode_2 = 'normal' | 'balanced' | 'low';
 export { LatencyMode_2 as LatencyMode }
@@ -32,6 +271,20 @@ export type MP3Bitrate = 64 | 128 | 192;
 
 // @public
 export type OpusBitrate = -1000 | 24000 | 32000 | 48000 | 64000;
+
+// Warning: (ae-missing-release-tag) "OwnSpeech" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+type OwnSpeech = 'natural' | 'quiet';
+
+declare namespace realtime {
+    export {
+        ConverseModel,
+        ConverseSession,
+        ConverseModelOptions,
+        OwnSpeech
+    }
+}
 
 // @public (undocumented)
 export class SynthesizeStream extends tts.SynthesizeStream {

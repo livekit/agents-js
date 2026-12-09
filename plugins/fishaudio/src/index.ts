@@ -4,6 +4,7 @@
 import { Plugin } from '@livekit/agents';
 
 export * from './models.js';
+export * as realtime from './realtime/index.js';
 export * from './tts.js';
 
 class FishAudioPlugin extends Plugin {
