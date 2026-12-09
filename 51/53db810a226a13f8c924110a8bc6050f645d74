@@ -1,0 +1,19 @@
+agents/src/inference/llm.test.ts
+  s_3833a8db188520::t_98bae6748ad5f1 503,505,517
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5153db810a226a13f8c924110a8bc6050f645d74",
+  "prompts": {},
+  "sessions": {
+    "s_3833a8db188520": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2578f-edd5-7b72-89cf-82c9a805259f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
