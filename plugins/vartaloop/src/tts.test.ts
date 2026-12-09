@@ -1212,8 +1212,10 @@ describe('expressive voices (hx_ Hinglish v5, x_ English (US))', () => {
     ]);
     expect(carry(['<warm> Swagat hai.', '</warm> <whispers> Ek raaz?'])).toEqual([
       '<warm> Swagat hai.',
-      '</warm> <whispers> Ek raaz?',
+      '<whispers> Ek raaz?',
     ]);
+    // other angle brackets are text, and are spoken
+    expect(carry(['<button>.'])).toEqual(['<button>.']);
   });
 
   it('carries the intensity with its mood and keeps a final sound for the end', () => {
@@ -1241,6 +1243,15 @@ describe('expressive voices (hx_ Hinglish v5, x_ English (US))', () => {
     expect(_toVartaloopBody(plain, 'Hi', 'r').style).toBe('excited');
   });
 
+  it('gives every untagged sentence the expression, even in a shared request', () => {
+    expect(
+      carry(['<warm> Welcome to our hotel.', '</warm> Your room is ready now.'], 'excited'),
+    ).toEqual(['<warm> Welcome to our hotel.', '<excited> Your room is ready now. </excited>']);
+    expect(carry(['<sad> Bad news. </sad> Good news too. <laughs> Really!'], 'excited')).toEqual([
+      '<sad> Bad news. </sad> <excited> Good news too. <laughs> Really! </excited>',
+    ]);
+  });
+
   it('removes the tags for a voice that would read them aloud, and sends romanHindi when off', () => {
     const opts: TTSOptions = { ...TEST_TTS_OPTIONS, voice: 'saanvi' };
     expect(_prepareText(opts, '<warm> Namaste, <laughs> kaise ho? </warm> <b>')).toBe(
@@ -1264,11 +1275,24 @@ describe('expressive voices (hx_ Hinglish v5, x_ English (US))', () => {
       expect(server.utterances.map((u) => u.text)).toEqual([
         '<warm> Namaste, Aurelian mein aapka swagat hai.',
         '<warm> Aapka suite taiyaar hai.',
-        '</warm> <whispers> Ek baat bataun?',
+        '<whispers> Ek baat bataun?',
         // the tokenizer keeps the short tail with the last sentence
         '<whispers> Aaj kuch khaas hai. </whispers> <laughs>',
       ]);
       expect(server.utterances.every((u) => u.style === undefined)).toBe(true);
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('speaks a reply of only a sound', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveVartaloop(wss);
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL, voice: 'hx_bela' });
+    try {
+      expect((await synthesizeTurn(vartaloop, ['<laughs>'])).length).toBeGreaterThan(0);
+      expect(server.utterances.map((u) => u.text)).toEqual(['<laughs>']);
     } finally {
       await vartaloop.close();
       await closeWebSocketServer(wss);

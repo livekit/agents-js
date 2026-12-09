@@ -76,7 +76,48 @@ export const stripTags = (text: string): string =>
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
-const hasWords = (text: string): boolean => /[\p{L}\p{N}]/u.test(text.replace(TAG, ''));
+// Only the expressive tags are markup; anything else in angle brackets (`<button>`) is text.
+const hasWords = (text: string): boolean => /[\p{L}\p{N}]/u.test(stripTags(text));
+
+/**
+ * Wraps every stretch of words that no mood covers in `mood`. A stretch runs over words, sounds and
+ * pauses outside any mood pair, so a request that holds several sentences gets the mood on each
+ * untagged one, and words after a closing tag get it too.
+ */
+const withFallbackMood = (text: string, mood: string): string => {
+  const out: string[] = [];
+  let run: string[] = [];
+  const depth: string[] = [];
+  const endRun = () => {
+    const piece = run.join('');
+    out.push(hasWords(piece) ? ` <${mood}> ${piece.trim()} </${mood}> ` : piece);
+    run = [];
+  };
+  let pos = 0;
+  for (const m of text.matchAll(TAG)) {
+    const before = text.slice(pos, m.index);
+    pos = m.index! + m[0].length;
+    (depth.length ? out : run).push(before);
+    const closing = m[1] === '/';
+    const name = m[2]!.toLowerCase();
+    if (MOODS.has(name) || INTENSITY.has(name)) {
+      if (!depth.length) endRun();
+      out.push(m[0]);
+      if (MOODS.has(name)) {
+        if (!closing) depth.push(name);
+        else depth.pop();
+      }
+    } else {
+      (depth.length ? out : run).push(m[0]);
+    }
+  }
+  (depth.length ? out : run).push(text.slice(pos));
+  endRun();
+  return out
+    .join('')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+};
 
 /**
  * Carries tags across the sentences of one streamed reply.
@@ -99,14 +140,19 @@ export class TagCarry {
   prepare(sentence: string, expression?: string): string | undefined {
     let carried = '';
     const open = this.#open;
-    const closesFirst = open !== undefined && new RegExp(`^\\s*</${open}>`, 'i').test(sentence);
-    if (open !== undefined && !closesFirst) {
+    const closesFirst =
+      open === undefined ? null : new RegExp(`^\\s*</${open}>`, 'i').exec(sentence);
+    if (closesFirst) {
+      // The carried mood ends right here: nothing to reopen, and the closer is spent.
+      sentence = sentence.slice(closesFirst[0].length);
+      this.#open = undefined;
+      this.#intensity = undefined;
+    } else if (open !== undefined) {
       carried = (this.#intensity ? `<${this.#intensity}> ` : '') + `<${open}> `;
     }
     const text = `${carried}${this.#pending}${sentence}`.trim();
     this.#pending = '';
 
-    let hadMood = this.#open !== undefined;
     let intensity: string | undefined;
     for (const m of text.matchAll(TAG)) {
       const closing = m[1] === '/';
@@ -116,7 +162,6 @@ export class TagCarry {
         continue;
       }
       if (MOODS.has(name)) {
-        hadMood = true;
         if (closing) {
           if (this.#open === name) {
             this.#open = undefined;
@@ -140,7 +185,7 @@ export class TagCarry {
       this.#pending = kept.length ? kept.join(' ') + ' ' : '';
       return undefined;
     }
-    return expression && !hadMood ? `<${expression}> ${text} </${expression}>` : text;
+    return expression ? withFallbackMood(text, expression) : text;
   }
 
   /** End of the input: sounds and pauses still waiting for words, sent on their own, if any. */

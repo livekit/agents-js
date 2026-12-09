@@ -712,52 +712,56 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           await sleep(METRICS_MARK_POLL_MS);
         }
       };
+      // Sends one utterance under `segment`; false when the turn is over and nothing was sent.
+      const sendUtterance = async (
+        text: string,
+        segment: { id: string; index: number },
+      ): Promise<boolean> => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
+        }
+        if (lastSentSegment !== -1 && segment.index > lastSentSegment) {
+          await waitForMetricsMark(ws, segment.index);
+          if (this.abortController.signal.aborted || attemptOver || utteranceError) return false;
+          if (ws.readyState !== WebSocket.OPEN) {
+            throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
+          }
+        }
+        lastSentSegment = Math.max(lastSentSegment, segment.index);
+        const utteranceId = shortuuid();
+        // Built after any wait above, so an updateOptions() made meanwhile applies.
+        const body = _toVartaloopBody(this.#utteranceOptions(), text, utteranceId);
+        pending.push({ utteranceId, segmentId: segment.id, segmentIndex: segment.index });
+        this.markStarted();
+        ws.send(JSON.stringify(body));
+        if (pending.length === 1) armWatchdog();
+        return true;
+      };
       try {
+        // The segment of the latest sentence, sent or held back (a sentence of only tags).
         let lastSegment: { id: string; index: number } | undefined;
         for await (const event of tokenizer) {
           if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
+          if (!event.token.trim()) continue;
+          const segment = stableSegment(event.segmentId || requestId);
+          lastSegment = segment;
           const sentenceOpts = this.#utteranceOptions();
           const text = isExpressive(sentenceOpts.voice)
             ? tagCarry.prepare(event.token.trim(), moodOf(sentenceOpts)) ?? ''
             : stripTags(event.token.trim());
           if (!text) continue;
-          const utteranceId = shortuuid();
-          if (ws.readyState !== WebSocket.OPEN) {
-            throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
-          }
-          const segment = stableSegment(event.segmentId || requestId);
-          if (lastSentSegment !== -1 && segment.index > lastSentSegment) {
-            await waitForMetricsMark(ws, segment.index);
-            if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
-            if (ws.readyState !== WebSocket.OPEN) {
-              throw new APIConnectionError({
-                message: 'Vartaloop WebSocket closed mid-generation',
-              });
-            }
-          }
-          lastSentSegment = Math.max(lastSentSegment, segment.index);
-          // Built after any wait above, so an updateOptions() made meanwhile applies.
-          const body = _toVartaloopBody(this.#utteranceOptions(), text, utteranceId);
-          pending.push({ utteranceId, segmentId: segment.id, segmentIndex: segment.index });
-          this.markStarted();
-          ws.send(JSON.stringify(body));
-          if (pending.length === 1) armWatchdog();
-          lastSegment = segment;
+          if (!(await sendUtterance(text, segment))) break;
         }
-        // A sound after the last sentence (`… hai. <laughs>`): the server speaks it on its own.
+        // Sounds after the last sentence (`… hai. <laughs>`), or a reply of only sounds: the
+        // server speaks them on their own.
         const tail = tagCarry.finish();
         if (
           tail &&
           lastSegment &&
           isExpressive(this.#utteranceOptions().voice) &&
-          !(this.abortController.signal.aborted || attemptOver || utteranceError) &&
-          ws.readyState === WebSocket.OPEN
+          !(this.abortController.signal.aborted || attemptOver || utteranceError)
         ) {
-          const utteranceId = shortuuid();
-          const body = _toVartaloopBody(this.#utteranceOptions(), tail, utteranceId);
-          pending.push({ utteranceId, segmentId: lastSegment.id, segmentIndex: lastSegment.index });
-          ws.send(JSON.stringify(body));
-          if (pending.length === 1) armWatchdog();
+          await sendUtterance(tail, lastSegment);
         }
       } finally {
         senderDone = true;
