@@ -1,0 +1,30 @@
+plugins/zoom/src/decision_model.test.ts
+  s_3833a8db188520::t_190f1076e6cbf2 140,148
+plugins/perplexity/src/decision_model.test.ts
+  s_3833a8db188520::t_190f1076e6cbf2 167-175,207-228
+  s_3833a8db188520::t_58d147c4182c7e 229
+plugins/perplexity/etc/agents-plugin-perplexity.api.md
+  s_3833a8db188520::t_0e61931f706f67 167
+plugins/perplexity/README.md
+  s_3833a8db188520::t_190f1076e6cbf2 81-82
+plugins/zoom/src/decision_model.ts
+  s_3833a8db188520::t_190f1076e6cbf2 93-94
+plugins/perplexity/src/decision_model.ts
+  s_3833a8db188520::t_190f1076e6cbf2 25,56-60,132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3adbacf384fadf706800a04d8d742d1d30537993",
+  "prompts": {},
+  "sessions": {
+    "s_3833a8db188520": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2578f-edd5-7b72-89cf-82c9a805259f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
