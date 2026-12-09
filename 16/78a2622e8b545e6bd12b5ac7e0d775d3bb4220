@@ -1,0 +1,37 @@
+agents/src/inference/avatar.test.ts
+  s_6c3d61d22bc37a::t_84612d1b5bd846 291-294
+  s_6c3d61d22bc37a::t_116c2e7c23096d 8,279-280,284,288-290,295-296,301,323-326
+scripts/checkExceptionLogging.test.ts
+  s_6c3d61d22bc37a::t_9aa3143cd3b66d 13,86
+scripts/checkExceptionLogging.js
+  s_6c3d61d22bc37a::t_84612d1b5bd846 35-37
+  s_6c3d61d22bc37a::t_344ec5fde821a5 29-34,38-39,141
+  s_6c3d61d22bc37a::t_9aa3143cd3b66d 152-165
+  s_6c3d61d22bc37a::t_5c02bcd4b67a73 16,22
+  s_6c3d61d22bc37a::t_e4985933b32b42 147-151
+plugins/deepgram/src/stt_v2.ts
+  s_6c3d61d22bc37a::t_9aa3143cd3b66d 539
+agents/src/voice/agent_session.ts
+  s_6c3d61d22bc37a::t_116c2e7c23096d 1933-1942
+agents/src/inference/interruption/ws_transport.ts
+  s_6c3d61d22bc37a::t_9aa3143cd3b66d 215,229,243
+agents/src/inference/avatar.ts
+  s_6c3d61d22bc37a::t_9aa3143cd3b66d 449,458-463,467,469,472-473,477-478
+  s_6c3d61d22bc37a::t_e4985933b32b42 465-466
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1678a2622e8b545e6bd12b5ac7e0d775d3bb4220",
+  "prompts": {},
+  "sessions": {
+    "s_6c3d61d22bc37a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-91b8-7093-bafe-c77768b61521",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
