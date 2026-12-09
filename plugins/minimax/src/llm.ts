@@ -145,7 +145,8 @@ export class LLM extends CompatibleOpenAILLM {
     const endpoints = resolveRegion(region);
     const model = compatibleOpts.model ?? DEFAULT_CHAT_MODEL;
     const apiKey = compatibleOpts.apiKey ?? process.env.MINIMAX_API_KEY;
-    const baseURL = compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.openAIBaseURL;
+    const baseURL =
+      compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.openAIBaseURL;
     const resolvedThinking = resolveThinking(model, thinking, 'openAI');
     const resolvedReasoningEffort = resolveReasoningEffort(model, reasoningEffort);
 
@@ -222,7 +223,8 @@ export class AnthropicLLM extends CompatibleAnthropicLLM {
     const endpoints = resolveRegion(region);
     const model = compatibleOpts.model ?? DEFAULT_CHAT_MODEL;
     const apiKey = compatibleOpts.apiKey ?? process.env.MINIMAX_API_KEY;
-    const baseURL = compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.anthropicBaseURL;
+    const baseURL =
+      compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.anthropicBaseURL;
     const resolvedThinking = resolveThinking(model, thinking, 'anthropic');
     const resolvedReasoningEffort = resolveReasoningEffort(model, reasoningEffort);
 

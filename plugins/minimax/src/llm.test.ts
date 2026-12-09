@@ -191,7 +191,9 @@ describe('MiniMax LLM', () => {
     chatCtx.addMessage({ role: 'user', content: 'Hello' });
 
     expect(model.baseURL).toBe(client.baseURL);
-    await drain(model.chat({ chatCtx, extraKwargs: { output_config: { effort: 'low', format: 'text' } } }));
+    await drain(
+      model.chat({ chatCtx, extraKwargs: { output_config: { effort: 'low', format: 'text' } } }),
+    );
 
     expect(model.thinking).toBe('adaptive');
     expect(model.reasoningEffort).toBe('max');
