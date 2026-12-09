@@ -121,8 +121,11 @@ describe('job room connection warning', () => {
           expect(warning.hint).toBe('check the logs for connection timeouts or retries');
         }
       } finally {
-        await proc.close();
-        initializeLogger({ pretty: false, level: 'silent' });
+        try {
+          await proc.close();
+        } finally {
+          initializeLogger({ pretty: false, level: 'silent' });
+        }
       }
     },
     20_000,
