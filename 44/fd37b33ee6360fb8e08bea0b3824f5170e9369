@@ -1,0 +1,51 @@
+agents/src/telemetry/pino_otel_transport.ts
+  s_6c3d61d22bc37a::t_10b4094980fe8e 18
+agents/src/telemetry/hosted_logs.test.ts
+  s_6c3d61d22bc37a::t_eb6a6cd17ccd0f 19,21,197-227
+  s_6c3d61d22bc37a::t_161614c9da4b01 228-229
+agents/src/ipc/job_proc_lazy_main.ts
+  s_6c3d61d22bc37a::t_ea192c18a7817a 47,82-85,124-125
+agents/src/ipc/job_proc_executor.ts
+  s_6c3d61d22bc37a::t_ea192c18a7817a 139-143,149-152,154-160
+agents/src/telemetry/hosted_logs.ts
+  s_6c3d61d22bc37a::t_10b4094980fe8e 16,93
+plugins/baseten/src/stt.ts
+  s_6c3d61d22bc37a::t_99fe2aba8c7945 133,137,140
+agents/src/ipc/message.ts
+  s_6c3d61d22bc37a::t_ea192c18a7817a 8-11,57
+plugins/sarvam/src/stt.ts
+  s_6c3d61d22bc37a::t_99fe2aba8c7945 798,801-803
+agents/src/ipc/inference_proc_executor.ts
+  s_6c3d61d22bc37a::t_ea192c18a7817a 11,15-18,106
+agents/src/ipc/job_proc_lazy_main_test_agent.ts
+  s_6c3d61d22bc37a::t_b86f064946ac79 54-70
+agents/src/telemetry/redaction.ts
+  s_6c3d61d22bc37a::t_10b4094980fe8e 15-46
+plugins/deepgram/src/stt.ts
+  s_6c3d61d22bc37a::t_99fe2aba8c7945 396,400,403
+agents/src/ipc/inference_proc_lazy_main.ts
+  s_6c3d61d22bc37a::t_ea192c18a7817a 85-88,90-93
+agents/src/ipc/job_proc_lazy_main.test.ts
+  s_6c3d61d22bc37a::t_b86f064946ac79 11,18-19,36,165-210,215-219
+  s_6c3d61d22bc37a::t_b1ba861ddecb50 211-214
+  s_6c3d61d22bc37a::t_00b6c163ec9654 220
+plugins/assemblyai/src/stt.ts
+  s_6c3d61d22bc37a::t_b1ba861ddecb50 755-756
+  s_6c3d61d22bc37a::t_99fe2aba8c7945 485,489,492,752,757-758
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "44fd37b33ee6360fb8e08bea0b3824f5170e9369",
+  "prompts": {},
+  "sessions": {
+    "s_6c3d61d22bc37a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-91b8-7093-bafe-c77768b61521",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
