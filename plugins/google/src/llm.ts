@@ -19,7 +19,7 @@ import {
 } from '@livekit/agents';
 import type { ChatModels } from './models.js';
 import type { LLMTools } from './tools.js';
-import { toToolsConfig } from './utils.js';
+import { toToolsConfig, withDefaultApiVersion } from './utils.js';
 
 interface GoogleFormatData {
   systemMessages: string[] | null;
@@ -293,7 +293,7 @@ export class LLM extends llm.LLM {
           apiKey: geminiApiKey,
         };
 
-    this.#client = new GoogleGenAI(clientOptions);
+    this.#client = new GoogleGenAI(withDefaultApiVersion(clientOptions));
 
     this.#opts = {
       model,

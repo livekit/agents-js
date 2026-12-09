@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-perplexity",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "Perplexity plugin for LiveKit Node Agents",
   "main": "dist/index.js",

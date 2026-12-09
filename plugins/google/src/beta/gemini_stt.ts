@@ -17,6 +17,7 @@ import {
 } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { readFile } from 'node:fs/promises';
+import { withDefaultApiVersion } from '../utils.js';
 
 const DEFAULT_MODEL = 'gemini-3.5-transcribe-live';
 const DEFAULT_SAMPLE_RATE = 16000;
@@ -329,7 +330,7 @@ class SpeechStream extends stt.SpeechStream {
       }
     }
 
-    return new GoogleGenAI(clientOptions);
+    return new GoogleGenAI(withDefaultApiVersion(clientOptions));
   }
 
   #connectConfig(): types.LiveConnectConfig {
