@@ -117,17 +117,17 @@ const withRequestOptions = (
 ): Record<string, unknown> => {
   const extras = { ...extraKwargs };
   if (thinking === 'adaptive' || thinking === 'disabled') {
-    extras.thinking = { type: thinking };
+    extras.thinking ??= { type: thinking };
   }
   if (reasoningEffort) {
     if (api === 'openAI') {
-      extras.reasoning_effort = reasoningEffort;
+      extras.reasoning_effort ??= reasoningEffort;
     } else {
       const outputConfig =
         typeof extras.output_config === 'object' && extras.output_config !== null
           ? extras.output_config
           : {};
-      extras.output_config = { ...outputConfig, effort: reasoningEffort };
+      extras.output_config = { effort: reasoningEffort, ...outputConfig };
     }
   }
   return extras;
@@ -145,7 +145,7 @@ export class LLM extends CompatibleOpenAILLM {
     const endpoints = resolveRegion(region);
     const model = compatibleOpts.model ?? DEFAULT_CHAT_MODEL;
     const apiKey = compatibleOpts.apiKey ?? process.env.MINIMAX_API_KEY;
-    const baseURL = compatibleOpts.baseURL ?? endpoints.openAIBaseURL;
+    const baseURL = compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.openAIBaseURL;
     const resolvedThinking = resolveThinking(model, thinking, 'openAI');
     const resolvedReasoningEffort = resolveReasoningEffort(model, reasoningEffort);
 
@@ -222,7 +222,7 @@ export class AnthropicLLM extends CompatibleAnthropicLLM {
     const endpoints = resolveRegion(region);
     const model = compatibleOpts.model ?? DEFAULT_CHAT_MODEL;
     const apiKey = compatibleOpts.apiKey ?? process.env.MINIMAX_API_KEY;
-    const baseURL = compatibleOpts.baseURL ?? endpoints.anthropicBaseURL;
+    const baseURL = compatibleOpts.client?.baseURL ?? compatibleOpts.baseURL ?? endpoints.anthropicBaseURL;
     const resolvedThinking = resolveThinking(model, thinking, 'anthropic');
     const resolvedReasoningEffort = resolveReasoningEffort(model, reasoningEffort);
 

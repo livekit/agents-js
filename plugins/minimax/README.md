@@ -46,4 +46,4 @@ const model = new LLM({
 
 Use `AnthropicLLM` for the Anthropic-compatible API, and set `region: 'cn_zh'`
 to select the China endpoint. The default model is `MiniMax-M3.1-Flash`;
-`MiniMax-M3` is also available.
+`MiniMax-M4` and `MiniMax-M3` are also available.

@@ -8,7 +8,7 @@ export type ChatInputModality = 'text' | 'image' | 'video';
 /** Thinking behavior supported by a MiniMax chat model. */
 export type ChatThinkingMode = 'adaptive' | 'disabled';
 
-/** Reasoning effort accepted by MiniMax-M3.1-Flash. */
+/** Reasoning effort accepted by MiniMax-M4 and MiniMax-M3.1-Flash. */
 export type ChatReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Per-token pricing in USD per million tokens. */
@@ -56,6 +56,26 @@ export const CHAT_MODEL_INFO = {
       input: 0.15,
       output: 0.6,
       cacheRead: 0.015,
+      cacheWrite: null,
+    },
+    pricingTiers: null,
+    inputModalities: ['text', 'image', 'video'],
+    thinking: ['adaptive'],
+    thinkingAlwaysOn: true,
+    thinkingDefaults: {
+      openAI: 'adaptive',
+      anthropic: 'adaptive',
+    },
+    reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    reasoningEffortDefault: 'max',
+    serviceTierSupported: false,
+  },
+  'MiniMax-M4': {
+    contextWindow: 1_000_000,
+    pricingUSDPerMillionTokens: {
+      input: 0.8,
+      output: 3.1,
+      cacheRead: 0.05,
       cacheWrite: null,
     },
     pricingTiers: null,

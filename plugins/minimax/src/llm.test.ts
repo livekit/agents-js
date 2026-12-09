@@ -15,7 +15,12 @@ const drain = async (stream: AsyncIterable<unknown>): Promise<void> => {
 describe('MiniMax LLM', () => {
   it('exports the current model metadata', () => {
     expect(DEFAULT_CHAT_MODEL).toBe('MiniMax-M3.1-Flash');
+    expect(CHAT_MODEL_INFO['MiniMax-M4']).toEqual({
+      ...CHAT_MODEL_INFO['MiniMax-M3.1-Flash'],
+      pricingUSDPerMillionTokens: { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: null },
+    });
     expect(CHAT_MODEL_INFO).toEqual({
+      'MiniMax-M4': CHAT_MODEL_INFO['MiniMax-M4'],
       'MiniMax-M3.1-Flash': {
         contextWindow: 1_000_000,
         pricingUSDPerMillionTokens: {
@@ -121,6 +126,32 @@ describe('MiniMax LLM', () => {
     expect(capturedRequest?.reasoning_effort).toBe('max');
   });
 
+  it('passes per-call MiniMax-M4 overrides to the OpenAI-compatible request', async () => {
+    let capturedRequest: Record<string, unknown> | undefined;
+    const client = {
+      baseURL: 'https://unused.invalid',
+      chat: {
+        completions: {
+          create: async (request: Record<string, unknown>) => {
+            capturedRequest = request;
+            return (async function* (): AsyncGenerator<never> {})();
+          },
+        },
+      },
+    } as unknown as NonNullable<LLMOptions['client']>;
+    const model = new LLM({ client, model: 'MiniMax-M4' });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'Hello' });
+
+    expect(model.baseURL).toBe(client.baseURL);
+    await drain(model.chat({ chatCtx, extraKwargs: { reasoning_effort: 'low' } }));
+
+    expect(model.thinking).toBe('adaptive');
+    expect(model.reasoningEffort).toBe('max');
+    expect(capturedRequest?.thinking).toEqual({ type: 'adaptive' });
+    expect(capturedRequest?.reasoning_effort).toBe('low');
+  });
+
   it('passes default MiniMax-M3.1-Flash options to the Anthropic-compatible request', async () => {
     let capturedRequest: Record<string, unknown> | undefined;
     const client = {
@@ -142,6 +173,30 @@ describe('MiniMax LLM', () => {
     expect(model.reasoningEffort).toBe('max');
     expect(capturedRequest?.thinking).toEqual({ type: 'adaptive' });
     expect(capturedRequest?.output_config).toEqual({ effort: 'max' });
+  });
+
+  it('passes per-call MiniMax-M4 overrides to the Anthropic-compatible request', async () => {
+    let capturedRequest: Record<string, unknown> | undefined;
+    const client = {
+      baseURL: 'https://unused.invalid',
+      messages: {
+        create: async (request: Record<string, unknown>) => {
+          capturedRequest = request;
+          return (async function* (): AsyncGenerator<never> {})();
+        },
+      },
+    } as unknown as NonNullable<AnthropicLLMOptions['client']>;
+    const model = new AnthropicLLM({ client, model: 'MiniMax-M4' });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'Hello' });
+
+    expect(model.baseURL).toBe(client.baseURL);
+    await drain(model.chat({ chatCtx, extraKwargs: { output_config: { effort: 'low', format: 'text' } } }));
+
+    expect(model.thinking).toBe('adaptive');
+    expect(model.reasoningEffort).toBe('max');
+    expect(capturedRequest?.thinking).toEqual({ type: 'adaptive' });
+    expect(capturedRequest?.output_config).toEqual({ effort: 'low', format: 'text' });
   });
 
   it('uses API-specific MiniMax-M3 thinking defaults and ignores effort', async () => {
