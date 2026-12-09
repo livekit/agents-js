@@ -7,11 +7,36 @@ import { createAccessToken } from '../inference/utils.js';
 import { JobContext } from '../job.js';
 import { observabilityToken } from '../job_token.js';
 import { tracer } from '../telemetry/index.js';
+import { monotonicUs } from './job_trace.js';
+
+let warningContext: JobContext | undefined;
 
 export default defineAgent({
   prewarm: () => {
     const scenario = process.argv[3];
     if (!scenario) return;
+
+    if (scenario.startsWith('warning ')) {
+      const realSetTimeout = globalThis.setTimeout;
+      const acceleratedSetTimeout = ((
+        callback: (...args: unknown[]) => void,
+        delay?: number,
+        ...args: unknown[]
+      ) =>
+        realSetTimeout(
+          (...callbackArgs: unknown[]) => {
+            if (scenario === 'warning pending-attempt' && delay === 10_000) {
+              warningContext!._connectCalledMonoUs = monotonicUs() - 500_000;
+            }
+            callback(...callbackArgs);
+          },
+          delay === 10_000 ? 10 : delay,
+          ...args,
+        )) as typeof setTimeout;
+      acceleratedSetTimeout.__promisify__ = realSetTimeout.__promisify__;
+      globalThis.setTimeout = acceleratedSetTimeout;
+      return;
+    }
 
     const cleanup = JobContext.prototype._onCleanup;
     JobContext.prototype._onCleanup = function () {
@@ -51,6 +76,23 @@ export default defineAgent({
     });
 
     const scenario = ctx.job.metadata;
+    if (scenario.startsWith('warning ')) {
+      warningContext = ctx;
+      return (async () => {
+        const sleep = (delay: number) => new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (scenario === 'warning no-attempt') {
+          await sleep(20);
+        } else {
+          ctx.room.connect = async () => {
+            if (scenario === 'warning pending-attempt') await sleep(20);
+          };
+          const connecting = ctx.connect();
+          await connecting;
+          await sleep(20);
+        }
+        ctx.shutdown();
+      })();
+    }
     if (scenario === 'job tokens') {
       // reports the tokens inference and telemetry would send, as the entrypoint starts
       return (async () => {
