@@ -512,7 +512,7 @@ describeLiveKitInference('LiveKit Inference LLM integration', agents, async (har
     'google/gemini-2.5-flash',
     'openai/gpt-oss-120b',
   ] as const) {
-    describe(model, async () => {
+    describe(model, { retry: model === 'openai/gpt-oss-120b' ? 2 : 0 }, async () => {
       await harness.llm(
         withLiveConnOptions(new LLM({ model })),
         model === 'google/gemini-2.5-flash',

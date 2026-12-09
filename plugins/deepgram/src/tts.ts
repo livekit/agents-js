@@ -10,6 +10,7 @@ import {
   AudioByteStream,
   log,
   shortuuid,
+  telemetry,
   tokenize,
   tts,
 } from '@livekit/agents';
@@ -17,6 +18,8 @@ import type { AudioFrame } from '@livekit/rtc-node';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { TTSEncoding, TTSModels } from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const AUTHORIZATION_HEADER = 'Authorization';
 const NUM_CHANNELS = 1;
@@ -280,7 +283,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         }
       }
     } catch (e) {
-      console.warn(`Error during WebSocket close sequence: ${e}`);
+      log().warn({ error: e }, 'failed to complete WebSocket close handshake');
     } finally {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         ws.close();
@@ -416,12 +419,15 @@ export class SynthesizeStream extends tts.SynthesizeStream {
               resolve();
               return;
             } else if (message.type === 'Warning') {
-              this.#logger.warn(`Deepgram warning: ${message.warn_msg}`);
+              this.#logger.debug(
+                { [ATTR_LK_ERROR]: message.warn_msg },
+                'Deepgram TTS returned a warning',
+              );
             } else if (message.type === 'Error' || message.type === 'error') {
               reject(new APIError('Deepgram TTS returned error', { body: message }));
               return;
             } else if (message.type !== 'Metadata') {
-              this.#logger.warn({ 'lk.pii.message': message }, 'Unknown Deepgram message type');
+              this.#logger.warn({ 'lk.pii.message': message }, 'unknown Deepgram message type');
             }
 
             resetMessageTimeout(reject);

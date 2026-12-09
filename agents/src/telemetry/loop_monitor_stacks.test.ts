@@ -462,7 +462,7 @@ describe.sequential('event loop stall stacks', () => {
   it('samples in the worker process too, into the log', async () => {
     // no spans and no job in the worker: the stack still names the blocking code in the log,
     // as the Python monitor's does in every process
-    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(log(), 'debug').mockImplementation(() => undefined);
     const reports: BlockedReport[] = [];
     const monitor = new EventLoopMonitor({
       warnThreshold: WARN,
@@ -485,7 +485,7 @@ describe.sequential('event loop stall stacks', () => {
 
     const report = await sampledStall(reports, () => burnCpuForTest(80), 'at burnCpuForTest (');
     expect(stalls()).toEqual([]);
-    const logged = warn.mock.calls.map((call) => call[0] as { stack?: string });
+    const logged = debug.mock.calls.map((call) => call[0] as { stack?: string });
     expect(logged.some((fields) => fields.stack === report.stack)).toBe(true);
   });
 
@@ -553,16 +553,25 @@ describe.sequential('event loop stall stacks', () => {
     expect(short.stack).toBe("# no sample: stack sampling starts after a process's first stall");
   });
 
-  it('puts the location in the warning', async () => {
+  it('keeps stack paths in debug logs', async () => {
     const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(log(), 'debug').mockImplementation(() => undefined);
     const { monitor, reports } = startMonitor('always');
     await watchdogReady(monitor, true);
     await sampledStall(reports, () => burnCpuForTest(80), 'at burnCpuForTest (');
-    const call = warn.mock.calls.find((args) => String(args[1]).includes('at burnCpuForTest'));
-    expect(call).toBeDefined();
-    expect(String(call![1])).toMatch(/^event loop blocked at burnCpuForTest \(/);
-    expect((call![0] as { location?: string }).location).toContain('burnCpuForTest');
-    expect((call![0] as { stack?: string }).stack).toContain('at burnCpuForTest (');
+    const warning = warn.mock.calls.find(([, message]) =>
+      String(message).startsWith('event loop blocked;'),
+    );
+    expect(warning).toBeDefined();
+    expect(warning?.[0]).not.toHaveProperty('location');
+    expect(warning?.[0]).not.toHaveProperty('stack');
+    expect(debug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        location: expect.stringContaining('burnCpuForTest'),
+        stack: expect.stringContaining('at burnCpuForTest ('),
+      }),
+      'event loop stall stack sample',
+    );
   });
 
   it('reads env: never by default, 1/always, 0/never, adaptive', () => {

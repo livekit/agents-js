@@ -384,10 +384,12 @@ export class ParticipantAudioInputStream extends AudioInput {
       )
     ) {
       this.logger.warn(
-        { participant: this.participantIdentity, trackId: track.sid },
-        "the participant's audio track already has enhanced noise cancellation enabled, " +
-          'applying noise cancellation again on the agent side degrades audio quality. ' +
-          'disable it on either the client or the agent',
+        {
+          participant: this.participantIdentity,
+          trackId: track.sid,
+          hint: 'disable noise cancellation on the client or the agent',
+        },
+        'noise cancellation is already enabled on the participant track; applying it twice degrades audio',
       );
     }
 
