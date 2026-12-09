@@ -278,12 +278,25 @@ const startJob = (
       ctx._jobSpanContext = jobSpanContext;
 
       const unconnectedTimeout = setTimeout(() => {
-        if (!(connect || shutdown)) {
-          logger.warn(
-            'room not connect after job_entry was called after 10 seconds, ',
-            'did you forget to call ctx.connect()?',
-          );
+        if (connect || shutdown) return;
+
+        const connectCalledMonoUs = ctx._connectCalledMonoUs;
+        const fields: Record<string, boolean | number | string> = {
+          connect_started: Boolean(connectCalledMonoUs),
+        };
+        if (connectCalledMonoUs) {
+          fields.connect_elapsed_s =
+            Math.round(((monotonicUs() - connectCalledMonoUs) / 1_000_000) * 10) / 10;
+          fields.hint = 'check the logs for connection timeouts or retries';
+        } else {
+          fields.hint =
+            'check whether the entrypoint reached job_ctx.connect() or started an AgentSession with RoomIO';
         }
+
+        logger.warn(
+          fields,
+          'the room connection was not established within 10 seconds after the job entrypoint started',
+        );
       }, 10000);
 
       try {

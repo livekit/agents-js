@@ -17,9 +17,10 @@ initializeLogger({ pretty: false, level: 'silent' });
 // Exercise the actual child entrypoint and exit code, without depending on a prior build.
 class TestJobProcExecutor extends JobProcExecutor {
   scenario?: string;
+  logRecords: Record<string, unknown>[] = [];
 
   createProcess() {
-    return fork(
+    const proc = fork(
       new URL('./job_proc_lazy_main.ts', import.meta.url),
       [
         fileURLToPath(new URL('./job_proc_lazy_main_test_agent.ts', import.meta.url)),
@@ -37,10 +38,99 @@ class TestJobProcExecutor extends JobProcExecutor {
           ...process.env,
           LIVEKIT_AGENTS_PRELOAD_LOCAL_INFERENCE: '0',
         },
+        silent: this.scenario?.startsWith('warning '),
       },
     );
+    if (!proc.stdout) return proc;
+
+    let stdout = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+      const lines = stdout.split('\n');
+      stdout = lines.pop()!;
+      for (const line of lines) {
+        if (line.startsWith('{')) {
+          this.logRecords.push(JSON.parse(line) as Record<string, unknown>);
+        }
+      }
+    });
+    return proc;
   }
 }
+
+describe('job room connection warning', () => {
+  it.each([
+    ['warning no-attempt', true],
+    ['warning pending-attempt', true],
+    ['warning connected', false],
+  ])(
+    '%s',
+    async (scenario, warns) => {
+      initializeLogger({ pretty: false, level: 'warn' });
+      const proc = new TestJobProcExecutor({
+        agent: 'unused',
+        initializeTimeout: 10_000,
+        closeTimeout: 1000,
+        memoryWarnMB: 0,
+        memoryLimitMB: 0,
+        pingInterval: 2500,
+        pingTimeout: 60_000,
+        highPingThreshold: 500,
+      });
+      proc.scenario = scenario;
+
+      try {
+        await proc.start();
+        await proc.initialize({ sessionEndTimeout: 1000 });
+        await proc.launchJob({
+          acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+          job: new Job({ id: 'AJ_warning', metadata: scenario }),
+          url: 'wss://example.com',
+          token: 'token',
+          workerId: 'W_1',
+          fakeJob: false,
+        });
+        await proc.join();
+
+        const warnings = proc.logRecords.filter((record) =>
+          String(record.msg).startsWith(
+            'the room connection was not established within 10 seconds',
+          ),
+        );
+        expect(proc.status).toBe(JobStatus.SUCCESS);
+        if (!warns) {
+          expect(warnings).toEqual([]);
+          return;
+        }
+
+        expect(warnings).toHaveLength(1);
+        const warning = warnings[0]!;
+        expect(warning.msg).toBe(
+          'the room connection was not established within 10 seconds after the job entrypoint started',
+        );
+        if (scenario === 'warning no-attempt') {
+          expect(warning.connect_started).toBe(false);
+          expect(warning).not.toHaveProperty('connect_elapsed_s');
+          expect(warning.hint).toBe(
+            'check whether the entrypoint reached job_ctx.connect() or started an AgentSession with RoomIO',
+          );
+        } else {
+          expect(warning.connect_started).toBe(true);
+          expect(warning.connect_elapsed_s).toBe(0.5);
+          expect(warning.hint).toBe('check the logs for connection timeouts or retries');
+        }
+      } finally {
+        try {
+          await proc.close();
+        } finally {
+          initializeLogger({ pretty: false, level: 'silent' });
+        }
+      }
+    },
+    20_000,
+  );
+});
 
 describe('job entrypoint failures', () => {
   it.each([
