@@ -82,9 +82,15 @@ const ORPHANED_TIMEOUT = 15 * 1000;
 
       try {
         const resp = await runners[method]!.run(data);
-        process.send!({ case: 'inferenceResponse', value: { requestId, data: resp } });
+        process.send!({
+          case: 'inferenceResponse',
+          value: { requestId, data: resp },
+        } satisfies IPCMessage);
       } catch (error) {
-        process.send!({ case: 'inferenceResponse', value: { requestId, error } });
+        process.send!({
+          case: 'inferenceResponse',
+          value: { requestId, error: error instanceof Error ? error.message : String(error) },
+        } satisfies IPCMessage);
       }
     };
 

@@ -51,6 +51,23 @@ export default defineAgent({
     });
 
     const scenario = ctx.job.metadata;
+    if (scenario === 'job inference') {
+      return (async () => {
+        try {
+          await ctx.inferenceExecutor.doInference('test', 'fail');
+        } catch (error) {
+          process.send!({
+            case: 'testInferenceResult',
+            value: error instanceof Error ? error.message : String(error),
+          });
+        }
+        process.send!({
+          case: 'testInferenceResult',
+          value: await ctx.inferenceExecutor.doInference('test', 'success'),
+        });
+        ctx.shutdown();
+      })();
+    }
     if (scenario === 'job tokens') {
       // reports the tokens inference and telemetry would send, as the entrypoint starts
       return (async () => {

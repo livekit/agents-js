@@ -15,7 +15,7 @@ import { APIStatusError } from '../_exceptions.js';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
-import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
+import { isPIIAttribute, redactSerializedException } from './redaction.js';
 import { ATTR_ERROR_TYPE } from './trace_types.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
 
@@ -102,37 +102,6 @@ function convertValue(value: unknown): unknown {
     return { stringValue: JSON.stringify(value) };
   }
   return { stringValue: String(value) };
-}
-
-function redactSerializedException(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return REDACTED_EXCEPTION_MESSAGE;
-  }
-
-  const exception = value as Record<string, unknown>;
-  const redacted: Record<string, unknown> = { message: REDACTED_EXCEPTION_MESSAGE };
-  if (typeof exception.type === 'string') redacted.type = exception.type;
-  // These are protocol/transport metadata, not free-form messages, bodies, stacks, or causes.
-  for (const key of [
-    'code',
-    'statusCode',
-    'status_code',
-    'status',
-    'errno',
-    'retryable',
-    'requestId',
-    'request_id',
-  ]) {
-    const value = exception[key];
-    if (
-      typeof value === 'string' ||
-      typeof value === 'boolean' ||
-      (typeof value === 'number' && Number.isFinite(value))
-    ) {
-      redacted[key] = value;
-    }
-  }
-  return redacted;
 }
 
 /**

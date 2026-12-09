@@ -44,7 +44,7 @@ import { defaultInitializeProcessFunc } from '../worker.js';
 import { preload } from './_preload.js';
 import type { InferenceExecutor } from './inference_executor.js';
 import { joinTiming, monotonicUs, startJobSpan } from './job_trace.js';
-import type { IPCMessage } from './message.js';
+import type { IPCMessage, InferenceResponse } from './message.js';
 
 const ORPHANED_TIMEOUT = 15 * 1000;
 const EXIT_REASON = {
@@ -79,12 +79,10 @@ type JobTask = {
 };
 
 class PendingInference {
-  promise = new ThrowsPromise<{ requestId: string; data: unknown; error?: Error }, never>(
-    (resolve) => {
-      this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-    },
-  );
-  resolve(arg: { requestId: string; data: unknown; error?: Error }) {
+  promise = new ThrowsPromise<InferenceResponse, never>((resolve) => {
+    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
+  });
+  resolve(arg: InferenceResponse) {
     arg; // useless call to counteract TypeScript E6133
   }
 }
@@ -123,8 +121,8 @@ class InfClient implements InferenceExecutor {
 
     this.#requests[requestId] = new PendingInference();
     const resp = await this.#requests[requestId]!.promise;
-    if (resp.error) {
-      throw new Error(`inference of ${method} failed: ${resp.error.message}`);
+    if (resp.error !== undefined) {
+      throw new Error(resp.error);
     }
     return resp.data;
   }

@@ -482,14 +482,14 @@ export class SpeechStream extends stt.SpeechStream {
             throw e;
           }
 
-          const retryDelaySeconds = Math.min(retries * 5, 10);
+          const retryDelayMs = Math.min(retries * 5000, 10000);
           retries++;
 
           this.#logger.warn(
-            { error: e, retryDelaySeconds, retryCount: retries, maxRetry },
+            { error: e, retryDelayMs, retryCount: retries, maxRetry },
             'AssemblyAI STT connection failed; retrying',
           );
-          await delay(retryDelaySeconds * 1000);
+          await delay(retryDelayMs);
         } else {
           this.#logger.debug(
             { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
@@ -749,10 +749,13 @@ export class SpeechStream extends stt.SpeechStream {
     }
 
     if (messageType === 'Termination') {
+      const { audio_duration_seconds, session_duration_seconds } = data;
       this.#logger.debug(
         {
-          audioDurationSeconds: data.audio_duration_seconds,
-          sessionDurationSeconds: data.session_duration_seconds,
+          audioDurationMs:
+            audio_duration_seconds == null ? undefined : audio_duration_seconds * 1000,
+          sessionDurationMs:
+            session_duration_seconds == null ? undefined : session_duration_seconds * 1000,
         },
         'AssemblyAI session terminated',
       );

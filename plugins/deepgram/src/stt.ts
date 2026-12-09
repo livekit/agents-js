@@ -393,14 +393,14 @@ export class SpeechStream extends stt.SpeechStream {
             throw e;
           }
 
-          const delay = Math.min(retries * 5, 10);
+          const retryDelayMs = Math.min(retries * 5000, 10000);
           retries++;
 
           this.#logger.warn(
-            { error: e, retryDelaySeconds: delay, retryCount: retries, maxRetry },
+            { error: e, retryDelayMs, retryCount: retries, maxRetry },
             'Deepgram STT connection failed; retrying',
           );
-          await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
         } else {
           this.#logger.debug(
             { error: e, inputClosed: this.input.closed, streamClosed: this.closed },

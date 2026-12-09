@@ -795,10 +795,12 @@ export class SpeechStream extends stt.SpeechStream {
 
               // Log metrics when available
               if (td.metrics) {
+                const { audio_duration, processing_latency } = td.metrics;
                 this.#logger.debug(
                   {
-                    audioDurationSeconds: td.metrics.audio_duration,
-                    processingLatencySeconds: td.metrics.processing_latency,
+                    audioDurationMs: audio_duration == null ? undefined : audio_duration * 1000,
+                    processingLatencyMs:
+                      processing_latency == null ? undefined : processing_latency * 1000,
                   },
                   'Sarvam STT metrics',
                 );
