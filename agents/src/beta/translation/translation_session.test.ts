@@ -847,7 +847,7 @@ describe('track-based translation room selection', () => {
     Object.assign(io as unknown as Record<string, unknown>, {
       _audioInput: audio,
       inputTranscriptOutput: { _sinks: [transcriptSink] },
-      initTask: { done: true },
+      initialLinkApplied: true,
     });
     io._onTrackPublished(publication('TR_late'), participant('bob'));
     expect(audio.setParticipant).toHaveBeenCalledWith('bob');
@@ -861,7 +861,7 @@ describe('track-based translation room selection', () => {
     const audio = { setTrackSid: vi.fn(), setParticipant: vi.fn() };
     Object.assign(io as unknown as Record<string, unknown>, {
       _audioInput: audio,
-      initTask: { done: true },
+      initialLinkApplied: true,
     });
     const bob = participant('bob');
     const oldMic = publication('TR_old');
@@ -884,7 +884,7 @@ describe('track-based translation room selection', () => {
     const io = roomIO();
     const closeSoon = vi.fn();
     Object.assign(io as unknown as Record<string, unknown>, {
-      initTask: { done: true },
+      initialLinkApplied: true,
       session: { _closeSoon: closeSoon, off: vi.fn(), on: vi.fn() },
     });
     const bob = participant('bob');
@@ -899,6 +899,26 @@ describe('track-based translation room selection', () => {
     Object.assign(bob, { disconnectReason: DisconnectReason.CLIENT_INITIATED });
     internals.onParticipantDisconnected(bob);
     expect(closeSoon).toHaveBeenCalledOnce();
+  });
+
+  it('applies a replacement microphone while output is still awaiting a subscriber', () => {
+    const io = roomIO();
+    const audio = { setTrackSid: vi.fn(), setParticipant: vi.fn() };
+    Object.assign(io as unknown as Record<string, unknown>, {
+      _audioInput: audio,
+      initTask: { done: false },
+      initialLinkApplied: true,
+    });
+    const bob = participant('bob');
+    const oldMic = publication('TR_old');
+    io._onTrackPublished(oldMic, bob);
+    bob.trackPublications.set('TR_new', publication('TR_new'));
+    (
+      io as unknown as {
+        onTrackUnpublished: (p: RemoteTrackPublication, who: RemoteParticipant) => void;
+      }
+    ).onTrackUnpublished(oldMic, bob);
+    expect(audio.setTrackSid).toHaveBeenLastCalledWith('TR_new');
   });
 
   it('keeps an exact track selection pinned when it is unpublished', () => {

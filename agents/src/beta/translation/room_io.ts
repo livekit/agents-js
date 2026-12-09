@@ -126,6 +126,7 @@ export class TranslationRoomIO {
   private roomConnected = new Future<void>();
   private ready = new Future<void>();
   private initTask: Task<void> | null = null;
+  private initialLinkApplied = false;
   private closeTask: Promise<void> | null = null;
   private transcriptTail: Promise<void> = Promise.resolve();
   private sourceTrackSid: string | null = null;
@@ -522,6 +523,7 @@ export class TranslationRoomIO {
         });
       }
       this.applyLink(linked);
+      this.initialLinkApplied = true;
     }
     if (this.outputTranscriptOutput) {
       for (const sink of this.outputTranscriptOutput._sinks) {
@@ -593,7 +595,8 @@ export class TranslationRoomIO {
 
     const linked = { publication, participant };
     this.trackAvailable.resolve(linked);
-    if (this.initTask?.done) this.applyLink(linked);
+    // Once the first source is applied, later links apply even while output awaits a subscriber.
+    if (this.initialLinkApplied) this.applyLink(linked);
   };
 
   private onTrackUnpublished = (
