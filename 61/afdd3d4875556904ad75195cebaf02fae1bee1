@@ -1,0 +1,95 @@
+agents/src/voice/room_io/room_io.ts
+  s_6c3d61d22bc37a::t_60844630efb459 389
+agents/src/voice/agent_session.ts
+  s_6c3d61d22bc37a::t_60844630efb459 1226,1933
+plugins/phonic/src/realtime/realtime_model.ts
+  s_6c3d61d22bc37a::t_60844630efb459 874
+agents/src/tts/tts.ts
+  s_6c3d61d22bc37a::t_60844630efb459 463,689
+agents/src/voice/room_io/room_io.test.ts
+  s_6c3d61d22bc37a::t_60844630efb459 134
+agents/src/worker.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 868
+  s_6c3d61d22bc37a::t_60844630efb459 1190,1270,1272,1284
+  s_6c3d61d22bc37a::t_10d1c36b133d01 1271
+scripts/checkExceptionLogging.test.ts
+  s_6c3d61d22bc37a::t_9f4da7833e4ce8 15,34,60,63,77-80,82,84-87
+  s_6c3d61d22bc37a::t_65a727ea67a489 69,75-76,81,83
+  s_6c3d61d22bc37a::t_526787e81b82ff 72
+agents/src/beta/translation/translation_session.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 537
+plugins/silero/src/vad.test.ts
+  s_6c3d61d22bc37a::t_60844630efb459 162
+agents/src/cli.ts
+  s_6c3d61d22bc37a::t_60844630efb459 79,100
+plugins/anam/src/api.ts
+  s_6c3d61d22bc37a::t_d023876ca52153 4,53-58,65-70,73,75
+agents/src/inference/stt.test.ts
+  s_6c3d61d22bc37a::t_9f4da7833e4ce8 692-695
+agents/src/inference/interruption/ws_transport.ts
+  s_6c3d61d22bc37a::t_60844630efb459 465
+agents/src/voice/audio_recognition.ts
+  s_6c3d61d22bc37a::t_60844630efb459 221,1834,2120,2374,2512,2666
+plugins/elevenlabs/src/stt.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 1161
+plugins/elevenlabs/src/stt.test.ts
+  s_6c3d61d22bc37a::t_9f4da7833e4ce8 1003
+agents/src/llm/openai_realtime/realtime_model.ts
+  s_6c3d61d22bc37a::t_60844630efb459 550
+agents/src/voice/agent_activity.ts
+  s_6c3d61d22bc37a::t_60844630efb459 1019,5180,6080
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 6286
+plugins/runway/src/avatar.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 244
+scripts/checkExceptionLogging.js
+  s_6c3d61d22bc37a::t_d023876ca52153 14
+  s_6c3d61d22bc37a::t_37f5e0db7ff42c 56-57,63-67,70-71,77,98,101-102,105-107,111,127,146,151-152,162,170,179,181
+  s_6c3d61d22bc37a::t_526787e81b82ff 147-150,164-167
+  s_6c3d61d22bc37a::t_8e5d0b8827eccd 11-13,15-22,33,38-43,48-53,60,62,68,72-76,78-97
+  s_6c3d61d22bc37a::t_918f2694121ee0 44-47,100,104,110,126,130,135,139-140,143-145,163,168-169,171,202
+  s_6c3d61d22bc37a::t_049e0543d90993 69
+plugins/silero/src/vad.ts
+  s_6c3d61d22bc37a::t_60844630efb459 439
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 295
+agents/src/inference/eot/detector.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 349,380
+agents/src/audio.ts
+  s_6c3d61d22bc37a::t_60844630efb459 158
+agents/src/inference/stt.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 367-373
+plugins/did/src/api.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 137
+plugins/lemonslice/src/avatar.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 609,707
+plugins/bey/src/avatar.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 292
+agents/src/llm/realtime.ts
+  s_6c3d61d22bc37a::t_60844630efb459 239,246,253
+plugins/anam/src/api.test.ts
+  s_6c3d61d22bc37a::t_9f4da7833e4ce8 8,51-58,60-63,65-72
+  s_6c3d61d22bc37a::t_faa2719602527c 59,64,73
+agents/src/voice/room_io/_output.ts
+  s_6c3d61d22bc37a::t_60844630efb459 361,505,713
+agents/src/inference/tts.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 1034
+agents/src/ipc/supervised_proc.ts
+  s_6c3d61d22bc37a::t_6e19874e28bcd4 381
+agents/etc/agents.api.md
+  s_6c3d61d22bc37a::t_899d585a68b03c 1548-1553,9331-9332,10659-10662
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "61afdd3d4875556904ad75195cebaf02fae1bee1",
+  "prompts": {},
+  "sessions": {
+    "s_6c3d61d22bc37a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a08-91b8-7093-bafe-c77768b61521",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
