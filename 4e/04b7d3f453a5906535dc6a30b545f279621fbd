@@ -1,0 +1,19 @@
+.changeset/zoom-perplexity-decisions.md
+  s_3833a8db188520::t_b39087c98233ae 2,5,7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4e04b7d3f453a5906535dc6a30b545f279621fbd",
+  "prompts": {},
+  "sessions": {
+    "s_3833a8db188520": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2578f-edd5-7b72-89cf-82c9a805259f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
