@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { Mutex } from '@livekit/mutex';
 import {
   AudioFrame,
   LocalAudioTrack,
@@ -73,6 +74,8 @@ type TestParticipantAudioOutput = ParticipantAudioOutput & {
   startedFuture: Future<void>;
   playbackEnabledFuture: Future<void>;
   interruptedFuture: Future<void>;
+  closedFuture: Future<void>;
+  closed: boolean;
   forwardingIdleFuture: Future<void>;
   firstFrameEmitted: boolean;
   pushedDuration: number;
@@ -90,6 +93,9 @@ type TestParticipantAudioOutput = ParticipantAudioOutput & {
     warn: (...args: unknown[]) => void;
   };
   audioSource: QueuedAudioSource;
+  publicationLock: Mutex;
+  publication?: { sid?: string };
+  room: unknown;
 };
 
 function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()) {
@@ -114,6 +120,7 @@ function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()
   output.onPlaybackStarted = vi.fn();
   output.logger = { error: vi.fn(), warn: vi.fn() };
   output.audioSource = audioSource;
+  output.publicationLock = new Mutex();
   return output;
 }
 
@@ -848,6 +855,78 @@ describe('ParticipantAudioOutput publishTrack', () => {
 
     expect(publishTrack).toHaveBeenCalledWith(fakeTrack, trackPublishOptions);
     expect(output.startedFuture.done).toBe(true);
+  });
+
+  it('stops waiting for subscription when startup is aborted', async () => {
+    const output = Object.create(ParticipantAudioOutput.prototype) as ParticipantAudioOutput & {
+      options: { trackPublishOptions: TrackPublishOptions };
+      audioSource: unknown;
+      startedFuture: Future<void>;
+      closedFuture: Future<void>;
+      closed: boolean;
+      room: unknown;
+      publishTrack: (signal: AbortSignal) => Promise<void>;
+    };
+    const fakeTrack = {} as LocalAudioTrack;
+    const createAudioTrack = vi
+      .spyOn(LocalAudioTrack, 'createAudioTrack')
+      .mockReturnValue(fakeTrack);
+    const waitForSubscription = vi.fn(() => new Promise<void>(() => {}));
+    output.options = { trackPublishOptions: new TrackPublishOptions() };
+    output.audioSource = {};
+    output.startedFuture = new Future<void>();
+    output.closedFuture = new Future<void>();
+    output.closed = false;
+    output.room = {
+      localParticipant: { publishTrack: vi.fn(async () => ({ waitForSubscription })) },
+    };
+    const controller = new AbortController();
+
+    try {
+      const publishing = output.publishTrack(controller.signal);
+      await nextTick();
+      controller.abort();
+      await publishing;
+    } finally {
+      createAudioTrack.mockRestore();
+    }
+
+    expect(waitForSubscription).toHaveBeenCalledOnce();
+    expect(output.startedFuture.done).toBe(false);
+  });
+
+  it('releases captures waiting for startup when closed', async () => {
+    const source = new QueuedAudioSource() as QueuedAudioSource & { close: () => Promise<void> };
+    source.close = vi.fn(async () => {});
+    const output = makeTestOutput(source);
+    output.startedFuture = new Future<void>();
+    output.closedFuture = new Future<void>();
+    output.closed = false;
+
+    const capture = output.captureFrame(audioFrame(20));
+    await nextTick();
+    await output.close();
+    await capture;
+
+    expect(source.captured).toEqual([]);
+    expect(source.close).toHaveBeenCalledOnce();
+  });
+
+  it('unpublishes its owned track when closed', async () => {
+    const source = new QueuedAudioSource() as QueuedAudioSource & { close: () => Promise<void> };
+    source.close = vi.fn(async () => {});
+    const output = makeTestOutput(source);
+    output.closedFuture = new Future<void>();
+    output.closed = false;
+    output.publication = { sid: 'TR_out' };
+    const unpublishTrack = vi.fn(async () => {});
+    output.room = { localParticipant: { unpublishTrack } };
+
+    await output.close();
+    await output.close();
+
+    expect(unpublishTrack).toHaveBeenCalledExactlyOnceWith('TR_out');
+    expect(source.close).toHaveBeenCalledOnce();
   });
 });
 

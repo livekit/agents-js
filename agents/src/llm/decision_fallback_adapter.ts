@@ -122,7 +122,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     decisions,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
-    extraHeaders = {},
+    extraHeaders,
   }: {
     input: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
@@ -130,6 +130,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     abortSignal?: AbortSignal;
     extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
+    const headers = extraHeaders ? Object.fromEntries(new Headers(extraHeaders)) : {};
     return tracer.startActiveSpan(
       async (span) => {
         try {
@@ -150,13 +151,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
             timeoutMs: this.attemptTimeoutMs,
             retryIntervalMs: this.retryIntervalMs,
           };
-          return await this.evaluateImpl(
-            text,
-            definitions,
-            childOptions,
-            abortSignal,
-            extraHeaders,
-          );
+          return await this.evaluateImpl(text, definitions, childOptions, abortSignal, headers);
         } catch (error) {
           if (!abortSignal?.aborted || error !== abortSignal.reason) {
             recordException(span, error instanceof Error ? error : new Error(String(error)));
@@ -176,8 +171,8 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     input: string,
     decisions: Readonly<Record<string, Decision>>,
     connOptions: DecisionConnectOptions,
-    abortSignal?: AbortSignal,
-    extraHeaders: Readonly<Record<string, string>> = {},
+    abortSignal: AbortSignal | undefined,
+    extraHeaders: Readonly<Record<string, string>>,
   ): Promise<DecisionResponse> {
     const started = performance.now();
     const allFailed = this.status.every(

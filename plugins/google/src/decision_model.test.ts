@@ -86,6 +86,31 @@ afterEach(() => {
 });
 
 describe('DecisionModel', () => {
+  it('sends extra headers with the SDK credentials and content type', async () => {
+    const handler = vi.fn((request: Request) => {
+      expect(request.headers.get('x-trace-id')).toBe('trace');
+      expect(request.headers.get('x-goog-api-key')).toBe('test-key');
+      expect(request.headers.has('authorization')).toBe(false);
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(request.headers.get('accept')).toBe('application/json');
+      return Response.json(responseBody());
+    });
+    handlers.push(handler);
+
+    await new DecisionModel({ client }).evaluate({
+      input: 'Please book a table.',
+      decisions: questions,
+      extraHeaders: {
+        'X-Trace-Id': 'trace',
+        'X-Goog-Api-Key': 'caller-value',
+        Authorization: 'caller-value',
+        'Content-Type': 'text/plain',
+        Accept: 'text/plain',
+      },
+    });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it('rejects a project-based Vertex AI client before sending a request', () => {
     const fetch = vi.fn();
     const vertex = new GoogleGenAI({

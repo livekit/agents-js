@@ -5,6 +5,12 @@ import * as realtime from '../realtime/index.js';
 
 export { STT as GeminiSTT, type STTOptions as GeminiSTTOptions } from './gemini_stt.js';
 export {
+  GeminiTranslationModel,
+  GeminiTranslationSession,
+  type GeminiTranslationModels,
+  type GeminiTranslationOptions,
+} from './gemini_translation.js';
+export {
   TTS,
   type CustomPronunciationParams,
   type CustomPronunciations,

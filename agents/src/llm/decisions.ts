@@ -423,14 +423,15 @@ export abstract class DecisionModel<
    *   decision's class and fields; JavaScript private (`#`) fields are not copied.
    * @param connOptions - Retry and per-attempt timeout settings.
    * @param abortSignal - Cancels the in-flight request and any pending retry.
-   * @param extraHeaders - Additional provider request headers.
+   * @param extraHeaders - Additional headers sent with every attempt. Provider-required headers
+   *   take precedence.
    */
   async evaluate({
     input,
     decisions,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
-    extraHeaders = {},
+    extraHeaders,
   }: {
     input: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
@@ -438,6 +439,7 @@ export abstract class DecisionModel<
     abortSignal?: AbortSignal;
     extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
+    const headers = extraHeaders ? Object.fromEntries(new Headers(extraHeaders)) : {};
     return tracer.startActiveSpan(
       async (span) => {
         try {
@@ -475,7 +477,7 @@ export abstract class DecisionModel<
                 decisions: definitions,
                 connOptions,
                 abortSignal: signal,
-                extraHeaders,
+                extraHeaders: headers,
               });
               const outcome = await waitUntilTimeout(
                 waitUntilAborted(request, signal),

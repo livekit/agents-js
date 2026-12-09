@@ -18,7 +18,7 @@ const DEFAULT_BASE_URL = `https://${PERPLEXITY_HOST}/v1`;
 
 /** Options for Perplexity's Decisions API. @public */
 export interface DecisionModelOptions {
-  /** Perplexity decision model. */
+  /** Defaults to the Flash alias on the hosted endpoint and v1.3 on custom endpoints. */
   model?: PerplexityDecisionModels | string;
   /** Defaults to `PERPLEXITY_API_KEY` for the hosted Perplexity endpoint only. */
   apiKey?: string;
@@ -26,7 +26,10 @@ export interface DecisionModelOptions {
   baseURL?: string;
   /** Enable one web search per question. */
   mode?: 'web_grounding';
-  /** Maximum fetched-page age in seconds. Requires `mode: 'web_grounding'`. */
+  /**
+   * Requested maximum fetched-page age in seconds. Requires `mode: 'web_grounding'`.
+   * The hosted Perplexity API currently accepts this value without enforcing it.
+   */
   maxStalenessInS?: number;
   /** Caller-owned fetch implementation. Defaults to the built-in fetch. */
   fetch?: typeof globalThis.fetch;
@@ -41,7 +44,7 @@ export class DecisionModel extends llm.DecisionModel {
   readonly #fetch?: typeof globalThis.fetch;
 
   constructor({
-    model = 'pplx-decider-flash-v1.3',
+    model,
     apiKey,
     baseURL = DEFAULT_BASE_URL,
     mode,
@@ -64,7 +67,7 @@ export class DecisionModel extends llm.DecisionModel {
       throw new Error('maxStalenessInS must be non-negative');
     }
 
-    this.#model = model;
+    this.#model = model ?? (hosted ? 'pplx-decider-flash-latest' : 'pplx-decider-flash-v1.3');
     this.#url = `${baseURL.replace(/\/+$/, '')}/decisions`;
     this.#headers = new Headers({
       'Content-Type': 'application/json',
@@ -99,9 +102,11 @@ export class DecisionModel extends llm.DecisionModel {
     extraHeaders: Readonly<Record<string, string>>;
   }): Promise<llm.DecisionResponse> {
     try {
+      const headers = new Headers(extraHeaders);
+      this.#headers.forEach((value, name) => headers.set(name, value));
       const response = await (this.#fetch ?? globalThis.fetch)(this.#url, {
         method: 'POST',
-        headers: new Headers({ ...extraHeaders, ...Object.fromEntries(this.#headers) }),
+        headers,
         body: JSON.stringify({
           model: this.#model,
           state: input,

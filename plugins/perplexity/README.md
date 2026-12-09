@@ -60,7 +60,7 @@ blocks the conversation:
 import { APIError, llm } from '@livekit/agents';
 import { DecisionModel } from '@livekit/agents-plugin-perplexity';
 
-const decider = new DecisionModel(); // pplx-decider-flash-v1.3
+const decider = new DecisionModel(); // pplx-decider-flash-latest
 
 try {
   const response = await decider.evaluate({

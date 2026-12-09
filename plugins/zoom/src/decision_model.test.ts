@@ -135,11 +135,16 @@ describe('Zoom DecisionModel', () => {
     await model.evaluate({
       input: 'hi',
       decisions: { human: QUESTIONS.human },
-      extraHeaders: { 'X-Trace': 'abc', Authorization: 'Bearer other' },
+      extraHeaders: {
+        'X-Trace': 'abc',
+        authorization: 'caller-value',
+        'content-type': 'text/plain',
+      },
     });
     const headers = request(fetch).headers;
     expect(headers.get('x-trace')).toBe('abc');
     expect(headers.get('authorization')).toBe(`Bearer ${API_KEY}`);
+    expect(headers.get('content-type')).toBe('application/json');
   });
 
   it('sends a chat context as a transcript', async () => {
@@ -264,4 +269,31 @@ describe('Zoom DecisionModel', () => {
     expect(response.errors).toEqual({});
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    [429, { 'Retry-After': '2' }, {}, 2000],
+    [503, {}, { metadata: { retry_after_seconds: 1.5 } }, 1500],
+  ] as const)(
+    'waits for the provider retry delay on HTTP %i',
+    async (status, headers, body, delay) => {
+      vi.useFakeTimers();
+      try {
+        const { model, fetch } = modelFor();
+        fetch.mockResolvedValueOnce(Response.json(body, { status, headers }));
+        const result = model.evaluate({
+          input: 'x',
+          decisions: QUESTIONS,
+          connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+        });
+
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(fetch).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await result).errors).toEqual({});
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

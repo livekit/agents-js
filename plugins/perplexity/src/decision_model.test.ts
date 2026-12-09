@@ -13,7 +13,7 @@ const QUESTIONS = {
 
 function responseBody(): Record<string, unknown> {
   return {
-    model: 'pplx-decider-flash-v1.3',
+    model: 'pplx-decider-flash-latest',
     answers: {
       human: { type: 'noul', noul: 0.9 },
       intent: {
@@ -65,7 +65,15 @@ describe('Perplexity DecisionModel', () => {
     context.addMessage({ role: 'system', content: 'Never shown to the decision model.' });
     context.addMessage({ role: 'user', content: 'Please book a table.' });
 
-    await model.evaluate({ input: context, decisions: QUESTIONS });
+    await model.evaluate({
+      input: context,
+      decisions: QUESTIONS,
+      extraHeaders: {
+        Authorization: 'caller-value',
+        'X-Pplx-Integration': 'caller-value',
+        'X-Trace-Id': 'trace',
+      },
+    });
 
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0]?.[0]).toBe('https://api.perplexity.ai/v1/decisions');
@@ -73,8 +81,9 @@ describe('Perplexity DecisionModel', () => {
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBe('Bearer test-key');
     expect(headers.get('x-pplx-integration')).toBe(`livekit-agents/${__PACKAGE_VERSION__}`);
+    expect(headers.get('x-trace-id')).toBe('trace');
     expect(JSON.parse(String(init?.body))).toEqual({
-      model: 'pplx-decider-flash-v1.3',
+      model: 'pplx-decider-flash-latest',
       state: 'user: Please book a table.',
       questions: {
         human: { type: 'noul', instructions: 'The caller wants a human.' },
@@ -110,7 +119,7 @@ describe('Perplexity DecisionModel', () => {
       levels: ['Calm', 'Annoyed', 'Angry'],
     });
     expect([response.model, response.provider, response.requestId]).toEqual([
-      'pplx-decider-flash-v1.3',
+      'pplx-decider-flash-latest',
       'Perplexity',
       'request-1',
     ]);
@@ -225,6 +234,9 @@ describe('Perplexity DecisionModel', () => {
 
     expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:8080/v1/decisions');
     expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).has('authorization')).toBe(false);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).model).toBe(
+      'pplx-decider-flash-v1.3',
+    );
 
     const explicit = new DecisionModel({
       baseURL: 'http://127.0.0.1:8080/v1',

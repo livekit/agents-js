@@ -89,15 +89,14 @@ export class DecisionModel extends llm.DecisionModel {
   }): Promise<llm.DecisionResponse> {
     const trackingId = shortuuid('zoom_ai_community_livekit_');
     try {
+      const headers = new Headers(extraHeaders);
+      headers.set('Authorization', `Bearer ${this.#apiKey}`);
+      headers.set('Content-Type', 'application/json');
+      headers.set('User-Agent', `livekit-agents-plugin-zoom/${__PACKAGE_VERSION__}`);
+      headers.set('x-zm-trackingid', trackingId);
       const response = await (this.#fetch ?? globalThis.fetch)(this.#url, {
         method: 'POST',
-        headers: {
-          ...extraHeaders,
-          Authorization: `Bearer ${this.#apiKey}`,
-          'Content-Type': 'application/json',
-          'User-Agent': `livekit-agents-plugin-zoom/${__PACKAGE_VERSION__}`,
-          'x-zm-trackingid': trackingId,
-        },
+        headers,
         body: JSON.stringify({
           model: this.#model,
           input,
@@ -109,10 +108,16 @@ export class DecisionModel extends llm.DecisionModel {
       });
       const text = await response.text();
       if (response.status !== 200) {
-        const reason = zoomReason(text);
+        const { message, retryAfterMs } = zoomErrorDetails(text, response.status);
         throw new APIStatusError({
-          message: `Zoom Decisions error (HTTP ${response.status})${reason ? `: ${reason}` : ''}`,
-          options: { statusCode: response.status, requestId: trackingId, body: text },
+          message: `Zoom Decisions error (HTTP ${response.status})${message ? `: ${message}` : ''}`,
+          options: {
+            statusCode: response.status,
+            requestId: trackingId,
+            body: text,
+            retryAfter: response.headers.get('Retry-After'),
+            retryAfterMs,
+          },
         });
       }
 
@@ -251,14 +256,23 @@ function confidence(answer: Record<string, unknown>): Record<string, unknown> {
   return Object.hasOwn(answer, 'confidence') ? { confidence: answer.confidence } : {};
 }
 
-function zoomReason(body: string): string | undefined {
+function zoomErrorDetails(
+  body: string,
+  statusCode: number,
+): { message?: string; retryAfterMs?: number } {
   try {
     const parsed: unknown = JSON.parse(body);
-    return isRecord(parsed) && typeof parsed.message === 'string' && parsed.message
-      ? parsed.message
-      : undefined;
+    if (!isRecord(parsed)) return {};
+    const retryAfterInS =
+      statusCode === 503 && isRecord(parsed.metadata)
+        ? parsed.metadata.retry_after_seconds
+        : undefined;
+    return {
+      message: typeof parsed.message === 'string' ? parsed.message : undefined,
+      retryAfterMs: typeof retryAfterInS === 'number' ? retryAfterInS * 1000 : undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
