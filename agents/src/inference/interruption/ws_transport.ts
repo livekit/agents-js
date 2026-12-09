@@ -212,7 +212,7 @@ export function createWsTransport(
       try {
         message = wsMessageSchema.parse(JSON.parse(data.toString()));
       } catch (err) {
-        logger.debug(
+        logger.warn(
           {
             'lk.pii.data': data.toString(),
             error: err,
@@ -226,7 +226,7 @@ export function createWsTransport(
       try {
         handleMessage(message);
       } catch (err) {
-        logger.debug(
+        logger.warn(
           { type: message.type, error: err },
           'failed to handle interruption detection message',
         );
@@ -240,7 +240,7 @@ export function createWsTransport(
     });
 
     socket.on('close', (code: number, reason: Buffer) => {
-      logger.debug({ code, reason: reason.toString() }, 'WebSocket closed');
+      logger.debug({ code, 'lk.pii.reason': reason.toString() }, 'WebSocket closed');
     });
   }
 

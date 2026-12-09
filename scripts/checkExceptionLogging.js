@@ -13,17 +13,30 @@ const diagnosticProperties = new Set([
   'errno',
   'label',
   'name',
+  'recoverable',
   'requestId',
   'retryable',
   'retryAfterMs',
   'status',
   'statusCode',
+  'timestamp',
   'type',
 ]);
 
 export function checkSource(source, filename = 'source.ts') {
   const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
   const calls = [];
+
+  function isExceptionType(type) {
+    if (!type) return false;
+    if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+      return type.types.some(isExceptionType);
+    }
+    return (
+      ts.isTypeReferenceNode(type) && /\b\w*(Error|Exception)$/.test(type.typeName.getText(file))
+    );
+  }
+
   const exceptionIn = (node, exceptions) => {
     if (ts.isIdentifier(node) && exceptions.has(node.text)) return node.text;
     if (ts.isPropertyAccessExpression(node)) return exceptionIn(node.expression, exceptions);
@@ -125,10 +138,29 @@ export function checkSource(source, filename = 'source.ts') {
         exceptions.delete(parameter.name.text);
         sensitive.delete(parameter.name.text);
         logObjects.delete(parameter.name.text);
-        if (rejection || /\b\w*(Error|Exception)\b/.test(parameter.type?.getText(file) ?? '')) {
+        if (rejection || isExceptionType(parameter.type)) {
           exceptions.add(parameter.name.text);
           sensitive.add(parameter.name.text);
         }
+      }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer
+    ) {
+      const sourceException = exceptionIn(node.initializer, exceptions);
+      const sourceSensitive = sensitiveExceptionIn(node.initializer, sensitive);
+      for (const binding of node.name.elements) {
+        if (!ts.isIdentifier(binding.name)) continue;
+        const name = binding.name.text;
+        const property = binding.propertyName ?? binding.name;
+        exceptions.delete(name);
+        sensitive.delete(name);
+        logObjects.delete(name);
+        if (sourceException) exceptions.add(name);
+        if (sourceSensitive && (binding.dotDotDotToken || !diagnosticProperties.has(property.text)))
+          sensitive.add(name);
       }
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {

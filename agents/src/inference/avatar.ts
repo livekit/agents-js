@@ -446,7 +446,7 @@ export class AvatarSession extends BaseAvatarSession {
   ): Promise<Response> {
     let lastError: Error | undefined;
     for (let i = 0; i <= this.connOptions.maxRetry; i++) {
-      let retryAfterMs: number | undefined;
+      let retryIntervalMs: number | undefined;
       try {
         return await this.postJson(url, payload, await getHeaders());
       } catch (error) {
@@ -455,18 +455,27 @@ export class AvatarSession extends BaseAvatarSession {
         if (apiError instanceof APIError && !apiError.retryable) {
           throw apiError;
         }
-        retryAfterMs = apiError instanceof APIStatusError ? apiError.retryAfterMs : undefined;
+        const fields = {
+          provider: this.providerName,
+          operation: label,
+          error: apiError,
+          attempt: i + 1,
+        };
         if (i < this.connOptions.maxRetry) {
+          const retryAfterMs =
+            apiError instanceof APIStatusError ? apiError.retryAfterMs : undefined;
+          retryIntervalMs = retryAfterMs ?? intervalForRetry(this.connOptions, i);
           this.logger.warn(
-            { provider: this.providerName, operation: label, error: apiError, attempt: i + 1 },
+            { ...fields, retryIntervalMs },
             'avatar gateway request failed; retrying',
           );
+        } else {
+          this.logger.warn(fields, 'avatar gateway request failed');
         }
       }
 
-      if (i < this.connOptions.maxRetry) {
-        const backoffMs = retryAfterMs ?? intervalForRetry(this.connOptions, i);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      if (retryIntervalMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, retryIntervalMs));
       }
     }
 

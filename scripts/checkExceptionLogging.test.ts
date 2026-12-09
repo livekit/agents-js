@@ -10,6 +10,7 @@ describe('exception logging check', () => {
     'logger.warn("failed: %s", failure)',
     'logger.error("failed: " + failure.message)',
     'const message = String(failure); logger.error(message)',
+    'const { message } = failure; logger.error(message)',
     'console.error("failed:", failure)',
     'logger.error(failure)',
     'logger.error(failure, "failed")',
@@ -82,6 +83,7 @@ it.each([
   'logger.error({ ...(error instanceof Error ? { detail: error.message } : {}) }, "failed")',
   'const fields = { detail: error.message }; logger.error(fields, "failed")',
   'const diagnostic = error.message; logger.error({ errorMessage: diagnostic }, "failed")',
+  'const { message: detail } = error; logger.error({ detail }, "failed")',
   'const diagnostic = String(error); logger.error({ details: diagnostic }, "failed")',
 ])('rejects unredacted exception fields in %s', (statement) => {
   expect(checkSource(`task.catch(error => { ${statement}; })`)).not.toEqual([]);

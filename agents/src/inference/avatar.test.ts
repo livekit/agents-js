@@ -5,7 +5,7 @@ import { RoomServiceClient } from 'livekit-server-sdk';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { APIStatusError, APITimeoutError } from '../_exceptions.js';
 import { runWithJobContextAsync } from '../job.js';
-import { initializeLogger } from '../log.js';
+import { initializeLogger, log } from '../log.js';
 import { type APIConnectOptions } from '../types.js';
 import type * as AvatarIndex from '../voice/avatar/index.js';
 import { AvatarSession, parseAvatarModel } from './avatar.js';
@@ -276,19 +276,29 @@ it('does not retry non-retryable errors', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-it('retries server errors then raises', async () => {
+it.each([0, 2])('logs the final server error with maxRetry=%i', async (maxRetry) => {
+  using warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
   const fetchMock = vi.fn(async () => jsonResponse({ error: 'boom' }, { status: 502 }));
   const av = makeAvatar({
     fetch: fetchMock as typeof fetch,
-    connOptions: { maxRetry: 2, retryIntervalMs: 0, timeoutMs: 5 },
+    connOptions: { maxRetry, retryIntervalMs: 0, timeoutMs: 5 },
   });
 
   await expect(callCreate(av)).rejects.toBeInstanceOf(APIStatusError);
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(maxRetry + 1);
+  expect(warn).toHaveBeenCalledTimes(maxRetry + 1);
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      attempt: maxRetry + 1,
+      error: expect.objectContaining({ statusCode: 502 }),
+    }),
+    'avatar gateway request failed',
+  );
 });
 
 it('honors the gateway Retry-After hint over the default backoff interval', async () => {
   vi.useFakeTimers();
+  using warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
   try {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
@@ -310,6 +320,10 @@ it('honors the gateway Retry-After hint over the default backoff interval', asyn
     const promise = callCreate(av);
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ attempt: 1, retryIntervalMs: 30000 }),
+      'avatar gateway request failed; retrying',
+    );
 
     // The default 2s interval must NOT trigger the retry.
     await vi.advanceTimersByTimeAsync(2000);

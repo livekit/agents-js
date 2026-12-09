@@ -536,7 +536,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
             reject(error);
             return;
           }
-          this.#logger.debug({ error }, 'failed to parse Deepgram STT message');
+          this.#logger.error({ error }, 'failed to parse Deepgram STT message');
         }
       });
 

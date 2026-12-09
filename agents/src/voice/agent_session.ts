@@ -1930,7 +1930,16 @@ export class AgentSession<
       }
     }
 
-    this.logger.error({ error }, 'AgentSession is closing due to an unrecoverable error');
+    this.logger.error(
+      {
+        type: error.type,
+        label: error.label,
+        timestamp: error.timestamp,
+        recoverable: error.recoverable,
+        error: error.error,
+      },
+      'AgentSession is closing due to an unrecoverable error',
+    );
 
     this.closingTask = (async () => {
       this.closing = true;
