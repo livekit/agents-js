@@ -1,0 +1,19 @@
+plugins/zoom/src/decision_model.test.ts
+  s_3833a8db188520::t_f281cf6d06781a 133,148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "601682e9f85ae5f25f18e785a332273bc1c105d0",
+  "prompts": {},
+  "sessions": {
+    "s_3833a8db188520": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2578f-edd5-7b72-89cf-82c9a805259f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
