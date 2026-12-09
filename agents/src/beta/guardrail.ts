@@ -62,9 +62,10 @@ export interface SteerOptions {
    * recorded like the LLM's own tool calls, and count as one step towards `maxToolSteps`.
    * The LLM then replies as it does after its own calls: it answers a tool that returns a
    * result, and says nothing when no tool returns one, such as a tool that returns
-   * `undefined` or only hands off to another agent. `instructions` don't change that, so a
-   * tool has to return something, such as a short confirmation, for the LLM to reply:
-   * instructions that go unused are logged as a warning. Not supported with a realtime model.
+   * `undefined` or only hands off to another agent. `instructions` don't change that, so
+   * without a `toolChoice` a tool has to return something, such as a short confirmation, for
+   * the LLM to reply: instructions that go unused are logged as a warning. Not supported
+   * with a realtime model.
    */
   toolCalls?: DirectToolCalls;
   /**
@@ -84,7 +85,9 @@ export interface SteerOptions {
  *
  * A response with nothing in it, such as `new SteerResponse('')`, is ignored with a
  * warning. A tool the active agent doesn't have, or arguments the tool rejects, fail the
- * check: the handler's `onError` decides whether the reply goes ahead unsteered.
+ * check: the handler's `onError` decides whether the reply goes ahead unsteered. The
+ * arguments of a tool defined with a JSON schema, not a Zod schema, are only checked for the
+ * parameters its schema requires.
  *
  * @throws Error if no field is set.
  */
@@ -772,8 +775,11 @@ export class DecisionGuardrail {
     }
     if (types.isPromise(verdict)) {
       // Registration only catches a native async function, not a bound one or a function that
-      // returns a promise. Nothing awaits this promise, so its rejection is handled here.
-      verdict.catch((error) => log().warn({ error, hook: check.hook }, 'guardrail handler failed'));
+      // returns a promise. Nothing awaits this promise, so its rejection is handled here. The
+      // warning below already reports the failed check.
+      verdict.catch((error) =>
+        log().debug({ error, hook: check.hook }, 'guardrail handler promise rejected'),
+      );
       log().warn(
         { hook: check.hook },
         'guardrail handler returned a promise; handlers must be synchronous, so the check failed',
