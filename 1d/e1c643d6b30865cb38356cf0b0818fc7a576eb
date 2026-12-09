@@ -1,0 +1,426 @@
+.changeset/meta-muse-inference.md
+  h_a827ab16c3c189 1-5
+.changeset/quiet-errors-redacted.md
+  h_a827ab16c3c189 1-37
+.changeset/quiet-rivers-translate.md
+  h_a827ab16c3c189 1-6
+.changeset/zoom-perplexity-decisions.md
+  h_a827ab16c3c189 1-10
+.github/workflows/evals.yml
+  h_a827ab16c3c189 42
+README.md
+  h_a827ab16c3c189 69-70
+REVIEW.md
+  h_a827ab16c3c189 75-156
+agents/etc/agents.api.md
+  h_a827ab16c3c189 1572-1577,1915,2122-2124,3118,3126,3145,3171,3325-3327,4969-4972,4976-4979,4986-4993,5411-5416,5636,5687,6145-6157,6376-6386,6394,6437,6448-6450,6455-6458,6463-6464,6487,8540,8549,8627,9487-9488,9525,9527,9538-9771,10827-10830,10832
+agents/package.json
+  h_a827ab16c3c189 61
+agents/src/audio.ts
+  h_a827ab16c3c189 82,144,158,189,222
+agents/src/beta/index.ts
+  h_a827ab16c3c189 33-35
+agents/src/beta/translation/index.ts
+  h_a827ab16c3c189 1-8
+agents/src/beta/translation/room_io.ts
+  h_a827ab16c3c189 1-633
+agents/src/beta/translation/translation_model.ts
+  h_a827ab16c3c189 1-222
+agents/src/beta/translation/translation_session.test.ts
+  h_a827ab16c3c189 1-1103
+agents/src/beta/translation/translation_session.ts
+  h_a827ab16c3c189 1-720
+agents/src/bin/livekit-agents.ts
+  h_a827ab16c3c189 7,27-28
+agents/src/cli.ts
+  h_a827ab16c3c189 33,53,62,69,74,79,85,90,95,100,108,281,296-297,304,307,310,324
+agents/src/cli_client.ts
+  h_a827ab16c3c189 91,96,111
+agents/src/console.ts
+  h_a827ab16c3c189 172
+agents/src/constants.ts
+  h_a827ab16c3c189 8
+agents/src/cpu.ts
+  h_a827ab16c3c189 6,14-15,21-30
+agents/src/download.ts
+  h_a827ab16c3c189 141-142,152,158,161,164,169-172
+agents/src/ffmpeg.ts
+  h_a827ab16c3c189 38-43,45,47
+agents/src/http_server.ts
+  h_a827ab16c3c189 65
+agents/src/inference/_warmup.ts
+  h_a827ab16c3c189 46
+agents/src/inference/avatar.test.ts
+  h_a827ab16c3c189 8,279-280,284,288-296,301,323-326
+agents/src/inference/avatar.ts
+  h_a827ab16c3c189 449,458-474,477-478
+agents/src/inference/decision_model.test.ts
+  h_a827ab16c3c189 121,129-130
+agents/src/inference/decision_model.ts
+  h_a827ab16c3c189 99,105,119-127,130
+agents/src/inference/eot/detector.ts
+  h_a827ab16c3c189 212-216,222-226,349,380,428-429
+agents/src/inference/eot/runner.ts
+  h_a827ab16c3c189 60
+agents/src/inference/eot/transports.ts
+  h_a827ab16c3c189 194,220,568
+agents/src/inference/interruption/ws_transport.ts
+  h_a827ab16c3c189 218,220,230-231,243,465
+agents/src/inference/llm.test.ts
+  h_a827ab16c3c189 515
+agents/src/inference/llm.ts
+  h_a827ab16c3c189 81-82,129
+agents/src/inference/realtime.test.ts
+  h_a827ab16c3c189 89-92
+agents/src/inference/realtime.ts
+  h_a827ab16c3c189 138-141
+agents/src/inference/stt.test.ts
+  h_a827ab16c3c189 22,645-706,2364-2365,2473-2474,2548-2549,2622-2623,2690-2691,2694-2697,2760-2761,2828-2829,2906-2907,2991-2992
+agents/src/inference/stt.ts
+  h_a827ab16c3c189 80-81,262-271,314-315,322,346-347,356-377,381-384,428-429,451-453,810,884-885,1294,1300,1368,1763,1766-1768,1809,1835,2012,2014
+agents/src/inference/tts.ts
+  h_a827ab16c3c189 666,791,887,1034-1035,1057
+agents/src/ipc/_preload.ts
+  h_a827ab16c3c189 23,26-29
+agents/src/ipc/inference_proc_executor.ts
+  h_a827ab16c3c189 11,15-18,106
+agents/src/ipc/inference_proc_lazy_main.ts
+  h_a827ab16c3c189 66,85-88,90-93,113,118,130
+agents/src/ipc/job_proc_executor.ts
+  h_a827ab16c3c189 139-143,149-152,154-160
+agents/src/ipc/job_proc_lazy_main.test.ts
+  h_a827ab16c3c189 11,18-19,36,165-220
+agents/src/ipc/job_proc_lazy_main.ts
+  h_a827ab16c3c189 47,82-85,124-125,438,456,538
+agents/src/ipc/job_proc_lazy_main_test_agent.ts
+  h_a827ab16c3c189 54-70
+agents/src/ipc/message.ts
+  h_a827ab16c3c189 8-11,57
+agents/src/ipc/proc_pool.ts
+  h_a827ab16c3c189 245-246,280-281
+agents/src/ipc/supervised_proc.ts
+  h_a827ab16c3c189 120,129-130,299,381
+agents/src/job.test.ts
+  h_a827ab16c3c189 603
+agents/src/job.ts
+  h_a827ab16c3c189 70,72,787,790,801,901
+agents/src/job_lifecycle.test.ts
+  h_a827ab16c3c189 61,78,158,178-179,231,250,439,451,472,484,505
+agents/src/job_lifecycle.ts
+  h_a827ab16c3c189 73,75,87,107-109,119,149-151,228,237,246
+agents/src/llm/decision_fallback_adapter.ts
+  h_a827ab16c3c189 125,131,133,154,174-175,206,231,276,292
+agents/src/llm/decisions.test.ts
+  h_a827ab16c3c189 62,91,97,100,133,141,146-153,295-296,298,300-302,585,607,613,616,644-681
+agents/src/llm/decisions.ts
+  h_a827ab16c3c189 426-427,434,440,442,480,559,565
+agents/src/llm/fallback_adapter.ts
+  h_a827ab16c3c189 386,453,460
+agents/src/llm/llm.ts
+  h_a827ab16c3c189 351-352
+agents/src/llm/openai_realtime/gpt_live_model.ts
+  h_a827ab16c3c189 13,301,610,696,823
+agents/src/llm/openai_realtime/realtime_model.ts
+  h_a827ab16c3c189 18,330-334,550,647,656,665,742-746,1137,1185,1247,1341,1350,1392-1393,1562,1577,1817,1931-1935,1964-1967,1973,2185,2294,2297,2320-2327,2488,2492
+agents/src/llm/realtime.ts
+  h_a827ab16c3c189 239,246,253
+agents/src/llm/utils.test.ts
+  h_a827ab16c3c189 8,1078,1081,1153-1155
+agents/src/llm/utils.ts
+  h_a827ab16c3c189 8,202-204
+agents/src/log_core.ts
+  h_a827ab16c3c189 5-16
+agents/src/metrics/usage_collector.ts
+  h_a827ab16c3c189 28
+agents/src/metrics/utils.ts
+  h_a827ab16c3c189 76,89
+agents/src/stream/multi_input_stream.ts
+  h_a827ab16c3c189 161
+agents/src/stt/fallback_adapter.ts
+  h_a827ab16c3c189 304,522
+agents/src/stt/stream_adapter.ts
+  h_a827ab16c3c189 134,138
+agents/src/stt/stt.ts
+  h_a827ab16c3c189 438-444,487,501
+agents/src/telemetry/hosted_logs.test.ts
+  h_a827ab16c3c189 19,21,197-229
+agents/src/telemetry/hosted_logs.ts
+  h_a827ab16c3c189 16,93
+agents/src/telemetry/loop_monitor.test.ts
+  h_a827ab16c3c189 461
+agents/src/telemetry/loop_monitor.ts
+  h_a827ab16c3c189 134-135,149-155,656-659,661,665-670,679,685
+agents/src/telemetry/loop_monitor_stacks.test.ts
+  h_a827ab16c3c189 465,488,556,558,562-574
+agents/src/telemetry/loop_stack_sampler.ts
+  h_a827ab16c3c189 52-53
+agents/src/telemetry/pino_otel_transport.test.ts
+  h_a827ab16c3c189 4,6-7,9,67,77-170,172-233
+agents/src/telemetry/pino_otel_transport.ts
+  h_a827ab16c3c189 13-14,18-19,22-35,151,156,225,279
+agents/src/telemetry/redaction.ts
+  h_a827ab16c3c189 15-46
+agents/src/telemetry/trace_types.ts
+  h_a827ab16c3c189 349-350
+agents/src/telemetry/traces.test.ts
+  h_a827ab16c3c189 598,904,925-927,929
+agents/src/telemetry/traces.ts
+  h_a827ab16c3c189 46,433-435,461,549,556,841,877-879,1284-1285
+agents/src/telemetry/upload_gate.ts
+  h_a827ab16c3c189 49
+agents/src/tts/fallback_adapter.ts
+  h_a827ab16c3c189 222-223,447,619,631
+agents/src/tts/tts.ts
+  h_a827ab16c3c189 463,550-551,689,1040-1041
+agents/src/utils.ts
+  h_a827ab16c3c189 522,546
+agents/src/vad.ts
+  h_a827ab16c3c189 153
+agents/src/voice/agent.ts
+  h_a827ab16c3c189 846-847,861-862,925-926,935-936
+agents/src/voice/agent_activity.ts
+  h_a827ab16c3c189 66,289,771,802-803,827-828,860-861,1028,1033-1034,1045,1518-1522,1829-1830,2086,2121-2122,2207,3141,3157,3298-3299,3366,4537,4762,5192,5228-5229,5356,5496,5834,5843,5854-5862,6282,6291
+agents/src/voice/agent_session.ts
+  h_a827ab16c3c189 967,1026,1078-1082,1099-1100,1235,1652,1714,1745,1949-1958,2141,2268,2337
+agents/src/voice/agent_session_stt_recovery.test.ts
+  h_a827ab16c3c189 281
+agents/src/voice/amd/detector.ts
+  h_a827ab16c3c189 607-608,1932
+agents/src/voice/amd/realtime.test.ts
+  h_a827ab16c3c189 797-798,805-807
+agents/src/voice/audio_recognition.ts
+  h_a827ab16c3c189 221,644,933,1235,1653-1654,1667-1668,1754-1757,1768,1834,2120,2185,2190,2374,2411,2497-2502,2512,2523,2585,2596,2616,2658,2662,2666
+agents/src/voice/avatar/avatar_session.test.ts
+  h_a827ab16c3c189 205-206
+agents/src/voice/avatar/avatar_session.ts
+  h_a827ab16c3c189 72-73,80-84,205
+agents/src/voice/background_audio.ts
+  h_a827ab16c3c189 379
+agents/src/voice/generation.ts
+  h_a827ab16c3c189 35,359-360,452-453,493-494,1540-1541,1560-1561,1596,1598,1627,1668
+agents/src/voice/keyterm_detection.test.ts
+  h_a827ab16c3c189 5,8,12,340-341,343,363-366
+agents/src/voice/keyterm_detection.ts
+  h_a827ab16c3c189 144,472-478,588,662-663
+agents/src/voice/realtime_message_metrics.test.ts
+  h_a827ab16c3c189 132
+agents/src/voice/realtime_overlapping_speech.test.ts
+  h_a827ab16c3c189 391-392
+agents/src/voice/realtime_turn_detection.test.ts
+  h_a827ab16c3c189 131-134
+agents/src/voice/recorder_io/recorder_io.ts
+  h_a827ab16c3c189 291,332,459
+agents/src/voice/room_io/_input.test.ts
+  h_a827ab16c3c189 7,271-273,355-443
+agents/src/voice/room_io/_input.ts
+  h_a827ab16c3c189 29,35-36,60-61,67-70,76-78,90-110,150,152,195-200,344,387-392,399
+agents/src/voice/room_io/_output.test.ts
+  h_a827ab16c3c189 4,77-78,96-98,123,859-930
+agents/src/voice/room_io/_output.ts
+  h_a827ab16c3c189 4,25,55-58,66,72,84-86,95-100,103-104,108-114,117-146,148-153,157-162,166,172-173,175,178-188,203-204,361,377-380,382-392,405-407,409,420,422-423,426,435,445-449,453,455-456,474-477,490-493,497,505-517,559,564-587,627-638,647-648,656-679,698-709,713,721-727,741,748-759,768-769,788-791,834-850,873-878,888,891-895,1035-1039,1050-1061,1068-1094
+agents/src/voice/room_io/room_io.test.ts
+  h_a827ab16c3c189 134
+agents/src/voice/room_io/room_io.ts
+  h_a827ab16c3c189 316,318,328,366-367,389,421,440,581-584
+agents/src/voice/speech_handle.ts
+  h_a827ab16c3c189 516-517
+agents/src/voice/tool_executor.ts
+  h_a827ab16c3c189 381-387,419-424
+agents/src/voice/transcription/synchronizer.test.ts
+  h_a827ab16c3c189 326,328,349,355,373,379
+agents/src/voice/transcription/synchronizer.ts
+  h_a827ab16c3c189 254,259,269,290,299,328,342,355,373,383,828-829,840,1021-1022,1032
+agents/src/worker.ts
+  h_a827ab16c3c189 84,610-616,780-781,868-871,915-922,965,1147-1150,1190,1218,1270-1272,1284
+package.json
+  h_a827ab16c3c189 19
+plugins/anam/src/api.test.ts
+  h_a827ab16c3c189 1-74
+plugins/anam/src/api.ts
+  h_a827ab16c3c189 4,37,43,52-58,61,65-70,73-75,77
+plugins/assemblyai/src/stt.ts
+  h_a827ab16c3c189 293-294,307,485,489-490,492,494-496,606,740-741,752,754-760
+plugins/assemblyai/src/tts.ts
+  h_a827ab16c3c189 1035,1039
+plugins/azure/etc/agents-plugin-azure.api.md
+  h_a827ab16c3c189 62,223-224
+plugins/azure/src/decision_model.test.ts
+  h_a827ab16c3c189 78-86,93,110-114
+plugins/azure/src/decision_model.ts
+  h_a827ab16c3c189 66,72,77-82,85
+plugins/azure/src/stt.ts
+  h_a827ab16c3c189 424,426
+plugins/baseten/src/stt.ts
+  h_a827ab16c3c189 133,137-138,140,142-144,247
+plugins/bey/src/avatar.ts
+  h_a827ab16c3c189 11,22-23,243,286,288-296
+plugins/cartesia/src/stt.ts
+  h_a827ab16c3c189 308,404,465,473-474,495,502,527,568-571
+plugins/cartesia/src/tts.ts
+  h_a827ab16c3c189 21,47-48,140-146,528,537-540,579,595-598,626-627,677,701,704
+plugins/deepgram/src/stt.test.ts
+  h_a827ab16c3c189 181,256,282
+plugins/deepgram/src/stt.ts
+  h_a827ab16c3c189 272-273,293,396,400-401,403,405-407
+plugins/deepgram/src/stt_v2.test.ts
+  h_a827ab16c3c189 72,111,126,175
+plugins/deepgram/src/stt_v2.ts
+  h_a827ab16c3c189 226,267,317,411,455,528,539,544-547
+plugins/deepgram/src/tts.ts
+  h_a827ab16c3c189 13,22-23,286,422-425,430
+plugins/deepgram/src/tts_v2.ts
+  h_a827ab16c3c189 292,580,611-613,623,725
+plugins/did/src/api.ts
+  h_a827ab16c3c189 131,133-141
+plugins/elevenlabs/src/stt.test.ts
+  h_a827ab16c3c189 1030,1033-1034
+plugins/elevenlabs/src/stt.ts
+  h_a827ab16c3c189 25,34-35,283,306,308,315,319,330,439-440,1153,1161-1164,1172-1174
+plugins/elevenlabs/src/tts.test.ts
+  h_a827ab16c3c189 550-556,692-695,712-715,787-788
+plugins/elevenlabs/src/tts.ts
+  h_a827ab16c3c189 19,33-34,597-600,661-666,691-697,704-706,822-825,937-938,980-981,1002-1003
+plugins/google/etc/agents-plugin-google.api.md
+  h_a827ab16c3c189 15,26,33,39,41-46,51,57,137-140,208,253-331
+plugins/google/src/beta/gemini_stt.ts
+  h_a827ab16c3c189 16,23-24,174,186,196,201,253,267,272
+plugins/google/src/beta/gemini_translation.test.ts
+  h_a827ab16c3c189 1-457
+plugins/google/src/beta/gemini_translation.ts
+  h_a827ab16c3c189 1-713
+plugins/google/src/beta/index.ts
+  h_a827ab16c3c189 7-12
+plugins/google/src/decision_model.test.ts
+  h_a827ab16c3c189 89-113
+plugins/google/src/decision_model.ts
+  h_a827ab16c3c189 26-30,78,84,88-93,111
+plugins/google/src/llm.ts
+  h_a827ab16c3c189 155,463-467,469-470,472,487-493,710,767,772-773
+plugins/google/src/realtime/realtime_api.test.ts
+  h_a827ab16c3c189 94-99
+plugins/google/src/realtime/realtime_api.ts
+  h_a827ab16c3c189 149-150,160-161,168,719,832,862,871,925,1025,1092,1202,1259,1277,1295-1302,1323-1326,1429,1436,1442,1467-1468,1568,1574,1585,1613,1655-1658,1701,1923,1991,2048,2108,2115,2203,2278
+plugins/inworld/src/stt.ts
+  h_a827ab16c3c189 280,328-331
+plugins/inworld/src/tts.ts
+  h_a827ab16c3c189 265,302,532,844,929
+plugins/krisp/src/_krisp.ts
+  h_a827ab16c3c189 94-97,108-111,117,221,228,285-287,322,326-328,357
+plugins/krisp/src/viva_filter.ts
+  h_a827ab16c3c189 79,82
+plugins/lemonslice/src/avatar.ts
+  h_a827ab16c3c189 603,605-613,701,703-711
+plugins/liveavatar/src/api.ts
+  h_a827ab16c3c189 190-191
+plugins/liveavatar/src/avatar.ts
+  h_a827ab16c3c189 269,487,540-543,575,601,615
+plugins/livekit/src/hf_utils.ts
+  h_a827ab16c3c189 55-58,60-66,68-70,102,106-109,112,114-116,209,217,222,234,238,243,259,273,284-287,294,301,304,309,318,325,335,339,344,348,356
+plugins/livekit/src/turn_detector/base.ts
+  h_a827ab16c3c189 234-237
+plugins/livekit/src/turn_detector/index.ts
+  h_a827ab16c3c189 10
+plugins/minimax/src/tts.ts
+  h_a827ab16c3c189 592-595
+plugins/mistral/src/index.ts
+  h_a827ab16c3c189 12
+plugins/neuphonic/src/tts.ts
+  h_a827ab16c3c189 271,282-285,301,304
+plugins/nvidia/src/stt.ts
+  h_a827ab16c3c189 103,106
+plugins/openai/src/stt.test.ts
+  h_a827ab16c3c189 4,265,274-277,330,336-339
+plugins/openai/src/stt.ts
+  h_a827ab16c3c189 17-18,242-249,255-257,390,392,550-552,593,595,756
+plugins/perplexity/README.md
+  h_a827ab16c3c189 51-82
+plugins/perplexity/etc/agents-plugin-perplexity.api.md
+  h_a827ab16c3c189 40,43-72,150-152,165-168
+plugins/perplexity/src/decision_model.test.ts
+  h_a827ab16c3c189 1-305
+plugins/perplexity/src/decision_model.ts
+  h_a827ab16c3c189 1-167
+plugins/perplexity/src/index.ts
+  h_a827ab16c3c189 7,9-13
+plugins/perplexity/src/models.ts
+  h_a827ab16c3c189 10-18
+plugins/phonic/src/realtime/realtime_model.ts
+  h_a827ab16c3c189 455-456,589,603,624,664,678,803,874,977,980,985,990,1110,1134,1200,1218-1220
+plugins/protoface/src/avatar.ts
+  h_a827ab16c3c189 156
+plugins/resemble/src/tts.ts
+  h_a827ab16c3c189 167,280-283,305-308,325,334-339
+plugins/rime/src/options.ts
+  h_a827ab16c3c189 224
+plugins/rime/src/tts.test.ts
+  h_a827ab16c3c189 170,177
+plugins/runway/src/avatar.ts
+  h_a827ab16c3c189 238,240-248,295,329,334
+plugins/sarvam/src/stt.ts
+  h_a827ab16c3c189 17,31-32,386-387,597,624,659,798,800-805,840,862
+plugins/sarvam/src/tts.ts
+  h_a827ab16c3c189 497
+plugins/silero/src/vad.test.ts
+  h_a827ab16c3c189 162
+plugins/silero/src/vad.ts
+  h_a827ab16c3c189 228-231,295-298,439
+plugins/soniox/src/tts.ts
+  h_a827ab16c3c189 665-667,690
+plugins/synthesia/src/avatar.ts
+  h_a827ab16c3c189 4,22-23,238,400
+plugins/tavus/src/api.test.ts
+  h_a827ab16c3c189 53-60
+plugins/tavus/src/api.ts
+  h_a827ab16c3c189 57-60,69-72,261-265,275
+plugins/trugen/src/avatar.ts
+  h_a827ab16c3c189 216-220,227
+plugins/typesafe/etc/agents-plugin-typesafe.api.md
+  h_a827ab16c3c189 47,72
+plugins/typesafe/src/decision_model.test.ts
+  h_a827ab16c3c189 104-106,123-125,127-132
+plugins/typesafe/src/decision_model.ts
+  h_a827ab16c3c189 92,98,104-106,109
+plugins/xai/src/stt.ts
+  h_a827ab16c3c189 261,487
+plugins/xai/src/tts.ts
+  h_a827ab16c3c189 443,473
+plugins/zoom/README.md
+  h_a827ab16c3c189 1-56
+plugins/zoom/api-extractor.json
+  h_a827ab16c3c189 1-5
+plugins/zoom/etc/agents-plugin-zoom.api.md
+  h_a827ab16c3c189 1-72
+plugins/zoom/package.json
+  h_a827ab16c3c189 1-48
+plugins/zoom/src/decision_model.test.ts
+  h_a827ab16c3c189 1-301
+plugins/zoom/src/decision_model.ts
+  h_a827ab16c3c189 1-281
+plugins/zoom/src/index.ts
+  h_a827ab16c3c189 1-19
+plugins/zoom/src/models.ts
+  h_a827ab16c3c189 1-6
+plugins/zoom/tsconfig.json
+  h_a827ab16c3c189 1-14
+plugins/zoom/tsup.config.ts
+  h_a827ab16c3c189 1-6
+pnpm-lock.yaml
+  h_a827ab16c3c189 1675-1689,4429
+scripts/checkExceptionLogging.js
+  h_a827ab16c3c189 1-239
+scripts/checkExceptionLogging.test.ts
+  h_a827ab16c3c189 1-90
+turbo.json
+  h_a827ab16c3c189 77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1de1c643d6b30865cb38356cf0b0818fc7a576eb",
+  "prompts": {},
+  "humans": {
+    "h_a827ab16c3c189": {
+      "author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
