@@ -19,6 +19,7 @@ import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
 import { createConversationItemAddedEvent } from '../voice/events.js';
 import {
   SpeechStream as InferenceSpeechStream,
+  type MetaSTTOptions,
   STT,
   type STTFallbackModel,
   type STTModels,
@@ -641,6 +642,65 @@ describe('STT aligned transcript capability', () => {
 });
 
 describe('STT session keyterms', () => {
+  it('maps Meta keyterms to keywords', () => {
+    const modelOptions: MetaSTTOptions = { keywords: ['LiveKit'] };
+    const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0', modelOptions });
+    const mergeStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: 'LiveKit' },
+    });
+    const stream = mergeStt.stream();
+
+    mergeStt._updateSessionKeyterms(['LiveKit', 'Aura']);
+
+    expect(stt.capabilities.keyterms).toBe(true);
+    expect(stream['opts'].modelOptions).toEqual({ keywords: ['LiveKit', 'Aura'] });
+    stream.close();
+  });
+
+  it('fits Meta session keyterms within the keyword limits', () => {
+    const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
+    const stt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+    const stream = stt.stream();
+
+    stt._updateSessionKeyterms(['product-0', 'x'.repeat(201), 'Acme Support', 'Overflow']);
+
+    expect(stream['opts'].modelOptions).toEqual({ keywords: [...configured, 'Acme Support'] });
+    stream.close();
+  });
+
+  it('warns about dropped Meta session keyterms with counts only', () => {
+    const warn = vi.spyOn(log(), 'warn');
+    const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
+    const silentStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+    silentStt['_sessionKeyterms'] = ['Acme Support', 'Overflow'];
+    silentStt.updateOptions({ modelOptions: {} });
+    expect(warn).not.toHaveBeenCalled();
+
+    const stt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+
+    stt._updateSessionKeyterms(['Acme Support', 'Overflow']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped 1 of 2 session keyterms'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Overflow');
+
+    warn.mockClear();
+    const duplicateStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: ['Acme'] } satisfies MetaSTTOptions,
+    });
+    duplicateStt._updateSessionKeyterms(['Acme', 'Support']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('updateOptions does not bake session keyterms into the user baseline', () => {
     const stt = makeStt({ model: 'deepgram/nova-3' });
     const stream = stt.stream();

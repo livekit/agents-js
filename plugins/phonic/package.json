@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-phonic",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "Phonic STS plugin for LiveKit Node Agents",
   "main": "dist/index.js",

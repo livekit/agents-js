@@ -18,6 +18,7 @@ import {
 } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { readFile } from 'node:fs/promises';
+import { withDefaultApiVersion } from '../utils.js';
 
 const { ATTR_ERROR_TYPE, ATTR_LK_ERROR } = telemetry.traceTypes;
 
@@ -332,7 +333,7 @@ class SpeechStream extends stt.SpeechStream {
       }
     }
 
-    return new GoogleGenAI(clientOptions);
+    return new GoogleGenAI(withDefaultApiVersion(clientOptions));
   }
 
   #connectConfig(): types.LiveConnectConfig {

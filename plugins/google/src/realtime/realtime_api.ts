@@ -33,7 +33,7 @@ import {
 import { Mutex } from '@livekit/mutex';
 import { AudioFrame, AudioResampler, type VideoFrame } from '@livekit/rtc-node';
 import { type LLMTools } from '../tools.js';
-import { toToolsConfig } from '../utils.js';
+import { toToolsConfig, withDefaultApiVersion } from '../utils.js';
 import type * as api_proto from './api_proto.js';
 import type { LiveAPIModels, Voice } from './api_proto.js';
 
@@ -697,7 +697,8 @@ export class RealtimeSession extends llm.RealtimeSession {
           httpOptions,
         };
 
-    this.client = new GoogleGenAI(clientOptions);
+    // Keep the pre-upgrade Vertex backend version independently of the SDK environment setting.
+    this.client = new GoogleGenAI(vertexai ? withDefaultApiVersion(clientOptions) : clientOptions);
 
     // A session whose connection loop ended can no longer apply option updates.
     this.#task = this.#mainTask().finally(() => realtimeModel._removeSession(this));
