@@ -1509,7 +1509,9 @@ export class AgentSession<
     const userMessage =
       options?.userInput instanceof ChatMessage
         ? options.userInput
-        : options?.userInput
+        : typeof options?.userInput === 'string' &&
+            // An empty typed turn adds no user message, unless user-turn checks have to see it.
+            (options.userInput !== '' || this._guardrail?._hasChecks('user_turn'))
           ? new ChatMessage({
               role: 'user',
               content: options.userInput,

@@ -308,6 +308,19 @@ describe('DecisionGuardrail AgentSession integration', () => {
     }
   });
 
+  it('checks an empty typed turn only when the session has user-turn checks', async () => {
+    const llm = new RecordingLLM([]);
+    const session = await startSession(llm);
+    await session.generateReply({ userInput: '' }).waitForPlayout();
+    expect(llm.calls).toHaveLength(1);
+    expect(messageSummary(session).filter(([role]) => role === 'user')).toEqual([]);
+
+    guard(session, 'never').onUserTurn({ decisions: FLAG, onError: 'block' })(() => undefined);
+    await session.generateReply({ userInput: '' }).waitForPlayout();
+    expect(llm.calls).toHaveLength(1);
+    await session.close();
+  });
+
   it('steers spoken and typed replies with one-turn instructions', async () => {
     for (const spoken of [true, false]) {
       const llm = new RecordingLLM([{ input: 'my order is broken', content: 'Unsteered.' }]);

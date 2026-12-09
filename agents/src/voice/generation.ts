@@ -889,13 +889,16 @@ export function performLLMInference(
           });
         }
       }
-      llmStreamReader?.releaseLock();
-      await llmStream?.cancel();
       try {
-        await textWriter.close();
+        llmStreamReader?.releaseLock();
+        await llmStream?.cancel();
       } finally {
-        // the tool executor waits for this stream to end, whatever happened to the text
-        await toolCallWriter.close();
+        try {
+          await textWriter.close();
+        } finally {
+          // the tool executor waits for this stream to end, whatever happened before
+          await toolCallWriter.close();
+        }
       }
     }
   };

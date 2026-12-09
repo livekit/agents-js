@@ -60,8 +60,11 @@ export interface SteerOptions {
   /**
    * Tools to run before the LLM replies, without asking the LLM. They run concurrently, are
    * recorded like the LLM's own tool calls, and count as one step towards `maxToolSteps`.
-   * The LLM then answers a tool that returns a result, and says nothing when no tool
-   * returns one. Not supported with a realtime model.
+   * The LLM then replies as it does after its own calls: it answers a tool that returns a
+   * result, and says nothing when no tool returns one, such as a tool that returns
+   * `undefined` or only hands off to another agent. `instructions` don't change that, so a
+   * tool has to return something, such as a short confirmation, for the LLM to reply:
+   * instructions that go unused are logged as a warning. Not supported with a realtime model.
    */
   toolCalls?: DirectToolCalls;
   /**
@@ -268,8 +271,8 @@ export interface GuardrailCheckUpdate {
  * - `DecisionGuardrail.onAgentTurn` runs on each complete agent message. It can't
  *   change anything.
  *
- * Handlers are synchronous functions, so they add no latency to the reply. For async work
- * before a reply, use `Agent.onUserTurnCompleted`.
+ * Handlers are synchronous functions: the reply waits for a handler to return, so keep its
+ * work short. For async work before a reply, use `Agent.onUserTurnCompleted`.
  *
  * @example
  * ```ts
@@ -353,6 +356,8 @@ export class DecisionGuardrail {
    *
    * The input is the reply so far, ending with the sentence being checked. Write the
    * decisions about its last sentence.
+   *
+   * A realtime model's replies are not checked.
    *
    * @returns A function that registers the handler and returns it.
    */
