@@ -500,14 +500,9 @@ describe('inference.LLM reasoning markers', () => {
 describeLiveKitInference('LiveKit Inference LLM integration', agents, async (harness) => {
   const liveConnOptions = { maxRetry: 3, retryIntervalMs: 2000, timeoutMs: 30000 };
 
-  const withLiveConnOptions = (llm: LLM, requireToolChoice = false): LLM => {
+  const withLiveConnOptions = (llm: LLM): LLM => {
     const chat = llm.chat.bind(llm);
-    llm.chat = ((opts) =>
-      chat({
-        ...opts,
-        connOptions: liveConnOptions,
-        toolChoice: requireToolChoice && opts.toolCtx ? 'required' : opts.toolChoice,
-      })) as LLM['chat'];
+    llm.chat = ((opts) => chat({ ...opts, connOptions: liveConnOptions })) as LLM['chat'];
     return llm;
   };
 
@@ -519,7 +514,7 @@ describeLiveKitInference('LiveKit Inference LLM integration', agents, async (har
   ] as const) {
     describe(model, async () => {
       await harness.llm(
-        withLiveConnOptions(new LLM({ model }), model === 'openai/gpt-oss-120b'),
+        withLiveConnOptions(new LLM({ model })),
         model === 'google/gemini-2.5-flash',
       );
     });
