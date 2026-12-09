@@ -22,7 +22,7 @@ export interface DecisionModelOptions {
   model?: PerplexityDecisionModels | string;
   /** Defaults to `PERPLEXITY_API_KEY` for the hosted Perplexity endpoint only. */
   apiKey?: string;
-  /** Base URL for the Decisions API. */
+  /** Base URL for the Decisions API. The hosted Perplexity endpoint requires HTTPS. */
   baseURL?: string;
   /** Enable one web search per question. */
   mode?: 'web_grounding';
@@ -53,7 +53,11 @@ export class DecisionModel extends llm.DecisionModel {
   }: DecisionModelOptions = {}) {
     super({ capabilities: { decisionKinds: ['probability', 'choice', 'score'] } });
 
-    const hosted = new URL(baseURL).hostname === PERPLEXITY_HOST;
+    const { hostname, protocol } = new URL(baseURL);
+    const hosted = hostname.replace(/\.$/, '') === PERPLEXITY_HOST;
+    if (hosted && protocol !== 'https:') {
+      throw new Error('The hosted Perplexity Decisions API requires an HTTPS baseURL');
+    }
     const key = apiKey || (hosted ? process.env.PERPLEXITY_API_KEY : undefined);
     if (!key && hosted) {
       throw new Error(
@@ -125,6 +129,7 @@ export class DecisionModel extends llm.DecisionModel {
             requestId,
             body: await response.text().catch(() => null),
             retryable: status === 408 || status === 429 || status >= 500,
+            retryAfter: status === 429 ? response.headers.get('retry-after') : undefined,
           },
         });
       }

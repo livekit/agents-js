@@ -137,6 +137,7 @@ describe('Zoom DecisionModel', () => {
       decisions: { human: QUESTIONS.human },
       extraHeaders: {
         'X-Trace': 'abc',
+        'X-Api-Key': 'caller-value',
         authorization: 'caller-value',
         'content-type': 'text/plain',
       },
@@ -144,6 +145,7 @@ describe('Zoom DecisionModel', () => {
     const headers = request(fetch).headers;
     expect(headers.get('x-trace')).toBe('abc');
     expect(headers.get('authorization')).toBe(`Bearer ${API_KEY}`);
+    expect(headers.has('x-api-key')).toBe(false);
     expect(headers.get('content-type')).toBe('application/json');
   });
 

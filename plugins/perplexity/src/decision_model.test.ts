@@ -164,6 +164,15 @@ describe('Perplexity DecisionModel', () => {
     );
   });
 
+  it.each(['api.perplexity.ai', 'api.perplexity.ai.'])(
+    'requires HTTPS for the hosted endpoint %s',
+    (hostname) => {
+      expect(() => new DecisionModel({ baseURL: `http://${hostname}/v1` })).toThrow(
+        'requires an HTTPS baseURL',
+      );
+    },
+  );
+
   it('does not retry authentication errors', async () => {
     const body = { error: { message: 'Invalid API key provided.', type: 'invalid_api_key' } };
     const { model, fetch } = modelFor(body, 401);
@@ -194,6 +203,29 @@ describe('Perplexity DecisionModel', () => {
       expect(fetch).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('waits for Retry-After before retrying a rate limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, fetch } = modelFor(responseBody());
+      fetch.mockResolvedValueOnce(
+        Response.json({}, { status: 429, headers: { 'Retry-After': '2' } }),
+      );
+      const result = model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      });
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).errors).toEqual({});
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('retries transport timeouts and raises a timeout', async () => {
     const { model, fetch } = modelFor(responseBody());

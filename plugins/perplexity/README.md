@@ -78,4 +78,5 @@ try {
 ```
 
 For [Decider for Mac](https://docs.perplexity.ai/docs/decisions/decider-for-mac),
-pass `baseURL: 'http://127.0.0.1:8080/v1'`; it needs no API key.
+pass `baseURL: 'http://127.0.0.1:8080/v1'` and `model: 'pplx-decider-flash-v1.2'`.
+Decider for Mac needs no API key.
