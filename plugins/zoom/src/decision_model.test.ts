@@ -130,7 +130,7 @@ describe('Zoom DecisionModel', () => {
     expect(sent.headers.get('x-zm-trackingid')).toMatch(/^zoom_ai_community_livekit_/);
   });
 
-  it('sends extra headers below required authentication headers', async () => {
+  it('forwards extra headers and sets required headers', async () => {
     const { model, fetch } = modelFor(responseBody([answers()[0]!]));
     await model.evaluate({
       input: 'hi',
@@ -145,7 +145,7 @@ describe('Zoom DecisionModel', () => {
     const headers = request(fetch).headers;
     expect(headers.get('x-trace')).toBe('abc');
     expect(headers.get('authorization')).toBe(`Bearer ${API_KEY}`);
-    expect(headers.has('x-api-key')).toBe(false);
+    expect(headers.get('x-api-key')).toBe('caller-value');
     expect(headers.get('content-type')).toBe('application/json');
   });
 

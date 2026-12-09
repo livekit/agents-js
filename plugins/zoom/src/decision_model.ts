@@ -90,8 +90,6 @@ export class DecisionModel extends llm.DecisionModel {
     const trackingId = shortuuid('zoom_ai_community_livekit_');
     try {
       const headers = new Headers(extraHeaders);
-      // Zoom gives x-api-key precedence over the configured bearer credential.
-      headers.delete('x-api-key');
       headers.set('Authorization', `Bearer ${this.#apiKey}`);
       headers.set('Content-Type', 'application/json');
       headers.set('User-Agent', `livekit-agents-plugin-zoom/${__PACKAGE_VERSION__}`);
