@@ -16,7 +16,8 @@ import { type IncomingMessage, type ServerResponse, createServer } from 'node:ht
 import { type AddressInfo, type Socket, createServer as createTcpServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { TTS, type TTSOptions, _toVartaloopBody } from './tts.js';
+import { TagCarry } from './tags.js';
+import { TTS, type TTSOptions, _prepareText, _toVartaloopBody } from './tts.js';
 
 const hasVartaloopConfig = Boolean(process.env.VARTALOOP_API_KEY && process.env.OPENAI_API_KEY);
 
@@ -1185,6 +1186,92 @@ describe('Vartaloop connection release', () => {
       await vartaloop.close();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('expressive voices (hx_ Hinglish v5, x_ English (US))', () => {
+  const carry = (sentences: string[], expression?: string) => {
+    const c = new TagCarry();
+    return sentences.map((x) => c.prepare(x, expression)).filter((x) => x !== undefined);
+  };
+
+  it('reopens a mood that spans sentences in each of them', () => {
+    expect(carry(['<warm> Namaste, swagat hai.', 'Suite taiyaar hai. </warm>', 'Plain.'])).toEqual([
+      '<warm> Namaste, swagat hai.',
+      '<warm> Suite taiyaar hai. </warm>',
+      'Plain.',
+    ]);
+  });
+
+  it('never sends a tag on its own', () => {
+    expect(carry(['<cheerful> Kuch aur?', '</cheerful>'])).toEqual(['<cheerful> Kuch aur?']);
+    expect(carry(['Sorry.', '<sighs>', 'Galti humari thi.'])).toEqual([
+      'Sorry.',
+      '<sighs> Galti humari thi.',
+    ]);
+    expect(carry(['<warm> Swagat hai.', '</warm> <whispers> Ek raaz?'])).toEqual([
+      '<warm> Swagat hai.',
+      '</warm> <whispers> Ek raaz?',
+    ]);
+  });
+
+  it('carries the intensity with its mood and keeps a final sound for the end', () => {
+    const c = new TagCarry();
+    expect(c.prepare('<very> <happy> Jeet gaye!')).toBe('<very> <happy> Jeet gaye!');
+    expect(c.prepare('Party kab hai? </happy> <laughs>')).toBe(
+      '<very> <happy> Party kab hai? </happy> <laughs>',
+    );
+    expect(c.prepare('</whispers> <giggles>')).toBeUndefined();
+    expect(c.finish()).toBe('<giggles>');
+    expect(c.finish()).toBeUndefined();
+  });
+
+  it('sends expression as a mood on an expressive voice, never as style', () => {
+    const opts: TTSOptions = { ...TEST_TTS_OPTIONS, voice: 'hx_bela', expression: 'whisper' };
+    const body = _toVartaloopBody(opts, _prepareText(opts, 'Ek raaz.'), 'r');
+    expect(body.style).toBeUndefined();
+    expect(body.text).toBe('<whispers> Ek raaz. </whispers>');
+    expect(carry(['Hello there.', '<sad> Bad news. </sad>'], 'excited')).toEqual([
+      '<excited> Hello there. </excited>',
+      '<sad> Bad news. </sad>',
+    ]);
+    expect(() => new TTS({ apiKey: 'k', voice: 'x_becca', expression: 'glad' })).toThrow();
+    const plain: TTSOptions = { ...TEST_TTS_OPTIONS, voice: 'saanvi', expression: 'excited' };
+    expect(_toVartaloopBody(plain, 'Hi', 'r').style).toBe('excited');
+  });
+
+  it('removes the tags for a voice that would read them aloud, and sends romanHindi when off', () => {
+    const opts: TTSOptions = { ...TEST_TTS_OPTIONS, voice: 'saanvi' };
+    expect(_prepareText(opts, '<warm> Namaste, <laughs> kaise ho? </warm> <b>')).toBe(
+      'Namaste, kaise ho? <b>',
+    );
+    expect(_toVartaloopBody(opts, 'x', 'r').roman_hindi).toBeUndefined();
+    expect(_toVartaloopBody({ ...opts, romanHindi: 'off' }, 'x', 'r').roman_hindi).toBe('off');
+    expect(() => new TTS({ apiKey: 'k', romanHindi: 'maybe' })).toThrow();
+  });
+
+  it('streams a tagged reply as sentences that each carry their mood', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveVartaloop(wss);
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL, voice: 'hx_sahil' });
+    try {
+      const reply =
+        '<warm> Namaste, Aurelian mein aapka swagat hai. Aapka suite taiyaar hai. </warm> ' +
+        '<whispers> Ek baat bataun? Aaj kuch khaas hai. </whispers> <laughs>';
+      const chunks = reply.match(/.{1,7}/gs) ?? [];
+      expect((await synthesizeTurn(vartaloop, chunks)).length).toBeGreaterThan(0);
+      expect(server.utterances.map((u) => u.text)).toEqual([
+        '<warm> Namaste, Aurelian mein aapka swagat hai.',
+        '<warm> Aapka suite taiyaar hai.',
+        '</warm> <whispers> Ek baat bataun?',
+        // the tokenizer keeps the short tail with the last sentence
+        '<whispers> Aaj kuch khaas hai. </whispers> <laughs>',
+      ]);
+      expect(server.utterances.every((u) => u.style === undefined)).toBe(true);
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
     }
   });
 });

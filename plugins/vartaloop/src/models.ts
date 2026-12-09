@@ -11,8 +11,10 @@
 export type TTSModels = 'narad';
 
 /**
- * A few of the voice ids. `GET /v1/voices` on the API lists every voice of the key with its
- * language, gender and the expressions it carries; any id from that list is accepted.
+ * A few of the voice ids. `GET /v1/voices` on the API lists every voice with its language, gender,
+ * model and the expressions it carries; any id from that list is accepted. Ids starting `hx_` are
+ * Hinglish v5 Expressive and `x_` English (US) Expressive: they take mood, sound and pause tags in
+ * the text (`<warm> … </warm>`, `<laughs>`, `<pause>`).
  */
 export type TTSVoices =
   | 'saanvi'
@@ -22,12 +24,17 @@ export type TTSVoices =
   | 'ananya'
   | 'arjun'
   | 'kiara'
-  | 'kevin';
+  | 'kevin'
+  | 'hx_bela'
+  | 'hx_sahil'
+  | 'x_becca'
+  | 'x_stanley';
 
 /**
  * Expression of the delivery (the API's `style` field). `neutral` sends nothing and plays the
  * voice as is. A voice without the requested expression plays neutral; an unknown name is a 400.
- * Newer models may add expressions; the value is passed through unchanged.
+ * On an expressive voice (`hx_…`, `x_…`) it is sent as a mood tag, and any of the 82 moods (`warm`,
+ * `calm`, `reassuring`, `whispers`, ...) is accepted.
  */
 export type TTSExpressions = 'neutral' | 'excited' | 'sad' | 'whisper';
 
@@ -44,3 +51,9 @@ export type TTSDigits = 'auto' | 'hi' | 'mixed' | 'en';
  * for 8 kHz mu-law / PSTN delivery.
  */
 export type TTSProfiles = 'default' | 'telephony';
+
+/**
+ * Typed Roman Hindi: `auto` (server default) reads "aapka order kal aayega" as Hindi, `off` reads
+ * Latin words as written.
+ */
+export type TTSRomanHindi = 'auto' | 'off';

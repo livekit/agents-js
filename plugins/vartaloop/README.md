@@ -57,9 +57,20 @@ the next sentence on without reconnecting.
 | `seed`         | unset                        | Fixes the sampling noise for reproducible output.                                                                           |
 | `postfx`       | server default (on)          | The server's output chain: loudness to -16 LUFS, high-pass, true-peak limiter.                                              |
 | `profile`      | `'default'`                  | `default` or `telephony` (shaped for 8 kHz mu-law delivery).                                                                |
+| `romanHindi`   | server default (`auto`)      | `auto` reads typed Roman Hindi ("aapka order kal aayega") as Hindi; `off` reads Latin words as written.                     |
 | `raw`          | `false`                      | Skip the server's text normaliser.                                                                                          |
 | `model`        | `'narad'`                    | Model family, named in metrics and logs; the API has no model field.                                                        |
 | `sampleRate`   | `24000`                      | Output sample rate; the API produces 24 kHz, so this must be 24000.                                                         |
 | `apiKey`       | `$VARTALOOP_API_KEY`         | The API key.                                                                                                                |
 | `baseUrl`      | `'https://api.vartaloop.ai'` | The API base URL.                                                                                                           |
 | `chunkTimeout` | `10000`                      | Milliseconds to wait for the next WebSocket message of an utterance in flight before the turn is retried on a fresh socket. |
+
+## Expressive voices
+
+Voices starting with `hx_` (Hinglish v5 Expressive, for example `hx_bela` and `hx_sahil`) and `x_` (English (US) Expressive, for example `x_becca` and `x_stanley`) take direction inside the text: a mood around words (`<warm> … </warm>`, `<whispers> … </whispers>`), a sound at a point (`<laughs>`, `<sighs>`) or a pause (`<pause>`). Ask the LLM to write them and they are spoken, never read aloud.
+
+```ts
+const tts = new vartaloop.TTS({ voice: 'hx_bela', digits: 'en' });
+```
+
+The plugin keeps a mood going when the agent's reply is cut into sentences, and never sends a tag on its own. On these voices `expression` becomes a mood around every sentence that has none (`excited`, `sad`, `whisper`, or any of the 82 moods such as `warm` or `reassuring`). On the other voices the tags are removed before synthesis. See the [Hinglish v5 Expressive](https://docs.vartaloop.ai/guides/expressive-hinglish/) and [English (US) Expressive](https://docs.vartaloop.ai/guides/expressive-english/) guides for every tag.
