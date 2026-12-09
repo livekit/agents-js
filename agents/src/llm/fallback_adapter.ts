@@ -383,7 +383,7 @@ class FallbackLLMStream extends LLMStream {
     // Check if all LLMs are unavailable
     const allFailed = this.adapter._status.every((s) => !s.available);
     if (allFailed) {
-      this._log.error('all LLMs are unavailable, retrying...');
+      this._log.error('all LLMs are unavailable, retrying');
     }
 
     for (let i = 0; i < this.adapter.llms.length; i++) {
@@ -450,17 +450,14 @@ class FallbackLLMStream extends LLMStream {
             if (!this.adapter.retryOnChunkSent) {
               this._log.error(
                 { llm: llm.label(), ...extra },
-                'failed after sending chunk, skip retrying. Set `retryOnChunkSent` to `true` to enable.',
+                'failed after sending chunk, skip retrying. Set `retryOnChunkSent` to `true` to enable',
               );
               // the caller received this instance's chunks: it served, partially
               this.recordServed(llm, i);
               throw error;
             }
 
-            this._log.warn(
-              { llm: llm.label(), ...extra },
-              'failed after sending chunk, retrying...',
-            );
+            this._log.warn({ llm: llm.label(), ...extra }, 'failed after sending chunk, retrying');
           }
         }
       }

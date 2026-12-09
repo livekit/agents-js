@@ -75,13 +75,22 @@ describe('Azure DecisionModel', () => {
     const context = llm.ChatContext.empty();
     context.addMessage({ role: 'user', content: 'Please book a table.' });
 
-    await model.evaluate({ input: context, decisions: QUESTIONS });
+    await model.evaluate({
+      input: context,
+      decisions: QUESTIONS,
+      extraHeaders: {
+        'Api-Key': 'caller-value',
+        Authorization: 'caller-value',
+        'x-trace-id': 'trace',
+      },
+    });
 
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0]?.[0]).toBe(URL);
     const init = fetch.mock.calls[0]?.[1];
     const headers = new Headers(init?.headers);
     expect(headers.get('api-key')).toBe('test-key');
+    expect(headers.get('x-trace-id')).toBe('trace');
     expect(headers.has('authorization')).toBe(false);
     expect(headers.get('content-type')).toBe('application/json');
     expect(headers.get('user-agent')).toBe('LiveKit Agents');
@@ -98,7 +107,11 @@ describe('Azure DecisionModel', () => {
       apiKey: 'entra-token',
       authHeader: 'Authorization',
     });
-    await model.evaluate({ input: '', decisions: QUESTIONS });
+    await model.evaluate({
+      input: '',
+      decisions: QUESTIONS,
+      extraHeaders: { 'api-key': 'caller-value' },
+    });
     const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
     expect(headers.get('authorization')).toBe('Bearer entra-token');
     expect(headers.has('api-key')).toBe(false);

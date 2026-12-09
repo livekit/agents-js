@@ -600,7 +600,7 @@ describe('JobContext observability URL', () => {
     const ctx = createJobContext();
     await ctx.initRecording(tracesOn);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'not a url' }),
+      { hint: 'set LIVEKIT_OBSERVABILITY_URL to a valid URL' },
       'invalid LIVEKIT_OBSERVABILITY_URL, falling back to the job URL',
     );
     expect(setupCloudTracerMock).toHaveBeenCalledWith(

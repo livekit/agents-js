@@ -19,6 +19,7 @@ import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
 import { createConversationItemAddedEvent } from '../voice/events.js';
 import {
   SpeechStream as InferenceSpeechStream,
+  type MetaSTTOptions,
   STT,
   type STTFallbackModel,
   type STTModels,
@@ -641,6 +642,68 @@ describe('STT aligned transcript capability', () => {
 });
 
 describe('STT session keyterms', () => {
+  it('maps Meta keyterms to keywords', () => {
+    const modelOptions: MetaSTTOptions = { keywords: ['LiveKit'] };
+    const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0', modelOptions });
+    const mergeStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: 'LiveKit' },
+    });
+    const stream = mergeStt.stream();
+
+    mergeStt._updateSessionKeyterms(['LiveKit', 'Aura']);
+
+    expect(stt.capabilities.keyterms).toBe(true);
+    expect(stream['opts'].modelOptions).toEqual({ keywords: ['LiveKit', 'Aura'] });
+    stream.close();
+  });
+
+  it('fits Meta session keyterms within the keyword limits', () => {
+    const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
+    const stt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+    const stream = stt.stream();
+
+    stt._updateSessionKeyterms(['product-0', 'x'.repeat(201), 'Acme Support', 'Overflow']);
+
+    expect(stream['opts'].modelOptions).toEqual({ keywords: [...configured, 'Acme Support'] });
+    stream.close();
+  });
+
+  it('warns about dropped Meta session keyterms with counts only', () => {
+    const warn = vi.spyOn(log(), 'warn');
+    const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
+    const silentStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+    silentStt['_sessionKeyterms'] = ['Acme Support', 'Overflow'];
+    silentStt.updateOptions({ modelOptions: {} });
+    expect(warn).not.toHaveBeenCalled();
+
+    const stt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: configured } satisfies MetaSTTOptions,
+    });
+
+    stt._updateSessionKeyterms(['Acme Support', 'Overflow']);
+    expect(warn).toHaveBeenCalledWith(
+      { dropped: 1, total: 2, maxKeywords: 1000, maxKeywordChars: 200 },
+      expect.stringContaining('dropped Muse session keyterms'),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Overflow');
+
+    warn.mockClear();
+    const duplicateStt = makeStt({
+      model: 'meta/muse-voice-transcribe-1.0',
+      modelOptions: { keywords: ['Acme'] } satisfies MetaSTTOptions,
+    });
+    duplicateStt._updateSessionKeyterms(['Acme', 'Support']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('updateOptions does not bake session keyterms into the user baseline', () => {
     const stt = makeStt({ model: 'deepgram/nova-3' });
     const stream = stt.stream();
@@ -2298,7 +2361,8 @@ describe('Inference STT connection lifecycle', () => {
 
       expect(settings.extra).not.toHaveProperty('language_hint');
       expect(warn).toHaveBeenCalledWith(
-        'Ignoring `language_hint` for deepgram/nova-3: it only applies with language "multi" (session language "en")',
+        { model: 'deepgram/nova-3', language: 'en', expectedLanguage: 'multi' },
+        'ignoring language_hint because the session language is not multi',
       );
       // the drop is per session, not a rewrite of what the caller configured
       expect(stt['opts'].modelOptions).toHaveProperty('language_hint', ['en', 'es']);
@@ -2406,7 +2470,8 @@ describe('Inference STT connection lifecycle', () => {
 
       expect(settings.extra).toMatchObject({ language_hint: ['en', 'es'] });
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toEqual([]);
     } finally {
@@ -2480,7 +2545,8 @@ describe('Inference STT connection lifecycle', () => {
       expect(updates).toHaveLength(1);
       expect(updates[0]?.extra).toMatchObject({ language_hint: ['en', 'es'] });
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toEqual([]);
     } finally {
@@ -2553,7 +2619,8 @@ describe('Inference STT connection lifecycle', () => {
       }
       // `log()` is a shared singleton, so the spy also sees the framework's own retry warning
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toHaveLength(1);
     } finally {
@@ -2620,12 +2687,14 @@ describe('Inference STT connection lifecycle', () => {
       // the drop applies to the frame, not to what the caller configured
       expect(stream['opts'].modelOptions).toHaveProperty('language_hint', ['en', 'es']);
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toHaveLength(1);
-      expect(hintWarnings[0]?.[0]).toBe(
-        'Ignoring `language_hint` for deepgram/nova-3: it only applies with language "multi" (session language "en")',
-      );
+      expect(hintWarnings[0]).toEqual([
+        { model: 'deepgram/nova-3', language: 'en', expectedLanguage: 'multi' },
+        'ignoring language_hint because the session language is not multi',
+      ]);
     } finally {
       warn.mockRestore();
       for (const client of server.clients) client.terminate();
@@ -2688,7 +2757,8 @@ describe('Inference STT connection lifecycle', () => {
       expect(updates).toHaveLength(1);
       expect(updates[0]).not.toHaveProperty('language_hint');
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       // the connect-time drop already spoke for this session
       expect(hintWarnings).toHaveLength(1);
@@ -2755,7 +2825,8 @@ describe('Inference STT connection lifecycle', () => {
       expect(updates[0]?.language).toBe('multi');
       expect(updates[0]?.extra).toMatchObject({ language_hint: ['en', 'es'] });
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toEqual([]);
     } finally {
@@ -2832,7 +2903,8 @@ describe('Inference STT connection lifecycle', () => {
       expect(modelOptions.language_hint).toEqual(['en', 'es']);
       expect(stt['opts'].modelOptions).toBe(modelOptions);
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       expect(hintWarnings).toHaveLength(1);
     } finally {
@@ -2916,7 +2988,8 @@ describe('Inference STT connection lifecycle', () => {
       });
       expect(Object.keys(updates[0]?.extra ?? {}).sort()).toEqual(['keyterm', 'language_hint']);
       const hintWarnings = warn.mock.calls.filter(
-        ([message]) => typeof message === 'string' && message.includes('language_hint'),
+        ([, message]) =>
+          message === 'ignoring language_hint because the session language is not multi',
       );
       // the connect-time drop already spoke for this session
       expect(hintWarnings).toHaveLength(1);

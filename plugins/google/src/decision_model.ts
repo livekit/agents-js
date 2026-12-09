@@ -23,7 +23,11 @@ export interface DecisionModelOptions {
   model?: DecisionModels | (string & NonNullable<unknown>);
   /** Gemini API key. Defaults to `GOOGLE_API_KEY`. */
   apiKey?: string;
-  /** Caller-owned Gemini Developer API client, used instead of `apiKey`. */
+  /**
+   * Caller-owned Gemini Developer API client, used instead of `apiKey`.
+   * Per-call headers can override custom client defaults. The SDK still sets authentication
+   * and JSON headers for the Decisions endpoint.
+   */
   client?: GoogleGenAI;
 }
 
@@ -71,14 +75,22 @@ export class DecisionModel extends llm.DecisionModel {
     decisions,
     connOptions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, llm.Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<llm.DecisionResponse> {
     let raw: unknown;
     try {
+      const headers = new Headers(extraHeaders);
+      // The SDK skips configured authentication when a request already has credentials.
+      headers.delete('authorization');
+      headers.delete('x-goog-api-key');
+      headers.delete('content-type');
+      headers.delete('accept');
       raw = await this.#client.decisions.create(
         {
           model: this.#model,
@@ -96,6 +108,7 @@ export class DecisionModel extends llm.DecisionModel {
           timeout_ms: connOptions.timeoutMs,
           signal: abortSignal,
           retries: { strategy: 'none' },
+          headers,
         },
       );
     } catch (error) {

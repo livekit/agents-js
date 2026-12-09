@@ -63,6 +63,7 @@ import {
 import type { LLMError } from '../llm/llm.js';
 import { type JSONObject, isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
+import { exceptionLogFields } from '../log_core.js';
 import type {
   EOTInferenceMetrics,
   EOUMetrics,
@@ -285,7 +286,7 @@ export async function cleanupReusableResources(
         if (logger) {
           logger.error({ error: output.reason }, 'error cleaning up reusable resources');
         } else {
-          console.error('error cleaning up reusable resources', output.reason);
+          console.error('error cleaning up reusable resources');
         }
       }
     }
@@ -767,7 +768,7 @@ export class AgentActivity implements RecognitionHooks {
       !this.agentSession._warnedRealtimeAudioRedaction
     ) {
       this.logger.warn(
-        'RealtimeModel user turns lack complete speech timestamps, so audio redaction may be inaccurate; disable audio recording to prevent redaction leak.',
+        'RealtimeModel user turns lack complete speech timestamps, so audio redaction may be inaccurate; disable audio recording to prevent redaction leak',
       );
       this.agentSession._warnedRealtimeAudioRedaction = true;
     }
@@ -798,8 +799,8 @@ export class AgentActivity implements RecognitionHooks {
     if (this.llm instanceof RealtimeModel) {
       if (this.rtTurnDetectionEnabled && !this.allowInterruptions) {
         this.logger.warn(
-          'the RealtimeModel uses a server-side turn detection, allowInterruptions cannot be false, ' +
-            'disable turnDetection in the RealtimeModel and use VAD on the AgentSession instead',
+          { hint: 'disable server-side turn detection and configure VAD on AgentSession' },
+          'server-side turn detection requires interruptions',
         );
       }
 
@@ -823,7 +824,8 @@ export class AgentActivity implements RecognitionHooks {
         this.rtTurnDetectionEnabled
       ) {
         this.logger.warn(
-          `turnDetection is set to "${this.turnDetectionMode}", but the LLM is a RealtimeModel and server-side turn detection enabled, ignoring the turnDetection setting`,
+          { turnDetection: this.turnDetectionMode },
+          'ignoring the session turnDetection setting because the realtime model uses server-side turn detection',
         );
         this.turnDetectionMode = undefined;
       }
@@ -855,8 +857,8 @@ export class AgentActivity implements RecognitionHooks {
       this.turnDetectionMode === undefined
     ) {
       this.logger.warn(
-        'VAD is not set. Enabling VAD is recommended when using LLM and non-streaming STT ' +
-          'for more responsive interruption handling.',
+        { hint: 'enable VAD on AgentSession' },
+        'VAD is disabled; interruptions may be slower with a non-streaming STT',
       );
     }
 
@@ -1023,14 +1025,13 @@ export class AgentActivity implements RecognitionHooks {
           }
           throw error;
         }
-        this.logger.error(error, 'failed to update realtime session');
+        this.logger.error({ error }, 'failed to update realtime session');
       }
 
       if (!capabilities.audioOutput && !this.tts && this.agentSession.output.audio) {
         this.logger.error(
-          'audio output is enabled but RealtimeModel has no audio modality ' +
-            'and no TTS is set. Either enable audio modality in the RealtimeModel ' +
-            'or set a TTS model.',
+          { hint: 'enable the realtime model audio modality or configure TTS' },
+          'cannot produce agent audio with this realtime model without TTS',
         );
       }
     } else if (this.llm instanceof LLM) {
@@ -1041,7 +1042,7 @@ export class AgentActivity implements RecognitionHooks {
           addIfMissing: true,
         });
       } catch (error) {
-        this.logger.error('failed to update the instructions', error);
+        this.logger.error({ error: error }, 'failed to update the instructions');
       }
     }
 
@@ -1514,12 +1515,11 @@ export class AgentActivity implements RecognitionHooks {
       // more often a mistake.
       this.agentSession._warnedExpressiveTemplate = true;
       this.logger.warn(
-        { placeholder: TTS_INSTRUCTIONS_PLACEHOLDER },
-        'expressive is enabled but the tts instructions template does not contain the markup ' +
-          "guide placeholder, so the LLM is never given the provider's markup vocabulary. " +
-          'Include the placeholder in `expressive.ttsInstructionsTemplate`, use ' +
-          '`expressive.ttsInstructionsAppend` to add rules on top of the default template, ' +
-          'or ignore this if the template spells out the vocabulary itself.',
+        {
+          placeholder: TTS_INSTRUCTIONS_PLACEHOLDER,
+          hint: 'include the placeholder in expressive.ttsInstructionsTemplate or supply markup rules in the template',
+        },
+        'expressive TTS instructions are missing the markup guide placeholder',
       );
     }
 
@@ -1826,10 +1826,8 @@ export class AgentActivity implements RecognitionHooks {
         this.resolveRealtimeTurnDetectionEnabled() !== this.rtTurnDetectionEnabled
       ) {
         this.logger.warn(
-          "changing turnDetection at runtime does not update a realtime model's server-side " +
-            `turn detection (resolved at session start); it stays ${
-              this.rtTurnDetectionEnabled ? 'enabled' : 'disabled'
-            } for this session`,
+          { serverTurnDetectionEnabled: this.rtTurnDetectionEnabled },
+          'changing session turn detection does not change server-side realtime turn detection',
         );
       }
       if (this.turnDetectionMode === 'manual' || turnDetection === 'manual') {
@@ -2085,7 +2083,7 @@ export class AgentActivity implements RecognitionHooks {
         this.agentSession.emit(AgentSessionEventTypes.Error, errorEvent);
       }
     } catch (error) {
-      this.logger.error({ err: error }, 'Error in session error listener');
+      this.logger.error({ err: error }, 'error in session error listener');
     } finally {
       this.agentSession._onError(ev);
     }
@@ -2120,8 +2118,8 @@ export class AgentActivity implements RecognitionHooks {
       this.interrupt({ source: 'audio_activity' });
     } catch (error) {
       this.logger.error(
-        'RealtimeAPI input_speech_started, but current speech is not interruptable, this should never happen!',
-        error,
+        { error: error },
+        'failed to interrupt current speech after realtime input started',
       );
     }
   }
@@ -2206,7 +2204,7 @@ export class AgentActivity implements RecognitionHooks {
         speechHandle: handle,
       }),
     );
-    this.logger.info({ speech_id: handle.id }, 'Creating speech handle');
+    this.logger.info({ speech_id: handle.id }, 'creating speech handle');
 
     const stateLease = this.createAgentStateLease(handle);
     this.createSpeechTask({
@@ -3140,7 +3138,7 @@ export class AgentActivity implements RecognitionHooks {
       const toWait = this.getDrainPendingSpeechTasks();
 
       if (this._schedulingPaused && toWait.length === 0) {
-        this.logger.info('mainTask: scheduling paused and no more speech tasks to wait');
+        this.logger.info('speech scheduling paused and all speech tasks finished');
         break;
       }
 
@@ -3156,7 +3154,7 @@ export class AgentActivity implements RecognitionHooks {
     for (const task of this._drainBlockedTasks) {
       const info = _getActivityTaskInfo(task);
       if (!info) {
-        this.logger.error('blocked task without activity info; skipping.');
+        this.logger.error('blocked task without activity info; skipping');
         continue;
       }
 
@@ -3297,8 +3295,8 @@ export class AgentActivity implements RecognitionHooks {
       allowInterruptions === false
     ) {
       this.logger.warn(
-        'the RealtimeModel uses a server-side turn detection, allowInterruptions cannot be false when using VoiceAgent.generateReply(), ' +
-          'disable turnDetection in the RealtimeModel and use VAD on the AgentTask/VoiceAgent instead',
+        { hint: 'disable server-side turn detection and configure VAD on AgentSession' },
+        'server-side turn detection requires interruptions when generating a reply',
       );
       allowInterruptions = true;
     }
@@ -3365,7 +3363,7 @@ export class AgentActivity implements RecognitionHooks {
         speechHandle: handle,
       }),
     );
-    this.logger.info({ speech_id: handle.id }, 'Creating speech handle');
+    this.logger.info({ speech_id: handle.id }, 'creating speech handle');
     const stateLease = this.createAgentStateLease(handle);
 
     if (this.llm instanceof RealtimeModel) {
@@ -4536,7 +4534,7 @@ export class AgentActivity implements RecognitionHooks {
             ),
           ]);
           if (timedTextsStream) {
-            this.logger.debug('Using TTS aligned transcripts for transcription node input');
+            this.logger.debug('using TTS aligned transcripts for transcription node input');
             transcriptionInput = timedTextsStream;
           }
         }
@@ -4761,7 +4759,7 @@ export class AgentActivity implements RecognitionHooks {
     if (speechHandle.interrupted) {
       this.logger.debug(
         { speech_id: speechHandle.id },
-        'Aborting all pipeline reply tasks due to interruption',
+        'aborting all pipeline reply tasks due to interruption',
       );
 
       replyAbortController.abort();
@@ -5191,7 +5189,7 @@ export class AgentActivity implements RecognitionHooks {
         if (audioOutput && msgModalities && !msgModalities.includes('audio') && this.tts) {
           if (this.llm instanceof RealtimeModel && this.llm.capabilities.audioOutput) {
             this.logger.warn(
-              'text response received from realtime API, falling back to use a TTS model.',
+              'text response received from realtime API, falling back to use a TTS model',
             );
           }
           const [_ttsTextInput, _trTextInput] = msg.textStream.tee();
@@ -5227,9 +5225,8 @@ export class AgentActivity implements RecognitionHooks {
             );
           } else if (this.llm instanceof RealtimeModel && this.llm.capabilities.audioOutput) {
             this.logger.error(
-              'Text message received from Realtime API with audio modality. ' +
-                'This usually happens when text chat context is synced to the API. ' +
-                'Try to add a TTS model as fallback or use text modality with TTS instead.',
+              { hint: 'configure TTS or use a realtime model with the correct audio modality' },
+              'realtime model returned text in audio mode; no audio will play for this message',
             );
           } else {
             this.logger.warn(
@@ -5356,7 +5353,7 @@ export class AgentActivity implements RecognitionHooks {
           if (output.played === 'partial') break;
         }
       } catch (error) {
-        this.logger.error(error, 'error reading messages from the realtime API');
+        this.logger.error({ error }, 'error reading messages from the realtime API');
       } finally {
         replyAbortController.signal.removeEventListener('abort', abortMessages);
         input.cancel();
@@ -5496,7 +5493,7 @@ export class AgentActivity implements RecognitionHooks {
       recordInterruption(speechHandle);
       this.logger.debug(
         { speech_id: speechHandle.id },
-        'Aborting all realtime generation tasks due to interruption',
+        'aborting all realtime generation tasks due to interruption',
       );
       replyAbortController.abort();
       await cancelAndWait(tasks);
@@ -5834,20 +5831,16 @@ export class AgentActivity implements RecognitionHooks {
     });
 
     let newAgentTask: Agent | null = null;
-    let ignoreTaskSwitch = false;
+    let agentTaskCount = 0;
 
     for (const sanitizedOut of toolOutput.output) {
       functionToolsExecutedEvent.functionCalls.push(sanitizedOut.toolCall);
       functionToolsExecutedEvent.functionCallOutputs.push(sanitizedOut.toolCallOutput);
 
-      if (newAgentTask !== null && sanitizedOut.agentTask !== undefined) {
-        this.logger.error('expected to receive only one agent task from the tool executions');
-        ignoreTaskSwitch = true;
-      }
-
       // outputs arrive in completion order, so an ordinary tool must not clear a handoff
       if (sanitizedOut.agentTask !== undefined) {
         newAgentTask = sanitizedOut.agentTask;
+        agentTaskCount++;
       }
 
       this.logger.debug(
@@ -5858,7 +5851,15 @@ export class AgentActivity implements RecognitionHooks {
           'lk.pii.output': sanitizedOut.toolCallOutput.output,
           isError: sanitizedOut.toolCallOutput.isError,
         },
-        'Tool call execution finished',
+        'tool call execution finished',
+      );
+    }
+
+    const ignoreTaskSwitch = agentTaskCount > 1;
+    if (ignoreTaskSwitch) {
+      this.logger.error(
+        { expectedCount: 1, actualCount: agentTaskCount },
+        'multiple tools requested handoffs; skipping the task switch',
       );
     }
 
@@ -6278,10 +6279,7 @@ export class AgentActivity implements RecognitionHooks {
         await this._onExitTask.result;
       } catch (error) {
         if (this._onExitTask.cancelled) throw error;
-        this.logger.error(
-          { 'lk.pii.error': error instanceof Error ? error.message : String(error) },
-          'error in agent onExit',
-        );
+        this.logger.error({ ...exceptionLogFields(error) }, 'error in agent onExit');
       }
       await this._pauseSchedulingTask([]);
 
@@ -6290,7 +6288,7 @@ export class AgentActivity implements RecognitionHooks {
         try {
           return await this._detachReusableResources(newActivity);
         } catch (error) {
-          this.logger.error(error, 'failed to detach reusable resources');
+          this.logger.error({ error }, 'failed to detach reusable resources');
         }
       }
       return undefined;

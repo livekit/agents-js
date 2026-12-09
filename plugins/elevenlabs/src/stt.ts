@@ -22,6 +22,7 @@ import {
   mergeFrames,
   normalizeLanguage,
   stt,
+  telemetry,
   waitForAbort,
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
@@ -29,6 +30,8 @@ import { type RawData, WebSocket } from 'ws';
 import { TurnDetection, resolveCommitStrategy } from './_turn_detection.js';
 import { PeriodicCollector } from './_utils.js';
 import type { STTRealtimeSampleRates } from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
@@ -277,7 +280,7 @@ function warnMissingTurnPredictionVad(
 ) {
   if (model === 'scribe_v3_live' && strategy === 'turn_prediction' && !vad) {
     log().warn(
-      "scribe_v3_live with turn_prediction can force-commit transcription segments after approximately 36 seconds of audio, ending the user's turn while they are still speaking. Pass a local VAD to elevenlabs.STT({ vad: ... }) to enable the forced-commit guard.",
+      "scribe_v3_live with turn_prediction can force-commit transcription segments after approximately 36 seconds of audio, ending the user's turn while they are still speaking. Pass a local VAD to elevenlabs.STT({ vad: ... }) to enable the forced-commit guard",
     );
   }
 }
@@ -300,22 +303,20 @@ export class STT extends stt.STT {
     let model = opts.model;
     if (opts.modelId !== undefined) {
       if (model !== undefined) {
-        log().warn(
-          'both `model` and `modelId` parameters are provided. `modelId` will be ignored.',
-        );
+        log().warn('both `model` and `modelId` parameters are provided. `modelId` will be ignored');
       } else {
-        log().warn('`modelId` parameter is deprecated, use `model` instead.');
+        log().warn('`modelId` parameter is deprecated, use `model` instead');
         model = opts.modelId;
       }
     }
     if (opts.useRealtime !== undefined) {
       if (model !== undefined) {
         log().warn(
-          'both `useRealtime` and `model` parameters are provided. `useRealtime` will be ignored.',
+          'both `useRealtime` and `model` parameters are provided. `useRealtime` will be ignored',
         );
       } else {
         log().warn(
-          '`useRealtime` parameter is deprecated. Specify a realtime model to enable streaming. Defaulting model to one based on useRealtime parameter.',
+          '`useRealtime` parameter is deprecated. Specify a realtime model to enable streaming. Defaulting model to one based on useRealtime parameter',
         );
         model = opts.useRealtime ? 'scribe_v2_realtime' : 'scribe_v1';
       }
@@ -326,7 +327,7 @@ export class STT extends stt.STT {
     warnMissingTurnPredictionVad(modelId, opts.commitStrategy, opts.vad);
 
     if (!useRealtime && opts.serverVad !== undefined) {
-      log().warn('Server-side VAD is only supported for realtime models');
+      log().warn('server-side VAD is only supported for realtime models');
     }
 
     let secondaryLanguages = opts.secondaryLanguages;
@@ -435,8 +436,8 @@ export class STT extends stt.STT {
             });
           } else {
             this.#logger.warn(
-              { stt: this.label, attempt: i + 1, error },
-              `failed to recognize speech, retrying in ${retryInterval}ms`,
+              { stt: this.label, attempt: i + 1, retryIntervalMs: retryInterval, error },
+              'failed to recognize speech; retrying',
             );
           }
 
@@ -1118,7 +1119,6 @@ export class SpeechStream extends stt.SpeechStream {
         text,
         !this.#speaking,
       );
-      this.#logger.debug({ 'lk.pii.data': data }, 'Received message type partial_transcript');
       if (textChanged) {
         if (!this.#speaking) {
           this.queue.put({ type: stt.SpeechEventType.START_OF_SPEECH });
@@ -1150,7 +1150,7 @@ export class SpeechStream extends stt.SpeechStream {
     ) {
       return;
     } else if (messageType === 'session_started') {
-      this.#logger.debug(`Session started with ID: ${data.session_id ?? 'unknown'}`);
+      this.#logger.debug({ sessionId: data.session_id ?? 'unknown' }, 'ElevenLabs session started');
     } else if (
       messageType === 'auth_error' ||
       messageType === 'quota_exceeded' ||
@@ -1158,7 +1158,10 @@ export class SpeechStream extends stt.SpeechStream {
       messageType === 'input_error' ||
       messageType === 'error'
     ) {
-      this.#logger.error({ 'lk.pii.data': data }, `ElevenLabs STT error [${messageType}]`);
+      this.#logger.error(
+        { [ATTR_LK_ERROR]: data.message, messageType },
+        'ElevenLabs STT rejected the stream',
+      );
       throw new APIConnectionError({
         message: `ElevenLabs STT error [${messageType}]`,
         options: {
@@ -1166,12 +1169,9 @@ export class SpeechStream extends stt.SpeechStream {
         },
       });
     } else {
-      this.#logger.warn(
-        {
-          messageType,
-          'lk.pii.data': data,
-        },
-        'ElevenLabs STT returned an unknown message type',
+      this.#logger.debug(
+        { 'lk.pii.message_type': messageType },
+        'ignored an unknown ElevenLabs STT message',
       );
     }
   }
