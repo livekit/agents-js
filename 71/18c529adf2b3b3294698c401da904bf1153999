@@ -1,0 +1,119 @@
+agents/src/inference/stt.ts
+  s_3833a8db188520::t_8e0c840e990cff 80-81,262-271,314-315,322,346-347,356-371,375-378,422-423,445-447,804
+plugins/azure/etc/agents-plugin-azure.api.md
+  s_3833a8db188520::t_06dcd8c001abe7 62
+  s_3833a8db188520::t_8e0c840e990cff 223-224
+plugins/perplexity/etc/agents-plugin-perplexity.api.md
+  s_3833a8db188520::t_8e0c840e990cff 167
+plugins/google/src/beta/gemini_translation.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-457
+agents/src/inference/decision_model.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 121,129-130
+agents/src/voice/room_io/_output.ts
+  s_3833a8db188520::t_8e0c840e990cff 4,25,55-58,66,72,84-86,95-100,103-104,108-114,117-146,148-153,157-162,166,172-173,175,178-188,203-204,377-380,382-392,405-407,409,420,422-423,426,435,445-449,453,455-456,474-477,490-493,497,508-519,559,564-587,627-638,656-679,698-709,721-727,741,748-759,768-769,788-791,834-850,873-878,888,891-895,1035-1039,1050-1061,1068-1094
+plugins/google/src/beta/index.ts
+  s_3833a8db188520::t_8e0c840e990cff 8-12
+  s_3833a8db188520::t_410b35a8d17bc1 7
+plugins/azure/src/decision_model.test.ts
+  s_3833a8db188520::t_06dcd8c001abe7 81-85,110-114
+  s_3833a8db188520::t_8e0c840e990cff 78-80,86,93
+agents/src/voice/room_io/_output.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 4,77-78,96-98,123,859-930
+agents/src/voice/room_io/_input.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 7,353-441
+plugins/google/etc/agents-plugin-google.api.md
+  s_3833a8db188520::t_8e0c840e990cff 15,26,33,39,41-46,51,57,137-140,253-330
+  s_3833a8db188520::t_06dcd8c001abe7 208
+  s_3833a8db188520::t_ce7c0319224e8c 331
+plugins/typesafe/etc/agents-plugin-typesafe.api.md
+  s_3833a8db188520::t_06dcd8c001abe7 47
+  s_3833a8db188520::t_8e0c840e990cff 72
+plugins/typesafe/src/decision_model.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 104-106,123-125,127-132
+plugins/perplexity/src/decision_model.ts
+  s_3833a8db188520::t_06dcd8c001abe7 21,47,70
+  s_3833a8db188520::t_8e0c840e990cff 29-32,105-106,109
+agents/src/beta/translation/room_io.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-633
+agents/src/beta/index.ts
+  s_3833a8db188520::t_8e0c840e990cff 33-35
+plugins/perplexity/README.md
+  s_3833a8db188520::t_8e0c840e990cff 63
+plugins/azure/src/decision_model.ts
+  s_3833a8db188520::t_06dcd8c001abe7 72,78-81
+  s_3833a8db188520::t_8e0c840e990cff 66,77,82,85
+plugins/google/src/decision_model.ts
+  s_3833a8db188520::t_06dcd8c001abe7 26-30,84,93
+  s_3833a8db188520::t_8e0c840e990cff 78,88-92,111
+agents/src/beta/translation/translation_session.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-720
+plugins/perplexity/src/decision_model.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 16,68-76,84,86,122
+  s_3833a8db188520::t_06dcd8c001abe7 237-239
+agents/src/inference/decision_model.ts
+  s_3833a8db188520::t_8e0c840e990cff 99,119-127,130
+  s_3833a8db188520::t_06dcd8c001abe7 105
+plugins/zoom/src/decision_model.ts
+  s_3833a8db188520::t_8e0c840e990cff 92-96,99,111,113-120,259-262,265-273,275
+agents/etc/agents.api.md
+  s_3833a8db188520::t_8e0c840e990cff 1885,2092-2094,3234-3236,4833-4836,4840-4843,4850-4857,5275-5280,5500,5551,6009-6021,6240-6250,6258,6301,6312-6314,6319-6322,6327-6328,6351,8382,8391,8469,9365,9367,9378-9611,10660
+  s_3833a8db188520::t_06dcd8c001abe7 3054
+agents/src/llm/decision_fallback_adapter.ts
+  s_3833a8db188520::t_8e0c840e990cff 125,154,174-175
+  s_3833a8db188520::t_06dcd8c001abe7 133
+agents/src/inference/llm.ts
+  s_3833a8db188520::t_8e0c840e990cff 81-82,129
+plugins/google/src/beta/gemini_translation.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-713
+agents/src/beta/translation/translation_model.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-222
+.changeset/meta-muse-inference.md
+  s_3833a8db188520::t_8e0c840e990cff 1-5
+agents/src/llm/decisions.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 62,91,97,100,133,141,295-296,298,300-302,585,607,613,616,661-681
+  s_3833a8db188520::t_06dcd8c001abe7 146-153,644-660
+plugins/typesafe/src/decision_model.ts
+  s_3833a8db188520::t_06dcd8c001abe7 98
+  s_3833a8db188520::t_8e0c840e990cff 92,104-106,109
+agents/src/voice/room_io/_input.ts
+  s_3833a8db188520::t_8e0c840e990cff 29,35-36,60-61,67-70,76-78,90-110,150,152,195-200,344,397
+agents/src/beta/translation/index.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-8
+plugins/zoom/src/decision_model.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 138-142,147,272-298
+plugins/google/src/decision_model.test.ts
+  s_3833a8db188520::t_06dcd8c001abe7 95,108
+  s_3833a8db188520::t_8e0c840e990cff 89-94,96-107,109-113
+.changeset/zoom-perplexity-decisions.md
+  s_3833a8db188520::t_43d97865ffcf9d 3-4,6
+  s_3833a8db188520::t_06dcd8c001abe7 10
+.github/workflows/evals.yml
+  s_3833a8db188520::t_8e0c840e990cff 42
+agents/src/inference/stt.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 22,645-703
+agents/src/llm/decisions.ts
+  s_3833a8db188520::t_06dcd8c001abe7 442
+  s_3833a8db188520::t_8e0c840e990cff 426-427,434,480
+.changeset/quiet-rivers-translate.md
+  s_3833a8db188520::t_8e0c840e990cff 1-6
+agents/src/constants.ts
+  s_3833a8db188520::t_8e0c840e990cff 8
+agents/src/beta/translation/translation_session.test.ts
+  s_3833a8db188520::t_8e0c840e990cff 1-1103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7118c529adf2b3b3294698c401da904bf1153999",
+  "prompts": {},
+  "sessions": {
+    "s_3833a8db188520": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2578f-edd5-7b72-89cf-82c9a805259f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
