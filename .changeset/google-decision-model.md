@@ -38,7 +38,6 @@
 '@livekit/agents-plugin-speechify': minor
 '@livekit/agents-plugin-synthesia': minor
 '@livekit/agents-plugin-tavus': minor
-'@livekit/agents-plugin-trugen': minor
 '@livekit/agents-plugin-xai': minor
 ---
 
