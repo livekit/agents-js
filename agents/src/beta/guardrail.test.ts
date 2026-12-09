@@ -416,7 +416,7 @@ describe('DecisionGuardrail', () => {
     expect(seen[0]).toEqual(seen[1]);
   });
 
-  it('counts the evaluation and handler against one timeout', async () => {
+  it('applies onError when the evaluation outlasts the timeout', async () => {
     const session = new StubSession();
     const guardrail = createGuardrail(session, new TestModel(() => 0, 100));
     guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, timeout: 10, onError: 'block' })(
@@ -526,9 +526,8 @@ describe('DecisionGuardrail', () => {
     const closed = new Promise<void>((resolve) => {
       resolveClosed = resolve;
     });
-    guardrail.onAgentTurn({ decisions: ABUSIVE })(async () => {
-      await guardrail.aclose();
-      resolveClosed();
+    guardrail.onAgentTurn({ decisions: ABUSIVE })(() => {
+      void guardrail.aclose().then(resolveClosed);
     });
     session.emit('conversation_item_added', {
       type: 'conversation_item_added',
@@ -631,22 +630,23 @@ describe('DecisionGuardrail', () => {
     await guardrail.aclose();
   });
 
-  it('applies onError to handler errors and handler timeouts', async () => {
-    const brokenSession = new StubSession();
-    const broken = createGuardrail(brokenSession, new TestModel(() => 0));
-    broken.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(() => {
+  it('applies onError to handler errors', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 0));
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(() => {
       throw new Error('bug');
     });
-    await expect(checkTurn(brokenSession, 'hello')).resolves.toEqual(new BlockResponse());
-    await broken.aclose();
+    await expect(checkTurn(session, 'hello')).resolves.toEqual(new BlockResponse());
+    await guardrail.aclose();
+  });
 
-    const slowSession = new StubSession();
-    const slow = createGuardrail(slowSession, new TestModel(() => 0));
-    slow.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block', timeout: 10 })(
-      async () => new Promise(() => undefined),
-    );
-    await expect(checkTurn(slowSession, 'hello')).resolves.toEqual(new BlockResponse());
-    await slow.aclose();
+  it('rejects async handlers', async () => {
+    const guardrail = createGuardrail(new StubSession(), new TestModel(() => 0));
+    expect(() =>
+      // @ts-expect-error a handler can't return a promise
+      guardrail.onUserTurn({ decisions: ABUSIVE })(async () => undefined),
+    ).toThrow(new TypeError('guardrail handlers must be synchronous functions'));
+    await guardrail.aclose();
   });
 
   it.each([

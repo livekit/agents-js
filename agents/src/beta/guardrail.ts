@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, types } from 'node:util';
 import { DecisionModel as InferenceDecisionModel } from '../inference/decision_model.js';
 import { type ChatContext, ChatMessage } from '../llm/chat_context.js';
 import {
@@ -175,15 +174,9 @@ export class GuardrailDecisionEvent {
 type Verdict = BlockResponse | SteerResponse | undefined;
 export type UserTurnHandler = (
   event: GuardrailDecisionEvent,
-) =>
-  | BlockResponse
-  | SteerResponse
-  | undefined
-  | PromiseLike<BlockResponse | SteerResponse | undefined>;
-export type AgentSentenceHandler = (
-  event: GuardrailDecisionEvent,
-) => BlockResponse | undefined | PromiseLike<BlockResponse | undefined>;
-export type AgentTurnHandler = (event: GuardrailDecisionEvent) => void | PromiseLike<void>;
+) => BlockResponse | SteerResponse | undefined;
+export type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined;
+export type AgentTurnHandler = (event: GuardrailDecisionEvent) => void;
 
 /** Registered check identity carried by eager state. @internal */
 export interface GuardrailCheck {
@@ -264,8 +257,6 @@ export interface GuardrailCheckUpdate {
   enabled?: boolean;
 }
 
-const runningCheck = new AsyncLocalStorage<object>();
-
 /**
  * Runs decision-model checks on a session and lets them block or steer replies.
  *
@@ -276,6 +267,9 @@ const runningCheck = new AsyncLocalStorage<object>();
  *   is spoken.
  * - `DecisionGuardrail.onAgentTurn` runs on each complete agent message. It can't
  *   change anything.
+ *
+ * Handlers are synchronous functions, so they add no latency to the reply. For async work
+ * before a reply, use `Agent.onUserTurnCompleted`.
  *
  * @example
  * ```ts
@@ -297,7 +291,7 @@ export class DecisionGuardrail {
   readonly #model: DecisionModel;
   readonly #timeout: number;
   readonly #checks: GuardrailCheck[] = [];
-  readonly #tasks = new Map<Promise<unknown>, object>();
+  readonly #tasks = new Set<Promise<unknown>>();
   #closed = false;
   #turnText = '';
   #eager = new Map<GuardrailCheck, GuardrailEvaluation>();
@@ -372,9 +366,6 @@ export class DecisionGuardrail {
   /**
    * Check each complete agent message, after it was spoken. The handler can only observe.
    *
-   * A closing session waits for the checks still running, so a handler must not await
-   * `session.close()`: the close would wait for that handler until the check times out.
-   *
    * @returns A function that registers the handler and returns it.
    */
   onAgentTurn(options: AgentTurnCheckOptions) {
@@ -421,10 +412,7 @@ export class DecisionGuardrail {
     this.#session.off(AgentSessionEventTypes.ConversationItemAdded, this.#onConversationItemAdded);
     if (this.#session._guardrail === this) this.#session._guardrail = undefined;
     for (const evaluation of this._takeTurn().values()) this.#cancelEvaluation(evaluation);
-    const own = runningCheck.getStore();
-    await Promise.allSettled(
-      [...this.#tasks].filter(([, token]) => token !== own).map(([task]) => task),
-    );
+    await Promise.allSettled([...this.#tasks]);
     if (this.#ownsModel) await this.#model.aclose();
   }
 
@@ -659,6 +647,9 @@ export class DecisionGuardrail {
     onError: GuardrailOnError,
     eager: boolean,
   ): void {
+    if (types.isAsyncFunction(handler)) {
+      throw new TypeError('guardrail handlers must be synchronous functions');
+    }
     this.#validate(options.decisions);
     this.#checks.push({
       hook,
@@ -733,7 +724,6 @@ export class DecisionGuardrail {
       itemId?: string;
       evaluation?: GuardrailEvaluation;
       validateSteer?: (steer: SteerResponse) => void | Promise<void>;
-      runningToken?: object;
     } = {},
   ): Promise<Verdict> {
     const evaluation = options.evaluation ?? this.#startEvaluation(evaluateInput, check.decisions);
@@ -770,12 +760,7 @@ export class DecisionGuardrail {
     });
     let verdict: unknown;
     try {
-      verdict = await runningCheck.run(options.runningToken ?? {}, () =>
-        withTimeout(
-          Promise.resolve().then(() => check.handler(event)),
-          Math.max(0, deadline - performance.now()),
-        ),
-      );
+      verdict = check.handler(event);
     } catch (error) {
       log().warn({ error, hook: check.hook }, 'guardrail handler failed');
       return this.#failedVerdict(check);
@@ -855,13 +840,11 @@ export class DecisionGuardrail {
     const speechId = this.#session._activity?.currentSpeech?.id;
     for (const check of this.#checksFor('agent_turn')) {
       const input = check.input === 'history' ? this.#session.history.copy() : text;
-      const runningToken = {};
       const task: Promise<unknown> = this.#runCheck(check, input, text, {
         speechId,
         itemId: event.item.id,
-        runningToken,
       }).finally(() => this.#tasks.delete(task));
-      this.#tasks.set(task, runningToken);
+      this.#tasks.add(task);
     }
   };
 }

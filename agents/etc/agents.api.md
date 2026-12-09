@@ -440,7 +440,7 @@ interface AgentSentenceCheckOptions {
 }
 
 // @public (undocumented)
-type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined | PromiseLike<BlockResponse | undefined>;
+type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
@@ -829,7 +829,7 @@ interface AgentTurnCheckOptions {
 }
 
 // @public (undocumented)
-type AgentTurnHandler = (event: GuardrailDecisionEvent) => void | PromiseLike<void>;
+type AgentTurnHandler = (event: GuardrailDecisionEvent) => void;
 
 // @public
 export interface AgentUpdateOptions {
@@ -10221,7 +10221,7 @@ export type UserTurnExceededEvent = {
 };
 
 // @public (undocumented)
-type UserTurnHandler = (event: GuardrailDecisionEvent) => BlockResponse | SteerResponse | undefined | PromiseLike<BlockResponse | SteerResponse | undefined>;
+type UserTurnHandler = (event: GuardrailDecisionEvent) => BlockResponse | SteerResponse | undefined;
 
 // @public
 export interface UserTurnLimitOptions {
