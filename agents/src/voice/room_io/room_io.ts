@@ -386,7 +386,7 @@ export class RoomIO {
           [`lk.agent.state`]: ev.newState,
         })
         .catch((error) => {
-          this.logger.error(error, 'failed to update agent state attributes');
+          this.logger.error({ error }, 'failed to update agent state attributes');
         });
     }
   };

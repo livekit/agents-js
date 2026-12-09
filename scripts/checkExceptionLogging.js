@@ -8,6 +8,18 @@ import ts from 'typescript';
 
 const methods = new Set(['debug', 'info', 'warn', 'error', 'fatal', 'trace', 'log']);
 const piiErrorKeys = new Set(['ATTR_LK_ERROR', 'ATTR_LK_ERRORS']);
+const diagnosticProperties = new Set([
+  'code',
+  'errno',
+  'label',
+  'name',
+  'requestId',
+  'retryable',
+  'retryAfterMs',
+  'status',
+  'statusCode',
+  'type',
+]);
 
 export function checkSource(source, filename = 'source.ts') {
   const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
@@ -18,35 +30,88 @@ export function checkSource(source, filename = 'source.ts') {
     if (ts.isPropertyAssignment(node)) return exceptionIn(node.initializer, exceptions);
     return ts.forEachChild(node, (child) => exceptionIn(child, exceptions));
   };
-  const wholeExceptionIn = (node, whole) => {
+  const sensitiveExceptionIn = (node, sensitive) => {
     if (ts.isTypeOfExpression(node)) return undefined;
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword)
       return undefined;
     if (ts.isConditionalExpression(node))
-      return wholeExceptionIn(node.whenTrue, whole) || wholeExceptionIn(node.whenFalse, whole);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return undefined;
-    if (ts.isIdentifier(node)) return whole.has(node.text) ? node.text : undefined;
+      return (
+        sensitiveExceptionIn(node.whenTrue, sensitive) ||
+        sensitiveExceptionIn(node.whenFalse, sensitive)
+      );
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const property = ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression;
+      if (
+        (ts.isIdentifier(property) && ts.isPropertyAccessExpression(node)) ||
+        ts.isStringLiteral(property)
+      ) {
+        if (diagnosticProperties.has(property.text)) return undefined;
+      }
+      return sensitiveExceptionIn(node.expression, sensitive);
+    }
+    if (ts.isPropertyAssignment(node)) return sensitiveExceptionIn(node.initializer, sensitive);
+    if (ts.isIdentifier(node)) return sensitive.has(node.text) ? node.text : undefined;
     if (
       ts.isCallExpression(node) &&
-      !['String', 'JSON.stringify'].includes(node.expression.getText(file))
+      !['String', 'JSON.stringify'].includes(node.expression.getText(file)) &&
+      !(ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'toString')
     )
       return undefined;
-    return ts.forEachChild(node, (child) => wholeExceptionIn(child, whole));
+    return ts.forEachChild(node, (child) => sensitiveExceptionIn(child, sensitive));
   };
-  function visit(node, inherited, inheritedWhole) {
+
+  function unsafeAttribute(node, sensitive, logObjects) {
+    if (ts.isIdentifier(node) && logObjects.has(node.text)) return logObjects.get(node.text);
+    if (ts.isParenthesizedExpression(node)) {
+      return unsafeAttribute(node.expression, sensitive, logObjects);
+    }
+    if (ts.isConditionalExpression(node)) {
+      return (
+        unsafeAttribute(node.whenTrue, sensitive, logObjects) ||
+        unsafeAttribute(node.whenFalse, sensitive, logObjects)
+      );
+    }
+    if (!ts.isObjectLiteralExpression(node)) return sensitiveExceptionIn(node, sensitive);
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const exception = unsafeAttribute(property.expression, sensitive, logObjects);
+        if (exception) return exception;
+        continue;
+      }
+      if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
+        continue;
+      const name = property.name;
+      if (ts.isComputedPropertyName(name) && piiErrorKeys.has(name.expression.getText(file)))
+        continue;
+      const key =
+        ts.isComputedPropertyName(name) && ts.isStringLiteral(name.expression)
+          ? name.expression.text
+          : name.text;
+      if (['error', 'err'].includes(key) || /(^|\.)pii(\.|$)/i.test(key)) continue;
+      const value = ts.isPropertyAssignment(property) ? property.initializer : name;
+      const exception = sensitiveExceptionIn(value, sensitive);
+      if (exception) return exception;
+    }
+    return undefined;
+  }
+
+  function visit(node, inherited, inheritedSensitive, inheritedObjects) {
     let exceptions = inherited;
-    let whole = inheritedWhole;
-    if (ts.isCatchClause(node)) {
+    let sensitive = inheritedSensitive;
+    let logObjects = inheritedObjects;
+    if (ts.isCatchClause(node) || ts.isFunctionLike(node) || ts.isBlock(node)) {
       exceptions = new Set(inherited);
-      whole = new Set(inheritedWhole);
+      sensitive = new Set(inheritedSensitive);
+      logObjects = new Map(inheritedObjects);
+    }
+    if (ts.isCatchClause(node)) {
       if (node.variableDeclaration && ts.isIdentifier(node.variableDeclaration.name)) {
         exceptions.add(node.variableDeclaration.name.text);
-        whole.add(node.variableDeclaration.name.text);
+        sensitive.add(node.variableDeclaration.name.text);
+        logObjects.delete(node.variableDeclaration.name.text);
       }
     }
     if (ts.isFunctionLike(node)) {
-      exceptions = new Set(inherited);
-      whole = new Set(inheritedWhole);
       const parent = node.parent;
       const rejection =
         ts.isCallExpression(parent) &&
@@ -58,33 +123,33 @@ export function checkSource(source, filename = 'source.ts') {
       for (const parameter of node.parameters) {
         if (!ts.isIdentifier(parameter.name)) continue;
         exceptions.delete(parameter.name.text);
-        whole.delete(parameter.name.text);
+        sensitive.delete(parameter.name.text);
+        logObjects.delete(parameter.name.text);
         if (rejection || /\b\w*(Error|Exception)\b/.test(parameter.type?.getText(file) ?? '')) {
           exceptions.add(parameter.name.text);
-          whole.add(parameter.name.text);
+          sensitive.add(parameter.name.text);
         }
       }
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      if (
-        exceptionIn(node.initializer, exceptions) ||
-        (ts.isNewExpression(node.initializer) &&
-          /(?:Error|Exception)$/.test(node.initializer.expression.getText(file))) ||
-        (ts.isCallExpression(node.initializer) &&
-          /(?:errorFromFrame|toError|asError)$/.test(node.initializer.expression.getText(file)))
-      )
-        exceptions.add(node.name.text);
-      else exceptions.delete(node.name.text);
-    }
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const raw =
-        wholeExceptionIn(node.initializer, whole) ||
+      const producesException =
         (ts.isNewExpression(node.initializer) &&
           /(?:Error|Exception)$/.test(node.initializer.expression.getText(file))) ||
         (ts.isCallExpression(node.initializer) &&
           /(?:errorFromFrame|toError|asError)$/.test(node.initializer.expression.getText(file)));
-      if (raw) whole.add(node.name.text);
-      else whole.delete(node.name.text);
+      if (producesException || exceptionIn(node.initializer, exceptions))
+        exceptions.add(node.name.text);
+      else exceptions.delete(node.name.text);
+      if (producesException || sensitiveExceptionIn(node.initializer, sensitive))
+        sensitive.add(node.name.text);
+      else sensitive.delete(node.name.text);
+      const source = node.initializer;
+      if (
+        ts.isObjectLiteralExpression(source) ||
+        (ts.isIdentifier(source) && logObjects.has(source.text))
+      )
+        logObjects.set(node.name.text, unsafeAttribute(source, sensitive, logObjects));
+      else logObjects.delete(node.name.text);
     }
     if (
       ts.isCallExpression(node) &&
@@ -94,34 +159,16 @@ export function checkSource(source, filename = 'source.ts') {
       const target = node.expression.expression.getText(file);
       if (/log|console/i.test(target)) {
         const args = node.arguments;
-        const structured = args[0] && ts.isObjectLiteralExpression(args[0]);
-        const rawException =
-          args.length > 1 && ts.isIdentifier(args[0]) && exceptions.has(args[0].text);
-        const messageArgs =
-          !target.includes('console') && (structured || rawException) ? args.slice(1) : args;
-        const exception = messageArgs.map((arg) => exceptionIn(arg, exceptions)).find(Boolean);
-        if (structured && !target.includes('console')) {
-          for (const property of args[0].properties) {
-            if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
-              continue;
-            if (
-              ts.isComputedPropertyName(property.name) &&
-              piiErrorKeys.has(property.name.expression.getText(file))
-            )
-              continue;
-            const key = property.name.text;
-            if (['error', 'err'].includes(key) || /(^|\.)pii(\.|$)/i.test(key)) continue;
-            const raw = wholeExceptionIn(
-              ts.isPropertyAssignment(property) ? property.initializer : property.name,
-              whole,
-            );
-            if (raw)
-              calls.push({
-                line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
-                exception: raw,
-              });
-          }
-        }
+        const first = args[0];
+        const structured =
+          !target.includes('console') &&
+          first &&
+          (ts.isObjectLiteralExpression(first) ||
+            (ts.isIdentifier(first) && logObjects.has(first.text)));
+        const messageArgs = structured ? args.slice(1) : args;
+        const exception =
+          (structured && unsafeAttribute(first, sensitive, logObjects)) ||
+          messageArgs.map((arg) => exceptionIn(arg, exceptions)).find(Boolean);
         if (exception)
           calls.push({
             line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
@@ -129,9 +176,9 @@ export function checkSource(source, filename = 'source.ts') {
           });
       }
     }
-    ts.forEachChild(node, (child) => visit(child, exceptions, whole));
+    ts.forEachChild(node, (child) => visit(child, exceptions, sensitive, logObjects));
   }
-  visit(file, new Set(), new Set());
+  visit(file, new Set(), new Set(), new Map());
   return calls;
 }
 
@@ -152,7 +199,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   for (const file of [...files(join(root, 'agents/src')), ...files(join(root, 'plugins'))]) {
     for (const { line, exception } of checkSource(readFileSync(file, 'utf8'), file)) {
       console.error(
-        `${file}:${line}: exception '${exception}' in log message; use { error } instead`,
+        `${file}:${line}: exception '${exception}' in an unredacted log field; use { error } or an lk.pii field`,
       );
       process.exitCode = 1;
     }

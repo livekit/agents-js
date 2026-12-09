@@ -871,7 +871,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       })
       .catch((error) => {
         this.optionsResetScheduled = false;
-        this.#logger.error(error, 'Phonic updateOptions mid-session reset failed');
+        this.#logger.error({ error }, 'Phonic updateOptions mid-session reset failed');
       });
   }
 

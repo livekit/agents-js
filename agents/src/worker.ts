@@ -865,7 +865,7 @@ export class AgentServer {
     });
 
     ws.addEventListener('error', (event) => {
-      this.#logger.debug(
+      this.#logger.error(
         { error: event.error, 'lk.pii.message': event.message },
         'worker WebSocket reported a transport error',
       );
@@ -1187,7 +1187,7 @@ export class AgentServer {
             },
           }),
         );
-        this.#logger.child({ requestId: req.id }).error(e, 'error launching job');
+        this.#logger.child({ requestId: req.id }).error({ error: e }, 'error launching job');
       }
     };
 
@@ -1267,7 +1267,9 @@ export class AgentServer {
     const proc = this.#procPool.getByJobId(msg.jobId);
     if (proc === null) return;
 
-    this.#trackTask(proc.close().catch((e) => this.#logger.error(e, 'error terminating job')));
+    this.#trackTask(
+      proc.close().catch((e) => this.#logger.error({ error: e }, 'error terminating job')),
+    );
   }
 
   #trackTask(task: Promise<void>): Promise<void> {
@@ -1279,7 +1281,7 @@ export class AgentServer {
     void task.then(remove, (error) => {
       remove();
       // No caller reports these rejections: log them here.
-      this.#logger.error(error, 'worker task failed');
+      this.#logger.error({ error }, 'worker task failed');
     });
     return task;
   }

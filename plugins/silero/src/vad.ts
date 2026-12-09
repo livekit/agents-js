@@ -292,7 +292,7 @@ export class VADStream extends baseStream {
             this.#extraInferenceTime + inferenceDuration - windowDuration,
           );
           if (this.#extraInferenceTime > SLOW_INFERENCE_THRESHOLD) {
-            this.#logger.debug(
+            this.#logger.warn(
               { delayMs: this.#extraInferenceTime },
               'VAD inference is slower than realtime',
             );
@@ -436,7 +436,7 @@ export class VADStream extends baseStream {
     };
     this.#task = runInference()
       .catch((error) => {
-        this.#logger.error(error, 'error in VAD inference task');
+        this.#logger.error({ error }, 'error in VAD inference task');
         if (!this.closed) this.close();
       })
       .finally(() => resampler?.close());

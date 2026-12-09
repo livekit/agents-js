@@ -260,7 +260,6 @@ export class TavusAPI {
           this.#logger.warn(
             {
               attempt: attempt + 1,
-              errorMessage: e.message,
               statusCode: e.statusCode,
               retryable: e.retryable,
             },

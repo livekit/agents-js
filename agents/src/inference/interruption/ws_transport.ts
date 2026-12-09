@@ -462,7 +462,7 @@ export function createWsTransport(
       try {
         activeWs.send(closeMsg);
       } catch (e: unknown) {
-        logger.error(e, 'failed to send close message');
+        logger.error({ error: e }, 'failed to send close message');
       }
     }
     // The abandoned socket can still emit 'error' during its close handshake; that handler closes

@@ -378,6 +378,7 @@ export abstract class SupervisedProc {
   private memoryLoggingFields(memoryMB: number): Record<string, unknown> {
     const fields: Record<string, unknown> = {
       pid: this.proc?.pid,
+      processKind: this.processKind,
       memoryUsageMB: Math.round(memoryMB * 10) / 10,
       memoryWarnMB: this.#opts.memoryWarnMB,
       memoryLimitMB: this.#opts.memoryLimitMB,

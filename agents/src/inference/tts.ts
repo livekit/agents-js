@@ -1031,7 +1031,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               return;
             case 'error':
               this.#logger.error(
-                { serverEvent },
+                { 'lk.pii.event': serverEvent },
                 'received error message from LiveKit TTS WebSocket',
               );
               await resourceCleanup();

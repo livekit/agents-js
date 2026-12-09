@@ -76,7 +76,7 @@ const runServer = async (args: CliArgs) => {
   };
   process.once('SIGINT', () => {
     onSigint().catch((error) => {
-      logger.error(error, 'failed to close worker after SIGINT');
+      logger.error({ error }, 'failed to close worker after SIGINT');
       process.exit(1);
     });
   });
@@ -97,7 +97,7 @@ const runServer = async (args: CliArgs) => {
   };
   process.once('SIGTERM', () => {
     onSigterm().catch((error) => {
-      logger.error(error, 'failed to close worker after SIGTERM');
+      logger.error({ error }, 'failed to close worker after SIGTERM');
       process.exit(1);
     });
   });

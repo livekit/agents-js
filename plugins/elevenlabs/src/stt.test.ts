@@ -1000,7 +1000,7 @@ describe('ElevenLabs STT', () => {
     'keeps %s provider content in PII fields and sets retryable=%s',
     async (messageType, retryable) => {
       const { wss, baseURL } = await startWebSocketServer();
-      const logged = vi.spyOn(log(), 'debug').mockImplementation(() => undefined);
+      const logged = vi.spyOn(log(), 'error').mockImplementation(() => undefined);
       wss.on('connection', (ws) => {
         ws.once('message', () =>
           ws.send(

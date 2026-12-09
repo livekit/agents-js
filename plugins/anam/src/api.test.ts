@@ -5,6 +5,7 @@ import { initializeLogger, log } from '@livekit/agents';
 import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnamAPI } from './api.js';
+import { AnamException } from './types.js';
 
 describe('Anam API request logging', () => {
   afterEach(() => {
@@ -46,5 +47,28 @@ describe('Anam API request logging', () => {
     });
     expect(logs).not.toContain(roomToken);
     expect(logs).not.toContain(apiKey);
+  });
+
+  it('reports the final status and preserves response details on the thrown error', async () => {
+    initializeLogger({ pretty: false, level: 'info' });
+    const child = log().child<string>({});
+    vi.spyOn(log(), 'child').mockReturnValue(child);
+    const error = vi.spyOn(child, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('invalid avatar', { status: 400 })),
+    );
+    const api = new AnamAPI('test-key', 'https://anam.invalid', { maxRetry: 1 });
+
+    await expect(
+      api.startSession({ personaConfig: { personaId: 'persona' } }),
+    ).rejects.toMatchObject({
+      constructor: AnamException,
+      cause: { statusCode: 400, body: { error: 'invalid avatar' } },
+    });
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      { statusCode: 400, attempt: 1, maxAttempts: 1, error: undefined },
+      'Anam API request failed',
+    );
   });
 });

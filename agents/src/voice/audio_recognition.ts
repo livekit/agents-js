@@ -218,7 +218,7 @@ export class STTPipeline {
     });
     this._pumpTask.addDoneCallback(() => {
       this._eventChannel.close().catch((error) => {
-        log().error(error, 'error closing STT event channel');
+        log().error({ error }, 'error closing STT event channel');
       });
     });
   }
@@ -1831,7 +1831,7 @@ export class AudioRecognition {
                       endOfTurnProbability = await turnDetector.predictEndOfTurn(chatCtx);
                       unlikelyThreshold = await turnDetector.unlikelyThreshold(this.lastLanguage);
                     } catch (error) {
-                      this.logger.error(error, 'error predicting end of turn');
+                      this.logger.error({ error }, 'error predicting end of turn');
                     }
                     // See the streaming-branch note: bail if a newer trigger
                     // superseded this bounce while it awaited.
@@ -2117,7 +2117,7 @@ export class AudioRecognition {
           return;
         }
         if (this.closed) return;
-        this.logger.error(err, 'error in EOU detection task:');
+        this.logger.error({ error: err }, 'error in EOU detection task:');
       });
   }
 
@@ -2371,7 +2371,7 @@ export class AudioRecognition {
         }
       }
     } catch (e) {
-      this.logger.error(e, 'error in VAD task');
+      this.logger.error({ error: e }, 'error in VAD task');
     } finally {
       this.logger.debug('VAD task closed');
       if (this.vadStream === vadStream) {
@@ -2509,7 +2509,7 @@ export class AudioRecognition {
           interruptionDetection.emitError(
             new InterruptionDetectionError(msg, Date.now(), interruptionDetection.label, false),
           );
-          this.logger.error(e, 'error in interruption task');
+          this.logger.error({ error: e }, 'error in interruption task');
           break;
         }
       } finally {
@@ -2663,7 +2663,7 @@ export class AudioRecognition {
           return;
         }
         if (this.closed) return;
-        this.logger.error(err, 'error in user turn commit task:');
+        this.logger.error({ error: err }, 'error in user turn commit task:');
       });
   }
 

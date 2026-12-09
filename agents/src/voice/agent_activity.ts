@@ -1016,7 +1016,7 @@ export class AgentActivity implements RecognitionHooks {
           }
           throw error;
         }
-        this.logger.error(error, 'failed to update realtime session');
+        this.logger.error({ error }, 'failed to update realtime session');
       }
 
       if (!capabilities.audioOutput && !this.tts && this.agentSession.output.audio) {
@@ -5177,7 +5177,7 @@ export class AgentActivity implements RecognitionHooks {
           if (output.played === 'partial') break;
         }
       } catch (error) {
-        this.logger.error(error, 'error reading messages from the realtime API');
+        this.logger.error({ error }, 'error reading messages from the realtime API');
       } finally {
         replyAbortController.signal.removeEventListener('abort', abortMessages);
         input.cancel();
@@ -6077,7 +6077,7 @@ export class AgentActivity implements RecognitionHooks {
         try {
           return await this._detachReusableResources(newActivity);
         } catch (error) {
-          this.logger.error(error, 'failed to detach reusable resources');
+          this.logger.error({ error }, 'failed to detach reusable resources');
         }
       }
       return undefined;
@@ -6283,16 +6283,7 @@ export class AgentActivity implements RecognitionHooks {
 
       return detector;
     } catch (error: unknown) {
-      // This constructor's TypeError/RangeError messages are fixed SDK validation text.
-      this.logger.warn(
-        {
-          error,
-          ...(error instanceof TypeError || error instanceof RangeError
-            ? { errorMessage: error.message }
-            : {}),
-        },
-        'could not instantiate AdaptiveInterruptionDetector',
-      );
+      this.logger.warn({ error }, 'could not instantiate AdaptiveInterruptionDetector');
     }
     return undefined;
   }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { log } from '@livekit/agents';
+import { APIStatusError, log } from '@livekit/agents';
 import {
   type APIConnectOptions,
   AnamException,
@@ -50,22 +50,29 @@ export class AnamAPI {
         });
         if (!res.ok) {
           statusCode = res.status;
-          await res.body?.cancel().catch(() => undefined);
-          throw new AnamException(`Anam API request failed with status ${res.status}`);
+          const text = await res.text().catch(() => undefined);
+          throw new AnamException('Anam API request failed', {
+            cause: new APIStatusError({
+              options: { statusCode, body: text === undefined ? null : { error: text } },
+            }),
+          });
         }
         const json = (await res.json()) as T;
         logger.debug({ path, statusCode: res.status }, 'Anam API request succeeded');
         return json;
       } catch (e) {
         lastErr = e;
-        if (attempt === maxRetry - 1) break;
+        const diagnostics = { attempt: attempt + 1, maxAttempts: maxRetry, statusCode };
+        const error = statusCode === undefined ? e : undefined;
+        if (attempt === maxRetry - 1) {
+          logger.error({ ...diagnostics, error }, 'Anam API request failed');
+          break;
+        }
         logger.warn(
           {
-            attempt: attempt + 1,
-            maxAttempts: maxRetry,
+            ...diagnostics,
             retryDelayMs: retryInterval * 1000,
-            statusCode,
-            error: e,
+            error,
           },
           'Anam API request failed; retrying',
         );

@@ -12,6 +12,7 @@ describe('exception logging check', () => {
     'const message = String(failure); logger.error(message)',
     'console.error("failed:", failure)',
     'logger.error(failure)',
+    'logger.error(failure, "failed")',
   ])('rejects exception details in %s', (statement) => {
     expect(checkSource(`try { operation(); } catch (failure) { ${statement}; }`)).not.toEqual([]);
   });
@@ -30,7 +31,7 @@ describe('exception logging check', () => {
     expect(
       checkSource('task.catch(error => logger.error({ error }, `failed, retry ${attempt}`))'),
     ).toEqual([]);
-    expect(checkSource('task.catch(error => logger.error(error, "failed"))')).toEqual([]);
+    expect(checkSource('task.catch(error => logger.error({ error }, "failed"))')).toEqual([]);
   });
 });
 
@@ -56,27 +57,32 @@ describe('exception log fields', () => {
   });
 });
 
-it('allows reviewed message and code fields without trusting the entire error', () => {
+it('allows diagnostic codes and fixed strings', () => {
   expect(
     checkSource(
-      'task.catch(error => logger.error({ errorMessage: error.message, code: error.code, error }, "failed"))',
+      'task.catch(error => logger.error({ errorMessage: "invalid options", code: error.code, error }, "failed"))',
     ),
   ).toEqual([]);
   expect(checkSource('function status(error: string) { logger.info(error); }')).toEqual([]);
 });
 
-it('rejects whole exceptions under arbitrary fields but allows selected-field aliases', () => {
-  expect(
-    checkSource('task.catch(error => logger.error({ details: String(error) }, "failed"))'),
-  ).not.toEqual([]);
+it('allows named structured attributes when exception text is marked for redaction', () => {
   expect(
     checkSource(
-      'task.catch(error => { const diagnostic = error.message; logger.error({ errorMessage: diagnostic }, "failed"); })',
+      'task.catch(error => { const fields = { error }; logger.error(fields, "failed"); })',
     ),
   ).toEqual([]);
-  expect(
-    checkSource(
-      'task.catch(error => { const diagnostic = String(error); logger.error({ details: diagnostic }, "failed"); })',
-    ),
-  ).not.toEqual([]);
+});
+
+it.each([
+  'logger.error({ details: String(error) }, "failed")',
+  'logger.error({ errorMessage: error.message }, "failed")',
+  'logger.error({ detail: error["message"] }, "failed")',
+  'logger.error({ detail: error.toString() }, "failed")',
+  'logger.error({ ...(error instanceof Error ? { detail: error.message } : {}) }, "failed")',
+  'const fields = { detail: error.message }; logger.error(fields, "failed")',
+  'const diagnostic = error.message; logger.error({ errorMessage: diagnostic }, "failed")',
+  'const diagnostic = String(error); logger.error({ details: diagnostic }, "failed")',
+])('rejects unredacted exception fields in %s', (statement) => {
+  expect(checkSource(`task.catch(error => { ${statement}; })`)).not.toEqual([]);
 });

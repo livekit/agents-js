@@ -1158,7 +1158,7 @@ export class SpeechStream extends stt.SpeechStream {
       messageType === 'input_error' ||
       messageType === 'error'
     ) {
-      this.#logger.debug(
+      this.#logger.error(
         { [ATTR_LK_ERROR]: data.message, messageType },
         'ElevenLabs STT rejected the stream',
       );

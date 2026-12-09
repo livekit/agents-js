@@ -289,7 +289,7 @@ export class AvatarSession extends voice.AvatarSession {
             {
               error: e,
               ...(e instanceof APIStatusError
-                ? { errorMessage: e.message, statusCode: e.statusCode, retryable: e.retryable }
+                ? { statusCode: e.statusCode, retryable: e.retryable }
                 : {}),
             },
             'failed to call bey presence api',

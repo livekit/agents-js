@@ -460,7 +460,7 @@ export abstract class SynthesizeStream
         try {
           this.onStreamDone();
         } catch (error) {
-          this.logger.error(error, 'error in TTS stream completion hook');
+          this.logger.error({ error }, 'error in TTS stream completion hook');
         }
         if (this.#monitorMetricsTask) {
           await this.#monitorMetricsTask.catch(() => {});
@@ -686,7 +686,7 @@ export abstract class SynthesizeStream
       }
       this.endInput();
     } catch (error) {
-      this.logger.error(error, 'error reading deferred input stream');
+      this.logger.error({ error }, 'error reading deferred input stream');
     } finally {
       reader.releaseLock();
       // Ensure output is closed when the stream ends

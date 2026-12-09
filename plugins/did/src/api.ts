@@ -134,7 +134,7 @@ export class DIDAPI {
             {
               error: e,
               ...(e instanceof APIStatusError
-                ? { errorMessage: e.message, statusCode: e.statusCode, retryable: e.retryable }
+                ? { statusCode: e.statusCode, retryable: e.retryable }
                 : {}),
             },
             'failed to call d-id api',

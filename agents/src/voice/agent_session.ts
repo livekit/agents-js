@@ -1223,7 +1223,7 @@ export class AgentSession<
         try {
           await oldTask.result;
         } catch (error) {
-          this.logger.error(error, 'previous updateAgent transition failed');
+          this.logger.error({ error }, 'previous updateAgent transition failed');
         }
       }
 
@@ -1930,7 +1930,7 @@ export class AgentSession<
       }
     }
 
-    this.logger.error(error, 'AgentSession is closing due to an unrecoverable error');
+    this.logger.error({ error }, 'AgentSession is closing due to an unrecoverable error');
 
     this.closingTask = (async () => {
       this.closing = true;

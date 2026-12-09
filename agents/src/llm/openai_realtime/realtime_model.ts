@@ -547,7 +547,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       // A later updateChatCtx with the same context waits for this one and then finds nothing new.
       // It sends items again only if this call times out or the server rejects an item.
       void this.updateChatCtx(options.chatCtx).catch((error) => {
-        this.#logger.error(error, 'failed to apply the initial chat context');
+        this.#logger.error({ error }, 'failed to apply the initial chat context');
       });
     }
   }

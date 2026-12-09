@@ -364,7 +364,13 @@ function keytermsExtraForModel(
     const dropped = [...new Set(sessionKeyterms)].filter((term) => !keywords.includes(term));
     if (opts?.warn && dropped.length > 0) {
       log().warn(
-        `dropped ${dropped.length} of ${sessionKeyterms.length} session keyterms: Muse accepts at most ${META_MAX_KEYWORDS} keywords of up to ${META_MAX_KEYWORD_CHARS} characters each, and configured keywords come first`,
+        {
+          dropped: dropped.length,
+          total: sessionKeyterms.length,
+          maxKeywords: META_MAX_KEYWORDS,
+          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+        },
+        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
       );
     }
     return { [key]: keywords };

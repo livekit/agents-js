@@ -155,7 +155,7 @@ export function audioFramesFromFile(
       // Expected during teardown — not an error
       logger.debug('FFmpeg command ended during shutdown');
     } else {
-      logger.error(err, 'FFmpeg command error');
+      logger.error({ error: err }, 'FFmpeg command error');
     }
     commandRunning = false;
     onClose();

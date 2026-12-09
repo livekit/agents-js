@@ -689,7 +689,10 @@ describe('STT session keyterms', () => {
     });
 
     stt._updateSessionKeyterms(['Acme Support', 'Overflow']);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped 1 of 2 session keyterms'));
+    expect(warn).toHaveBeenCalledWith(
+      { dropped: 1, total: 2, maxKeywords: 1000, maxKeywordChars: 200 },
+      expect.stringContaining('dropped Muse session keyterms'),
+    );
     expect(JSON.stringify(warn.mock.calls)).not.toContain('Overflow');
 
     warn.mockClear();
