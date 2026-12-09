@@ -765,6 +765,16 @@ export class DecisionGuardrail {
       log().warn({ error, hook: check.hook }, 'guardrail handler failed');
       return this.#failedVerdict(check);
     }
+    if (types.isPromise(verdict)) {
+      // Registration only catches a native async function, not a bound one or a function that
+      // returns a promise. Nothing awaits this promise, so its rejection is handled here.
+      verdict.catch((error) => log().warn({ error, hook: check.hook }, 'guardrail handler failed'));
+      log().warn(
+        { hook: check.hook },
+        'guardrail handler returned a promise; handlers must be synchronous, so the check failed',
+      );
+      return this.#failedVerdict(check);
+    }
     if (verdict === undefined || verdict === null) return undefined;
     if (verdict instanceof BlockResponse && check.hook !== 'agent_turn') return verdict;
     if (verdict instanceof SteerResponse && check.hook === 'user_turn') {

@@ -640,6 +640,30 @@ describe('DecisionGuardrail', () => {
     await guardrail.aclose();
   });
 
+  it('fails a check whose handler returns a promise and handles its rejection', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 0));
+    const service = {
+      async notify(): Promise<undefined> {
+        throw new Error('bug');
+      },
+    };
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(
+        // @ts-expect-error a handler can't return a promise
+        service.notify.bind(service),
+      );
+      await expect(checkTurn(session, 'hello')).resolves.toEqual(new BlockResponse());
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      await guardrail.aclose();
+    }
+  });
+
   it('rejects async handlers', async () => {
     const guardrail = createGuardrail(new StubSession(), new TestModel(() => 0));
     expect(() =>
