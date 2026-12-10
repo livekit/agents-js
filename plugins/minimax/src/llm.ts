@@ -154,13 +154,16 @@ export class LLM extends CompatibleOpenAILLM {
       throw new Error('MiniMax API key is required, either as an argument or as $MINIMAX_API_KEY');
     }
 
-    super({
-      ...compatibleOpts,
-      apiKey,
-      baseURL,
-      model,
-      strictToolSchema: compatibleOpts.strictToolSchema ?? false,
-    });
+    super(
+      {
+        ...compatibleOpts,
+        apiKey,
+        baseURL,
+        model,
+        strictToolSchema: compatibleOpts.strictToolSchema ?? false,
+      },
+      'minimax',
+    );
 
     this.#baseURL = baseURL;
     this.#region = region;
@@ -213,6 +216,7 @@ export class LLM extends CompatibleOpenAILLM {
 
 /** MiniMax LLM using the Anthropic-compatible API. */
 export class AnthropicLLM extends CompatibleAnthropicLLM {
+  readonly #toolChoice: AnthropicLLMOptions['toolChoice'];
   readonly #baseURL: string;
   readonly #region: Region;
   readonly #thinking: ChatThinkingMode | undefined;
@@ -232,12 +236,16 @@ export class AnthropicLLM extends CompatibleAnthropicLLM {
       throw new Error('MiniMax API key is required, either as an argument or as $MINIMAX_API_KEY');
     }
 
-    super({
-      ...compatibleOpts,
-      apiKey,
-      baseURL,
-      model,
-    });
+    super(
+      {
+        ...compatibleOpts,
+        apiKey,
+        baseURL,
+        model,
+      },
+      'minimax',
+    );
+    this.#toolChoice = compatibleOpts.toolChoice;
 
     this.#baseURL = baseURL;
     this.#region = region;
@@ -276,14 +284,32 @@ export class AnthropicLLM extends CompatibleAnthropicLLM {
   override chat(
     args: Parameters<CompatibleAnthropicLLM['chat']>[0],
   ): ReturnType<CompatibleAnthropicLLM['chat']> {
-    return super.chat({
-      ...args,
-      extraKwargs: withRequestOptions(
-        args.extraKwargs,
-        this.#thinking,
-        this.#reasoningEffort,
-        'anthropic',
-      ),
-    });
+    const toolChoice = args.toolChoice ?? this.#toolChoice;
+    if (toolChoice === 'required' || typeof toolChoice === 'object') {
+      throw new Error('MiniMax Messages supports automatic tool selection only; use auto or none');
+    }
+    const extras = withRequestOptions(
+      args.extraKwargs,
+      this.#thinking,
+      this.#reasoningEffort,
+      'anthropic',
+    );
+    if (toolChoice === 'none') {
+      delete extras.tools;
+      delete extras.tool_choice;
+    }
+    const rawChoice = extras.tool_choice;
+    if (
+      rawChoice !== undefined &&
+      !(
+        typeof rawChoice === 'object' &&
+        rawChoice !== null &&
+        'type' in rawChoice &&
+        rawChoice.type === 'auto'
+      )
+    ) {
+      throw new Error('MiniMax Messages only accepts an automatic tool_choice');
+    }
+    return super.chat({ ...args, extraKwargs: extras });
   }
 }

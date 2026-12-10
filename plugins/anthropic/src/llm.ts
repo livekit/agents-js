@@ -19,6 +19,41 @@ const NO_FORCED_TOOL_CHOICE_PATTERNS = [
   'claude-fable-5-1',
   'claude-mythos-5-1',
 ];
+type RequestParams = Anthropic.MessageCreateParamsStreaming;
+type ReplayBlock =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; thinking: string; signature?: string }
+  | { type: 'redacted_thinking'; data: string };
+
+async function userContentWithImages(chatCtx: llm.ChatContext) {
+  const byMessage = new Map<llm.ChatMessage, Anthropic.ContentBlockParam[]>();
+  for (const item of chatCtx.items) {
+    if (
+      item.type !== 'message' ||
+      item.role !== 'user' ||
+      !item.content.some((c) => typeof c !== 'string' && c.type === 'image_content')
+    )
+      continue;
+    const blocks: Anthropic.ContentBlockParam[] = [];
+    for (const part of item.content) {
+      if (typeof part === 'string' || part.type === 'instructions') {
+        const text = typeof part === 'string' ? part : part.value;
+        if (text) blocks.push({ type: 'text', text });
+      } else if (part.type === 'image_content') {
+        const image = await llm.serializeImage(part);
+        // This SDK's types predate URL sources, supported by the Messages wire API.
+        const source = image.externalUrl
+          ? { type: 'url', url: image.externalUrl }
+          : { type: 'base64', media_type: image.mimeType, data: image.base64Data };
+        if (image.inferenceDetail && image.inferenceDetail !== 'auto')
+          Object.assign(source, { detail: image.inferenceDetail });
+        blocks.push({ type: 'image', source } as Anthropic.ImageBlockParam);
+      }
+    }
+    byMessage.set(item, blocks);
+  }
+  return byMessage;
+}
 
 /** Configuration options for the Anthropic LLM plugin. */
 export interface LLMOptions {
@@ -61,11 +96,16 @@ export class LLM extends llm.LLM {
   #opts: LLMOptions;
   #client: Anthropic;
   #forcedToolChoiceWarned = false;
+  #format: 'anthropic' | 'minimax';
 
-  constructor(opts: Partial<LLMOptions> = defaultLLMOptions) {
+  constructor(
+    opts: Partial<LLMOptions> = defaultLLMOptions,
+    format: 'anthropic' | 'minimax' = 'anthropic',
+  ) {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
+    this.#format = format;
     if (!this.#opts.apiKey && !this.#opts.client) {
       throw new Error(
         'Anthropic API key is required, whether as an argument or as $ANTHROPIC_API_KEY',
@@ -120,7 +160,10 @@ export class LLM extends llm.LLM {
    * - A dummy user message is appended if the conversation ends with an
    *   assistant turn, since Claude 4.6+ does not support prefilling.
    */
-  protected _buildAnthropicContext(chatCtx: llm.ChatContext): {
+  protected _buildAnthropicContext(
+    chatCtx: llm.ChatContext,
+    userContent?: ReadonlyMap<llm.ChatMessage, Anthropic.ContentBlockParam[]>,
+  ): {
     system: Anthropic.TextBlockParam[];
     messages: Anthropic.MessageParam[];
   } {
@@ -135,11 +178,25 @@ export class LLM extends llm.LLM {
         } else if (msg.role === 'user' || msg.role === 'assistant') {
           rawMessages.push({
             role: msg.role,
-            content: textContent,
+            content: userContent?.get(msg) ?? textContent,
           });
         }
       } else if (msg.type === 'function_call') {
-        // Map to Anthropic's tool_use content block (assistant role)
+        // Replay a provider's opaque thinking blocks only for the same model/adapter.
+        const replay =
+          this.#format === 'minimax' ? msg.extra[this.label() + ':' + this.model] : undefined;
+        const blocks: Anthropic.ContentBlockParam[] = Array.isArray(replay) ? replay : [];
+        if (blocks.length) {
+          const previous = rawMessages.at(-1);
+          if (previous?.role === 'assistant' && typeof previous.content === 'string') {
+            previous.content =
+              previous.content && !blocks.some((b) => b.type === 'text')
+                ? [...blocks, { type: 'text', text: previous.content }]
+                : blocks;
+          } else {
+            rawMessages.push({ role: 'assistant', content: blocks });
+          }
+        }
         rawMessages.push({
           role: 'assistant',
           content: [
@@ -226,8 +283,6 @@ export class LLM extends llm.LLM {
 
     if (this.#opts.temperature !== undefined) extras.temperature = this.#opts.temperature;
 
-    const { system, messages } = this._buildAnthropicContext(chatCtx);
-
     // Build Anthropic tool schemas
     const toolCtx = llm.toToolContext(toolCtxInput);
     const anthropicTools: Anthropic.Tool[] = [];
@@ -291,17 +346,34 @@ export class LLM extends llm.LLM {
       }
     }
 
-    const requestParams: Anthropic.MessageCreateParamsStreaming = {
-      model: this.#opts.model,
-      messages: messages,
-      system: system.length > 0 ? system : undefined,
-      tools: anthropicTools.length > 0 ? anthropicTools : undefined,
-      stream: true,
-      max_tokens: this.#opts.maxTokens || 4096,
-      ...extras,
+    const buildParams = (
+      content?: ReadonlyMap<llm.ChatMessage, Anthropic.ContentBlockParam[]>,
+    ): RequestParams => {
+      const { system, messages } = this._buildAnthropicContext(chatCtx, content);
+      return {
+        model: this.#opts.model,
+        messages,
+        system: system.length > 0 ? system : undefined,
+        tools: anthropicTools.length > 0 ? anthropicTools : undefined,
+        stream: true,
+        max_tokens: this.#opts.maxTokens || 4096,
+        ...extras,
+      };
     };
+    const requestParams =
+      this.#format === 'minimax'
+        ? async () => buildParams(await userContentWithImages(chatCtx))
+        : buildParams();
 
-    return new LLMStream(this, this.#client, requestParams, chatCtx, toolCtx, connOptions);
+    return new LLMStream(
+      this,
+      this.#client,
+      requestParams,
+      chatCtx,
+      toolCtx,
+      connOptions,
+      this.#format === 'minimax' ? this.label() + ':' + this.model : undefined,
+    );
   }
 }
 
@@ -316,7 +388,8 @@ export class LLM extends llm.LLM {
  */
 export class LLMStream extends llm.LLMStream {
   #client: Anthropic;
-  #requestParams: Anthropic.MessageCreateParamsStreaming;
+  #requestParams: RequestParams | (() => Promise<RequestParams>);
+  #thinkingKey?: string;
   #toolCallId?: string;
   #fncName?: string;
   #fncRawArgs?: string;
@@ -331,14 +404,16 @@ export class LLMStream extends llm.LLMStream {
   constructor(
     llmInst: LLM,
     client: Anthropic,
-    requestParams: Anthropic.MessageCreateParamsStreaming,
+    requestParams: RequestParams | (() => Promise<RequestParams>),
     chatCtx: llm.ChatContext,
     toolCtx: llm.ToolContext | undefined,
     connOptions: APIConnectOptions,
+    thinkingKey?: string,
   ) {
     super(llmInst, { chatCtx, toolCtx, connOptions });
     this.#client = client;
     this.#requestParams = requestParams;
+    this.#thinkingKey = thinkingKey;
     this.#toolCtx = toolCtx;
   }
 
@@ -355,10 +430,44 @@ export class LLMStream extends llm.LLMStream {
     this.#cacheReadTokens = 0;
 
     try {
-      const stream = await this.#client.messages.create(this.#requestParams, {
+      const pendingBlocks: ReplayBlock[] = [];
+      const activeBlocks = new Map<number, ReplayBlock>();
+      const params =
+        typeof this.#requestParams === 'function'
+          ? await this.#requestParams()
+          : this.#requestParams;
+      const stream = await this.#client.messages.create(params, {
         timeout: this.connOptions.timeoutMs,
       });
       for await (const event of stream) {
+        if (this.#thinkingKey) {
+          // The installed SDK predates thinking and signature events. Preserve the wire fields.
+          if (event.type === 'content_block_start') {
+            const source = event.content_block as typeof event.content_block | ReplayBlock;
+            if (
+              source.type === 'text' ||
+              source.type === 'thinking' ||
+              source.type === 'redacted_thinking'
+            ) {
+              const block = { ...source };
+              pendingBlocks.push(block);
+              activeBlocks.set(event.index, block);
+            }
+          } else if (event.type === 'content_block_stop') {
+            activeBlocks.delete(event.index);
+          } else if (event.type === 'content_block_delta') {
+            const block = activeBlocks.get(event.index);
+            const delta = event.delta as
+              | typeof event.delta
+              | { type: 'thinking_delta'; thinking: string }
+              | { type: 'signature_delta'; signature: string };
+            if (block?.type === 'thinking' && delta.type === 'thinking_delta')
+              block.thinking += delta.thinking;
+            if (block?.type === 'thinking' && delta.type === 'signature_delta')
+              block.signature = (block.signature ?? '') + delta.signature;
+            if (block?.type === 'text' && delta.type === 'text_delta') block.text += delta.text;
+          }
+        }
         if (event.type === 'message_start') {
           this.#requestId = event.message.id;
           this.#inputTokens = event.message.usage.input_tokens;
@@ -420,6 +529,7 @@ export class LLMStream extends llm.LLMStream {
         ) {
           this.#fncRawArgs += event.delta.partial_json;
         } else if (event.type === 'content_block_stop' && this.#toolCallId) {
+          const beforeTool = pendingBlocks.splice(0);
           this.queue.put({
             id: this.#requestId,
             delta: {
@@ -429,6 +539,10 @@ export class LLMStream extends llm.LLMStream {
                   callId: this.#toolCallId,
                   name: this.#fncName || '',
                   args: this.#fncRawArgs || '',
+                  extra:
+                    this.#thinkingKey && beforeTool.some((block) => block.type !== 'text')
+                      ? { [this.#thinkingKey]: beforeTool }
+                      : undefined,
                 }),
               ],
             },

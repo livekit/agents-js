@@ -47,3 +47,11 @@ const model = new LLM({
 Use `AnthropicLLM` for the Anthropic-compatible API, and set `region: 'cn_zh'`
 to select the China endpoint. The default model is `MiniMax-M3.1-Flash`;
 `MiniMax-M4` and `MiniMax-M3` are also available.
+
+Both chat clients accept LiveKit image parts. A URL, a base64 data URL, or a
+camera frame can be mixed with text in a user message. When replaying a tool
+result, keep the original LiveKit function call so the model can resume its turn.
+
+MiniMax Messages supports automatic tool selection. Use `toolChoice: 'auto'`
+to offer tools or `toolChoice: 'none'` to omit them. The Anthropic-compatible
+client rejects `'required'` and named tool choices before sending a request.
