@@ -6091,6 +6091,9 @@ export interface MetricsReport {
     ttsNodeTtfb?: number;
 }
 
+// @public (undocumented)
+type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
+
 // @public
 export class MissingCredentialsError extends Error {
     constructor(msg?: string);
@@ -8386,6 +8389,7 @@ declare namespace stt_2 {
         InworldSTTModels,
         GoogleSTTModels,
         MetaSTTModels,
+        MicrosoftSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,

@@ -747,7 +747,7 @@ describe('STT session keyterms', () => {
   });
 });
 
-describe('STT VAD handling for Speechmatics models', () => {
+describe('STT VAD handling for client-endpointed models', () => {
   class MockVAD extends VAD {
     label = 'mock';
     constructor() {
@@ -768,6 +768,17 @@ describe('STT VAD handling for Speechmatics models', () => {
     const stt = makeStt({ model: 'speechmatics/enhanced' });
     expect(stt['vad']).toBeInstanceOf(InferenceVAD);
     await expect(stt.vadPromise).resolves.toBe(stt['vad']);
+  });
+
+  it.each([
+    'microsoft/mai-transcribe-2-streaming',
+    'microsoft/mai-transcribe-2-streaming:en',
+    'microsoft',
+  ])('Microsoft model %s uses the default VAD and sample rate', async (model) => {
+    const stt = makeStt({ model });
+    expect(stt['vad']).toBeInstanceOf(InferenceVAD);
+    await expect(stt.vadPromise).resolves.toBe(stt['vad']);
+    expect(stt['opts'].sampleRate).toBe(16000);
   });
 
   it('speechmatics model with user vad uses that vad', async () => {
