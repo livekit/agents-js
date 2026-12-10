@@ -415,7 +415,10 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
           return;
         }
 
-        if (Date.now() - lastStartTime > this._connOptions.timeoutMs) {
+        if (
+          this.canResetRetriesAfterLongAttempt &&
+          Date.now() - lastStartTime > this._connOptions.timeoutMs
+        ) {
           this._numRetries = 0;
         }
 
@@ -528,6 +531,11 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
   }
 
   protected abstract run(): Promise<void>;
+
+  /** Whether a long attempt can count as a successful connection for retry budgeting. */
+  protected get canResetRetriesAfterLongAttempt(): boolean {
+    return true;
+  }
 
   /** Mark meaningful provider activity so a healthy stream does not exhaust its retry budget. */
   protected markProviderProgress(): void {

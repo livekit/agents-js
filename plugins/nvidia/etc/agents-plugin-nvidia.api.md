@@ -6,9 +6,7 @@
 
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
-import type * as grpc from '@grpc/grpc-js';
 import { Logger } from 'pino';
-import type { Metadata } from '@grpc/grpc-js';
 import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
 import type { Span } from '@opentelemetry/api';
@@ -36,6 +34,8 @@ export class ChunkedStream extends tts.ChunkedStream {
 // @public
 export class SpeechStream extends stt.SpeechStream {
     constructor(instance: STT, opts: STTOptions, connOptions?: APIConnectOptions);
+    // (undocumented)
+    protected get canResetRetriesAfterLongAttempt(): boolean;
     // (undocumented)
     label: string;
     // (undocumented)
@@ -76,7 +76,7 @@ export interface STTOptions {
     functionId: string;
     languageCode: string;
     maxSpeakerCount: number;
-    metadataCallback?: () => Promise<Metadata>;
+    metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
     model: string;
     punctuate: boolean;
     sampleRate: number;
@@ -129,7 +129,7 @@ export interface TTSOptions {
     apiKey?: string;
     functionId: string;
     languageCode: string;
-    metadataCallback?: () => Promise<grpc.Metadata>;
+    metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
     sampleRate: number;
     server: string;
     useSsl: boolean;

@@ -14,7 +14,7 @@ import {
 } from '@livekit/agents';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RivaSpeechSynthesis } from './proto.js';
-import { TTS } from './tts.js';
+import { TTS, type TTSOptions } from './tts.js';
 
 type ProtoRecord = Record<string, unknown>;
 
@@ -27,11 +27,12 @@ const sessions: AgentSession[] = [];
 
 async function startServer(
   synthesizeOnline: (call: SynthesizeCall) => void,
-  metadataCallback?: () => Promise<grpc.Metadata>,
+  options: Partial<TTSOptions> = {},
+  handlers: grpc.UntypedServiceImplementation = {},
 ): Promise<TTS> {
   server = new grpc.Server();
   const { service } = RivaSpeechSynthesis as unknown as grpc.ServiceClientConstructor;
-  server.addService(service, { SynthesizeOnline: synthesizeOnline });
+  server.addService(service, { SynthesizeOnline: synthesizeOnline, ...handlers });
   const port = await new Promise<number>((resolve, reject) =>
     server!.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, port) =>
       error ? reject(error) : resolve(port),
@@ -41,7 +42,7 @@ async function startServer(
     server: `127.0.0.1:${port}`,
     useSsl: false,
     apiKey: 'test-key',
-    metadataCallback,
+    ...options,
   });
   return instance;
 }
@@ -115,20 +116,21 @@ describe('NVIDIA TTS', () => {
     let token = 'token-1';
     const received: grpc.Metadata[] = [];
 
-    const metadataCallback = vi.fn(async () => {
-      const metadata = new grpc.Metadata();
-      metadata.set('authorization', `Bearer ${token}`);
-      metadata.set('deployment-id', 'test-deployment');
-      metadata.set('ai-resource-group', 'default');
-      return metadata;
-    });
+    const metadataCallback = vi.fn(async (_signal: AbortSignal) => ({
+      authorization: `Bearer ${token}`,
+      'deployment-id': 'test-deployment',
+      'ai-resource-group': 'default',
+    }));
 
-    const provider = await startServer((call) => {
-      received.push(call.metadata);
-      token = 'token-2';
-      call.write({ audio: Buffer.alloc(3200) });
-      call.end();
-    }, metadataCallback);
+    const provider = await startServer(
+      (call) => {
+        received.push(call.metadata);
+        token = 'token-2';
+        call.write({ audio: Buffer.alloc(3200) });
+        call.end();
+      },
+      { metadataCallback },
+    );
 
     stream = provider.stream();
     stream.pushText('Hello there.');
@@ -150,6 +152,96 @@ describe('NVIDIA TTS', () => {
 
     expect(metadataCallback).toHaveBeenCalledTimes(2);
     expect(audio.length).toBeGreaterThan(0);
+  });
+
+  it('skips a sentence whose metadata callback fails and keeps the rest', async () => {
+    const texts: string[] = [];
+    let requests = 0;
+    const provider = await startServer(
+      (call) => {
+        texts.push(call.request['text'] as string);
+        call.write({ audio: Buffer.alloc(1600 * 2, texts.length) });
+        call.end();
+      },
+      {
+        metadataCallback: async () => {
+          if (++requests === 2) throw new Error('token refresh failed');
+          return { authorization: `Bearer token-${requests}` };
+        },
+      },
+    );
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    stream = provider.stream();
+    for (const text of ['First sentence.', 'Second sentence.', 'Third sentence.']) {
+      stream.pushText(text);
+      stream.flush();
+    }
+    stream.endInput();
+    const audio = await collect(stream);
+
+    expect(texts).toEqual(['First sentence.', 'Third sentence.']);
+    expect(audio.map((item) => item.frame.data[0])).toEqual([257, 514]);
+    expect(audio.map((item) => item.final)).toEqual([false, true]);
+    expect(errors).toEqual([]);
+  });
+
+  it('skips a chunked sentence whose metadata callback fails and keeps the rest', async () => {
+    const texts: string[] = [];
+    let requests = 0;
+    const provider = await startServer(
+      (call) => {
+        texts.push(call.request['text'] as string);
+        call.write({ audio: Buffer.alloc(1600 * 2, texts.length) });
+        call.end();
+      },
+      {
+        metadataCallback: async () => {
+          if (++requests === 2) throw new Error('token refresh failed');
+          return { authorization: `Bearer token-${requests}` };
+        },
+      },
+    );
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const sentences = [
+      'This is the first sentence of the reply.',
+      'This is the second sentence of the reply.',
+      'This is the third sentence of the reply.',
+    ];
+    const audio: tts.SynthesizedAudio[] = [];
+    for await (const item of provider.synthesize(sentences.join(' '))) audio.push(item);
+
+    expect(texts).toEqual([sentences[0], sentences[2]]);
+    expect(audio.map((item) => item.frame.data[0])).toEqual([257, 514]);
+    expect(errors).toEqual([]);
+  });
+
+  it('sends callback metadata when listing voices', async () => {
+    let received: grpc.Metadata | undefined;
+    const provider = await startServer(
+      () => {},
+      { metadataCallback: async () => ({ authorization: 'Bearer discovery-token' }) },
+      {
+        GetRivaSynthesisConfig: (
+          call: grpc.ServerUnaryCall<ProtoRecord, ProtoRecord>,
+          callback: grpc.sendUnaryData<ProtoRecord>,
+        ) => {
+          received = call.metadata;
+          callback(null, {
+            modelConfig: [
+              { modelName: 'tts', parameters: { language_code: 'en-US', voice_name: 'Leo' } },
+            ],
+          });
+        },
+      },
+    );
+
+    expect(await provider.listVoices()).toEqual({ 'en-US': { voices: ['Leo'] } });
+    expect(received!.get('authorization')).toEqual(['Bearer discovery-token']);
+    expect(received!.get('function-id')).toEqual([]);
   });
 
   it('does not replay input when NVIDIA rejects it with a fatal status', async () => {

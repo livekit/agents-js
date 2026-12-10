@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { Metadata, ServiceError } from '@grpc/grpc-js';
+import type { ServiceError } from '@grpc/grpc-js';
 import {
   type APIConnectOptions,
   APIConnectionError,
   type AudioBuffer,
   AudioByteStream,
+  DEFAULT_API_CONNECT_OPTIONS,
   createTimedString,
   normalizeLanguage,
   shortuuid,
@@ -35,8 +36,11 @@ export interface STTOptions {
   model: string;
   /** NVIDIA Cloud Functions ID sent as the `function-id` metadata. */
   functionId: string;
-  /** Supplies complete gRPC metadata before each call. */
-  metadataCallback?: () => Promise<Metadata>;
+  /**
+   * Supplies the complete gRPC metadata for each call, replacing the built-in `apiKey` and
+   * `functionId` metadata. The signal aborts when the call is cancelled or the wait times out.
+   */
+  metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
   /** Whether Riva adds punctuation to transcripts. */
   punctuate: boolean;
   /** BCP-47 language code, such as `en-US`. */
@@ -126,7 +130,7 @@ export class STT extends stt.STT {
     const session = connections.get(this)!;
     const client = await session.pool.get();
     try {
-      const metadata = await session.getMetadata();
+      const metadata = await session.getMetadata(undefined, DEFAULT_API_CONNECT_OPTIONS.timeoutMs);
       const response = await new Promise<ModelConfigResponse>((resolve, reject) => {
         client.GetRivaSpeechRecognitionConfig({}, metadata, (error, value) =>
           error ? reject(error) : resolve(value),
@@ -162,15 +166,19 @@ export class SpeechStream extends stt.SpeechStream {
   #requestId = '';
   #unreportedSamples = 0;
   #connection: RivaConnection<RivaSpeechRecognitionClient>;
+  #metadataTimeoutMs: number;
+  #recognitionStarted = false;
   label = 'nvidia.SpeechStream';
 
   constructor(instance: STT, opts: STTOptions, connOptions?: APIConnectOptions) {
     super(instance, opts.sampleRate, connOptions);
     this.#opts = opts;
+    this.#metadataTimeoutMs = (connOptions ?? DEFAULT_API_CONNECT_OPTIONS).timeoutMs;
     this.#connection = connections.get(instance)!;
   }
 
   protected async run(): Promise<void> {
+    this.#recognitionStarted = false;
     if (this.abortSignal.aborted) return;
     const client = await this.#connection.pool.get();
     try {
@@ -180,13 +188,19 @@ export class SpeechStream extends stt.SpeechStream {
     }
   }
 
+  protected override get canResetRetriesAfterLongAttempt(): boolean {
+    return !this.#opts.metadataCallback || this.#recognitionStarted;
+  }
+
   async #run(client: RivaSpeechRecognitionClient): Promise<void> {
     if (this.abortSignal.aborted) return;
+    const metadata = await this.#connection.getMetadata(this.abortSignal, this.#metadataTimeoutMs);
+    if (this.abortSignal.aborted) return;
+
     // Like the Python plugin, an utterance open when a call fails stays open: the next call's
     // final transcript ends it, so START_OF_SPEECH is never emitted twice in a row.
-    const metadata = await this.#connection.getMetadata();
-    if (this.abortSignal.aborted) return
     const call = client.StreamingRecognize(metadata);
+    this.#recognitionStarted = true;
     let inputEnded = false;
     const cancel = () => call.cancel();
     this.abortSignal.addEventListener('abort', cancel, { once: true });

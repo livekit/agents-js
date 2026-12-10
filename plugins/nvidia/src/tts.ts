@@ -4,9 +4,10 @@
 import type * as grpc from '@grpc/grpc-js';
 import {
   type APIConnectOptions,
-  APIConnectionError,
+  type APIError,
   AudioByteStream,
   DEFAULT_API_CONNECT_OPTIONS,
+  isAPIError,
   shortuuid,
   tokenize,
   tts,
@@ -34,8 +35,11 @@ export interface TTSOptions {
   voice: string;
   /** NVIDIA Cloud Functions ID sent as the `function-id` metadata. */
   functionId: string;
-  /** Supplies complete gRPC metadata before each call. */
-  metadataCallback?: () => Promise<grpc.Metadata>;
+  /**
+   * Supplies the complete gRPC metadata for each call, replacing the built-in `apiKey` and
+   * `functionId` metadata. The signal aborts when the call is cancelled or the wait times out.
+   */
+  metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
   /** BCP-47 language code, such as `en-US`. */
   languageCode: string;
   /** Sample rate of the synthesized audio, in Hz. */
@@ -105,7 +109,7 @@ export class TTS extends tts.TTS {
     const session = connections.get(this)!;
     const client = await session.pool.get();
     try {
-      const metadata = await session.getMetadata()
+      const metadata = await session.getMetadata(undefined, DEFAULT_API_CONNECT_OPTIONS.timeoutMs);
       const response = await new Promise<ModelConfigResponse>((resolve, reject) => {
         client.GetRivaSynthesisConfig({}, metadata, (error, value) =>
           error ? reject(error) : resolve(value),
@@ -202,7 +206,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     };
     const synthesizeTask = synthesizeSentences(sentences(), {
       client,
-      getMetadata: () => this.#connection.getMetadata(),
+      connection: this.#connection,
+      timeoutMs: this.connOptions.timeoutMs,
       opts: this.#opts,
       output,
       // Text still buffered when the stream closes must not start new requests.
@@ -263,7 +268,8 @@ export class ChunkedStream extends tts.ChunkedStream {
         new tokenize.blingfire.SentenceTokenizer().tokenize(this.inputText),
         {
           client,
-          getMetadata: () => this.#connection.getMetadata(),
+          connection: this.#connection,
+          timeoutMs: this.#connOptions.timeoutMs,
           opts: this.#opts,
           output,
           stopSignal: this.abortSignal,
@@ -324,7 +330,9 @@ class SegmentWriter {
 /** Shared state for synthesizing a sequence of sentences into one segment. */
 interface SentenceContext {
   client: RivaSpeechSynthesisClient;
-  getMetadata: () => Promise<grpc.Metadata>;
+  connection: RivaConnection<RivaSpeechSynthesisClient>;
+  /** How long to wait for each sentence's metadata. */
+  timeoutMs: number;
   opts: TTSOptions;
   output: SegmentWriter;
   /** Once aborted, no further sentence starts. */
@@ -343,25 +351,21 @@ interface SentenceContext {
 async function synthesizeSentences(
   sentences: AsyncIterable<string> | Iterable<string>,
   ctx: SentenceContext,
-): Promise<APIConnectionError | undefined> {
-  let failure: APIConnectionError | undefined;
+): Promise<APIError | undefined> {
+  let failure: APIError | undefined;
   for await (const sentence of sentences) {
     if (!sentence.trim()) continue;
     if (ctx.stopSignal.aborted) break;
     ctx.onSentence?.();
     try {
-      const metadata = await ctx.getMetadata();
+      const metadata = await ctx.connection.getMetadata(ctx.callSignal, ctx.timeoutMs);
       if (ctx.callSignal.aborted) break;
-      await synthesizeSentence(
-        ctx.client,
-        metadata,
-        ctx.opts,
-        sentence,
-        ctx.callSignal,
-        (chunk) => ctx.output.write(chunk),
+      await synthesizeSentence(ctx.client, metadata, ctx.opts, sentence, ctx.callSignal, (chunk) =>
+        ctx.output.write(chunk),
       );
     } catch (error) {
-      if (!(error instanceof APIConnectionError)) throw error;
+      if (ctx.callSignal.aborted) break;
+      if (!isAPIError(error)) throw error;
       failure = error;
       log().error({ error }, 'NVIDIA TTS sentence failed');
     }

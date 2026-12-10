@@ -2,7 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import * as grpc from '@grpc/grpc-js';
-import { APIConnectionError, ConnectionPool } from '@livekit/agents';
+import {
+  APIConnectionError,
+  APITimeoutError,
+  ConnectionPool,
+  Future,
+  isAPIError,
+} from '@livekit/agents';
 import type { RivaClientConstructor } from './proto.js';
 
 /** gRPC statuses that a retry cannot fix: bad requests and rejected credentials. */
@@ -23,14 +29,14 @@ export function toAPIConnectionError(
   });
 }
 
+/** Supplies the complete gRPC metadata for one Riva call. */
+type MetadataCallback = (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
+
 /** Endpoint and authentication settings shared by the Riva services. */
 interface ConnectionOptions {
   apiKey?: string;
   functionId: string;
-
-  /** Supplies complete gRPC metadata for each call. */
-  metadataCallback?: () => Promise<grpc.Metadata>;
-
+  metadataCallback?: MetadataCallback;
   server: string;
   useSsl: boolean;
 }
@@ -39,7 +45,7 @@ interface ConnectionOptions {
 export class RivaConnection<T extends grpc.Client> {
   readonly metadata = new grpc.Metadata();
   readonly pool: ConnectionPool<T>;
-  #metadataCallback?: () => Promise<grpc.Metadata>;
+  #metadataCallback?: MetadataCallback;
 
   constructor(options: ConnectionOptions, Client: RivaClientConstructor<T>) {
     if (options.useSsl && !options.apiKey && !options.metadataCallback) {
@@ -61,12 +67,62 @@ export class RivaConnection<T extends grpc.Client> {
     this.#metadataCallback = options.metadataCallback;
   }
 
-  /** Returns custom per-call metadata or the default NVIDIA metadata. */
-  async getMetadata(): Promise<grpc.Metadata> {
-    if (this.#metadataCallback) {
-      return await this.#metadataCallback();
+  /**
+   * Metadata for one call: the built-in metadata, or the callback's metadata. The callback
+   * gets a signal that aborts at `timeoutMs` or when `signal` aborts, and the wait stops then
+   * even if the callback ignores the signal. Failures become retryable connection errors unless
+   * the callback throws an `APIError`; an abort through `signal` rethrows its reason.
+   */
+  async getMetadata(signal: AbortSignal | undefined, timeoutMs: number): Promise<grpc.Metadata> {
+    const callback = this.#metadataCallback;
+    if (!callback) return this.metadata;
+    signal?.throwIfAborted();
+
+    const deadline = new AbortController();
+    const callbackSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    const aborted = new Future<never>();
+    const onAbort = () => aborted.reject(callbackSignal.reason);
+    callbackSignal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(
+      () =>
+        deadline.abort(
+          new APITimeoutError({
+            message: `NVIDIA metadataCallback timed out after ${timeoutMs} ms`,
+          }),
+        ),
+      timeoutMs,
+    );
+    let values: Readonly<Record<string, string>>;
+    try {
+      // Promise.race also handles a callback that rejects after the wait stopped.
+      values = await Promise.race([
+        Promise.resolve().then(() => {
+          callbackSignal.throwIfAborted();
+          return callback(callbackSignal);
+        }),
+        aborted.await,
+      ]);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (isAPIError(error)) throw error;
+      throw new APIConnectionError({
+        message: `NVIDIA metadataCallback failed: ${error instanceof Error ? error.message : 'callback rejected'}`,
+      });
+    } finally {
+      clearTimeout(timer);
+      callbackSignal.removeEventListener('abort', onAbort);
     }
 
-    return this.metadata;
+    const metadata = new grpc.Metadata();
+    try {
+      for (const [key, value] of Object.entries(values)) metadata.set(key, value);
+    } catch {
+      // gRPC validation errors can include the rejected credential.
+      throw new APIConnectionError({
+        message: 'NVIDIA metadataCallback returned invalid metadata',
+        options: { retryable: false },
+      });
+    }
+    return metadata;
   }
 }
