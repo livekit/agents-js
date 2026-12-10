@@ -21,6 +21,7 @@ const NO_FORCED_TOOL_CHOICE_PATTERNS = [
 ];
 type RequestParams = Anthropic.MessageCreateParamsStreaming;
 type ReplayBlock =
+  | { type: 'tool_use'; id: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; thinking: string; signature?: string }
   | { type: 'redacted_thinking'; data: string };
@@ -169,6 +170,18 @@ export class LLM extends llm.LLM {
   } {
     const system: Anthropic.TextBlockParam[] = [];
     const rawMessages: Anthropic.MessageParam[] = [];
+    const calls = new Map<string, llm.FunctionCall>();
+    if (this.#format === 'minimax') {
+      for (const item of chatCtx.items)
+        if (item.type === 'function_call') calls.set(item.callId, item);
+    }
+    const replayedCalls = new Set<string>();
+    const toolBlock = (call: llm.FunctionCall): Anthropic.ToolUseBlockParam => ({
+      type: 'tool_use',
+      id: call.callId,
+      name: call.name,
+      input: JSON.parse(call.args || '{}'),
+    });
 
     for (const msg of chatCtx.items) {
       if (msg.type === 'message') {
@@ -182,32 +195,38 @@ export class LLM extends llm.LLM {
           });
         }
       } else if (msg.type === 'function_call') {
-        // Replay a provider's opaque thinking blocks only for the same model/adapter.
+        if (replayedCalls.has(msg.callId)) continue;
         const replay =
           this.#format === 'minimax' ? msg.extra[this.label() + ':' + this.model] : undefined;
-        const blocks: Anthropic.ContentBlockParam[] = Array.isArray(replay) ? replay : [];
-        if (blocks.length) {
-          const previous = rawMessages.at(-1);
-          if (previous?.role === 'assistant' && typeof previous.content === 'string') {
-            previous.content =
-              previous.content && !blocks.some((b) => b.type === 'text')
-                ? [...blocks, { type: 'text', text: previous.content }]
-                : blocks;
-          } else {
-            rawMessages.push({ role: 'assistant', content: blocks });
+        const blocks: ReplayBlock[] = Array.isArray(replay) ? replay : [];
+        if (!blocks.some((b) => b.type === 'tool_use' && b.id === msg.callId)) {
+          rawMessages.push({ role: 'assistant', content: [toolBlock(msg)] });
+          continue;
+        }
+
+        // The voice pipeline stores spoken text separately from tool calls. Replace only
+        // the matching transcript; an interrupted or manually edited transcript takes priority.
+        const previous = rawMessages.at(-1);
+        let useWireText = true;
+        if (previous?.role === 'assistant' && typeof previous.content === 'string') {
+          const wireText = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
+          useWireText = previous.content === wireText;
+          if (useWireText) rawMessages.pop();
+        }
+        const content: Anthropic.ContentBlockParam[] = [];
+        for (const block of blocks) {
+          if (block.type === 'tool_use') {
+            const call = calls.get(block.id);
+            if (call) {
+              content.push(toolBlock(call));
+              replayedCalls.add(call.callId);
+            }
+          } else if (block.type !== 'text' || useWireText) {
+            // The installed SDK predates thinking blocks.
+            content.push(block as Anthropic.ContentBlockParam);
           }
         }
-        rawMessages.push({
-          role: 'assistant',
-          content: [
-            {
-              type: 'tool_use',
-              id: msg.callId,
-              name: msg.name,
-              input: JSON.parse(msg.args || '{}'),
-            },
-          ],
-        });
+        rawMessages.push({ role: 'assistant', content });
       } else if (msg.type === 'function_call_output') {
         // Map to Anthropic's tool_result content block (user role)
         rawMessages.push({
@@ -430,7 +449,10 @@ export class LLMStream extends llm.LLMStream {
     this.#cacheReadTokens = 0;
 
     try {
-      const pendingBlocks: ReplayBlock[] = [];
+      // Keep one ordered list on the first tool call. Later stream events fill in the
+      // remaining blocks before the caller constructs the next turn.
+      const replayBlocks: ReplayBlock[] = [];
+      let replayAttached = false;
       const activeBlocks = new Map<number, ReplayBlock>();
       const params =
         typeof this.#requestParams === 'function'
@@ -450,8 +472,10 @@ export class LLMStream extends llm.LLMStream {
               source.type === 'redacted_thinking'
             ) {
               const block = { ...source };
-              pendingBlocks.push(block);
+              replayBlocks.push(block);
               activeBlocks.set(event.index, block);
+            } else if (source.type === 'tool_use') {
+              replayBlocks.push({ type: 'tool_use', id: source.id });
             }
           } else if (event.type === 'content_block_stop') {
             activeBlocks.delete(event.index);
@@ -529,7 +553,6 @@ export class LLMStream extends llm.LLMStream {
         ) {
           this.#fncRawArgs += event.delta.partial_json;
         } else if (event.type === 'content_block_stop' && this.#toolCallId) {
-          const beforeTool = pendingBlocks.splice(0);
           this.queue.put({
             id: this.#requestId,
             delta: {
@@ -540,13 +563,14 @@ export class LLMStream extends llm.LLMStream {
                   name: this.#fncName || '',
                   args: this.#fncRawArgs || '',
                   extra:
-                    this.#thinkingKey && beforeTool.some((block) => block.type !== 'text')
-                      ? { [this.#thinkingKey]: beforeTool }
+                    this.#thinkingKey && !replayAttached
+                      ? { [this.#thinkingKey]: replayBlocks }
                       : undefined,
                 }),
               ],
             },
           });
+          replayAttached = true;
           this.#toolCallId = undefined;
           this.#fncName = undefined;
           this.#fncRawArgs = undefined;

@@ -20,11 +20,18 @@ const imageContext = () => {
   return ctx;
 };
 
-const addResults = (ctx: llm.ChatContext, calls: llm.FunctionCall[]) => {
-  expect(calls.map((call) => call.callId)).toEqual(['c1']);
+const addResults = (ctx: llm.ChatContext, calls: llm.FunctionCall[], ids = ['c1']) => {
+  expect(calls.map((call) => call.callId)).toEqual(ids);
   ctx.items.push(
     ...calls,
-    llm.FunctionCallOutput.create({ callId: 'c1', name: 'lookup', output: '42', isError: false }),
+    ...calls.map((call) =>
+      llm.FunctionCallOutput.create({
+        callId: call.callId,
+        name: call.name,
+        output: '42',
+        isError: false,
+      }),
+    ),
   );
 };
 
@@ -140,6 +147,40 @@ describe('MiniMax M4 compatibility', () => {
               delta: { type: 'input_json_delta', partial_json: '{}' },
             };
             yield { type: 'content_block_stop', index: 1 };
+            yield {
+              type: 'content_block_start',
+              index: 5,
+              content_block: { type: 'text', text: '' },
+            };
+            yield {
+              type: 'content_block_delta',
+              index: 5,
+              delta: { type: 'text_delta', text: ' One more.' },
+            };
+            yield { type: 'content_block_stop', index: 5 };
+            yield {
+              type: 'content_block_start',
+              index: 6,
+              content_block: { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
+            };
+            yield {
+              type: 'content_block_delta',
+              index: 6,
+              delta: { type: 'input_json_delta', partial_json: '{}' },
+            };
+            yield { type: 'content_block_stop', index: 6 };
+
+            yield {
+              type: 'content_block_start',
+              index: 4,
+              content_block: { type: 'text', text: '' },
+            };
+            yield {
+              type: 'content_block_delta',
+              index: 4,
+              delta: { type: 'text_delta', text: ' Back soon.' },
+            };
+            yield { type: 'content_block_stop', index: 4 };
           })();
         },
       },
@@ -147,7 +188,7 @@ describe('MiniMax M4 compatibility', () => {
     const model = new AnthropicLLM({ client, model: 'MiniMax-M4' });
     const ctx = imageContext();
     const { text, toolCalls } = await model.chat({ chatCtx: ctx }).collect();
-    expect(text).toBe('Checking.');
+    expect(text).toBe('Checking. One more. Back soon.');
     expect(requests[0]?.messages).toEqual([
       {
         role: 'user',
@@ -162,8 +203,8 @@ describe('MiniMax M4 compatibility', () => {
         ],
       },
     ]);
-    ctx.addMessage({ role: 'assistant', content: text });
-    addResults(ctx, toolCalls);
+    const saved = ctx.addMessage({ role: 'assistant', content: text });
+    addResults(ctx, toolCalls, ['c1', 'c2']);
     await model.chat({ chatCtx: ctx }).collect();
     expect(requests[1]?.messages).toContainEqual({
       role: 'assistant',
@@ -172,10 +213,19 @@ describe('MiniMax M4 compatibility', () => {
         { type: 'text', text: 'Checking.' },
         { type: 'redacted_thinking', data: 'sealed' },
         { type: 'tool_use', id: 'c1', name: 'lookup', input: {} },
+        { type: 'text', text: ' One more.' },
+        { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
+        { type: 'text', text: ' Back soon.' },
       ],
     });
     await new AnthropicLLM({ client, model: 'MiniMax-M3' }).chat({ chatCtx: ctx }).collect();
     expect(JSON.stringify(requests[2]?.messages)).not.toContain('opaque');
+    saved.content = ['Edited transcript.'];
+    await model.chat({ chatCtx: ctx }).collect();
+    const edited = JSON.stringify(requests[3]?.messages);
+    expect(edited).toContain('Edited transcript.');
+    expect(edited).not.toContain('Back soon.');
+    expect(edited).toContain('opaque');
   });
 
   it('rejects forced Messages tools before making a request and accepts automatic selection', async () => {
