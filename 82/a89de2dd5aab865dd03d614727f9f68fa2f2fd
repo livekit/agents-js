@@ -1,0 +1,19 @@
+.changeset/nvidia-metadata-callback.md
+  s_1ffd2ec5b2f51e::t_656d7ff83e4f7d 2,7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "82a89de2dd5aab865dd03d614727f9f68fa2f2fd",
+  "prompts": {},
+  "sessions": {
+    "s_1ffd2ec5b2f51e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b52-ca03-7c72-9887-d35f1a1907dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
