@@ -143,9 +143,12 @@ for (const [start, end] of [
     if (/\p{M}/u.test(char)) abugidaMarks.push(`\\u{${code.toString(16)}}`);
   }
 }
-const FULLWIDTH_NUMBER = '[＋－]?[０-９]+(?:，［０-９］{3}(?![０-９]))*(?:．[０-９]+)?'
-  .replaceAll('［', '[')
-  .replaceAll('］', ']');
+// a fullwidth number is one token, so editing a digit reports the whole number. A comma
+// joins it only as a thousands separator (followed by exactly three digits); otherwise
+// it separates list items
+const FULLWIDTH_DIGITS = '\\uff10-\\uff19';
+const FULLWIDTH_NUMBER = `[\\uff0b\\uff0d]?[${FULLWIDTH_DIGITS}]+(?:\\uff0c[${FULLWIDTH_DIGITS}]{3}(?![${FULLWIDTH_DIGITS}]))*(?:\\uff0e[${FULLWIDTH_DIGITS}]+)?`;
+// the same for numbers in Thai, Lao, Burmese and Khmer digits
 const LOCAL_DIGITS = '\\u0e50-\\u0e59\\u0ed0-\\u0ed9\\u1040-\\u1049\\u1090-\\u1099\\u17e0-\\u17e9';
 const LOCAL_NUMBER = `[${LOCAL_DIGITS}]+(?:,[${LOCAL_DIGITS}]{3}(?![${LOCAL_DIGITS}]))*(?:\\.[${LOCAL_DIGITS}]+)?`;
 const TOKEN = new RegExp(
@@ -161,7 +164,8 @@ function isAbugidaLetter(char: string): boolean {
 function wordKey(word: string): string {
   let start = 0;
   while (start < word.length && SENTENCE_PUNCTUATION.includes(word[start]!)) start++;
-  if (start > 0 && word[start - 1] === '.' && /\d/u.test(word[start] ?? '')) start--;
+  // a period right before a digit is part of the number (".5" isn't "5")
+  if (start > 0 && word[start - 1] === '.' && /\p{Nd}/u.test(word[start] ?? '')) start--;
   let end = word.length;
   while (end > start && SENTENCE_PUNCTUATION.includes(word[end - 1]!)) end--;
   return word.slice(start, end).toLocaleLowerCase();
@@ -185,7 +189,11 @@ interface Match {
 
 function matchingBlocks(a: string[], b: string[]): Match[] {
   const positions = new Map<string, number[]>();
-  b.forEach((value, index) => positions.set(value, [...(positions.get(value) ?? []), index]));
+  b.forEach((value, index) => {
+    const indices = positions.get(value);
+    if (indices) indices.push(index);
+    else positions.set(value, [index]);
+  });
 
   const longest = (alo: number, ahi: number, blo: number, bhi: number): Match => {
     let best: Match = { a: alo, b: blo, size: 0 };
@@ -413,7 +421,7 @@ export class STT extends stt.STT {
   stream(options?: { language?: string; connOptions?: APIConnectOptions }): stt.SpeechStream {
     if (isUnaryModel(this.#opts.model)) {
       throw new Error(
-        `${this.#opts.model} does not stream; wrap this STT in stt.StreamAdapter or use a Live model`,
+        `${this.#opts.model} does not stream; give the AgentSession a VAD, wrap this STT in stt.StreamAdapter, or use a Live model`,
       );
     }
     return new SpeechStream(
