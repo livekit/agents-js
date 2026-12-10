@@ -1120,6 +1120,45 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       expect(conn2.ofType('conversation.item.create')).toHaveLength(0);
     });
 
+    it('carries over what was heard of a reply interrupted before the connection dropped', async () => {
+      const session = await start(makeModel({ connOptions: FAST_RETRY }), {
+        instructions: 'Be kind.',
+      });
+      const gens: llm.GenerationCreatedEvent[] = [];
+      session.on('generation_created', (g: llm.GenerationCreatedEvent) => gens.push(g));
+      const conn = await fake.conn();
+      const message = { id: 'item_9', type: 'message', role: 'assistant' };
+      conn.emit('response.created', { response: { id: 'resp_9' } });
+      conn.emit('response.output_item.added', {
+        response_id: 'resp_9',
+        output_index: 0,
+        item: { ...message, content: [] },
+      });
+      conn.addItem({ ...message, content: [] });
+      conn.emit('response.output_audio_transcript.delta', {
+        response_id: 'resp_9',
+        item_id: 'item_9',
+        delta: 'Your order ships Thursday.',
+      });
+      await waitFor(() => gens.length === 1 && session.chatCtx.items.length === 1);
+      await session.interrupt();
+      await session.truncate({
+        messageId: 'item_9',
+        modalities: ['audio'],
+        audioEndMs: 600,
+        audioTranscript: 'Your order',
+      });
+
+      // Zoom drops the connection before ending the cancelled response
+      conn.ws.close();
+      const conn2 = await fake.conn(1);
+      await waitFor(() => conn2.ofType('session.update').length > 0);
+      const instructions: string = conn2.ofType('session.update')[0]!.session.think.instructions;
+      expect(instructions).toContain('assistant: Your order');
+      expect(instructions).not.toContain('Thursday');
+      expect((session.chatCtx.items[0] as llm.ChatMessage).textContent).toBe('Your order');
+    });
+
     it('drops events queued for the old connection but keeps the audio', async () => {
       const session = await start(
         makeModel({ connOptions: { maxRetry: 2, retryIntervalMs: 300, timeoutMs: 5000 } }),

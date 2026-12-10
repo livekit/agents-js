@@ -539,6 +539,11 @@ export class RealtimeSession extends EngineRealtimeSession {
       });
     }
     if (options.audioTranscript !== undefined) {
+      // stored now, so a reconnection before response.done carries it over
+      const remote = this.remoteChatCtx.get(options.messageId);
+      if (remote && remote.item.type === 'message') {
+        remote.item.content = options.audioTranscript ? [options.audioTranscript] : [];
+      }
       const generation = this.currentGeneration;
       if (
         generation &&
@@ -546,13 +551,8 @@ export class RealtimeSession extends EngineRealtimeSession {
         generation.messages.has(options.messageId)
       ) {
         // The response is still running (Zoom ends a cancelled one with response.done), and the
-        // engine stores the generated transcript then: keep what was heard instead.
+        // engine appends the generated transcript then: have it append what was heard instead.
         this.#truncatedTranscripts.set(options.messageId, options.audioTranscript);
-      } else {
-        const remote = this.remoteChatCtx.get(options.messageId);
-        if (remote && remote.item.type === 'message') {
-          remote.item.content = options.audioTranscript ? [options.audioTranscript] : [];
-        }
       }
     }
   }
@@ -1038,7 +1038,11 @@ export class RealtimeSession extends EngineRealtimeSession {
     if (generation && !(generation instanceof DiscardedGeneration)) {
       for (const [messageId, message] of generation.messages) {
         const heard = this.#truncatedTranscripts.get(messageId);
-        if (heard !== undefined) message.audioTranscript = heard;
+        if (heard === undefined) continue;
+        message.audioTranscript = heard;
+        // truncate already stored it; the engine appends it again
+        const remote = this.remoteChatCtx.get(messageId);
+        if (remote && remote.item.type === 'message') remote.item.content = [];
       }
     }
     this.#truncatedTranscripts.clear();
