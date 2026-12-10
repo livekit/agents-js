@@ -1,0 +1,21 @@
+agents/src/beta/guardrail_session.test.ts
+  s_4ac3219714dab7::t_d1027976ae8989 30,632-663
+agents/src/voice/agent_activity.ts
+  s_4ac3219714dab7::t_55d8573050a582 3714-3716,3721
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ba6b17e2e69f44806530ac35da06063e1a95275e",
+  "prompts": {},
+  "sessions": {
+    "s_4ac3219714dab7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_4ac3219714dab7",
+        "model": "unknown"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
