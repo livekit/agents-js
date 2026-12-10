@@ -112,7 +112,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
   protected inputClosed = false;
 
   protected vad: VAD;
-  protected lastActivityTime = BigInt(0);
+  protected lastActivityTime = process.hrtime.bigint();
   protected logger;
   protected deferredInputStream: DeferredReadableStream<AudioFrame>;
 
@@ -167,7 +167,8 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
         break;
       }
       switch (value.type) {
-        case VADEventType.START_OF_SPEECH:
+        case VADEventType.INFERENCE_DONE:
+          inferenceDurationTotalMs += value.inferenceDuration;
           inferenceCount++;
           if (inferenceCount >= 1000 / this.vad.capabilities.updateInterval) {
             this.vad.emit('metrics_collected', {
@@ -185,10 +186,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
             inferenceDurationTotalMs = 0;
           }
           break;
-        case VADEventType.INFERENCE_DONE:
-          inferenceDurationTotalMs += Math.round(value.inferenceDuration);
-          this.lastActivityTime = process.hrtime.bigint();
-          break;
+        case VADEventType.START_OF_SPEECH:
         case VADEventType.END_OF_SPEECH:
           this.lastActivityTime = process.hrtime.bigint();
           break;
