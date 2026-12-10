@@ -1,5 +1,5 @@
 ---
-'@livekit/agents': patch
+'@livekit/agents-plugin-assemblyai': patch
 ---
 
-Add `assemblyai/assemblyai-tts-1-1` to the inference TTS models.
+Support AssemblyAI TTS 1.1 and its 25 languages, including unspaced CJK aligned transcripts.

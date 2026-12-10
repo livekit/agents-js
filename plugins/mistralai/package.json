@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-plugin-mistralai",
+  "engines": {
+    "node": ">=22"
+  },
   "version": "1.11.1",
   "description": "Mistral AI plugin for LiveKit Node Agents",
   "main": "dist/index.js",

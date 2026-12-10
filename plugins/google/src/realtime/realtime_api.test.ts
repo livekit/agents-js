@@ -91,9 +91,13 @@ describe('Google Realtime model API compatibility', () => {
     expect(realtimeModel.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     expect(warn).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining(`Model '${model}' may not be available`),
+      { model },
+      expect.stringContaining(
+        vertexai
+          ? 'model may not be available on Vertex AI'
+          : 'model may not be available on the Gemini API',
+      ),
     );
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`vertexai=${vertexai}`));
     warn.mockRestore();
   });
 
@@ -124,6 +128,12 @@ describe('Google Realtime API version', () => {
     [{ httpOptions: { apiVersion: '' } }, undefined, 'v1beta'],
     [{ enableAffectiveDialog: true }, undefined, 'v1alpha'],
     [{ vertexai: true, project: 'test-project', location: 'us-central1' }, undefined, 'v1beta1'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, 'v1beta', 'v1beta1'],
+    [
+      { vertexai: true, project: 'test-project', location: 'us-central1', apiVersion: 'v1' },
+      'v1beta',
+      'v1',
+    ],
   ] as const)(
     'uses a version that serves Live models for options=%o and env=%s',
     async (options, envVersion, expected) => {

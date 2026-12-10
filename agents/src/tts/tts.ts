@@ -460,7 +460,7 @@ export abstract class SynthesizeStream
         try {
           this.onStreamDone();
         } catch (error) {
-          this.logger.error(error, 'Error in TTS stream completion hook');
+          this.logger.error({ error }, 'error in TTS stream completion hook');
         }
         if (this.#monitorMetricsTask) {
           await this.#monitorMetricsTask.catch(() => {});
@@ -547,8 +547,8 @@ export abstract class SynthesizeStream
             // to avoid ERR_UNHANDLED_ERROR or premature session termination
             this.resetInputForRetry();
             this.logger.warn(
-              { tts: this.#tts.label, attempt: i + 1, error },
-              `failed to synthesize speech, retrying in ${retryInterval}ms`,
+              { tts: this.#tts.label, attempt: i + 1, error, retryIntervalMs: retryInterval },
+              'failed to synthesize speech; retrying',
             );
           }
 
@@ -686,7 +686,7 @@ export abstract class SynthesizeStream
       }
       this.endInput();
     } catch (error) {
-      this.logger.error(error, 'Error reading deferred input stream');
+      this.logger.error({ error }, 'error reading deferred input stream');
     } finally {
       reader.releaseLock();
       // Ensure output is closed when the stream ends
@@ -1037,8 +1037,8 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
           // Don't emit error event for recoverable errors during retry loop
           // to avoid ERR_UNHANDLED_ERROR or premature session termination
           this.logger.warn(
-            { tts: this.#tts.label, attempt: i + 1, error },
-            `failed to generate TTS completion, retrying in ${retryInterval}ms`,
+            { tts: this.#tts.label, attempt: i + 1, error, retryIntervalMs: retryInterval },
+            'failed to generate TTS completion; retrying',
           );
 
           if (retryInterval > 0) {

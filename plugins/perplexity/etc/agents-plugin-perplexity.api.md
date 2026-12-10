@@ -9,7 +9,6 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -38,10 +37,39 @@ import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
 
-// Warning: (ae-forgotten-export) The symbol "LLM_2" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
 //
 // @public
-export class LLM extends LLM_2 {
+export class DecisionModel extends llm.DecisionModel {
+    constructor(input?: DecisionModelOptions);
+    // (undocumented)
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, llm.Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
+    }): Promise<llm.DecisionResponse>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public
+export interface DecisionModelOptions {
+    apiKey?: string;
+    baseURL?: string;
+    fetch?: typeof globalThis.fetch;
+    maxStalenessInS?: number;
+    mode?: 'web_grounding';
+    model?: PerplexityDecisionModels | string;
+}
+
+// Warning: (ae-forgotten-export) The symbol "LLM_3" needs to be exported by the entry point index.d.ts
+//
+// @public
+export class LLM extends LLM_3 {
     constructor(opts?: Partial<LLMOptions>);
     // (undocumented)
     label(): string;
@@ -74,8 +102,6 @@ export interface LLMOptions {
     parallelToolCalls?: boolean;
     // (undocumented)
     temperature?: number;
-    // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
     toolChoice?: llm.ToolChoice;
     // (undocumented)
@@ -122,6 +148,9 @@ const PERPLEXITY_RESPONSES_BASE_URL = "https://api.perplexity.ai/v1";
 export type PerplexityChatModels = 'sonar-pro';
 
 // @public (undocumented)
+export type PerplexityDecisionModels = 'pplx-decider-v1.3' | 'pplx-decider-flash-v1.3' | 'pplx-decider-v1.2' | 'pplx-decider-flash-v1.2' | 'pplx-decider-latest' | 'pplx-decider-flash-latest';
+
+// @public (undocumented)
 export type PerplexityResponsesModels = 'perplexity/sonar';
 
 declare namespace responses {
@@ -132,6 +161,10 @@ declare namespace responses {
     }
 }
 export { responses }
+
+// Warnings were encountered during analysis:
+//
+// src/decision_model.ts:104:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -13,10 +13,14 @@ import {
   log,
   normalizeLanguage,
   stt,
+  telemetry,
   waitForAbort,
 } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { readFile } from 'node:fs/promises';
+import { withDefaultApiVersion } from '../utils.js';
+
+const { ATTR_ERROR_TYPE, ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const DEFAULT_MODEL = 'gemini-3.5-transcribe-live';
 const DEFAULT_SAMPLE_RATE = 16000;
@@ -167,7 +171,7 @@ class SpeechStream extends stt.SpeechStream {
           onerror: (event: ErrorEvent) => {
             const error = event.error ?? event.message ?? event;
             this.#logger.warn(
-              { errorType: errorName(error), 'lk.pii.error': String(error) },
+              { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) },
               'Gemini STT connection failed',
             );
             rejectReceive(
@@ -179,7 +183,7 @@ class SpeechStream extends stt.SpeechStream {
           onclose: (event: CloseEvent) => {
             if (event.code === NORMAL_CLOSE_CODE) {
               this.#logger.debug(
-                { 'lk.pii.error': event.reason },
+                { [ATTR_LK_ERROR]: event.reason },
                 'Gemini ASR session closed normally',
               );
               resolveReceive();
@@ -189,12 +193,12 @@ class SpeechStream extends stt.SpeechStream {
             const error = new Error(event.reason || `WebSocket closed with code ${event.code}`);
             if (isSessionDurationClose(error)) {
               this.#logger.debug(
-                { errorType: error.name, 'lk.pii.error': String(error) },
+                { [ATTR_ERROR_TYPE]: error.name, [ATTR_LK_ERROR]: String(error) },
                 'Gemini ASR session reached its duration limit, reconnecting',
               );
             } else {
               this.#logger.warn(
-                { errorType: error.name, 'lk.pii.error': String(error) },
+                { [ATTR_ERROR_TYPE]: error.name, [ATTR_LK_ERROR]: String(error) },
                 'Gemini ASR receive error',
               );
             }
@@ -246,7 +250,7 @@ class SpeechStream extends stt.SpeechStream {
       if (error instanceof APIError) throw error;
 
       if (error instanceof GenAIAPIError) {
-        const fields = { errorType: errorName(error), 'lk.pii.error': String(error) };
+        const fields = { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) };
         if (isSessionDurationClose(error)) {
           this.#logger.debug(fields, 'Gemini STT request failed');
         } else {
@@ -260,12 +264,12 @@ class SpeechStream extends stt.SpeechStream {
 
       if (isSessionDurationClose(error)) {
         this.#logger.debug(
-          { errorType: errorName(error), 'lk.pii.error': String(error) },
+          { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) },
           'Gemini STT connection failed',
         );
       } else {
         this.#logger.warn(
-          { errorType: errorName(error), 'lk.pii.error': String(error) },
+          { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) },
           'Gemini STT connection failed',
         );
       }
@@ -329,7 +333,7 @@ class SpeechStream extends stt.SpeechStream {
       }
     }
 
-    return new GoogleGenAI(clientOptions);
+    return new GoogleGenAI(withDefaultApiVersion(clientOptions));
   }
 
   #connectConfig(): types.LiveConnectConfig {

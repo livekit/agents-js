@@ -77,6 +77,8 @@ export type InworldSTTModels = 'inworld/inworld-stt-1';
 
 export type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
 
+export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
 export interface CartesiaOptions {
   /** Minimum volume threshold. Ink Whisper only. Default: not specified. */
   min_volume?: number;
@@ -257,6 +259,16 @@ export interface GoogleSTTOptions {
   custom_vocabulary?: string[];
 }
 
+/** Options for `meta/muse-voice-transcribe-1.0`. The service rejects unlisted keys. */
+export interface MetaSTTOptions {
+  /** Terms that bias recognition. Up to 1000 terms, each up to 200 characters. */
+  keywords?: string[];
+  /** Expected language codes or names. Up to 25 languages. */
+  language_bias?: string[];
+  /** Label each final transcript with a speaker. A speaker change ends the turn. */
+  diarize?: boolean;
+}
+
 export type STTLanguages =
   | 'multi'
   | 'en'
@@ -299,13 +311,15 @@ function supportsChatContext(model: string | undefined): boolean {
  * merged with the framework `sessionKeyterms`.
  *
  * `undefined` if the model has no keyterm prompting, so
- * `keytermsExtraForModel(model) !== undefined` is also the capability check.
+ * `keytermsExtraForModel(model) !== undefined` is also the capability check. `warn` logs session
+ * keyterms that do not fit.
  */
 function keytermsExtraForModel(
   model: string | undefined,
   opts?: {
     extraKwargs?: Record<string, unknown>;
     sessionKeyterms?: string[];
+    warn?: boolean;
   },
 ): Record<string, unknown> | undefined {
   if (typeof model !== 'string' || !model) {
@@ -329,6 +343,8 @@ function keytermsExtraForModel(
     key = 'keyterm';
   } else if (model.startsWith('assemblyai/')) {
     key = 'keyterms_prompt';
+  } else if (model.startsWith('meta/')) {
+    key = 'keywords';
   }
 
   if (key === undefined) {
@@ -337,8 +353,34 @@ function keytermsExtraForModel(
   // deepgram's keyterm may be a bare string; wrap it so it isn't splat char-by-char
   const rawUser = extraKwargs[key] ?? [];
   const existing = typeof rawUser === 'string' ? [rawUser] : Array.isArray(rawUser) ? rawUser : [];
+  if (model.startsWith('meta/')) {
+    const keywords = [...new Set(existing)] as unknown[];
+    for (const term of sessionKeyterms) {
+      if (keywords.length >= META_MAX_KEYWORDS) break;
+      if (!keywords.includes(term) && Array.from(term).length <= META_MAX_KEYWORD_CHARS) {
+        keywords.push(term);
+      }
+    }
+    const dropped = [...new Set(sessionKeyterms)].filter((term) => !keywords.includes(term));
+    if (opts?.warn && dropped.length > 0) {
+      log().warn(
+        {
+          dropped: dropped.length,
+          total: sessionKeyterms.length,
+          maxKeywords: META_MAX_KEYWORDS,
+          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+        },
+        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
+      );
+    }
+    return { [key]: keywords };
+  }
   return { [key]: [...new Set([...existing, ...sessionKeyterms])] };
 }
+
+// The gateway refuses a Muse session whose keywords break either limit.
+const META_MAX_KEYWORDS = 1000;
+const META_MAX_KEYWORD_CHARS = 200;
 
 // Models verified to carry word timings. Unknown models stay disabled until verified.
 const WORD_ALIGNED_MODELS = new Set([
@@ -383,7 +425,8 @@ type _STTModels =
   | XaiSTTModels
   | SpeechmaticsModels
   | InworldSTTModels
-  | GoogleSTTModels;
+  | GoogleSTTModels
+  | MetaSTTModels;
 
 export type STTModels = _STTModels | 'auto' | AnyString;
 
@@ -405,7 +448,9 @@ export type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxMo
               ? InworldSTTOptions
               : TModel extends GoogleSTTModels
                 ? GoogleSTTOptions
-                : Record<string, unknown>;
+                : TModel extends MetaSTTModels
+                  ? MetaSTTOptions
+                  : Record<string, unknown>;
 
 /** Inference Fallback Adapter: configuration for a fallback STT model that runs server-side in LiveKit Inference, providing automatic fallback between providers. Extra fields are passed through to the provider. */
 export interface STTFallbackModel {
@@ -762,6 +807,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     const keytermExtra = keytermsExtraForModel(this.opts.model, {
       extraKwargs: this.opts.modelOptions as Record<string, unknown>,
       sessionKeyterms: keyterms,
+      warn: true,
     });
     if (keytermExtra === undefined) {
       super._updateSessionKeyterms(keyterms); // warn-and-skip for unsupported models
@@ -835,7 +881,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     this.#languageHintWarned = true;
     const sessionLanguage = language?.trim() ? language : 'unset';
     this.#logger.warn(
-      `Ignoring \`language_hint\` for ${model}: it only applies with language "multi" (session language "${sessionLanguage}")`,
+      { model, language: sessionLanguage, expectedLanguage: 'multi' },
+      'ignoring language_hint because the session language is not multi',
     );
   }
 
@@ -1244,13 +1291,13 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         vadReader.abort();
         closeReplacement();
         void eventChannel.close().catch((error) => {
-          this.#logger.debug({ error }, 'Failed to close STT event channel');
+          this.#logger.debug({ error }, 'failed to close STT event channel');
         });
         if (ws) {
           try {
             sendSessionClose(ws);
           } catch (error) {
-            this.#logger.debug({ error }, 'Failed to send session.close');
+            this.#logger.debug({ error }, 'failed to send session.close');
           }
           ws.close();
         }
@@ -1318,7 +1365,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 scheduleFinalizationTimeout();
               }
               void eventChannel.write(json).catch((error) => {
-                this.#logger.debug({ error }, 'Failed to queue STT server event');
+                this.#logger.debug({ error }, 'failed to queue STT server event');
               });
             });
 
@@ -1713,15 +1760,12 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               continue;
             }
 
-            // Parse broadly first; warn only on genuinely malformed messages.
+            // Parse broadly first; log only genuinely malformed messages.
             const parseResult = await sttServerEventSchema.safeParseAsync(result.value);
             if (!parseResult.success) {
-              this.#logger.warn(
-                {
-                  error: parseResult.error,
-                  'lk.pii.raw_data': result.value,
-                },
-                'Failed to parse STT server event',
+              this.#logger.debug(
+                { error: parseResult.error },
+                'failed to parse STT server event; skipping it',
               );
               continue;
             }
@@ -1762,7 +1806,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 this.processTranscript(event, SpeechEventType.PREFLIGHT_TRANSCRIPT);
                 break;
               case 'error':
-                this.#logger.error({ 'lk.pii.event': event }, 'Received error from LiveKit STT');
+                this.#logger.error({ 'lk.pii.event': event }, 'received error from LiveKit STT');
                 resourceCleanup();
                 if (event.code === INACTIVITY_TIMEOUT_ERROR_CODE) {
                   throw new APIStatusError({
@@ -1788,7 +1832,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           try {
             await serverEventStream.cancel();
           } catch (e) {
-            this.#logger.debug('Error cancelling serverEventStream (may already be cancelled):', e);
+            this.#logger.debug({ error: e }, 'failed to cancel inference response stream');
           }
         }
       };
@@ -1965,13 +2009,9 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       }
     } catch (e) {
       if (e instanceof Error && e.message.includes('Queue is closed')) {
-        // Expected behavior on disconnect, log as warning
-        this.#logger.warn(
-          { err: e },
-          'Queue closed during transcript processing (expected during disconnect)',
-        );
+        this.#logger.debug({ error: e }, 'discarded transcript during disconnect');
       } else {
-        this.#logger.error({ err: e }, 'Error putting transcript to queue');
+        this.#logger.error({ err: e }, 'error putting transcript to queue');
       }
     }
   }

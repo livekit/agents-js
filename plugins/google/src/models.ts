@@ -114,3 +114,10 @@ export type ChatModels =
   | 'gemini-2.0-flash-lite-preview-02-05'
   | 'gemini-2.0-pro-exp-02-05'
   | 'gemini-1.5-pro';
+
+/**
+ * Known model identifiers for the Gemini Decisions API.
+ *
+ * @public
+ */
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';
