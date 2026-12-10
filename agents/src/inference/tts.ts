@@ -73,7 +73,10 @@ export type FishAudioModels =
   | 'fishaudio/s2-pro'
   | 'fishaudio/s3-pro';
 
-export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+export type AssemblyAIModels =
+  | 'assemblyai'
+  | 'assemblyai/assemblyai-tts-1'
+  | 'assemblyai/assemblyai-tts-1-1';
 
 export type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
 
