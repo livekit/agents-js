@@ -341,6 +341,8 @@ export class RealtimeSession extends EngineRealtimeSession {
   // function results sent but not yet acknowledged (not in chatCtx), by callId
   #unackedOutputs = new Map<string, llm.FunctionCallOutput>();
   #warned = new Set<string>();
+  // what the caller heard of each interrupted message, which response.done mustn't overwrite
+  #truncatedTranscripts = new Map<string, string>();
   #bstream = new AudioByteStream(SAMPLE_RATE, NUM_CHANNELS, SAMPLE_RATE / 10);
   #resampler?: AudioResampler;
   #inputRate?: number;
@@ -415,9 +417,11 @@ export class RealtimeSession extends EngineRealtimeSession {
       changed = true;
     }
     if ('toolChoice' in options) {
-      const toolChoice = options.toolChoice ?? null;
-      // The framework sets "auto" for a tool reply and unsets it after; both are "auto" for
-      // Zoom, so only a change in the effective value is sent.
+      // AgentActivity's own tool choice starts unset, so after overriding it for a tool reply it
+      // restores null: that means the model's configured choice, not Zoom's default.
+      const toolChoice = options.toolChoice ?? this.#model._zoomOptions.toolChoice;
+      // The framework sets "auto" for a tool reply and restores the previous choice after; when
+      // both are "auto" for Zoom, nothing is sent.
       if (effectiveToolChoice(toolChoice) !== effectiveToolChoice(this.#opts.toolChoice)) {
         changed = true;
       }
@@ -535,9 +539,20 @@ export class RealtimeSession extends EngineRealtimeSession {
       });
     }
     if (options.audioTranscript !== undefined) {
-      const remote = this.remoteChatCtx.get(options.messageId);
-      if (remote && remote.item.type === 'message') {
-        remote.item.content = options.audioTranscript ? [options.audioTranscript] : [];
+      const generation = this.currentGeneration;
+      if (
+        generation &&
+        !(generation instanceof DiscardedGeneration) &&
+        generation.messages.has(options.messageId)
+      ) {
+        // The response is still running (Zoom ends a cancelled one with response.done), and the
+        // engine stores the generated transcript then: keep what was heard instead.
+        this.#truncatedTranscripts.set(options.messageId, options.audioTranscript);
+      } else {
+        const remote = this.remoteChatCtx.get(options.messageId);
+        if (remote && remote.item.type === 'message') {
+          remote.item.content = options.audioTranscript ? [options.audioTranscript] : [];
+        }
       }
     }
   }
@@ -957,6 +972,7 @@ export class RealtimeSession extends EngineRealtimeSession {
     this.#replyTimers.clear();
     this.#activeResponse = undefined;
     this.#activeCancelled = false;
+    this.#truncatedTranscripts.clear();
     // Events queued for the old connection refer to its responses and items (cancels,
     // truncations, function results, which the instructions now carry) and would be refused by
     // the new session. Keep only the caller's audio.
@@ -1008,11 +1024,24 @@ export class RealtimeSession extends EngineRealtimeSession {
         this.#claimResponse(event);
         break;
       case 'response.done':
+        this.#applyTruncatedTranscripts();
         this.#activeResponse = undefined;
         this.#activeCancelled = false;
         this.#pumpReplies();
         break;
     }
+  }
+
+  #applyTruncatedTranscripts(): void {
+    // runs before the engine stores each message's transcript at response.done
+    const generation = this.currentGeneration;
+    if (generation && !(generation instanceof DiscardedGeneration)) {
+      for (const [messageId, message] of generation.messages) {
+        const heard = this.#truncatedTranscripts.get(messageId);
+        if (heard !== undefined) message.audioTranscript = heard;
+      }
+    }
+    this.#truncatedTranscripts.clear();
   }
 
   #claimResponse(event: Record<string, unknown>): void {
