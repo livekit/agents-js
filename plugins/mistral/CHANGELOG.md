@@ -1,5 +1,16 @@
 # @livekit/agents-plugin-mistral
 
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Use stable log messages and structured diagnostic fields. Keep provider text and conversation data redactable. - [#3163](https://github.com/livekit/agents-js/pull/3163) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.0, @livekit/agents-plugin-mistralai@1.12.0
+
 ## 1.11.1
 
 ### Patch Changes
