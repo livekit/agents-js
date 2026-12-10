@@ -6,6 +6,7 @@ import {
   APIConnectionError,
   APIStatusError,
   DEFAULT_API_CONNECT_OPTIONS,
+  tokenize,
   type tts,
 } from '@livekit/agents';
 import { once } from 'node:events';
@@ -16,14 +17,17 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   TTS,
   type TTSOptions,
+  _InputText,
   _MAX_REQUEST_CHARS,
-  _MAX_UNBROKEN_CHARS,
   _WORD_BOUNDARIES_GRACE,
   _errorFromFrame,
+  _requestSeparator,
   _splitRequestText,
+  _wordTexts,
 } from './tts.js';
 
 const AUDREY = '49c443a4-8a1d-5f7e-b70b-98bdbd9823c3';
+const DEFAULT_MODEL = 'assemblyai-tts-1-1';
 const SAMPLE_RATE = 24000;
 // 80 ms per Audio frame at 24 kHz pcm_s16le, as the service sends.
 const FRAME_BYTES = (SAMPLE_RATE * 2 * 80) / 1000;
@@ -46,6 +50,110 @@ function pcm(numBytes: number, seed: number): Buffer {
     result.writeInt16LE(((i * 97 + seed) % 2000) - 1000, i * 2);
   }
   return result;
+}
+
+const HAN_KANA = '\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff';
+const UNIT_PIECE = new RegExp(`[${HAN_KANA}]|[^${HAN_KANA}]+`, 'gu');
+const RUN_PARTS = /^(\W*)(.*?\w)?(\W*)$/su;
+const OPENING_MARKS = '「『（([{"“‘';
+
+function splitOpening(marks: string): [string, string] {
+  let end = marks.length;
+  while (end && OPENING_MARKS.includes(marks[end - 1]!)) end -= 1;
+  return [marks.slice(0, end), marks.slice(end)];
+}
+
+function tokenUnits(token: string): string[] {
+  const units: string[] = [];
+  let carry = '';
+  const attachBefore = (marks: string): string => {
+    if (units.length) {
+      units[units.length - 1] += marks;
+      return '';
+    }
+    return marks;
+  };
+  for (const piece of token.match(UNIT_PIECE) ?? []) {
+    if (new RegExp(`^[${HAN_KANA}]$`, 'u').test(piece)) {
+      units.push(carry + piece);
+      carry = '';
+      continue;
+    }
+    const match = RUN_PARTS.exec(piece)!;
+    const leading = match[1]!;
+    const core = match[2];
+    const trailing = match[3]!;
+    const [before, opening] = splitOpening(leading);
+    carry += attachBefore(before) + opening;
+    if (core === undefined) continue;
+    const [close, openingAfter] = splitOpening(trailing);
+    units.push(carry + core + close);
+    carry = openingAfter;
+  }
+  if (carry) {
+    if (units.length) units[units.length - 1] += carry;
+    else units.push(carry);
+  }
+  return units;
+}
+
+function wordUnits(text: string, language: string): string[] {
+  const tokens = text.split(/\s+/u).filter(Boolean);
+  if (!['japanese', 'chinese', 'cantonese'].includes(language)) return tokens;
+  return tokens.flatMap(tokenUnits);
+}
+
+function sessionModel(params: Record<string, string>): string {
+  const model = params.model_id;
+  return model === undefined || model === 'latest' ? DEFAULT_MODEL : model;
+}
+
+class EagerSentenceStream extends tokenize.SentenceStream {
+  #buffer = '';
+  readonly #rewrite: (text: string) => string;
+
+  constructor(rewrite: (text: string) => string = (text) => text) {
+    super();
+    this.#rewrite = rewrite;
+  }
+
+  override pushText(text: string): void {
+    this.#buffer += text;
+    let match: RegExpExecArray | null;
+    while ((match = /[.?!。？！]/u.exec(this.#buffer))) {
+      const sentence = this.#buffer.slice(0, match.index + match[0].length).trim();
+      this.#buffer = this.#buffer.slice(match.index + match[0].length);
+      if (sentence) this.queue.put({ segmentId: 'test', token: this.#rewrite(sentence) });
+    }
+  }
+
+  override flush(): void {
+    const sentence = this.#buffer.trim();
+    if (sentence) this.queue.put({ segmentId: 'test', token: this.#rewrite(sentence) });
+    this.#buffer = '';
+  }
+
+  override endInput(): void {
+    this.flush();
+    this.queue.close();
+  }
+}
+
+class EagerTokenizer extends tokenize.SentenceTokenizer {
+  readonly #rewrite: (text: string) => string;
+
+  constructor(rewrite?: (text: string) => string) {
+    super();
+    this.#rewrite = rewrite ?? ((text) => text);
+  }
+
+  tokenize(text: string): string[] {
+    return [this.#rewrite(text)];
+  }
+
+  stream(): tokenize.SentenceStream {
+    return new EagerSentenceStream(this.#rewrite);
+  }
 }
 
 interface Session {
@@ -71,6 +179,7 @@ interface FakeServerOptions {
   flushIdModel?: FlushIdModel;
   sessionSeconds?: number;
   wordBoundariesAfterCancelled?: boolean;
+  silentTexts?: Set<string>;
 }
 
 interface WorkItem {
@@ -105,6 +214,7 @@ class FakeServer {
   readonly #beginDelay: number;
   readonly #flushIdModel: FlushIdModel;
   readonly #sessionSeconds: number;
+  readonly #silentTexts: Set<string>;
   #wordBoundariesAfterCancelled: boolean;
   readonly #heldWordBoundaries: Json[] = [];
   #wss?: WebSocketServer;
@@ -124,6 +234,7 @@ class FakeServer {
     this.#beginDelay = options.beginDelay ?? 0;
     this.#flushIdModel = options.flushIdModel ?? 'live';
     this.#sessionSeconds = options.sessionSeconds ?? 3600;
+    this.#silentTexts = options.silentTexts ?? new Set();
     this.#wordBoundariesAfterCancelled = options.wordBoundariesAfterCancelled ?? false;
   }
 
@@ -178,6 +289,7 @@ class FakeServer {
         configuration: {
           voice: session.params.voice_id ?? 'jane',
           language: session.params.language ?? 'english',
+          model: sessionModel(session.params),
           sample_rate: Number(session.params.sample_rate ?? SAMPLE_RATE),
           encoding: session.params.encoding,
           inactivity_timeout: null,
@@ -198,6 +310,7 @@ class FakeServer {
     }
 
     const state: ServerState = { flushId: 0, timelineMs: 0, inFlight: 0 };
+    const language = session.params.language ?? 'english';
     let buffer: string[] = [];
     let queue: WorkItem[] = [];
     let workerAbort = new AbortController();
@@ -206,6 +319,7 @@ class FakeServer {
       ws,
       () => queue.shift(),
       state,
+      language,
       workerAbort.signal,
       () =>
         new Promise<void>((resolve) => {
@@ -256,6 +370,7 @@ class FakeServer {
               ws,
               () => queue.shift(),
               state,
+              language,
               workerAbort.signal,
               () =>
                 new Promise<void>((resolve) => {
@@ -278,6 +393,7 @@ class FakeServer {
     ws: WebSocket,
     take: () => WorkItem | undefined,
     state: ServerState,
+    language: string,
     signal: AbortSignal,
     wait: () => Promise<void>,
   ): Promise<void> {
@@ -298,7 +414,8 @@ class FakeServer {
       const flushId = item.assigned ?? state.flushId;
       state.inFlight = flushId;
       const audioStartMs = state.timelineMs;
-      const frames = Array.from({ length: this.framesPerRequest }, () => pcm(FRAME_BYTES, flushId));
+      const frameCount = this.#silentTexts.has(item.text.trim()) ? 0 : this.framesPerRequest;
+      const frames = Array.from({ length: frameCount }, () => pcm(FRAME_BYTES, flushId));
       for (let i = 0; i < frames.length; i++) {
         await Promise.race([delay(this.frameDelay), aborted(signal)]);
         if (signal.aborted) return;
@@ -314,7 +431,7 @@ class FakeServer {
         }
       }
       this.audioByRequest.push(Buffer.concat(frames));
-      const durationMs = this.framesPerRequest * 80;
+      const durationMs = frameCount * 80;
       if (item.assigned === undefined) state.flushId++;
       this.flushDones++;
       this.#send(ws, {
@@ -332,10 +449,11 @@ class FakeServer {
       const dropped = this.#dropWordBoundaries;
       if (
         this.#wordBoundaries &&
+        frameCount > 0 &&
         dropped !== true &&
         !(dropped instanceof Set && dropped.has(flushId))
       ) {
-        const tokens = item.text.split(/\s+/).filter(Boolean);
+        const tokens = wordUnits(item.text, language);
         const step = Math.floor(durationMs / Math.max(tokens.length, 1));
         const boundaries: Json = {
           type: 'WordBoundaries',
@@ -417,6 +535,40 @@ async function speak(engine: TTS, chunks: string[], maxRetry = 0): Promise<Speak
   }
 }
 
+async function speakEagerly(
+  engine: TTS,
+  chunks: string[],
+  waitAfter: Set<number>,
+  flushFirst = false,
+): Promise<string> {
+  const stream = engine.stream({ connOptions: CONN_OPTIONS });
+  const timed: SpeakResult['timed'] = [];
+  const events = stream[Symbol.asyncIterator]();
+  try {
+    if (flushFirst) stream.flush();
+    for (let index = 0; index < chunks.length; index++) {
+      stream.pushText(chunks[index]!);
+      if (waitAfter.has(index)) {
+        const pushed = timed.length;
+        while (timed.length === pushed) {
+          const event = await events.next();
+          if (event.done) break;
+          if (typeof event.value !== 'symbol') timed.push(...(event.value.timedTranscripts ?? []));
+        }
+      }
+    }
+    stream.endInput();
+    while (true) {
+      const event = await events.next();
+      if (event.done) break;
+      if (typeof event.value !== 'symbol') timed.push(...(event.value.timedTranscripts ?? []));
+    }
+    return timedText(timed);
+  } finally {
+    stream.close();
+  }
+}
+
 function frameBuffer(data: Int16Array): Buffer {
   return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 }
@@ -441,10 +593,18 @@ afterEach(() => {
 describe('AssemblyAI TTS configuration', () => {
   it('normalizes voice and language', () => {
     let engine = new TTS({ apiKey: 'k' });
-    expect([optionsOf(engine).voice, optionsOf(engine).language, engine.model]).toEqual([
-      AUDREY,
+    expect([optionsOf(engine).voice, optionsOf(engine).language, optionsOf(engine).model]).toEqual([
       undefined,
-      'assemblyai-tts-1',
+      undefined,
+      undefined,
+    ]);
+    expect(engine.model).toBe(DEFAULT_MODEL);
+
+    engine = new TTS({ apiKey: 'k', voice: null, language: null, model: null });
+    expect([optionsOf(engine).voice, optionsOf(engine).language, optionsOf(engine).model]).toEqual([
+      undefined,
+      undefined,
+      undefined,
     ]);
 
     engine = new TTS({ apiKey: 'k', voice: ' aai-vera ' });
@@ -459,13 +619,63 @@ describe('AssemblyAI TTS configuration', () => {
     expect(() => new TTS({ apiKey: 'k', language: '' })).toThrow(/language/i);
   });
 
+  it.each([
+    ['yue', 'cantonese'],
+    ['yue-HK', 'cantonese'],
+    ['zh-HK', 'cantonese'],
+    ['zh_hk', 'cantonese'],
+    ['zh-Hant-HK', 'cantonese'],
+    ['zh-MO', 'cantonese'],
+    ['Cantonese', 'cantonese'],
+    ['zh', 'chinese'],
+    ['zh-CN', 'chinese'],
+    ['zh-TW', 'chinese'],
+    ['zh-Hant', 'chinese'],
+    ['cmn', 'chinese'],
+    ['mandarin', 'chinese'],
+    ['Mandarin', 'chinese'],
+    ['cmn-HK', 'chinese'],
+    ['cmn-Hans-HK', 'chinese'],
+    ['cmn-Hant-MO', 'chinese'],
+    ['zh-cmn-HK', 'chinese'],
+    ['zh-yue', 'cantonese'],
+    ['zh-yue-HK', 'cantonese'],
+    ['no', 'norwegian'],
+    ['nb', 'norwegian'],
+    ['nb-NO', 'norwegian'],
+    ['nn', 'norwegian'],
+    ['nob', 'norwegian'],
+    ['nno', 'norwegian'],
+    ['norwegian', 'norwegian'],
+    ['he', 'hebrew'],
+    ['he-IL', 'hebrew'],
+    ['iw', 'hebrew'],
+    ['iw-IL', 'hebrew'],
+    ['vi', 'vietnamese'],
+    ['sv', 'swedish'],
+    ['nl', 'dutch'],
+    ['ru', 'russian'],
+    ['da', 'danish'],
+    ['hi', 'hindi'],
+    ['ar', 'arabic'],
+    ['ro', 'romanian'],
+    ['fi', 'finnish'],
+    ['ko', 'korean'],
+    ['ur', 'urdu'],
+    ['ca', 'catalan'],
+    ['tr', 'turkish'],
+    ['af', 'afrikaans'],
+  ])('maps language %s to %s', (language, expected) => {
+    expect(optionsOf(new TTS({ apiKey: 'k', language })).language).toBe(expected);
+  });
+
   it('accepts custom voices and models', () => {
     const clone = '01a142a4-66f3-7315-b15f-668b6edfb595';
     let engine = new TTS({ apiKey: 'k', voice: ` ${clone} ` });
-    expect([optionsOf(engine).voice, optionsOf(engine).language, engine.model]).toEqual([
+    expect([optionsOf(engine).voice, optionsOf(engine).language, optionsOf(engine).model]).toEqual([
       clone,
       undefined,
-      'assemblyai-tts-1',
+      undefined,
     ]);
     engine = new TTS({ apiKey: 'k', voice: 'my-voice', language: 'es', model: 'latest' });
     expect([optionsOf(engine).voice, optionsOf(engine).language, engine.model]).toEqual([
@@ -486,7 +696,14 @@ describe('AssemblyAI TTS configuration', () => {
     ]);
     engine.updateOptions({ language: null });
     expect([optionsOf(engine).voice, optionsOf(engine).language]).toEqual(['clone', undefined]);
+    engine.updateOptions({ voice: null, model: null });
+    expect([optionsOf(engine).voice, optionsOf(engine).model, engine.model]).toEqual([
+      undefined,
+      undefined,
+      DEFAULT_MODEL,
+    ]);
     expect(() => engine.updateOptions({ voice: ' ' })).toThrow(/voice/i);
+    expect(() => engine.updateOptions({ model: ' ' })).toThrow(/model/i);
   });
 
   it('rejects an invalid sample rate', () => {
@@ -519,23 +736,98 @@ describe('AssemblyAI TTS configuration', () => {
     expect(pieces.every((piece) => piece.length <= _MAX_REQUEST_CHARS)).toBe(true);
     expect(pieces.join(' ')).toBe(words);
 
-    const blob = 'é'.repeat(2 * _MAX_UNBROKEN_CHARS + 5);
-    pieces = _splitRequestText(blob);
-    expect(pieces.every((piece) => piece.length <= _MAX_REQUEST_CHARS)).toBe(true);
-    expect(pieces.flatMap((piece) => piece.split(/\s+/).map((run) => [...run].length))).toEqual([
-      _MAX_UNBROKEN_CHARS,
-      _MAX_UNBROKEN_CHARS,
-      5,
-    ]);
-    const lines = Array(100)
-      .fill('w'.repeat(_MAX_UNBROKEN_CHARS - 1))
-      .join('\n');
+    const blob = 'é'.repeat(85);
+    expect(_splitRequestText(`The digest is ${blob}.`)).toEqual([`The digest is ${blob}.`]);
+
+    const chinese = '我用拍照。'.repeat(900);
+    pieces = _splitRequestText(chinese);
+    expect(pieces.map((piece) => Array.from(piece).length)).toEqual([2000, 2000, 500]);
+    expect(pieces.join('')).toBe(chinese);
+
+    const lines = Array(100).fill('w'.repeat(39)).join('\n');
     pieces = _splitRequestText(lines);
     expect(pieces.length).toBeGreaterThan(1);
     expect(pieces.every((piece) => piece.length <= _MAX_REQUEST_CHARS)).toBe(true);
     expect(pieces.flatMap((piece) => piece.split(/\s+/).map((run) => run.length))).toEqual(
-      Array(100).fill(_MAX_UNBROKEN_CHARS - 1),
+      Array(100).fill(39),
     );
+  });
+
+  it.each([
+    ['Hello.', ' '],
+    ['He said "hi."', ' '],
+    ['你好。', ''],
+    ['他说：“好的，我们明天见。”', ''],
+    ['好的……', ''],
+    ['ありがとうございます!また来てね?', ''],
+    ['我用iPhone15。', ''],
+    ['Hello」', ''],
+    ['...', ' '],
+  ])('chooses the transcript separator for %s', (text, separator) => {
+    expect(_requestSeparator(text)).toBe(separator);
+  });
+
+  it.each([
+    [
+      'Hi, thanks for calling.',
+      ['Hi,', 'thanks', 'for', 'calling.'],
+      ['Hi, ', 'thanks ', 'for ', 'calling. '],
+    ],
+    [
+      '我用iPhone15拍照。',
+      ['我', '用', 'iPhone15', '拍', '照。'],
+      ['我', '用', 'iPhone15', '拍', '照。'],
+    ],
+    ['今日は 晴れ', ['今', '日', 'は', '晴', 'れ'], ['今', '日', 'は ', '晴', 'れ']],
+    ['one  two\nthree', ['one', 'two', 'three'], ['one  ', 'two\n', 'three ']],
+    ['one two three', ['one', 'two'], ['one ', 'two three ']],
+    ['one two three', ['one', 'too', 'three'], ['one ', 'too ', 'three ']],
+    [
+      'Hi, thanks for calling.',
+      ['Hi', 'thanks', 'for', 'calling'],
+      ['Hi ', 'thanks ', 'for ', 'calling '],
+    ],
+    ['anything', [], []],
+  ])('slices word units from request text %#', (text, units, expected) => {
+    expect(
+      _wordTexts(text as string, units as string[], _requestSeparator(text as string)),
+    ).toEqual(expected);
+  });
+
+  it('uses the supplied final word separator', () => {
+    expect(_wordTexts('你好。', ['你', '好。'], ' ')).toEqual(['你', '好。 ']);
+    expect(_wordTexts('Hello.', ['Hello.'], '\n')).toEqual(['Hello.\n']);
+  });
+
+  it.each([
+    ['「はい」「……」と彼は言った。', ['「は', 'い」「……」', 'と', '彼', 'は', '言', 'っ', 'た。']],
+    ['気温は3.5度です。', ['気', '温', 'は', '3.5', '度', 'で', 'す。']],
+    ['我用iPhone15拍照。', ['我', '用', 'iPhone15', '拍', '照。']],
+    ['你好。「Your', ['你', '好。', '「Your']],
+  ])('models CJK word-boundary units for %s', (text, expected) => {
+    const language = /[\u3040-\u30ff]/u.test(text) ? 'japanese' : 'chinese';
+    expect(wordUnits(text, language)).toEqual(expected);
+    expect(wordUnits(text, language).join('')).toBe(text.split(/\s+/u).join(''));
+  });
+
+  it('tracks input text while ignoring tokenizer whitespace changes', () => {
+    const source = new _InputText();
+    source.push('Hello  there.\nHow ');
+    source.push('are you?');
+    expect(source.locate('Hello there.')).toEqual([0, 13]);
+    expect(source.separatorAfter(13)).toBe('\n');
+    expect(source.locate('How are you?')).toEqual([14, 26]);
+    expect(source.separatorAfter(26)).toBeUndefined();
+    source.push('  Fine.');
+    expect(source.separatorAfter(26)).toBe('  ');
+    expect(source.locate('   ')).toBeUndefined();
+  });
+
+  it('stops aligning input text after a mismatch', () => {
+    const source = new _InputText();
+    source.push('Hello there. How are you?');
+    expect(source.locate('HELLO there.')).toBeUndefined();
+    expect(source.locate('How are you?')).toBeUndefined();
   });
 });
 
@@ -552,7 +844,6 @@ describe('AssemblyAI TTS streaming', () => {
         const session = server.sessions[0]!;
         expect(session.authorization).toBe('test-key');
         expect(session.params).toEqual({
-          model_id: 'assemblyai-tts-1',
           voice_id: 'aai-anna',
           language: 'english',
           sample_rate: '24000',
@@ -567,7 +858,18 @@ describe('AssemblyAI TTS streaming', () => {
         const expected = Buffer.concat(server.audioByRequest);
         expect(stripPadding(audio, expected.length)).toEqual(expected);
         expect(segments.size).toBe(1);
-        expect(timedText(timed)).toBe('Hi, thanks for calling. How can I help you today? ');
+        expect(timed.map((word) => word.text)).toEqual([
+          'Hi, ',
+          'thanks ',
+          'for ',
+          'calling. ',
+          'How ',
+          'can ',
+          'I ',
+          'help ',
+          'you ',
+          'today? ',
+        ]);
         const starts = timed.map((word) => word.startTime!);
         expect(starts).toEqual([...starts].sort((a, b) => a - b));
         expect(starts[0]).toBeCloseTo(0);
@@ -772,6 +1074,8 @@ describe('AssemblyAI TTS streaming', () => {
         await speak(engine, ['Hello.']);
         engine.updateOptions({ voice: 'aai-jane', model: 'assemblyai-tts-1' });
         await speak(engine, ['Hello again.']);
+        engine.updateOptions({ model: null });
+        await speak(engine, ['And again.']);
         expect(
           server.sessions.map(({ params }) => [
             params.voice,
@@ -782,12 +1086,288 @@ describe('AssemblyAI TTS streaming', () => {
         ).toEqual([
           [undefined, 'clone', undefined, 'some-model'],
           [undefined, 'aai-jane', undefined, 'assemblyai-tts-1'],
+          [undefined, 'aai-jane', undefined, undefined],
         ]);
       } finally {
         await engine.close();
       }
     });
   });
+
+  it('lets the server select and report the model unless one is set', async () => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server, { language: 'ja' });
+      try {
+        expect(engine.model).toBe(DEFAULT_MODEL);
+        await speak(engine, ['こんにちは。']);
+        expect(engine.model).toBe(DEFAULT_MODEL);
+
+        engine.updateOptions({ language: 'es', model: 'assemblyai-tts-1' });
+        expect(engine.model).toBe(DEFAULT_MODEL);
+        await speak(engine, ['Hola.']);
+        expect(engine.model).toBe('assemblyai-tts-1');
+
+        engine.updateOptions({ model: 'latest' });
+        await speak(engine, ['Hola otra vez.']);
+        expect(engine.model).toBe(DEFAULT_MODEL);
+
+        engine.updateOptions({ model: null });
+        await speak(engine, ['Hola de nuevo.']);
+        expect(engine.model).toBe(DEFAULT_MODEL);
+        expect(server.sessions.map(({ params }) => params.model_id)).toEqual([
+          undefined,
+          'assemblyai-tts-1',
+          'latest',
+          undefined,
+        ]);
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('does not take the model from a stale prewarmed session', async () => {
+    await withServer({ beginDelay: 500 }, async (server) => {
+      const engine = makeTts(server);
+      try {
+        engine.prewarm();
+        await delay(200);
+        engine.updateOptions({ model: 'assemblyai-tts-1' });
+        await delay(600);
+        expect(engine.model).toBe('assemblyai-tts-1');
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('keeps a reply on its session model after options change', async () => {
+    await withServer({ frameDelay: 50 }, async (server) => {
+      const engine = makeTts(server);
+      const models: string[] = [];
+      engine.on('metrics_collected', (metrics) => models.push(metrics.metadata?.modelName ?? ''));
+      const stream = engine.stream({ connOptions: CONN_OPTIONS });
+      const events = stream[Symbol.asyncIterator]();
+      try {
+        stream.pushText('Hello there.');
+        stream.endInput();
+        let event = await events.next();
+        while (!event.done && typeof event.value === 'symbol') event = await events.next();
+        engine.updateOptions({ language: 'es' });
+        while (!(await events.next()).done) {}
+        await delay(50);
+        expect(models).toEqual([DEFAULT_MODEL]);
+      } finally {
+        stream.close();
+        await engine.close();
+      }
+    });
+  });
+
+  it('uses Audrey only for English when no voice is set', async () => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server);
+      try {
+        await speak(engine, ['Hello.']);
+        engine.updateOptions({ language: 'ja' });
+        await speak(engine, ['こんにちは。']);
+        engine.updateOptions({ voice: 'aai-anna' });
+        await speak(engine, ['こんにちは。']);
+        engine.updateOptions({ voice: null, language: null });
+        await speak(engine, ['Hello again.']);
+        expect(server.sessions.map(({ params }) => [params.voice_id, params.language])).toEqual([
+          [AUDREY, undefined],
+          [undefined, 'japanese'],
+          ['aai-anna', 'japanese'],
+          [AUDREY, undefined],
+        ]);
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it.each([
+    ['ja', ['今日はいい天気ですね。', '東京タワーに行きました！']],
+    ['zh', ['我用iPhone15拍照。', '「你好」，他说。']],
+    ['yue', ['我哋今日去飲茶。', '「你好」，佢話。']],
+  ])('keeps %s aligned transcripts unspaced', async (language, sentences) => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server, {
+        language,
+        tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
+      });
+      try {
+        const { timed } = await speak(engine, [sentences.join('')]);
+        expect(server.frames('Generate').map((frame) => frame.text)).toEqual(sentences);
+        expect(timedText(timed)).toBe(sentences.join(''));
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it.each([false, true])(
+    'keeps original sentence spacing with word timings disabled=%s',
+    async (dropWordBoundaries) => {
+      const text = '您的订单已经确认。\n明天就会送达。\nYour order is confirmed.\n请留意配送通知。';
+      await withServer({ dropWordBoundaries }, async (server) => {
+        const engine = makeTts(server, {
+          language: 'zh',
+          tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
+        });
+        try {
+          const { timed } = await speak(engine, [text]);
+          expect(timedText(timed)).toBe(text);
+        } finally {
+          await engine.close();
+        }
+      });
+    },
+  );
+
+  it.each([false, true])(
+    'keeps the input spacing across sentence boundaries with word timings disabled=%s',
+    async (dropWordBoundaries) => {
+      const cases: Array<[string, string, string]> = [
+        [
+          'ja',
+          'ご予約ありがとうございます。12時にお越しください。',
+          'ご予約ありがとうございます。12時にお越しください。',
+        ],
+        [
+          'zh',
+          '你好。「Your order is confirmed.」好的。',
+          '你好。「Your order is confirmed.」好的。',
+        ],
+        [
+          'zh',
+          '你好。 「Your order is confirmed.」 好的。',
+          '你好。 「Your order is confirmed.」 好的。',
+        ],
+        [
+          'en',
+          'Hi, thanks for calling.  How can I help you today?',
+          'Hi, thanks for calling.  How can I help you today? ',
+        ],
+      ];
+      for (const [language, text, expected] of cases) {
+        await withServer({ dropWordBoundaries }, async (server) => {
+          const engine = makeTts(server, {
+            language,
+            tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
+          });
+          try {
+            const { timed } = await speak(engine, [text]);
+            expect(timedText(timed)).toBe(expected);
+          } finally {
+            await engine.close();
+          }
+        });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'drops whitespace introduced by the tokenizer with word timings disabled=%s',
+    async (dropWordBoundaries) => {
+      await withServer({ dropWordBoundaries }, async (server) => {
+        const engine = makeTts(server, {
+          language: 'zh',
+          tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
+        });
+        try {
+          const { timed } = await speak(engine, ['你好。世界。']);
+          expect(timedText(timed)).toBe('你好。世界。');
+        } finally {
+          await engine.close();
+        }
+      });
+    },
+  );
+
+  it.each([
+    ['zh', ['你好。', ' Hello there.', ' 世界。']],
+    ['en', ['Hello there.', '\nHow are you?', '\nFine.']],
+  ])('keeps %s spacing when later text arrives after timings', async (language, chunks) => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server, { language, tokenizer: new EagerTokenizer() });
+      try {
+        const transcript = await speakEagerly(
+          engine,
+          chunks,
+          new Set(chunks.slice(0, -1).map((_, index) => index)),
+        );
+        expect(transcript).toBe(chunks.join('') + _requestSeparator(chunks.at(-1)!));
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('ends pending transcript whitespace at end of input', async () => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server, { tokenizer: new EagerTokenizer() });
+      try {
+        expect(await speakEagerly(engine, ['Hello there.', '\n'], new Set([0]))).toBe(
+          'Hello there. ',
+        );
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('carries pending whitespace across a request without audio', async () => {
+    await withServer({ silentTexts: new Set(['.']) }, async (server) => {
+      const engine = makeTts(server, { tokenizer: new EagerTokenizer() });
+      try {
+        expect(
+          await speakEagerly(engine, ['Hello there.', ' .', ' How are you?'], new Set([0])),
+        ).toBe('Hello there. How are you? ');
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it.each([
+    ['zh', ['你好。', ' Hello there.', ' 世界。']],
+    ['en', ['Hello there.', '\n\nHow are you?']],
+  ])('does not end %s input on a flush before text', async (language, chunks) => {
+    await withServer({}, async (server) => {
+      const engine = makeTts(server, { language, tokenizer: new EagerTokenizer() });
+      try {
+        const transcript = await speakEagerly(
+          engine,
+          chunks,
+          new Set(chunks.slice(0, -1).map((_, index) => index)),
+          true,
+        );
+        expect(transcript).toBe(chunks.join('') + _requestSeparator(chunks.at(-1)!));
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it.each([false, true])(
+    'falls back after a tokenizer rewrite with word timings disabled=%s',
+    async (dropWordBoundaries) => {
+      await withServer({ dropWordBoundaries }, async (server) => {
+        const engine = makeTts(server, {
+          language: 'zh',
+          tokenizer: new EagerTokenizer((text) => text.replaceAll('&', 'and')),
+        });
+        try {
+          const { timed } = await speak(engine, ['你好。\nTom & Jerry.\n世界。\nBye.']);
+          expect(timedText(timed)).toBe('你好。\nTom and Jerry. 世界。Bye. ');
+        } finally {
+          await engine.close();
+        }
+      });
+    },
+  );
 
   it('replaces a socket closed while idle', async () => {
     await withServer({}, async (server) => {
@@ -896,7 +1476,7 @@ describe('AssemblyAI TTS streaming', () => {
             for await (const event of stream) {
               if (typeof event === 'symbol') continue;
               timed.push(...(event.timedTranscripts ?? []));
-              if (timedText(timed) === 'The first sentence. ') return;
+              if (timed.length) return;
             }
           })(),
           delay(2000).then(() => {
@@ -1101,6 +1681,31 @@ describe('AssemblyAI TTS errors', () => {
     );
   });
 
+  it.each([null, 'assemblyai-tts-1-1'])(
+    'adds a migration hint to voice-not-paired errors for model %s',
+    async (model) => {
+      await withServer(
+        {
+          connectError: errorFrame(
+            3014,
+            'Voice clone has no ready pairing with model assemblyai-tts-1-1.',
+            { error_type: 'voice_not_paired', retryable: false },
+          ),
+        },
+        async (server) => {
+          const engine = makeTts(server, { voice: 'clone', model });
+          try {
+            const error = await caught(() => speak(engine, ['Hello.'], 2));
+            expect(error.message.includes("model: 'assemblyai-tts-1'")).toBe(model === null);
+            expect(server.sessions).toHaveLength(1);
+          } finally {
+            await engine.close();
+          }
+        },
+      );
+    },
+  );
+
   it('retries transient errors on a new session', async () => {
     await withServer(
       {
@@ -1226,14 +1831,15 @@ describe('AssemblyAI TTS errors', () => {
     });
   });
 
-  it('sends an unbroken run in speakable pieces', async () => {
+  it('sends a long unbroken run whole', async () => {
     const digest = 'f'.repeat(1900);
     await withServer({ framesPerRequest: 1 }, async (server) => {
       const engine = makeTts(server);
       try {
         await speak(engine, [`The digest is ${digest}.`]);
-        const runs = server.frames('Generate').flatMap((frame) => String(frame.text).split(/\s+/));
-        expect(Math.max(...runs.map((run) => run.length))).toBeLessThanOrEqual(_MAX_UNBROKEN_CHARS);
+        expect(server.frames('Generate').map((frame) => frame.text)).toEqual([
+          `The digest is ${digest}.`,
+        ]);
       } finally {
         await engine.close();
       }
