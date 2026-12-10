@@ -30,6 +30,7 @@ import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
 
@@ -62,6 +63,143 @@ export interface DecisionModelOptions {
 
 // @public
 export type DecisionModels = 'zoom-decisions' | 'zoom-decisions-pro';
+
+// @public (undocumented)
+const DEFAULT_MODEL = "gemma-4";
+
+// @public (undocumented)
+const DEFAULT_URL = "wss://api.zoom.us/v2/ws/aiservices/voice-agent/live";
+
+// @public (undocumented)
+const DEFAULT_VOICE = "jenna";
+
+// @public
+type LLMProvider = 'zoom' | 'openai' | 'anthropic';
+
+declare namespace realtime {
+    export {
+        DEFAULT_MODEL,
+        DEFAULT_URL,
+        DEFAULT_VOICE,
+        RealtimeModel_2 as RealtimeModel,
+        RealtimeSession_3 as RealtimeSession,
+        SERVER_EVENT,
+        LLMProvider,
+        RealtimeModelOptions,
+        Voice_2 as Voice
+    }
+}
+
+// Warning: (ae-forgotten-export) The symbol "RealtimeModel_3" needs to be exported by the entry point index.d.ts
+//
+// @public
+class RealtimeModel_2 extends RealtimeModel_3 {
+    constructor(options?: RealtimeModelOptions);
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get provider(): string;
+    // @internal (undocumented)
+    _removeSession(session: RealtimeSession_3): void;
+    // (undocumented)
+    session(options?: llm.RealtimeSessionOptions): RealtimeSession_3;
+    updateOptions(options: {
+        voice?: Voice_2 | string;
+        toolChoice?: llm.ToolChoice | null;
+        vocabulary?: string[] | null;
+    }): void;
+    // Warning: (ae-forgotten-export) The symbol "ZoomOptions" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    _zoomOptions: ZoomOptions;
+}
+
+// @public
+interface RealtimeModelOptions {
+    apiKey?: string;
+    connOptions?: APIConnectOptions;
+    llmProvider?: LLMProvider;
+    model?: string;
+    providerHeaders?: Record<string, string>;
+    providerMetadata?: Record<string, unknown>;
+    reasoningEffort?: string;
+    responseTokenLimit?: number | 'inf';
+    toolChoice?: llm.ToolChoice | null;
+    url?: string;
+    vocabulary?: string[];
+    voice?: Voice_2 | string;
+}
+
+// Warning: (ae-forgotten-export) The symbol "RealtimeSession_2" needs to be exported by the entry point index.d.ts
+//
+// @public
+class RealtimeSession_3 extends RealtimeSession_2 {
+    constructor(realtimeModel: RealtimeModel_2, options?: llm.RealtimeSessionOptions);
+    // (undocumented)
+    clearAudio(): Promise<void>;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    commitAudio(): Promise<void>;
+    // (undocumented)
+    protected createChatCtxUpdateEvents(chatCtx: llm.ChatContext): Promise<(api_proto.ConversationItemCreateEvent | api_proto.ConversationItemDeleteEvent)[]>;
+    // (undocumented)
+    protected createSessionUpdateEvent(): api_proto.SessionUpdateEvent;
+    // (undocumented)
+    protected createToolsUpdateEvent(_tools: llm.ToolContext): api_proto.SessionUpdateEvent;
+    // (undocumented)
+    protected createWsConn(): Promise<WebSocket_2>;
+    // (undocumented)
+    generateReply(instructions?: string, options?: {
+        signal?: AbortSignal;
+        toolChoice?: llm.ToolChoice;
+        tools?: llm.ToolContext;
+    }): Promise<llm.GenerationCreatedEvent>;
+    // (undocumented)
+    protected handleError(event: api_proto.ErrorEvent): void;
+    // (undocumented)
+    protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void;
+    // (undocumented)
+    interrupt(): Promise<void>;
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // @internal
+    static _replyTimeoutMs: number;
+    // Warning: (ae-forgotten-export) The symbol "api_proto" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    sendEvent(event: api_proto.ClientEvent): void;
+    sessionId?: string;
+    // (undocumented)
+    get tools(): llm.ToolContext;
+    // (undocumented)
+    truncate(options: {
+        messageId: string;
+        audioEndMs: number;
+        modalities?: ('text' | 'audio')[];
+        audioTranscript?: string;
+    }): Promise<void>;
+    // (undocumented)
+    updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
+    // (undocumented)
+    updateInstructions(instructions: string): Promise<void>;
+    // (undocumented)
+    updateOptions(options: {
+        toolChoice?: llm.ToolChoice | null;
+        voice?: Voice_2 | string;
+        vocabulary?: string[] | null;
+    }): void;
+    // (undocumented)
+    _updateSession(instructions?: string, chatCtx?: llm.ChatContext, tools?: llm.ToolContext): Promise<void>;
+    // (undocumented)
+    updateTools(tools: llm.ToolContext): Promise<void>;
+}
+
+// @public
+const SERVER_EVENT = "zoom_server_event_received";
+
+// @public
+type Voice_2 = 'alex' | 'ariel' | 'ava' | 'brooke' | 'hazel' | 'jenna' | 'mark' | 'reid' | 'scott' | 'tony';
 
 // Warnings were encountered during analysis:
 //
