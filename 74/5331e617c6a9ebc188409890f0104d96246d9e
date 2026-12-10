@@ -1,0 +1,33 @@
+plugins/nvidia/src/connection.ts
+  s_1ffd2ec5b2f51e::t_6c8e683695621a 5-11,32-34,39,48,70-113,116-126
+plugins/nvidia/src/tts.ts
+  s_1ffd2ec5b2f51e::t_6c8e683695621a 7,10,38-42,112,209-210,271-272,333-335,354-355,361,363-364,367-368
+plugins/nvidia/src/stt.test.ts
+  s_1ffd2ec5b2f51e::t_bd5c1d11ec4f90 25,29,219-223,270-389
+  s_1ffd2ec5b2f51e::t_9e0bd23a18d9be 390
+agents/src/stt/stt.ts
+  s_1ffd2ec5b2f51e::t_6c8e683695621a 418-421,535-538
+  s_1ffd2ec5b2f51e::t_bab2e4f19843c8 539
+agents/etc/agents.api.md
+  s_1ffd2ec5b2f51e::t_63f34f059cb68e 7940
+plugins/nvidia/etc/agents-plugin-nvidia.api.md
+  s_1ffd2ec5b2f51e::t_63f34f059cb68e 38-39,79,132
+plugins/nvidia/src/stt.ts
+  s_1ffd2ec5b2f51e::t_6c8e683695621a 4,10,39-43,133,169-170,176,181,191-194,197-199,203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "745331e617c6a9ebc188409890f0104d96246d9e",
+  "prompts": {},
+  "sessions": {
+    "s_1ffd2ec5b2f51e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25b52-ca03-7c72-9887-d35f1a1907dc",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
