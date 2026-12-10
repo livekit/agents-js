@@ -133,7 +133,9 @@ export type ApiVersion = 'v1' | 'v1beta1';
 declare namespace beta {
     export {
         STT_3 as GeminiSTT,
+        GeminiSTTModels,
         STTOptions_2 as GeminiSTTOptions,
+        TranscriptionMode,
         GeminiTranslationModel,
         GeminiTranslationSession,
         GeminiTranslationModels,
@@ -241,6 +243,9 @@ export interface FileSearchOptions extends types.FileSearch {
     // (undocumented)
     fileSearchStoreNames: string[];
 }
+
+// @public
+type GeminiSTTModels = 'gemini-transcribe-live-1' | 'gemini-transcribe-1' | 'gemini-3.5-transcribe-live';
 
 // Warning: (ae-missing-release-tag) "GeminiTool" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -561,13 +566,15 @@ export type SpeechModels = 'long' | 'short' | 'telephony' | 'medical_dictation' 
 class STT_3 extends stt_2.STT {
     constructor(input?: Partial<STTOptions_2>);
     // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
     readonly label = "google.gemini.STT";
     // (undocumented)
     get model(): string;
     // (undocumented)
     get provider(): string;
     // (undocumented)
-    protected _recognize(): Promise<stt_2.SpeechEvent>;
+    protected _recognize(buffer: AudioFrame | AudioFrame[], abortSignal?: AbortSignal): Promise<stt_2.SpeechEvent>;
     // (undocumented)
     stream(options?: {
         language?: string;
@@ -588,6 +595,8 @@ interface STTOptions_2 {
     // (undocumented)
     customVocabulary?: string[];
     // (undocumented)
+    diarization: boolean;
+    // (undocumented)
     httpOptions?: types.HttpOptions;
     // (undocumented)
     language: string | null;
@@ -596,13 +605,17 @@ interface STTOptions_2 {
     // (undocumented)
     location?: string;
     // (undocumented)
-    model: string;
+    mode?: TranscriptionMode;
+    // (undocumented)
+    model: GeminiSTTModels | string;
     // (undocumented)
     project?: string;
     // (undocumented)
     sampleRate: number;
     // (undocumented)
     vertexai?: boolean;
+    // (undocumented)
+    wordTimestamps: boolean;
 }
 
 // Warning: (ae-missing-release-tag) "ToolCodeExecution" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -613,6 +626,9 @@ export class ToolCodeExecution extends GeminiTool {
     // (undocumented)
     toToolConfig(): types.Tool;
 }
+
+// @public
+type TranscriptionMode = 'verbatim' | 'smart';
 
 // Warning: (ae-forgotten-export) The symbol "tts_2" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "TTS" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -708,7 +724,7 @@ type Voice_2 = 'Achernar' | 'Achird' | 'Algenib' | 'Algieba' | 'Alnilam' | 'Aoed
 // Warnings were encountered during analysis:
 //
 // src/aiplatform_llm.ts:176:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
-// src/realtime/realtime_api.ts:381:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_api.ts:379:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
