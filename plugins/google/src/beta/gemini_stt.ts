@@ -163,9 +163,17 @@ function isAbugidaLetter(char: string): boolean {
 function wordKey(word: string): string {
   let start = 0;
   while (start < word.length && SENTENCE_PUNCTUATION.includes(word[start]!)) start++;
-  // a lone period before a letter or digit is part of the word (".NET" isn't "NET",
-  // ".5" isn't "5"); an ellipsis ("...and") still isn't
-  if (start === 1 && word[0] === '.' && /[\p{L}\p{N}]/u.test(word[1] ?? '')) start = 0;
+  // a period before a digit is part of the number, even after opening punctuation
+  // ("(.5)" isn't "(5)"), and a lone leading period before a letter is part of the word
+  // (".NET" isn't "NET"); an ellipsis before a word ("...and") still isn't
+  const next = word[start] ?? '';
+  if (
+    start > 0 &&
+    word[start - 1] === '.' &&
+    (/\p{Nd}/u.test(next) || (start === 1 && /\p{L}/u.test(next)))
+  ) {
+    start--;
+  }
   let end = word.length;
   while (end > start && SENTENCE_PUNCTUATION.includes(word[end - 1]!)) end--;
   return word.slice(start, end).toLocaleLowerCase();

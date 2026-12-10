@@ -368,6 +368,7 @@ describe('Gemini STT', () => {
     ['Yes. No. Yes. Yes.', 'Yes. Yes. Yes.', ''],
     ['Take 5 mg.', 'Take .5 mg.', '.5'],
     ['Use NET.', 'Use .NET.', '.NET.'],
+    ['Use a factor (5).', 'Use a factor (.5).', '(.5).'],
     ['and then', '...and then', ''],
     ['ខ្ញុំចង់', 'ខ្ញុំចង់ទៅ', 'ទៅ'],
     ['ကျွန်', 'ကျွန်သွား', 'သွား'],
