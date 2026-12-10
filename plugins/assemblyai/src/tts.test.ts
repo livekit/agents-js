@@ -1696,7 +1696,7 @@ describe('AssemblyAI TTS errors', () => {
           const engine = makeTts(server, { voice: 'clone', model });
           try {
             const error = await caught(() => speak(engine, ['Hello.'], 2));
-            expect(error.message.includes('model="assemblyai-tts-1"')).toBe(model === null);
+            expect(error.message.includes("model: 'assemblyai-tts-1'")).toBe(model === null);
             expect(server.sessions).toHaveLength(1);
           } finally {
             await engine.close();

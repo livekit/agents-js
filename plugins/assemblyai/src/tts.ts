@@ -40,7 +40,7 @@ const FLUSH_FRAME = JSON.stringify({ type: 'Flush' });
 const CANCEL_FRAME = JSON.stringify({ type: 'Cancel' });
 const NUM_CHANNELS = 1;
 const NOT_PAIRED_HINT =
-  'No `model` was set, so the session ran the server\'s default model; for a voice ready only on assemblyai-tts-1, set model="assemblyai-tts-1"';
+  "No `model` was set, so the session ran the server's default model; for a voice ready only on assemblyai-tts-1, pass `model: 'assemblyai-tts-1'`";
 const NO_SPACE_SCRIPT =
   /[\u3000-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
 const LANGUAGE_ALIASES: Record<string, string> = {
