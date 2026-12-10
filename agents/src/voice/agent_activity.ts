@@ -3711,11 +3711,14 @@ export class AgentActivity implements RecognitionHooks {
     let directToolCallsReply: DirectToolCallsReply = 'optional';
     const guardrail = this.agentSession._guardrail;
     if (guardrail) {
+      // the tools the reply below will have: generateReply adds the turn hooks' tools
+      const agentTools = this.tools;
+      const replyTools = this.agentSession._turnHooks?.onReplyGeneration(agentTools) ?? agentTools;
       const verdict = await guardrail._runUserTurnChecks({
         chatCtx,
         userMessage,
         eager: eagerEvaluations,
-        toolCtx: this.tools,
+        toolCtx: replyTools,
         directToolCalls: !(this.llm instanceof RealtimeModel),
       });
       if (verdict instanceof BlockResponse) {

@@ -27,6 +27,7 @@ import { AgentSession } from '../voice/agent_session.js';
 import type { EndOfTurnInfo } from '../voice/audio_recognition.js';
 import { FakeLLM } from '../voice/testing/fake_llm.js';
 import { UPDATE_TEMPLATE } from '../voice/tool_executor.js';
+import type { TurnHooks } from '../voice/turn_hooks.js';
 import { BlockResponse, DecisionGuardrail, SteerResponse } from './guardrail.js';
 
 initializeLogger({ pretty: false, level: 'silent' });
@@ -626,6 +627,38 @@ describe('DecisionGuardrail AgentSession integration', () => {
     await agent.greeted;
     expect(harness.runs).toEqual([]);
     expect(assistantMessages(session)).toEqual(['Unsteered.']);
+  });
+
+  it('checks a spoken steer against the tools the turn hooks add', async () => {
+    const pressed: string[] = [];
+    const pressKey = tool({
+      name: 'press_key',
+      description: 'Press a key on the phone keypad.',
+      parameters: z.object({ key: z.string() }),
+      execute: async ({ key }) => {
+        pressed.push(key);
+        return 'pressed';
+      },
+    });
+    const llm = new RecordingLLM([{ input: '"pressed"', content: 'Pressed it.' }]);
+    const session = await startSession(llm, orderAgent().agent);
+    // turn hooks that give the reply one more tool, as AMD's do for an IVR
+    const hooks: TurnHooks = {
+      replyInstructions: undefined,
+      gatesReplies: true,
+      onUserTurnCommitted: () => hooks,
+      onUserTurnCompleted: () => {},
+      onReplyGeneration: (tools) => new ToolContext([...tools.tools, pressKey]),
+      shouldReply: async () => true,
+      onAgentTurnCommitted: () => {},
+    };
+    session._turnHooks = hooks;
+    installSteer(session, new SteerResponse({ toolCalls: { press_key: { key: '1' } } }), 'block');
+    await runSpoken(session, 'press one for your order');
+
+    // the steer is checked against the tools the reply has, as a typed turn's is
+    expect(pressed).toEqual(['1']);
+    expect(assistantMessages(session)).toEqual(['Pressed it.']);
   });
 
   it('does not send direct calls to realtime models', async () => {
