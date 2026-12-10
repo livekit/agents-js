@@ -26,6 +26,39 @@ type ReplayBlock =
   | { type: 'thinking'; thinking: string; signature?: string }
   | { type: 'redacted_thinking'; data: string };
 
+// Voice generation assigns `<speech message id>/fnc_<index>` to each tool call.
+// A standalone SDK call carries its own item ID and does not require a saved transcript.
+function indexMiniMaxReplay(chatCtx: llm.ChatContext, key: string) {
+  const calls = new Map<string, llm.FunctionCall>();
+  const transcripts = new Map<string, llm.ChatMessage>();
+  const skipTranscripts = new Set<llm.ChatMessage>();
+  const turns = new Map<
+    string,
+    { blocks: ReplayBlock[]; wireText: string; useWireText?: boolean }
+  >();
+  for (const item of chatCtx.items) {
+    if (item.type === 'function_call') calls.set(item.callId, item);
+    if (item.type === 'message' && item.role === 'assistant') transcripts.set(item.id, item);
+  }
+  for (const call of calls.values()) {
+    const recorded = call.extra[key];
+    const blocks: ReplayBlock[] = Array.isArray(recorded) ? recorded : [];
+    if (!blocks.some((block) => block.type === 'tool_use' && block.id === call.callId)) continue;
+    const wireText = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    const speechId = /^(.*)\/fnc_\d+$/.exec(call.id)?.[1];
+    const transcript = speechId ? transcripts.get(speechId) : undefined;
+    const useWireText = speechId
+      ? Boolean(transcript && transcript.rawTextContent?.trim() === wireText.trim())
+      : undefined;
+    if (transcript && useWireText) skipTranscripts.add(transcript);
+    const turn = { blocks, wireText, useWireText };
+    // Calls can share timestamps and be inserted in completion order; index all members
+    // before rendering so the first encountered member emits the group exactly once.
+    for (const block of blocks) if (block.type === 'tool_use') turns.set(block.id, turn);
+  }
+  return { calls, turns, skipTranscripts };
+}
+
 async function userContentWithImages(chatCtx: llm.ChatContext) {
   const byMessage = new Map<llm.ChatMessage, Anthropic.ContentBlockParam[]>();
   for (const item of chatCtx.items) {
@@ -170,11 +203,10 @@ export class LLM extends llm.LLM {
   } {
     const system: Anthropic.TextBlockParam[] = [];
     const rawMessages: Anthropic.MessageParam[] = [];
-    const calls = new Map<string, llm.FunctionCall>();
-    if (this.#format === 'minimax') {
-      for (const item of chatCtx.items)
-        if (item.type === 'function_call') calls.set(item.callId, item);
-    }
+    const replay =
+      this.#format === 'minimax'
+        ? indexMiniMaxReplay(chatCtx, this.label() + ':' + this.model)
+        : undefined;
     const replayedCalls = new Set<string>();
     const toolBlock = (call: llm.FunctionCall): Anthropic.ToolUseBlockParam => ({
       type: 'tool_use',
@@ -185,6 +217,7 @@ export class LLM extends llm.LLM {
 
     for (const msg of chatCtx.items) {
       if (msg.type === 'message') {
+        if (replay?.skipTranscripts.has(msg)) continue;
         const textContent = msg.rawTextContent || '';
         if (msg.role === 'system' || msg.role === 'developer') {
           system.push({ type: 'text', text: textContent });
@@ -196,10 +229,8 @@ export class LLM extends llm.LLM {
         }
       } else if (msg.type === 'function_call') {
         if (replayedCalls.has(msg.callId)) continue;
-        const replay =
-          this.#format === 'minimax' ? msg.extra[this.label() + ':' + this.model] : undefined;
-        const blocks: ReplayBlock[] = Array.isArray(replay) ? replay : [];
-        if (!blocks.some((b) => b.type === 'tool_use' && b.id === msg.callId)) {
+        const turn = replay?.turns.get(msg.callId);
+        if (!turn) {
           rawMessages.push({ role: 'assistant', content: [toolBlock(msg)] });
           continue;
         }
@@ -207,16 +238,19 @@ export class LLM extends llm.LLM {
         // The voice pipeline stores spoken text separately from tool calls. Replace only
         // the matching transcript; an interrupted or manually edited transcript takes priority.
         const previous = rawMessages.at(-1);
-        let useWireText = true;
-        if (previous?.role === 'assistant' && typeof previous.content === 'string') {
-          const wireText = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('');
-          useWireText = previous.content === wireText;
+        let useWireText = turn.useWireText ?? true;
+        if (
+          turn.useWireText === undefined &&
+          previous?.role === 'assistant' &&
+          typeof previous.content === 'string'
+        ) {
+          useWireText = previous.content.trim() === turn.wireText.trim();
           if (useWireText) rawMessages.pop();
         }
         const content: Anthropic.ContentBlockParam[] = [];
-        for (const block of blocks) {
+        for (const block of turn.blocks) {
           if (block.type === 'tool_use') {
-            const call = calls.get(block.id);
+            const call = replay?.calls.get(block.id);
             if (call) {
               content.push(toolBlock(call));
               replayedCalls.add(call.callId);

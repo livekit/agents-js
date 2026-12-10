@@ -95,138 +95,169 @@ describe('MiniMax M4 compatibility', () => {
     expect(JSON.stringify(requests[2]?.messages)).not.toContain('part two');
   });
 
-  it('keeps Messages image order and returns opaque thinking and its signature before tool use', async () => {
-    const requests: Record<string, unknown>[] = [];
-    const client = {
-      baseURL: 'https://unused.invalid',
-      messages: {
-        create: async (request: Record<string, unknown>) => {
-          requests.push(request);
-          return (async function* () {
-            yield {
-              type: 'content_block_start',
-              index: 0,
-              content_block: { type: 'thinking', thinking: '' },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'thinking_delta', thinking: 'sample' },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'signature_delta', signature: 'opaque' },
-            };
-            yield { type: 'content_block_stop', index: 0 };
-            yield {
-              type: 'content_block_start',
-              index: 2,
-              content_block: { type: 'text', text: '' },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 2,
-              delta: { type: 'text_delta', text: 'Checking.' },
-            };
-            yield { type: 'content_block_stop', index: 2 };
-            yield {
-              type: 'content_block_start',
-              index: 3,
-              content_block: { type: 'redacted_thinking', data: 'sealed' },
-            };
-            yield { type: 'content_block_stop', index: 3 };
-            yield {
-              type: 'content_block_start',
-              index: 1,
-              content_block: { type: 'tool_use', id: 'c1', name: 'lookup', input: {} },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 1,
-              delta: { type: 'input_json_delta', partial_json: '{}' },
-            };
-            yield { type: 'content_block_stop', index: 1 };
-            yield {
-              type: 'content_block_start',
-              index: 5,
-              content_block: { type: 'text', text: '' },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 5,
-              delta: { type: 'text_delta', text: ' One more.' },
-            };
-            yield { type: 'content_block_stop', index: 5 };
-            yield {
-              type: 'content_block_start',
-              index: 6,
-              content_block: { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 6,
-              delta: { type: 'input_json_delta', partial_json: '{}' },
-            };
-            yield { type: 'content_block_stop', index: 6 };
+  it.each(['saved', 'out of order', 'trimmed', 'unheard', 'standalone'])(
+    'replays Messages blocks with %s tool history',
+    async (mode) => {
+      const tail = mode === 'trimmed' ? ' Back soon.  ' : ' Back soon.';
+      const requests: Record<string, unknown>[] = [];
+      const client = {
+        baseURL: 'https://unused.invalid',
+        messages: {
+          create: async (request: Record<string, unknown>) => {
+            requests.push(request);
+            return (async function* () {
+              yield {
+                type: 'content_block_start',
+                index: 0,
+                content_block: { type: 'thinking', thinking: '' },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'thinking_delta', thinking: 'sample' },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'signature_delta', signature: 'opaque' },
+              };
+              yield { type: 'content_block_stop', index: 0 };
+              yield {
+                type: 'content_block_start',
+                index: 2,
+                content_block: { type: 'text', text: '' },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 2,
+                delta: { type: 'text_delta', text: 'Checking.' },
+              };
+              yield { type: 'content_block_stop', index: 2 };
+              yield {
+                type: 'content_block_start',
+                index: 3,
+                content_block: { type: 'redacted_thinking', data: 'sealed' },
+              };
+              yield { type: 'content_block_stop', index: 3 };
+              yield {
+                type: 'content_block_start',
+                index: 1,
+                content_block: { type: 'tool_use', id: 'c1', name: 'lookup', input: {} },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 1,
+                delta: { type: 'input_json_delta', partial_json: '{}' },
+              };
+              yield { type: 'content_block_stop', index: 1 };
+              yield {
+                type: 'content_block_start',
+                index: 5,
+                content_block: { type: 'text', text: '' },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 5,
+                delta: { type: 'text_delta', text: ' One more.' },
+              };
+              yield { type: 'content_block_stop', index: 5 };
+              yield {
+                type: 'content_block_start',
+                index: 6,
+                content_block: { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 6,
+                delta: { type: 'input_json_delta', partial_json: '{}' },
+              };
+              yield { type: 'content_block_stop', index: 6 };
 
-            yield {
-              type: 'content_block_start',
-              index: 4,
-              content_block: { type: 'text', text: '' },
-            };
-            yield {
-              type: 'content_block_delta',
-              index: 4,
-              delta: { type: 'text_delta', text: ' Back soon.' },
-            };
-            yield { type: 'content_block_stop', index: 4 };
-          })();
-        },
-      },
-    } as unknown as NonNullable<AnthropicLLMOptions['client']>;
-    const model = new AnthropicLLM({ client, model: 'MiniMax-M4' });
-    const ctx = imageContext();
-    const { text, toolCalls } = await model.chat({ chatCtx: ctx }).collect();
-    expect(text).toBe('Checking. One more. Back soon.');
-    expect(requests[0]?.messages).toEqual([
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'first' },
-          { type: 'image', source: { type: 'url', url } },
-          { type: 'text', text: 'next' },
-          {
-            type: 'image',
-            source: { type: 'base64', media_type: 'image/png', data: 'cG5n', detail: 'high' },
+              yield {
+                type: 'content_block_start',
+                index: 4,
+                content_block: { type: 'text', text: '' },
+              };
+              yield {
+                type: 'content_block_delta',
+                index: 4,
+                delta: { type: 'text_delta', text: tail },
+              };
+              yield { type: 'content_block_stop', index: 4 };
+            })();
           },
+        },
+      } as unknown as NonNullable<AnthropicLLMOptions['client']>;
+      const model = new AnthropicLLM({ client, model: 'MiniMax-M4' });
+      const ctx = imageContext();
+      const { text, toolCalls } = await model.chat({ chatCtx: ctx }).collect();
+      expect(text).toBe('Checking. One more. Back soon.');
+      expect(requests[0]?.messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'first' },
+            { type: 'image', source: { type: 'url', url } },
+            { type: 'text', text: 'next' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: 'cG5n', detail: 'high' },
+            },
+          ],
+        },
+      ]);
+      // Generation creates /fnc_ IDs under a shared speech message ID before the voice
+      // pipeline commits calls in completion order. Standalone chat keeps the original IDs.
+      const isVoice = mode === 'unheard' || mode === 'out of order';
+      const calls = isVoice
+        ? toolCalls.map((call, index) =>
+            llm.FunctionCall.create({
+              id: 'speech-turn/fnc_' + index,
+              callId: call.callId,
+              args: call.args,
+              name: call.name,
+              createdAt: 1,
+              extra: call.extra,
+            }),
+          )
+        : toolCalls;
+      const saved =
+        mode === 'unheard' || mode === 'standalone'
+          ? undefined
+          : ctx.addMessage({
+              id: isVoice ? 'speech-turn' : undefined,
+              role: 'assistant',
+              content: text,
+            });
+      if (mode === 'out of order') {
+        addResults(ctx, calls.reverse(), ['c2', 'c1']);
+      } else {
+        addResults(ctx, calls, ['c1', 'c2']);
+      }
+      await model.chat({ chatCtx: ctx }).collect();
+      expect(requests[1]?.messages).toContainEqual({
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'sample', signature: 'opaque' },
+          ...(mode === 'unheard' ? [] : [{ type: 'text', text: 'Checking.' }]),
+          { type: 'redacted_thinking', data: 'sealed' },
+          { type: 'tool_use', id: 'c1', name: 'lookup', input: {} },
+          ...(mode === 'unheard' ? [] : [{ type: 'text', text: ' One more.' }]),
+          { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
+          ...(mode === 'unheard' ? [] : [{ type: 'text', text: tail }]),
         ],
-      },
-    ]);
-    const saved = ctx.addMessage({ role: 'assistant', content: text });
-    addResults(ctx, toolCalls, ['c1', 'c2']);
-    await model.chat({ chatCtx: ctx }).collect();
-    expect(requests[1]?.messages).toContainEqual({
-      role: 'assistant',
-      content: [
-        { type: 'thinking', thinking: 'sample', signature: 'opaque' },
-        { type: 'text', text: 'Checking.' },
-        { type: 'redacted_thinking', data: 'sealed' },
-        { type: 'tool_use', id: 'c1', name: 'lookup', input: {} },
-        { type: 'text', text: ' One more.' },
-        { type: 'tool_use', id: 'c2', name: 'lookup', input: {} },
-        { type: 'text', text: ' Back soon.' },
-      ],
-    });
-    await new AnthropicLLM({ client, model: 'MiniMax-M3' }).chat({ chatCtx: ctx }).collect();
-    expect(JSON.stringify(requests[2]?.messages)).not.toContain('opaque');
-    saved.content = ['Edited transcript.'];
-    await model.chat({ chatCtx: ctx }).collect();
-    const edited = JSON.stringify(requests[3]?.messages);
-    expect(edited).toContain('Edited transcript.');
-    expect(edited).not.toContain('Back soon.');
-    expect(edited).toContain('opaque');
-  });
+      });
+      await new AnthropicLLM({ client, model: 'MiniMax-M3' }).chat({ chatCtx: ctx }).collect();
+      expect(JSON.stringify(requests[2]?.messages)).not.toContain('opaque');
+      if (!saved) return;
+      saved.content = ['Edited transcript.'];
+      await model.chat({ chatCtx: ctx }).collect();
+      const edited = JSON.stringify(requests[3]?.messages);
+      expect(edited).toContain('Edited transcript.');
+      expect(edited).not.toContain('Back soon.');
+      expect(edited).toContain('opaque');
+    },
+  );
 
   it('rejects forced Messages tools before making a request and accepts automatic selection', async () => {
     const requests: Record<string, unknown>[] = [];
