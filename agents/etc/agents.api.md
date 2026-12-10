@@ -4496,7 +4496,7 @@ type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'goog
 type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
 
 // @public (undocumented)
-type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+type GoogleSTTModels = 'google/gemini-transcribe-live-1' | 'google/gemini-3.5-transcribe-live';
 
 // @public (undocumented)
 interface GoogleSTTOptions {

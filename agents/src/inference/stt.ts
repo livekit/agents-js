@@ -75,7 +75,9 @@ export type SpeechmaticsModels =
 
 export type InworldSTTModels = 'inworld/inworld-stt-1';
 
-export type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+export type GoogleSTTModels =
+  | 'google/gemini-transcribe-live-1'
+  | 'google/gemini-3.5-transcribe-live';
 
 export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
 
