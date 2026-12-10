@@ -24,6 +24,7 @@ import type { SpeechHandle } from './speech_handle.js';
 
 export enum AgentSessionEventTypes {
   UserInputTranscribed = 'user_input_transcribed',
+  UserTranscriptionTimeout = 'user_transcription_timeout',
   AgentStateChanged = 'agent_state_changed',
   UserStateChanged = 'user_state_changed',
   ConversationItemAdded = 'conversation_item_added',
@@ -37,6 +38,7 @@ export enum AgentSessionEventTypes {
   /** Audio EOT detector emitted a per-turn prediction. */
   EotPrediction = 'eot_prediction',
   Error = 'error',
+  /** Emitted after activity teardown, when the session is no longer running. */
   Close = 'close',
 }
 
@@ -54,10 +56,19 @@ export type ShutdownReason = CloseReason | string;
 
 export type SpeechSource = 'say' | 'generate_reply' | 'tool_response';
 
+/**
+ * A user state transition.
+ *
+ * `createdAt` records event creation time. For speech timing or latency measurements, use
+ * `speechTimestamp` when it is set, otherwise `createdAt`.
+ */
 export type UserStateChangedEvent = {
   type: 'user_state_changed';
   oldState: UserState;
   newState: UserState;
+  /** Unix time (ms) of user speech start or end, often backdated, when known. */
+  speechTimestamp?: number;
+  /** Unix time (ms) when this event was created, not the speech-boundary time. */
   createdAt: number;
 };
 
@@ -65,10 +76,12 @@ export const createUserStateChangedEvent = (
   oldState: UserState,
   newState: UserState,
   createdAt: number = Date.now(),
+  speechTimestamp?: number,
 ): UserStateChangedEvent => ({
   type: 'user_state_changed',
   oldState,
   newState,
+  speechTimestamp,
   createdAt,
 });
 
@@ -124,6 +137,30 @@ export const createUserInputTranscribedEvent = ({
   itemId,
   speakerId,
   language,
+  createdAt,
+});
+
+export type UserTranscriptionTimeoutEvent = {
+  type: 'user_transcription_timeout';
+  /** Total VAD-detected speech in the turn that produced no transcript, in milliseconds. */
+  speechDuration: number;
+  /** When VAD first detected speech for this untranscribed turn, in milliseconds since epoch. */
+  vadSpeechStartedAt: number;
+  createdAt: number;
+};
+
+export const createUserTranscriptionTimeoutEvent = ({
+  speechDuration,
+  vadSpeechStartedAt,
+  createdAt = Date.now(),
+}: {
+  speechDuration: number;
+  vadSpeechStartedAt: number;
+  createdAt?: number;
+}): UserTranscriptionTimeoutEvent => ({
+  type: 'user_transcription_timeout',
+  speechDuration,
+  vadSpeechStartedAt,
   createdAt,
 });
 
@@ -188,6 +225,19 @@ export type FunctionToolsExecutedEvent = {
   functionCalls: FunctionCall[];
   functionCallOutputs: FunctionCallOutput[];
   createdAt: number;
+  /** Whether any output in this batch asks the model to reply. */
+  readonly hasToolReply: boolean;
+  /** Whether a tool in this batch hands off to another agent that will start. */
+  readonly hasAgentHandoff: boolean;
+  /**
+   * Ask the model not to reply to this batch. Each output is still delivered, since a realtime
+   * model holds the call open until it is answered.
+   */
+  cancelToolReply(): void;
+  /** Keep the current agent: the handoff returned by a tool in this batch does not start. */
+  cancelAgentHandoff(): void;
+  /** @internal */
+  _handoffRequired: boolean;
 };
 
 export const createFunctionToolsExecutedEvent = ({
@@ -199,11 +249,31 @@ export const createFunctionToolsExecutedEvent = ({
   functionCallOutputs: FunctionCallOutput[];
   createdAt?: number;
 }): FunctionToolsExecutedEvent => {
+  // closure state, so the methods also work when destructured
+  let handoffRequired = false;
   return {
     type: 'function_tools_executed',
     functionCalls,
     functionCallOutputs,
     createdAt,
+    get _handoffRequired() {
+      return handoffRequired;
+    },
+    set _handoffRequired(value: boolean) {
+      handoffRequired = value;
+    },
+    get hasToolReply() {
+      return functionCallOutputs.some((output) => output.replyRequired);
+    },
+    get hasAgentHandoff() {
+      return handoffRequired;
+    },
+    cancelToolReply() {
+      for (const output of functionCallOutputs) output.replyRequired = false;
+    },
+    cancelAgentHandoff() {
+      handoffRequired = false;
+    },
   };
 };
 
@@ -438,6 +508,7 @@ export const createAgentFalseInterruptionEvent = ({
 
 export type AgentEvent =
   | UserInputTranscribedEvent
+  | UserTranscriptionTimeoutEvent
   | UserStateChangedEvent
   | AgentStateChangedEvent
   | MetricsCollectedEvent

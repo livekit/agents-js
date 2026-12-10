@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { log } from '@livekit/agents';
+import { APIStatusError, log } from '@livekit/agents';
 import {
   type APIConnectOptions,
   AnamException,
@@ -19,10 +19,6 @@ export class AnamAPI {
     private conn: APIConnectOptions = { maxRetry: 3, retryInterval: 2, timeout: 10 },
   ) {}
 
-  private get tokenPath(): string {
-    return '/v1/auth/session-token';
-  }
-
   private get startPath(): string {
     return '/v1/engine/session';
   }
@@ -38,40 +34,13 @@ export class AnamAPI {
     const logger = log().child({ module: 'AnamAPI' });
 
     for (let attempt = 0; attempt < maxRetry; attempt++) {
+      let statusCode: number | undefined;
       try {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           ...headersIn,
         };
-
-        const redactedHeaders: Record<string, string> = { ...headers };
-        if (redactedHeaders.Authorization) {
-          redactedHeaders.Authorization = 'Bearer ****';
-        }
-        const redactedBody = (() => {
-          if (body && typeof body === 'object') {
-            try {
-              const clone = { ...(body as Record<string, unknown>) } as Record<string, unknown>;
-              if ('livekitToken' in clone) clone.livekitToken = '****';
-              if ('sessionToken' in clone) clone.sessionToken = '****' as unknown as never;
-              return clone;
-            } catch {
-              return { note: 'unserializable body' };
-            }
-          }
-          return body;
-        })();
-
-        logger.debug(
-          {
-            url,
-            method: 'POST',
-            headers: redactedHeaders,
-            body: redactedBody,
-            attempt: attempt + 1,
-          },
-          'calling Anam API',
-        );
+        logger.debug({ path, attempt: attempt + 1 }, 'sending Anam API request');
 
         const res = await fetch(url, {
           method: 'POST',
@@ -80,38 +49,32 @@ export class AnamAPI {
           // simple timeout: rely on AbortController in real impl
         });
         if (!res.ok) {
-          const text = await res.text();
-          logger.error(
-            {
-              url,
-              method: 'POST',
-              headers: redactedHeaders,
-              body: redactedBody,
-              status: res.status,
-              response: text,
-            },
-            'Anam API request failed',
-          );
-          throw new AnamException(`Anam ${path} failed: ${res.status} ${text}`);
+          statusCode = res.status;
+          const text = await res.text().catch(() => undefined);
+          throw new AnamException('Anam API request failed', {
+            cause: new APIStatusError({
+              options: { statusCode, body: text === undefined ? null : { error: text } },
+            }),
+          });
         }
         const json = (await res.json()) as T;
-        logger.debug({ url }, 'Anam API request succeeded');
+        logger.debug({ path, statusCode: res.status }, 'Anam API request succeeded');
         return json;
       } catch (e) {
         lastErr = e;
-        if (attempt === maxRetry - 1) break;
+        const diagnostics = { attempt: attempt + 1, maxAttempts: maxRetry, statusCode };
+        const error = statusCode === undefined ? e : undefined;
+        if (attempt === maxRetry - 1) {
+          logger.error({ ...diagnostics, error }, 'Anam API request failed');
+          break;
+        }
         logger.warn(
           {
-            url,
-            method: 'POST',
-            body:
-              body && typeof body === 'object'
-                ? { ...(body as Record<string, unknown>), livekitToken: '****' }
-                : body,
-            error: (e as Error)?.message,
-            nextRetrySec: retryInterval,
+            ...diagnostics,
+            retryDelayMs: retryInterval * 1000,
+            error,
           },
-          'Anam API error, retrying',
+          'Anam API request failed; retrying',
         );
         await new Promise((r) => setTimeout(r, retryInterval * 1000));
       }
@@ -123,7 +86,7 @@ export class AnamAPI {
     return this.postWithHeaders<T>(path, body, { Authorization: `Bearer ${this.apiKey}` });
   }
 
-  createSessionToken(params: {
+  startSession(params: {
     personaConfig: PersonaConfig;
     livekitUrl?: string;
     livekitToken?: string;
@@ -174,14 +137,6 @@ export class AnamAPI {
       };
     }
 
-    return this.post<{ sessionToken: string }>(this.tokenPath, payload);
-  }
-
-  startEngineSession(params: { sessionToken: string }) {
-    return this.postWithHeaders<{ sessionId: string }>(
-      this.startPath,
-      {},
-      { Authorization: `Bearer ${params.sessionToken}` },
-    );
+    return this.post<{ sessionId: string }>(this.startPath, payload);
   }
 }

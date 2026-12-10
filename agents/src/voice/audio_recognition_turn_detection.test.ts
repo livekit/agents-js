@@ -22,17 +22,24 @@
  *
  * The stream-side request lifecycle lives in `inference/eot/base.test.ts`.
  */
-import { ParticipantKind } from '@livekit/rtc-node';
+import { type AudioFrame, ParticipantKind } from '@livekit/rtc-node';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BaseStreamingTurnDetector,
+  type BaseStreamingTurnDetectorOptions,
   BaseStreamingTurnDetectorStream,
+  type FlushSentinel,
   MIN_SILENCE_DURATION_MS,
+  type StreamingTurnDetectionTransport,
   type TurnDetectionEvent,
 } from '../inference/eot/base.js';
+import { ThresholdOptions, type TurnDetectorModel } from '../inference/eot/languages.js';
 import { type LanguageCode, asLanguageCode } from '../language.js';
 import { ChatContext } from '../llm/chat_context.js';
+import type { Logger } from '../log.js';
 import { initializeLogger } from '../log.js';
+import { type SpeechEvent, SpeechEventType } from '../stt/stt.js';
+import * as traceTypes from '../telemetry/trace_types.js';
 import { Future } from '../utils.js';
 import { type VAD, type VADEvent, VADEventType } from '../vad.js';
 import {
@@ -48,6 +55,7 @@ initializeLogger({ pretty: false, level: 'silent' });
 interface RecognitionInternals {
   speaking: boolean;
   isAgentSpeaking: boolean;
+  speechStartTime?: number;
   vad?: VAD;
   turnDetector?: _TurnDetector | BaseStreamingTurnDetector;
   turnDetectorStream?: BaseStreamingTurnDetectorStream;
@@ -56,6 +64,7 @@ interface RecognitionInternals {
   turnDetectorLatePredictionWarned: boolean;
   lastEmittedEotPrediction?: TurnDetectionEvent;
   lastSpeakingTime?: number;
+  userTurnStart?: number;
   lastLanguage?: LanguageCode;
   audioTranscript: string;
   audioInterimTranscript: string;
@@ -73,11 +82,18 @@ interface RecognitionInternals {
   updateLastLanguage: (language: LanguageCode, transcript: string) => void;
   updateTurnDetector: (detector: _TurnDetector | BaseStreamingTurnDetector | undefined) => void;
   clearUserTurn: () => void;
+  stt?: unknown;
+  sttPipeline?: { manualFlush: boolean; flush: () => boolean };
+  sttFlushRequested: boolean;
+  closeWakeController: AbortController;
+  logger: Logger;
+  onSTTEvent: (ev: SpeechEvent) => Promise<void>;
 }
 
 function makeHooks(): RecognitionHooks {
   return {
-    onInterruption: vi.fn(),
+    interruptionByAudioActivityEnabled: false,
+    onOverlapSpeech: vi.fn(),
     onBackchannelConfirmed: vi.fn(),
     onStartOfSpeech: vi.fn(),
     onVADInferenceDone: vi.fn(),
@@ -123,6 +139,10 @@ function makeRecognition(opts: Partial<AudioRecognitionOptions> = {}): {
  */
 function makeAudioStream(): BaseStreamingTurnDetectorStream {
   const stream = Object.create(BaseStreamingTurnDetectorStream.prototype);
+  Object.defineProperties(stream, {
+    model: { value: 'turn-detector-v1', writable: true },
+    provider: { value: 'livekit', writable: true },
+  });
   stream.supportsLanguage = vi.fn(async () => true);
   stream.unlikelyThreshold = vi.fn(async () => 0.5);
   // backchannel disabled by default (server sent no thresholds); the
@@ -132,6 +152,10 @@ function makeAudioStream(): BaseStreamingTurnDetectorStream {
   stream.predict = vi.fn(() => new Future<TurnDetectionEvent>());
   stream.cancelInference = vi.fn();
   stream.flush = vi.fn();
+  stream.onStartOfAgentSpeech = vi.fn();
+  stream.onEndOfAgentSpeech = vi.fn();
+  stream.onEndOfUserSpeech = vi.fn();
+  stream.onStartOfUserSpeech = vi.fn();
   return stream as BaseStreamingTurnDetectorStream;
 }
 
@@ -139,6 +163,63 @@ function makeAudioDetector(stream: BaseStreamingTurnDetectorStream): BaseStreami
   const detector = Object.create(BaseStreamingTurnDetector.prototype);
   detector.stream = vi.fn(() => stream);
   return detector as BaseStreamingTurnDetector;
+}
+
+class TurnStartTransport implements StreamingTurnDetectionTransport {
+  turnStarts: number[] = [];
+  private stream?: BaseStreamingTurnDetectorStream;
+
+  attach(stream: BaseStreamingTurnDetectorStream): void {
+    this.stream = stream;
+  }
+  async run(): Promise<void> {
+    await this.stream?._drainAudioChannel();
+  }
+  runInference(): void {}
+  async pushFrame(_frame: AudioFrame): Promise<void> {}
+  onStartOfTurn(elapsed: number): void {
+    this.turnStarts.push(elapsed);
+  }
+  async flush(_sentinel: FlushSentinel): Promise<void> {}
+  detach(): void {}
+}
+
+class TurnStartDetector extends BaseStreamingTurnDetector {
+  get model(): TurnDetectorModel {
+    return 'turn-detector-v1-mini';
+  }
+  stream(): BaseStreamingTurnDetectorStream {
+    throw new Error('unused');
+  }
+}
+
+function makeRecordingStream(): {
+  stream: BaseStreamingTurnDetectorStream;
+  transport: TurnStartTransport;
+} {
+  const opts: BaseStreamingTurnDetectorOptions = {
+    sampleRate: 16000,
+    thresholds: new ThresholdOptions('turn-detector-v1-mini', {}),
+  };
+  const transport = new TurnStartTransport();
+  return {
+    stream: new BaseStreamingTurnDetectorStream({
+      detector: new TurnStartDetector(opts),
+      opts,
+      transport,
+    }),
+    transport,
+  };
+}
+
+async function finishTurnStarts(
+  stream: BaseStreamingTurnDetectorStream,
+  transport: TurnStartTransport,
+): Promise<number[]> {
+  stream.endInput();
+  await flush();
+  await flush();
+  return transport.turnStarts;
 }
 
 /** A resolved prediction future, as if the transport already answered. */
@@ -315,6 +396,144 @@ function runScriptedVad(internals: RecognitionInternals): {
     },
   };
 }
+
+describe('VAD task lifecycle', () => {
+  it('ends speech when the VAD task closes mid-speech', async () => {
+    const { internals, hooks } = makeRecognition();
+    const vad = runScriptedVad(internals);
+
+    await vad.feed(startOfSpeech());
+    expect(internals.speaking).toBe(true);
+
+    await vad.stop();
+
+    expect(hooks.onEndOfSpeech).toHaveBeenCalledWith(undefined, expect.any(Number));
+    expect(internals.speaking).toBe(false);
+  });
+});
+
+describe('Turn detector speech lifecycle', () => {
+  it('forwards agent speech boundaries', async () => {
+    const { recognition, internals } = makeRecognition();
+    const stream = makeAudioStream();
+    internals.turnDetectorStream = stream;
+
+    await recognition.onStartOfAgentSpeech(10_000);
+    await recognition.onEndOfAgentSpeech(12_000);
+
+    expect(stream.onStartOfAgentSpeech).toHaveBeenCalledWith(10_000);
+    expect(stream.onEndOfAgentSpeech).toHaveBeenCalledWith(12_000);
+  });
+
+  it.each([true, false])(
+    'ends agent speech when detaching a stream (speaking=%s)',
+    async (speaking) => {
+      const { recognition, internals } = makeRecognition();
+      const stream = makeAudioStream();
+      internals.turnDetectorStream = stream;
+      if (speaking) await recognition.onStartOfAgentSpeech(10_000);
+
+      expect(recognition.detachTurnDetector()).toBe(stream);
+      expect(stream.onEndOfAgentSpeech).toHaveBeenCalledTimes(speaking ? 1 : 0);
+    },
+  );
+
+  it('forwards the backdated user end and every resumed onset', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const { internals } = makeRecognition();
+    const stream = makeAudioStream();
+    internals.turnDetectorStream = stream;
+    const vad = runScriptedVad(internals);
+    try {
+      await vad.feed(startOfSpeech());
+      await vad.feed(endOfSpeech());
+      now.mockReturnValue(11_000);
+      await vad.feed(startOfSpeech());
+
+      expect(stream.onEndOfUserSpeech).toHaveBeenCalledWith(9700);
+      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(1, 9500, { newTurn: true });
+      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(2, 10_500, { newTurn: false });
+    } finally {
+      vi.restoreAllMocks();
+      await vad.stop();
+    }
+  });
+
+  it('starts the turn again for a reply after a backchannel', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const { recognition, internals } = makeRecognition();
+    const { stream, transport } = makeRecordingStream();
+    internals.turnDetectorStream = stream;
+    const vad = runScriptedVad(internals);
+    try {
+      await recognition.onStartOfAgentSpeech(9000);
+      now.mockReturnValue(10_000);
+      await vad.feed(startOfSpeech());
+      now.mockReturnValue(11_000);
+      await vad.feed(endOfSpeech());
+      await recognition.onEndOfAgentSpeech(11_500);
+      now.mockReturnValue(13_000);
+      await vad.feed(startOfSpeech());
+
+      expect(await finishTurnStarts(stream, transport)).toEqual([1000, 1000]);
+    } finally {
+      vi.restoreAllMocks();
+      await vad.stop();
+      await stream.aclose();
+    }
+  });
+
+  it('keeps the start when the reply began over agent speech', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const { recognition, internals } = makeRecognition();
+    const { stream, transport } = makeRecordingStream();
+    internals.turnDetectorStream = stream;
+    const vad = runScriptedVad(internals);
+    try {
+      await recognition.onStartOfAgentSpeech(9000);
+      now.mockReturnValue(10_000);
+      await vad.feed(startOfSpeech());
+      await recognition.onEndOfAgentSpeech(9700);
+      now.mockReturnValue(11_000);
+      await vad.feed(endOfSpeech());
+      now.mockReturnValue(13_000);
+      await vad.feed(startOfSpeech());
+
+      expect(await finishTurnStarts(stream, transport)).toEqual([1000]);
+    } finally {
+      vi.restoreAllMocks();
+      await vad.stop();
+      await stream.aclose();
+    }
+  });
+
+  it('keeps one turn after a handoff detaches during agent speech', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const old = makeRecognition();
+    const recording = makeRecordingStream();
+    old.internals.turnDetectorStream = recording.stream;
+    await old.recognition.onStartOfAgentSpeech(9000);
+    now.mockReturnValue(10_000);
+
+    const next = makeRecognition();
+    next.internals.turnDetectorStream = old.recognition.detachTurnDetector();
+    const vad = runScriptedVad(next.internals);
+    try {
+      now.mockReturnValue(11_000);
+      await vad.feed(startOfSpeech());
+      now.mockReturnValue(12_000);
+      await vad.feed(endOfSpeech());
+      now.mockReturnValue(13_000);
+      await vad.feed(startOfSpeech());
+
+      expect(await finishTurnStarts(recording.stream, recording.transport)).toEqual([1000]);
+    } finally {
+      vi.restoreAllMocks();
+      await vad.stop();
+      await recording.stream.aclose();
+    }
+  });
+});
 
 describe('TestResumedSpeechAbortsCommit', () => {
   it('cancels the in-flight bounce when VAD start-of-speech arrives during endpointing', async () => {
@@ -550,19 +769,59 @@ describe('TestBackchannelOpportunityEmit', () => {
 
 describe('TestPredictionFutureLifecycle', () => {
   it('silence tick starts a request once', async () => {
-    const { internals } = makeRecognition();
+    const { internals, hooks } = makeRecognition();
     const stream = makeAudioStream();
     internals.turnDetectorStream = stream;
     internals.turnDetector = makeAudioDetector(stream);
     internals.speaking = true;
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'assistant', content: 'How can I help?' });
+    hooks.retrieveChatCtx = () => chatCtx;
 
     const vad = runScriptedVad(internals);
     try {
       await vad.feed(inferenceDone(0, 300));
       await vad.feed(inferenceDone(0, 400));
 
-      expect(predictMock(stream).mock.calls.length).toBe(1);
+      expect(predictMock(stream)).toHaveBeenCalledOnce();
+      expect(predictMock(stream)).toHaveBeenCalledWith(chatCtx);
       expect(internals.turnDetectorPredictionFut).toBeDefined();
+    } finally {
+      await vad.stop();
+    }
+  });
+
+  it('reports every user speech start while preserving the turn start across VAD bursts', async () => {
+    const { internals } = makeRecognition();
+    const stream = makeAudioStream();
+    internals.turnDetectorStream = stream;
+    internals.turnDetector = makeAudioDetector(stream);
+    const vad = runScriptedVad(internals);
+    try {
+      await vad.feed(startOfSpeech());
+      const turnStart = internals.userTurnStart;
+      await vad.feed(endOfSpeech());
+      await vad.feed(startOfSpeech());
+      expect(internals.userTurnStart).toBe(turnStart);
+      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(1, turnStart, { newTurn: true });
+      expect(stream.onStartOfUserSpeech).toHaveBeenNthCalledWith(2, internals.speechStartTime, {
+        newTurn: false,
+      });
+    } finally {
+      await vad.stop();
+    }
+  });
+
+  it('keeps the detector count when a turn has no known start', async () => {
+    const { internals } = makeRecognition();
+    const stream = makeAudioStream();
+    internals.turnDetectorStream = stream;
+    internals.turnDetector = makeAudioDetector(stream);
+    const vad = runScriptedVad(internals);
+    try {
+      await vad.feed(endOfSpeech());
+      expect(internals.userTurnStart).toBeDefined();
+      expect(stream.onStartOfUserSpeech).not.toHaveBeenCalled();
     } finally {
       await vad.stop();
     }
@@ -704,8 +963,13 @@ describe('TestPredictionFutureLifecycle', () => {
   it('predict timeout signals fallback and drops the future', async () => {
     const { internals, hooks } = makeRecognition();
     const stream = makeAudioStream();
+    const debug = vi.fn();
+    internals.logger = { debug, warn: vi.fn(), error: vi.fn() } as unknown as Logger;
     internals.turnDetectorStream = stream;
     internals.turnDetector = makeAudioDetector(stream);
+    cancelInferenceMock(stream).mockImplementation(() => {
+      Object.defineProperty(stream, 'model', { value: 'turn-detector-v1-mini' });
+    });
     // A pending future that never resolves → times out at predictionTimeout.
     internals.turnDetectorPredictionFut = new Future<TurnDetectionEvent>();
 
@@ -719,6 +983,13 @@ describe('TestPredictionFutureLifecycle', () => {
     expect(hooks.onEotPrediction).not.toHaveBeenCalled();
     expect(stream.unlikelyThreshold).not.toHaveBeenCalled();
     expect(hooks.onEndOfTurn).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        [traceTypes.ATTR_EOU_MODEL]: 'turn-detector-v1',
+        [traceTypes.ATTR_EOU_PROVIDER]: 'livekit',
+      }),
+      'eot prediction',
+    );
   });
 
   it('commit flushes the stream and marks the turn flushed', async () => {
@@ -800,4 +1071,199 @@ describe('TestVadMinSilenceRequirement', () => {
     expect(internals.turnDetectorStream).toBeUndefined();
     expect((detector.stream as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0);
   });
+});
+
+describe('TestSTTFlushAtEOT', () => {
+  /** A VAD-based recognition whose STT finalizes only when flushed, with interim text pending. */
+  function flushRecognition(probability = 0.9, maxEndpointingDelay = 500) {
+    const made = makeRecognition({ maxEndpointingDelay });
+    const { internals } = made;
+    const flushMock = vi.fn(() => true);
+    internals.stt = vi.fn();
+    internals.sttPipeline = { manualFlush: true, flush: flushMock };
+    internals.audioInterimTranscript = 'hello there';
+    internals.lastSpeakingTime = Date.now();
+    const stream = makeAudioStream();
+    internals.turnDetectorStream = stream;
+    internals.turnDetector = makeAudioDetector(stream);
+    internals.turnDetectorPredictionFut = resolvedPrediction(probability).fut;
+    return { ...made, stream, flushMock };
+  }
+
+  function textDetector(probability: number | Error): _TurnDetector {
+    return {
+      model: 'fake',
+      provider: 'fake',
+      supportsLanguage: vi.fn(async () => true),
+      unlikelyThreshold: vi.fn(async () => 0.5),
+      predictEndOfTurn: vi.fn(async () => {
+        if (probability instanceof Error) throw probability;
+        return probability;
+      }),
+    };
+  }
+
+  async function settle(internals: RecognitionInternals): Promise<void> {
+    await internals.bounceEOUTask?.result.catch(() => {});
+  }
+
+  it('flushes on a positive prediction before the final and does not commit an empty turn', async () => {
+    const { internals, hooks, flushMock } = flushRecognition();
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    await settle(internals);
+    expect(flushMock).toHaveBeenCalledOnce();
+    expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+
+    internals.audioTranscript = 'hello there';
+    internals.audioInterimTranscript = '';
+    internals.runEOUDetection(ChatContext.empty(), 'stt');
+    await settle(internals);
+    expect(hooks.onEndOfTurn).toHaveBeenCalledOnce();
+    expect(flushMock).toHaveBeenCalledOnce();
+  });
+
+  it('flushes on a negative prediction before the maximum delay', async () => {
+    const { internals, hooks, flushMock } = flushRecognition(0.1, 300);
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(flushMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(flushMock).toHaveBeenCalledOnce(), { timeout: 200 });
+    expect(internals.bounceEOUTask?.done).toBe(false);
+    expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+
+    // a final re-enters detection but keeps the same maximum deadline
+    internals.audioTranscript = 'hello there';
+    internals.audioInterimTranscript = '';
+    internals.runEOUDetection(ChatContext.empty(), 'stt');
+    await settle(internals);
+    expect(flushMock).toHaveBeenCalledOnce();
+    expect(hooks.onEndOfTurn).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the delayed flush when speech resumes', async () => {
+    const { internals, hooks, flushMock } = flushRecognition(0.1, 100);
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    const pending = internals.bounceEOUTask;
+    await flush();
+    const vad = runScriptedVad(internals);
+    try {
+      await vad.feed(startOfSpeech());
+    } finally {
+      await vad.stop();
+    }
+    await pending?.result.catch(() => {});
+    await new Promise((r) => setTimeout(r, 100));
+    expect(flushMock).not.toHaveBeenCalled();
+    expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+  });
+
+  it('runs a text detector on final text only', async () => {
+    const { internals, flushMock } = flushRecognition();
+    const detector = textDetector(0.9);
+    internals.turnDetector = detector;
+    internals.turnDetectorStream = undefined;
+    internals.audioTranscript = 'first sentence';
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    await settle(internals);
+    const chatCtx = (detector.predictEndOfTurn as ReturnType<typeof vi.fn>).mock
+      .calls[0]![0] as ChatContext;
+    expect(chatCtx.items.at(-1)).toMatchObject({ role: 'user', content: ['first sentence'] });
+    expect(detector.predictEndOfTurn).toHaveBeenCalledOnce();
+    expect(flushMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['', 'ghost interim'])(
+    'flushes without committing the interim when the final is missing (%j)',
+    async (interim) => {
+      const { internals, hooks, flushMock } = flushRecognition(0.9, 6000);
+      const detector = textDetector(0.9);
+      internals.turnDetector = detector;
+      internals.turnDetectorStream = undefined;
+      internals.audioInterimTranscript = interim;
+      internals.runEOUDetection(ChatContext.empty(), 'vad');
+      await vi.waitFor(() => expect(internals.bounceEOUTask?.done).toBe(true), { timeout: 100 });
+      expect(detector.predictEndOfTurn).not.toHaveBeenCalled();
+      expect(flushMock).toHaveBeenCalledOnce();
+      expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('waits for a transcript when the STT does not need flushing', () => {
+    const { internals, flushMock } = flushRecognition();
+    internals.sttPipeline!.manualFlush = false;
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    expect(internals.bounceEOUTask).toBeUndefined();
+    expect(flushMock).not.toHaveBeenCalled();
+  });
+
+  it('anchors the delayed flush to the end of speech', async () => {
+    const { internals, hooks, flushMock } = flushRecognition(0.1, 6000);
+    internals.lastSpeakingTime = Date.now() - 2800;
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      expect(flushMock).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(flushMock).toHaveBeenCalledOnce(), { timeout: 300 });
+      expect(internals.bounceEOUTask?.done).toBe(false);
+      expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+    } finally {
+      await internals.bounceEOUTask?.cancelAndWait().catch(() => {});
+    }
+  });
+
+  it('cancels the delayed flush on close', async () => {
+    const { internals, hooks, flushMock } = flushRecognition(0.1);
+    internals.runEOUDetection(ChatContext.empty(), 'vad');
+    await flush();
+    internals.closeWakeController.abort();
+    await settle(internals);
+    expect(flushMock).not.toHaveBeenCalled();
+    expect(hooks.onEndOfTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(['timeout', 'missing', 'language', 'threshold', 'error'] as const)(
+    'keeps the minimum endpointing delay when the prediction is unavailable (%s)',
+    async (unavailable) => {
+      const { internals, hooks, stream, flushMock } = flushRecognition(0.9, 6000);
+      internals.audioTranscript = 'hello there';
+      internals.audioInterimTranscript = '';
+      if (unavailable === 'timeout') {
+        internals.turnDetectorPredictionFut = new Future<TurnDetectionEvent>();
+      } else if (unavailable === 'missing') {
+        internals.turnDetectorPredictionFut = undefined;
+      } else if (unavailable === 'language') {
+        stream.supportsLanguage = vi.fn(async () => false);
+      } else if (unavailable === 'threshold') {
+        stream.unlikelyThreshold = vi.fn(async () => undefined);
+      } else {
+        internals.turnDetector = textDetector(new Error('test failure'));
+        internals.turnDetectorStream = undefined;
+      }
+      internals.runEOUDetection(ChatContext.empty(), 'vad');
+      await vi.waitFor(() => expect(internals.bounceEOUTask?.done).toBe(true), { timeout: 200 });
+      expect(flushMock).toHaveBeenCalledOnce();
+      expect(hooks.onEndOfTurn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([SpeechEventType.INTERIM_TRANSCRIPT, SpeechEventType.PREFLIGHT_TRANSCRIPT])(
+    'does not restart detection on non-final text (%s)',
+    async (type) => {
+      const { recognition, internals } = flushRecognition(0.1);
+      const run = vi.spyOn(recognition as never, 'runEOUDetection');
+      await internals.onSTTEvent({
+        type,
+        alternatives: [
+          {
+            language: asLanguageCode('en'),
+            text: 'hello there',
+            startTime: 0,
+            endTime: 0,
+            confidence: 1,
+          },
+        ],
+      });
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
 });

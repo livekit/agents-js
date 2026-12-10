@@ -53,7 +53,27 @@ export interface RealtimeModelOptions {
   noInputPokeSec?: number;
   noInputPokeText?: string;
   noInputEndConversationSec?: number;
+  phonicModel?: 'phonic_v0_5' | 'phonic_v1' | 'phonic_v1_1';
+  websocketTimeoutSec?: number;
+  intelligenceLevel?: Phonic.ConfigOptions['intelligence_level'];
+  isWelcomeMessageInterruptible?: boolean;
+  vadPrebufferDurationMs?: number;
+  vadMinSpeechDurationMs?: number;
+  vadMinSilenceDurationMs?: number;
+  vadThreshold?: number;
+  enableAssistantBackchannel?: boolean;
+  assistantBackchannelAggressiveness?: number;
+  pronunciationDictionary?: Phonic.ConfigOptions['pronunciation_dictionary'];
+  templateVariables?: Phonic.ConfigOptions['template_variables'];
+  enableRedaction?: boolean;
+  enableWatermarking?: boolean;
+  mcpServers?: string[];
+  observabilityIntegrations?: Phonic.ConfigOptions['observability_integrations'];
+  configurationEndpoint?: Phonic.ConfigOptions['configuration_endpoint'];
   additionalParams?: NonNullable<Phonic.ConfigOptions['additional_params']>;
+  externalId?: string;
+  dataRetentionPolicy?: Phonic.ConfigOptions['data_retention_policy'];
+  externalStoragePolicy?: Phonic.ConfigOptions['external_storage_policy'];
   configsForTools?: PhonicToolConfig[];
   /** @deprecated Use `configsForTools` with `forbid_speech_after_tool_call` per tool instead. */
   forbidSpeechAfterToolCall?: string[];
@@ -61,6 +81,35 @@ export interface RealtimeModelOptions {
   /** Set by `updateInstructions` via `voice.Agent` rather than the RealtimeModel constructor */
   instructions?: string;
 }
+
+/**
+ * Phonic config fields that can be changed mid-session via `RealtimeModel.updateOptions` /
+ * `RealtimeSession.updateOptions` — every field is optional so an update carries only what changes.
+ * Connection-level fields (`apiKey`, `model`, `connOptions`, `baseUrl`), fields fixed for the
+ * conversation (`externalId`, `dataRetentionPolicy`, `externalStoragePolicy`) and `instructions`
+ * (managed through the Agent handoff) are excluded.
+ */
+export type PhonicConfig = Partial<
+  Omit<
+    RealtimeModelOptions,
+    | 'apiKey'
+    | 'model'
+    | 'connOptions'
+    | 'baseUrl'
+    | 'externalId'
+    | 'dataRetentionPolicy'
+    | 'externalStoragePolicy'
+    | 'instructions'
+  >
+>;
+
+// Phonic's built-in tools, referenced by name in `phonicTools`. A configsForTools entry for one of
+// these carries its built-in config (below) so it is sent to Phonic as an inline object, not a name.
+const BUILT_IN_TOOL_NAMES = new Set([
+  'choose_not_to_respond',
+  'keypad_input',
+  'natural_conversation_ending',
+]);
 
 /**
  * Per-tool behavior overrides for `configsForTools` (see README). `name` is required; every other
@@ -72,11 +121,38 @@ export interface PhonicToolConfig {
   require_speech_before_tool_call?: boolean;
   forbid_speech_after_tool_call?: boolean;
   forbid_tool_call_after_speech?: boolean;
+  allow_tool_chaining?: boolean;
+  // Built-in tools only (set on the matching `phonicTools` entry):
+  respond_after_sec?: number; // choose_not_to_respond: seconds to wait before a follow-up (or omit)
+  speech_before_tool_call?: string; // keypad_input / natural_conversation_ending: required|optional|suppressed
+}
+
+function toPhonicToolDefinition(tool: llm.FunctionTool): Phonic.ResponsesToolDefinition {
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: llm.toJsonSchema(tool.parameters) as Phonic.ToolParametersJsonSchema,
+  };
+}
+
+/**
+ * Convert LiveKit function tools to Phonic Responses API definitions.
+ *
+ * The returned values contain schemas only; executable functions remain in the
+ * `ToolContext` for the caller to invoke when Phonic returns a tool call.
+ */
+export function toPhonicToolDefinitions(
+  toolContext: llm.ToolContext,
+): Phonic.ResponsesToolDefinition[] {
+  return toolContext.flatten().filter(llm.isFunctionTool).map(toPhonicToolDefinition);
 }
 
 export class RealtimeModel extends llm.RealtimeModel {
   /** @internal */
   _options: RealtimeModelOptions;
+
+  /** @internal the live session, used to forward mid-session `updateOptions` calls */
+  _activeSession?: RealtimeSession;
 
   get model(): string {
     return this._options.model;
@@ -171,9 +247,95 @@ export class RealtimeModel extends llm.RealtimeModel {
        */
       noInputEndConversationSec?: number;
       /**
+       * Phonic model version. Defaults server-side to `phonic_v0_5` when omitted; `phonic_v1` /
+       * `phonic_v1_1` select newer versions.
+       */
+      phonicModel?: 'phonic_v0_5' | 'phonic_v1' | 'phonic_v1_1';
+      /**
+       * Seconds of inactivity before the Phonic websocket is closed
+       */
+      websocketTimeoutSec?: number;
+      /**
+       * Model intelligence level, `standard` or `high`
+       */
+      intelligenceLevel?: Phonic.ConfigOptions['intelligence_level'];
+      /**
+       * When false, the welcome message cannot be interrupted by the user
+       */
+      isWelcomeMessageInterruptible?: boolean;
+      /**
+       * Voice-activity-detection prebuffer duration, in milliseconds
+       */
+      vadPrebufferDurationMs?: number;
+      /**
+       * Minimum speech duration for VAD, in milliseconds
+       */
+      vadMinSpeechDurationMs?: number;
+      /**
+       * Minimum silence duration for VAD, in milliseconds
+       */
+      vadMinSilenceDurationMs?: number;
+      /**
+       * Voice-activity-detection threshold
+       */
+      vadThreshold?: number;
+      /**
+       * When true, the assistant produces backchannel responses (e.g. "mm-hmm") while the user speaks
+       */
+      enableAssistantBackchannel?: boolean;
+      /**
+       * How aggressively the assistant backchannels. Only applies when `enableAssistantBackchannel` is true
+       */
+      assistantBackchannelAggressiveness?: number;
+      /**
+       * List of `{ word, pronunciation }` entries; words must be unique
+       */
+      pronunciationDictionary?: Phonic.ConfigOptions['pronunciation_dictionary'];
+      /**
+       * Variables substituted into the system prompt and welcome message
+       */
+      templateVariables?: Phonic.ConfigOptions['template_variables'];
+      /**
+       * When true, PII/PHI is redacted from transcripts and bleeped from audio after the conversation ends
+       */
+      enableRedaction?: boolean;
+      /**
+       * When true, embeds an inaudible provenance watermark in the agent's generated audio. Adds a very small amount of latency
+       */
+      enableWatermarking?: boolean;
+      /**
+       * Names of pre-configured MCP servers to make available to the assistant. Names must be unique
+       */
+      mcpServers?: string[];
+      /**
+       * Observability integrations to forward traces to (currently `braintrust`)
+       */
+      observabilityIntegrations?: Phonic.ConfigOptions['observability_integrations'];
+      /**
+       * Endpoint the agent calls to fetch per-conversation configuration. Pass `null` to disable
+       */
+      configurationEndpoint?: Phonic.ConfigOptions['configuration_endpoint'];
+      /**
        * Additional runtime parameters forwarded to Phonic
        */
       additionalParams?: NonNullable<Phonic.ConfigOptions['additional_params']>;
+      /**
+       * Your own identifier for the conversation (e.g. a call or session ID), stored on the Phonic
+       * conversation so you can look it up later
+       */
+      externalId?: string;
+      /**
+       * When Phonic deletes the conversation's transcripts and audio. Set `zero_data_retention` to
+       * true to retain nothing, or to false with a `delete_after_hours` for `transcripts` and
+       * `audio_recordings` (`null` = never delete). Defaults to the Phonic agent's policy
+       */
+      dataRetentionPolicy?: Phonic.ConfigOptions['data_retention_policy'];
+      /**
+       * Name of an external storage policy in the project that the conversation's transcripts and
+       * audio are delivered to (your own bucket). Requires zero data retention. Pass `null` to
+       * disable. Defaults to the Phonic agent's policy
+       */
+      externalStoragePolicy?: Phonic.ConfigOptions['external_storage_policy'];
       /**
        * Per-tool behavior overrides, one `PhonicToolConfig` per tool (keyed by `name`); omitted
        * fields fall back to the plugin defaults. See the README for the available fields.
@@ -214,6 +376,18 @@ export class RealtimeModel extends llm.RealtimeModel {
       throw new Error('Phonic API key is required. Provide apiKey or set PHONIC_API_KEY.');
     }
 
+    // Phonic rejects this combination at conversation start. A policy inherited from the Phonic
+    // agent is only known server-side, so this catches the case where both are passed here.
+    if (
+      options.externalStoragePolicy &&
+      options.dataRetentionPolicy &&
+      !options.dataRetentionPolicy.zero_data_retention
+    ) {
+      throw new Error(
+        'externalStoragePolicy requires dataRetentionPolicy with zero_data_retention: true',
+      );
+    }
+
     let defaultLanguage = options.defaultLanguage;
     let additionalLanguages = options.additionalLanguages;
     if (
@@ -247,7 +421,27 @@ export class RealtimeModel extends llm.RealtimeModel {
       noInputPokeSec: options.noInputPokeSec,
       noInputPokeText: options.noInputPokeText,
       noInputEndConversationSec: options.noInputEndConversationSec,
+      phonicModel: options.phonicModel,
+      websocketTimeoutSec: options.websocketTimeoutSec,
+      intelligenceLevel: options.intelligenceLevel,
+      isWelcomeMessageInterruptible: options.isWelcomeMessageInterruptible,
+      vadPrebufferDurationMs: options.vadPrebufferDurationMs,
+      vadMinSpeechDurationMs: options.vadMinSpeechDurationMs,
+      vadMinSilenceDurationMs: options.vadMinSilenceDurationMs,
+      vadThreshold: options.vadThreshold,
+      enableAssistantBackchannel: options.enableAssistantBackchannel,
+      assistantBackchannelAggressiveness: options.assistantBackchannelAggressiveness,
+      pronunciationDictionary: options.pronunciationDictionary,
+      templateVariables: options.templateVariables,
+      enableRedaction: options.enableRedaction,
+      enableWatermarking: options.enableWatermarking,
+      mcpServers: options.mcpServers,
+      observabilityIntegrations: options.observabilityIntegrations,
+      configurationEndpoint: options.configurationEndpoint,
       additionalParams: options.additionalParams,
+      externalId: options.externalId,
+      dataRetentionPolicy: options.dataRetentionPolicy,
+      externalStoragePolicy: options.externalStoragePolicy,
       configsForTools: options.configsForTools,
       forbidSpeechAfterToolCall: options.forbidSpeechAfterToolCall,
       onConversationCreated: options.onConversationCreated,
@@ -258,8 +452,8 @@ export class RealtimeModel extends llm.RealtimeModel {
 
     if (options.forbidSpeechAfterToolCall) {
       log().warn(
-        '`forbidSpeechAfterToolCall` is deprecated and will be removed in a future release; ' +
-          'set `forbid_speech_after_tool_call` per tool via `configsForTools` instead.',
+        { hint: 'set forbid_speech_after_tool_call per tool via configsForTools' },
+        'forbidSpeechAfterToolCall is deprecated',
       );
     }
   }
@@ -267,8 +461,25 @@ export class RealtimeModel extends llm.RealtimeModel {
   /**
    * Create a new realtime session
    */
-  session(): RealtimeSession {
-    return new RealtimeSession(this);
+  session(options?: llm.RealtimeSessionOptions): RealtimeSession {
+    const session = new RealtimeSession(this, options);
+    this._activeSession = session;
+    return session;
+  }
+
+  /**
+   * Change Phonic config fields on the active session mid-conversation (e.g. switch `defaultLanguage`
+   * when advancing to the next task). Applied immediately via a Phonic `reset`. When the default
+   * language changes and `additionalLanguages` isn't set, the previous default is rotated into
+   * `additionalLanguages` (and the new default removed) so the language set stays intact — the API
+   * rejects a default that also appears there. No-op (with a warning) when there is no active session.
+   */
+  updateOptions(config: PhonicConfig): void {
+    if (!this._activeSession) {
+      log().warn('Phonic updateOptions called but there is no active session');
+      return;
+    }
+    this._activeSession.updateOptions(config);
   }
 
   async close(): Promise<void> {}
@@ -291,7 +502,10 @@ export class RealtimeSession extends llm.RealtimeSession {
   private _tools: llm.ToolContext = llm.ToolContext.empty();
   private _chatCtx = llm.ChatContext.empty();
 
+  private phonicModel: RealtimeModel;
   private options: RealtimeModelOptions;
+  // Per session, not in the options object that the model and its sessions share.
+  private instructions?: string;
   private bstream: AudioByteStream;
   private inputResampler?: AudioResampler;
   private inputResamplerInputRate?: number;
@@ -304,6 +518,10 @@ export class RealtimeSession extends llm.RealtimeSession {
   #logger = log();
   private closed = false;
   private configSent = false;
+  // Caller audio pushed before the config is sent, flushed right after it. Phonic queues audio that
+  // arrives after the config until the conversation is ready, so nothing said at startup is lost.
+  private pendingAudio: Phonic.AudioChunkPayload[] = [];
+  private optionsResetScheduled = false;
   private instructionsReady = new Future<void>();
   private toolsReady = new Future<void>();
   private closedFuture = new Future<void, never>();
@@ -317,19 +535,40 @@ export class RealtimeSession extends llm.RealtimeSession {
   private systemPromptPostfix = '';
   private pendingUserText?: string;
 
-  constructor(realtimeModel: RealtimeModel) {
+  constructor(realtimeModel: RealtimeModel, sessionOptions?: llm.RealtimeSessionOptions) {
     super(realtimeModel);
+    this.phonicModel = realtimeModel;
     this.options = realtimeModel._options;
 
     this.client = new PhonicClient({
       apiKey: this.options.apiKey,
       baseUrl: this.options.baseUrl,
+      reconnectConversationOnAbnormalDisconnect: true,
     });
     this.bstream = new AudioByteStream(
       PHONIC_INPUT_SAMPLE_RATE,
       PHONIC_NUM_CHANNELS,
       (PHONIC_INPUT_SAMPLE_RATE * PHONIC_INPUT_FRAME_MS) / 1000,
     );
+
+    // Phonic sends its config after it has the instructions and the tools. Seeded options are the
+    // whole initial config, so tools left out start empty. Phonic has no default instructions, so
+    // without them connect() waits for updateInstructions().
+    // The updates below apply before connect() starts, because config is not sent yet.
+    if (
+      sessionOptions?.instructions !== undefined ||
+      sessionOptions?.chatCtx !== undefined ||
+      sessionOptions?.tools !== undefined
+    ) {
+      if (sessionOptions.chatCtx !== undefined) {
+        void this.updateChatCtx(sessionOptions.chatCtx);
+      }
+      if (sessionOptions.instructions !== undefined) {
+        void this.updateInstructions(sessionOptions.instructions);
+      }
+      void this.updateTools(sessionOptions.tools ?? llm.ToolContext.empty());
+    }
+
     this.connectTask = this.connect().catch((error: unknown) => {
       const normalizedError = asError(error);
       this.emitError(normalizedError, false);
@@ -347,11 +586,11 @@ export class RealtimeSession extends llm.RealtimeSession {
   async updateInstructions(instructions: string): Promise<void> {
     if (this.configSent) {
       this.#logger.warn(
-        'updateInstructions called after config was already sent. Phonic does not support updating instructions mid-session.',
+        'updateInstructions called after config was already sent. Phonic does not support updating instructions mid-session',
       );
       return;
     }
-    this.options.instructions = instructions;
+    this.instructions = instructions;
     this.instructionsReady.resolve();
   }
 
@@ -361,7 +600,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         const turnHistory = this.buildTurnHistory(chatCtx);
         if (turnHistory) {
           this.#logger.debug(
-            'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions.',
+            'updateChatCtx called with messages prior to config being sent to Phonic. Including conversation state in system instructions',
           );
           this.systemPromptPostfix = CONVERSATION_HISTORY_PREFIX + turnHistory;
         }
@@ -382,20 +621,26 @@ export class RealtimeSession extends llm.RealtimeSession {
       const item = chatCtx.getById(itemId);
       if (item?.type === 'function_call_output' && this.pendingToolCallIds.has(item.callId)) {
         this.pendingToolCallIds.delete(item.callId);
-        this.#logger.info(`Sending tool call output for ${item.name} (call_id: ${item.callId})`);
+        this.#logger.info({ toolName: item.name, callId: item.callId }, 'sending tool call output');
         this.socket?.sendToolCallOutput({
           type: 'tool_call_output',
           tool_call_id: item.callId,
           output: item.output,
         });
         sentToolCallOutput = true;
-        if (item.name && this.configsForTools.get(item.name)?.forbid_speech_after_tool_call) {
+        if (
+          !item.replyRequired ||
+          (item.name && this.configsForTools.get(item.name)?.forbid_speech_after_tool_call)
+        ) {
           forbidSpeech = true;
         }
       }
       if (item?.type === 'message') {
         if ((item.role === 'system' || item.role === 'developer') && item.rawTextContent) {
-          this.#logger.debug(`Sending add system message: ${item.rawTextContent}`);
+          this.#logger.debug(
+            { 'lk.pii.system_message': item.rawTextContent },
+            'sending add system message',
+          );
           this.socket?.sendAddSystemMessage({
             type: 'add_system_message',
             system_message: item.rawTextContent,
@@ -405,7 +650,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
         // Only treat a user message as text input when it's appended at the tail of the context.
         if (item.role === 'user' && itemId === lastItemId && item.rawTextContent) {
-          this.#logger.debug(`Received user text input: ${item.rawTextContent}`);
+          this.#logger.debug({ 'lk.pii.text': item.rawTextContent }, 'received user text input');
           this.pendingUserText = item.rawTextContent;
           bufferedUserText = true;
         }
@@ -416,7 +661,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     if (!sentToolCallOutput && !sentAddSystemMessage && !bufferedUserText) {
       this.#logger.warn(
-        'updateChatCtx called but no new tool call outputs to send. Phonic does not support general chat context updates.',
+        'updateChatCtx called but no new tool call outputs to send. Phonic does not support general chat context updates',
       );
     }
     // Skip opening a new assistant turn when the tool forbids speech after its call:
@@ -430,7 +675,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   async updateTools(tools: llm.ToolContext): Promise<void> {
     if (this.configSent) {
       this.#logger.warn(
-        'updateTools called after config was already sent. Phonic does not support updating tools mid-session.',
+        'updateTools called after config was already sent. Phonic does not support updating tools mid-session',
       );
       return;
     }
@@ -471,15 +716,43 @@ export class RealtimeSession extends llm.RealtimeSession {
             },
           },
           tool_call_output_timeout_ms: TOOL_CALL_OUTPUT_TIMEOUT_MS,
-          // fixed, not configurable: the plugin does not support tool chaining or tool calls
-          // during agent speech within the RealtimeSession generations framework
+          // fixed, not configurable: the plugin does not support tool calls during agent speech
           wait_for_speech_before_tool_call: true,
-          allow_tool_chaining: false,
           require_speech_before_tool_call: cfg?.require_speech_before_tool_call ?? false,
+          allow_tool_chaining: cfg?.allow_tool_chaining ?? false,
           forbid_speech_after_tool_call: cfg?.forbid_speech_after_tool_call ?? false,
           forbid_tool_call_after_speech: cfg?.forbid_tool_call_after_speech ?? false,
         };
       });
+  }
+
+  // A phonicTools entry: an inline built-in object when it's a built-in with a config in
+  // configsForTools (so respond_after_sec / speech_before_tool_call reach Phonic), else the bare name
+  // (which uses the tool's default config).
+  private serializePhonicTools(): Phonic.ToolDefinition[] {
+    return (this.options.phonicTools ?? []).map((name): Phonic.ToolDefinition => {
+      if (!BUILT_IN_TOOL_NAMES.has(name)) return name;
+      const cfg = this.configsForTools.get(name);
+      if (name === 'choose_not_to_respond') {
+        if (cfg?.respond_after_sec === undefined) return name;
+        return {
+          type: 'built_in',
+          name,
+          tool_config: { respond_after_sec: cfg.respond_after_sec },
+        };
+      }
+      // keypad_input, natural_conversation_ending. name is a string here (not narrowed to the
+      // literal union), so cast it to the built-in name type; the config is passed through as-is.
+      if (cfg?.speech_before_tool_call === undefined) return name;
+      return {
+        type: 'built_in',
+        name: name as Phonic.BuiltInToolDefinition.Name,
+        tool_config: {
+          speech_before_tool_call:
+            cfg.speech_before_tool_call as Phonic.BuiltInToolConfig['speech_before_tool_call'],
+        },
+      };
+    });
   }
 
   override async _updateSession(
@@ -493,7 +766,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
     await this.readyToStart.await;
     if (instructions !== undefined) {
-      this.options.instructions = instructions;
+      this.instructions = instructions;
     }
     if (tools !== undefined) {
       this._tools = tools.copy();
@@ -503,24 +776,31 @@ export class RealtimeSession extends llm.RealtimeSession {
       this._chatCtx = chatCtx.copy();
     }
 
-    let systemPrompt = this.options.instructions ?? '';
-    if (chatCtx !== undefined) {
-      const history = this.buildTurnHistory(chatCtx);
-      if (history) {
-        systemPrompt += CONVERSATION_HISTORY_PREFIX + history;
-      }
+    this.sendMidSessionReset();
+  }
+
+  /**
+   * Rebuild the Phonic config from the current options, instructions, tools and conversation
+   * history and send a `reset`, so a mid-session change (an Agent handoff via `_updateSession`
+   * or a config change via `updateOptions`) takes effect. No-op if the socket isn't open yet.
+   */
+  private sendMidSessionReset(): void {
+    let systemPrompt = this.instructions ?? '';
+    const history = this.buildTurnHistory(this._chatCtx);
+    if (history) {
+      systemPrompt += CONVERSATION_HISTORY_PREFIX + history;
     }
 
     this.closeCurrentGeneration({ interrupted: true });
     this.pendingUserText = undefined;
 
     const toolsPayload: Phonic.ToolDefinition[] = [
-      ...(this.options.phonicTools ?? []),
+      ...this.serializePhonicTools(),
       ...this.toolDefinitions,
     ];
 
     if (this.socket) {
-      this.#logger.info('Sending mid-session reset to Phonic');
+      this.#logger.info('sending mid-session reset to Phonic');
       this.socket.sendReset({
         type: 'reset',
         config: this.buildConfigOptions({ systemPrompt, toolsPayload }),
@@ -528,12 +808,75 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  updateOptions(_options: { toolChoice?: llm.ToolChoice | null }): void {
-    this.#logger.warn('updateOptions is not supported by the Phonic realtime model.');
+  /**
+   * Change Phonic config fields mid-session (e.g. `defaultLanguage`, `voice`, `boostedKeywords`,
+   * no-input-poke settings). Only the fields you pass are changed and applied immediately by sending
+   * a Phonic `reset`; fields left unset keep their current values. Instructions are driven by the
+   * Agent handoff (`updateInstructions`) and aren't accepted here. `toolChoice` (the base
+   * `updateOptions` param, sent by the framework) is not supported by Phonic and is ignored.
+   *
+   * Typically driven by `RealtimeModel.updateOptions(config)` around a task advance to switch the
+   * language (or any other field) for the next reply. When the default language changes and the
+   * caller doesn't set `additionalLanguages`, the previous default is rotated into
+   * `additionalLanguages` (and the new default removed) so the language set stays intact — the API
+   * rejects a default that also appears in `additionalLanguages`.
+   */
+  updateOptions(options: PhonicConfig & { toolChoice?: llm.ToolChoice | null }): void {
+    // toolChoice is the base updateOptions param (the framework sends it every turn); Phonic does
+    // not support it and ignores it. Every other field is an optional config change.
+    const { toolChoice: _toolChoice, ...config } = options;
+    if (this.closed || Object.keys(config).length === 0) {
+      return;
+    }
+
+    if (
+      config.defaultLanguage !== undefined &&
+      config.defaultLanguage !== this.options.defaultLanguage &&
+      config.additionalLanguages === undefined
+    ) {
+      const previousDefaultLanguage = this.options.defaultLanguage;
+      config.additionalLanguages = [
+        ...(previousDefaultLanguage !== undefined ? [previousDefaultLanguage] : []),
+        ...(this.options.additionalLanguages ?? []),
+      ].filter((lang, i, arr) => lang !== config.defaultLanguage && arr.indexOf(lang) === i);
+    }
+    let changed = false;
+    const opts = this.options as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(config)) {
+      if (opts[key] !== value) {
+        opts[key] = value;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    // Tool-related fields are cached in configsForTools/toolDefinitions; rebuild them so the reset
+    // carries the new tool behavior rather than the previously-serialized one.
+    if (
+      'configsForTools' in config ||
+      'forbidSpeechAfterToolCall' in config ||
+      'phonicTools' in config
+    ) {
+      this.toolDefinitions = this.buildToolDefinitions(this._tools);
+    }
+
+    if (!this.configSent || this.optionsResetScheduled) return;
+    // updateOptions is synchronous; coalesce into a single background reset (the options are already
+    // applied, so the latest reset carries them).
+    this.optionsResetScheduled = true;
+    void this.readyToStart.await
+      .then(() => {
+        this.optionsResetScheduled = false;
+        if (!this.closed) this.sendMidSessionReset();
+      })
+      .catch((error) => {
+        this.optionsResetScheduled = false;
+        this.#logger.error({ error }, 'Phonic updateOptions mid-session reset failed');
+      });
   }
 
   pushAudio(frame: AudioFrame): void {
-    if (this.closed || !this.readyToStart.done) {
+    if (this.closed) {
       return;
     }
 
@@ -545,7 +888,8 @@ export class RealtimeSession extends llm.RealtimeSession {
           audio: bytes.toString('base64'),
         };
 
-        if (!this.socket) {
+        if (!this.configSent || !this.socket) {
+          this.pendingAudio.push(payload);
           continue;
         }
         this.socket.sendAudioChunk(payload);
@@ -555,8 +899,11 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   async generateReply(
     instructions?: string,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; toolChoice?: llm.ToolChoice; tools?: llm.ToolContext } = {},
   ): Promise<llm.GenerationCreatedEvent> {
+    if (options.tools !== undefined) {
+      this.#logger.warn('per-response tools is not supported by Phonic Realtime API, ignoring');
+    }
     if (this.closed) {
       return Promise.reject(new Error('session is closed'));
     }
@@ -627,25 +974,29 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   async commitAudio(): Promise<void> {
-    this.#logger.warn('commitAudio is not supported by the Phonic realtime model.');
+    this.#logger.warn('commitAudio is not supported by the Phonic realtime model');
   }
   async clearAudio(): Promise<void> {
-    this.#logger.warn('clearAudio is not supported by the Phonic realtime model.');
+    this.#logger.warn('clearAudio is not supported by the Phonic realtime model');
   }
 
   async interrupt(): Promise<void> {
     this.#logger.warn(
-      'interrupt() is not supported by Phonic realtime model. User interruptions are automatically handled by Phonic.',
+      'interrupt() is not supported by Phonic realtime model. User interruptions are automatically handled by Phonic',
     );
   }
 
   async truncate(_options: { messageId: string; audioEndMs: number; audioTranscript?: string }) {
-    this.#logger.warn('truncate is not supported by the Phonic realtime model.');
+    this.#logger.warn('truncate is not supported by the Phonic realtime model');
   }
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.phonicModel._activeSession === this) {
+      this.phonicModel._activeSession = undefined;
+    }
     this.closedFuture.resolve();
+    this.pendingAudio = [];
     this.instructionsReady.resolve();
     this.toolsReady.resolve();
     this.readyToStart.resolve();
@@ -691,7 +1042,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     await this.toolsReady.await;
     if (this.closed) return;
 
-    if (this.options.instructions === undefined) {
+    if (this.instructions === undefined) {
       this.emitError(
         new Error('Instructions are required to start a conversation with Phonic.'),
         false,
@@ -704,10 +1055,14 @@ export class RealtimeSession extends llm.RealtimeSession {
       type: 'config',
       model: this.options.model as Phonic.ConfigPayload['model'],
       ...this.buildConfigOptions({
-        systemPrompt: this.options.instructions + this.systemPromptPostfix,
-        toolsPayload: [...(this.options.phonicTools ?? []), ...this.toolDefinitions],
+        systemPrompt: this.instructions + this.systemPromptPostfix,
+        toolsPayload: [...this.serializePhonicTools(), ...this.toolDefinitions],
       }),
     });
+    for (const payload of this.pendingAudio) {
+      this.socket.sendAudioChunk(payload);
+    }
+    this.pendingAudio = [];
   }
 
   private handleServerMessage(message: ServerEvent): void {
@@ -752,7 +1107,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         break;
       case 'conversation_created':
         this.conversationId = message.conversation_id;
-        this.#logger.info(`Phonic Conversation began with ID: ${this.conversationId}`);
+        this.#logger.info({ conversationId: this.conversationId }, 'Phonic conversation started');
         this.options.onConversationCreated?.(this.conversationId);
         break;
       case 'tool_call_interrupted':
@@ -776,7 +1131,7 @@ export class RealtimeSession extends llm.RealtimeSession {
      * we only process the chunks when the assistant is speaking to align with the generations model, whereby new streams are created for each turn.
      */
     if (this.currentGeneration === undefined && message.text) {
-      this.#logger.debug('Starting new generation due to text in audio chunk');
+      this.#logger.debug('starting new generation due to text in audio chunk');
       this.startNewAssistantTurn({ userInitiated: false });
     }
 
@@ -842,7 +1197,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.pendingToolCallIds.add(message.tool_call_id);
 
     if (this.currentGeneration === undefined) {
-      this.#logger.warn('Encountered tool call but no active generation. Starting new turn.');
+      this.#logger.warn('encountered tool call but no active generation. Starting new turn');
       this.startNewAssistantTurn({ userInitiated: false });
     }
 
@@ -853,14 +1208,16 @@ export class RealtimeSession extends llm.RealtimeSession {
         args: JSON.stringify(message.parameters),
       }),
     );
-    // At most 1 tool call is supported per turn due to `toolChaining: false`, allowing us to close the generation
+    // Close the generation after the tool call. With allow_tool_chaining enabled, any chained
+    // follow-up call arrives as a new generation.
     this.closeCurrentGeneration({ interrupted: false });
   }
 
   private handleToolCallInterrupted(message: Phonic.ToolCallInterruptedPayload): void {
     this.pendingToolCallIds.delete(message.tool_call_id);
-    this.#logger.warn(
-      `Tool call for ${message.tool_name} (call_id: ${message.tool_call_id}) was cancelled due to user interruption.`,
+    this.#logger.info(
+      { toolName: message.tool_name, callId: message.tool_call_id },
+      'tool call was cancelled after user interruption',
     );
   }
 
@@ -974,6 +1331,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     toolsPayload: Phonic.ToolDefinition[];
   }): Phonic.ConfigOptions {
     return {
+      phonic_model: this.options.phonicModel,
       agent: this.options.phonicAgent,
       project: this.options.project,
       welcome_message: this.options.welcomeMessage,
@@ -1001,7 +1359,26 @@ export class RealtimeSession extends llm.RealtimeSession {
       no_input_poke_sec: this.options.noInputPokeSec,
       no_input_poke_text: this.options.noInputPokeText,
       no_input_end_conversation_sec: this.options.noInputEndConversationSec,
+      websocket_timeout_sec: this.options.websocketTimeoutSec,
+      intelligence_level: this.options.intelligenceLevel,
+      is_welcome_message_interruptible: this.options.isWelcomeMessageInterruptible,
+      vad_prebuffer_duration_ms: this.options.vadPrebufferDurationMs,
+      vad_min_speech_duration_ms: this.options.vadMinSpeechDurationMs,
+      vad_min_silence_duration_ms: this.options.vadMinSilenceDurationMs,
+      vad_threshold: this.options.vadThreshold,
+      enable_assistant_backchannel: this.options.enableAssistantBackchannel,
+      assistant_backchannel_aggressiveness: this.options.assistantBackchannelAggressiveness,
+      pronunciation_dictionary: this.options.pronunciationDictionary,
+      template_variables: this.options.templateVariables,
+      enable_redaction: this.options.enableRedaction,
+      enable_watermarking: this.options.enableWatermarking,
+      mcp_servers: this.options.mcpServers,
+      observability_integrations: this.options.observabilityIntegrations,
+      configuration_endpoint: this.options.configurationEndpoint,
       additional_params: this.options.additionalParams,
+      external_id: this.options.externalId,
+      data_retention_policy: this.options.dataRetentionPolicy,
+      external_storage_policy: this.options.externalStoragePolicy,
       stream_ahead_of_real_time: true,
     };
   }

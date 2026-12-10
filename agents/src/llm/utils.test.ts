@@ -5,6 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { log } from '../log.js';
 import {
   AgentHandoffItem,
   ChatContext,
@@ -13,9 +14,10 @@ import {
   FunctionCallOutput,
   type ImageContent,
 } from './chat_context.js';
-import { ToolContext, tool } from './tool_context.js';
+import { ToolContext, ToolResult, tool } from './tool_context.js';
 import {
   ThinkingTokenFilter,
+  _computeLCS,
   computeChatCtxDiff,
   executeToolCall,
   formatChatHistory,
@@ -67,6 +69,44 @@ function createChatContext(messages: ChatMessage[]): ChatContext {
     ctx.items.push(message);
   }
   return ctx;
+}
+
+function dpLCSLength(oldIds: string[], newIds: string[]): number {
+  const dp = Array.from({ length: oldIds.length + 1 }, () => Array(newIds.length + 1).fill(0));
+  for (let i = 1; i <= oldIds.length; i++) {
+    for (let j = 1; j <= newIds.length; j++) {
+      dp[i]![j] =
+        oldIds[i - 1] === newIds[j - 1]
+          ? dp[i - 1]![j - 1]! + 1
+          : Math.max(dp[i - 1]![j]!, dp[i]![j - 1]!);
+    }
+  }
+  return dp[oldIds.length]![newIds.length]!;
+}
+
+function isSubsequence(subsequence: string[], sequence: string[]): boolean {
+  let at = 0;
+  for (const item of sequence) {
+    if (item === subsequence[at]) at++;
+  }
+  return at === subsequence.length;
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed + 1;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+}
+
+function sample<T>(values: T[], length: number, random: () => number): T[] {
+  const shuffled = [...values];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+  }
+  return shuffled.slice(0, length);
 }
 
 function createImageContent(
@@ -406,9 +446,193 @@ describe('executeToolCall', () => {
     expect(JSON.parse(result.output)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
     expect(JSON.parse(toolCall.args)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
   });
+
+  it('should use defaults for null non-nullable arguments', async () => {
+    const count = tool({
+      name: 'count',
+      description: 'count',
+      parameters: z.object({ arg1: z.string(), count: z.number().default(5) }),
+      execute: async ({ count }) => count,
+    });
+
+    const result = await executeToolCall(
+      FunctionCall.create({
+        callId: 'call-default-1',
+        name: 'count',
+        args: '{"arg1":"test","count":null}',
+      }),
+      new ToolContext([count]),
+    );
+
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.output)).toBe(5);
+  });
+
+  it('should use defaults for nested null sentinels across schema shapes', async () => {
+    const setPrefs = tool({
+      name: 'setPrefs',
+      description: 'set preferences',
+      parameters: z.object({
+        prefs: z.object({ color: z.string().default('red'), note: z.string().nullable() }),
+        children: z.record(z.string(), z.object({ x: z.number().default(1) })),
+        pair: z.tuple([z.string(), z.object({ x: z.number().default(1) })]),
+      }),
+      execute: async ({ prefs, children, pair }) => ({ prefs, children, pair }),
+    });
+
+    const result = await executeToolCall(
+      FunctionCall.create({
+        callId: 'call-default-2',
+        name: 'setPrefs',
+        args: JSON.stringify({
+          prefs: { color: null, note: null },
+          children: { k: { x: null } },
+          pair: ['k', { x: null }],
+        }),
+      }),
+      new ToolContext([setPrefs]),
+    );
+
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.output)).toEqual({
+      prefs: { color: 'red', note: null },
+      children: { k: { x: 1 } },
+      pair: ['k', { x: 1 }],
+    });
+  });
+
+  it('should reject null for required arguments without defaults', async () => {
+    const required = tool({
+      name: 'required',
+      description: 'required',
+      parameters: z.object({ arg1: z.string() }),
+      execute: async ({ arg1 }) => arg1,
+    });
+
+    const result = await executeToolCall(
+      FunctionCall.create({
+        callId: 'call-required-1',
+        name: 'required',
+        args: '{"arg1":null}',
+      }),
+      new ToolContext([required]),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.output).toMatch(/Arguments parsing failed/);
+  });
+
+  it('should preserve a genuine null for a nullable defaulted argument', async () => {
+    const maybe = tool({
+      name: 'maybe',
+      description: 'maybe',
+      parameters: z.object({ n: z.number().nullable().default(3) }),
+      execute: async ({ n }) => n,
+    });
+
+    const result = await executeToolCall(
+      FunctionCall.create({
+        callId: 'call-nullable-1',
+        name: 'maybe',
+        args: '{"n":null}',
+      }),
+      new ToolContext([maybe]),
+    );
+
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.output)).toBe(null);
+  });
+
+  it('should accept an argument named "default"', async () => {
+    const configure = tool({
+      name: 'configure',
+      description: 'configure',
+      parameters: z.object({ default: z.string(), retries: z.number().default(2) }),
+      execute: async (args) => args,
+    });
+
+    const result = await executeToolCall(
+      FunctionCall.create({
+        callId: 'call-default-name-1',
+        name: 'configure',
+        args: '{"default":"eco","retries":null}',
+      }),
+      new ToolContext([configure]),
+    );
+
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.output)).toEqual({ default: 'eco', retries: 2 });
+  });
+
+  describe.each([true, false])('with a ToolResult (replyRequired: %s)', (replyRequired) => {
+    it.each([
+      { output: 'ok', expected: '"ok"' },
+      { output: { sent: '1' }, expected: '{"sent":"1"}' },
+      { output: undefined, expected: '' },
+    ])('keeps the output $expected and replyRequired', async ({ output, expected }) => {
+      const sendDtmf = tool({
+        name: 'send_dtmf',
+        description: 'Send DTMF events.',
+        execute: async () => new ToolResult(output, { replyRequired }),
+      });
+
+      const result = await executeToolCall(
+        FunctionCall.create({ callId: 'dtmf-1', name: 'send_dtmf', args: '{}' }),
+        new ToolContext([sendDtmf]),
+      );
+
+      expect(result).toMatchObject({
+        callId: 'dtmf-1',
+        output: expected,
+        isError: false,
+        replyRequired,
+      });
+    });
+  });
 });
 
 describe('computeChatCtxDiff', () => {
+  it.each(Array.from({ length: 300 }, (_, seed) => seed))(
+    'returns a longest common subsequence for seed %i',
+    (seed) => {
+      const random = seededRandom(seed);
+      const pool = Array.from({ length: Math.floor(random() * 41) }, (_, i) => `id_${i}`);
+      const oldIds = sample(pool, Math.floor(random() * (pool.length + 1)), random);
+      const newIds = sample(pool, Math.floor(random() * (pool.length + 1)), random);
+      if (seed % 3 === 0 && oldIds.length > 0) {
+        for (let i = 0; i < 3; i++) {
+          newIds.push(oldIds[Math.floor(random() * oldIds.length)]!);
+        }
+      }
+
+      const lcsIds = _computeLCS(oldIds, newIds);
+
+      expect(lcsIds).toHaveLength(dpLCSLength(oldIds, newIds));
+      expect(isSubsequence(lcsIds, oldIds)).toBe(true);
+      expect(isSubsequence(lcsIds, newIds)).toBe(true);
+    },
+  );
+
+  it('diffs a long context without building an n-by-m table', () => {
+    const n = 2_000;
+    const oldCtx = new ChatContext();
+    for (let i = 0; i < n; i++) {
+      oldCtx.addMessage({ role: 'user', content: `message ${i}`, id: `item_${i}` });
+    }
+    const newCtx = oldCtx.copy();
+    newCtx.addMessage({ role: 'system', content: 'appended', id: 'appended' });
+
+    const heapBefore = process.memoryUsage().heapUsed;
+    const diff = computeChatCtxDiff(oldCtx, newCtx);
+    const heapGrowth = process.memoryUsage().heapUsed - heapBefore;
+
+    expect(diff.toCreate).toEqual([[`item_${n - 1}`, 'appended']]);
+    expect(diff.toRemove).toEqual([]);
+    expect(diff.toUpdate).toEqual([]);
+    // A 2000 x 2001 number table requires tens of megabytes in V8.
+    expect(heapGrowth).toBeLessThan(10_000_000);
+  });
+
   it('should return empty operations for identical contexts', () => {
     const msg1 = createChatMessage('1', 'Hello', 'user');
     const msg2 = createChatMessage('2', 'Hi there', 'assistant');
@@ -851,10 +1075,10 @@ describe('validateChatContextStructure', () => {
 });
 
 describe('serializeImage', () => {
-  let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warnSpy = vi.spyOn(log(), 'warn').mockImplementation(() => {});
     vi.clearAllMocks();
   });
 
@@ -926,8 +1150,9 @@ describe('serializeImage', () => {
 
       const result = await serializeImage(imageContent);
 
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        "Provided mimeType 'image/png' does not match data URL mime type 'image/jpeg'. Using provided mimeType.",
+      expect(warnSpy).toHaveBeenCalledWith(
+        { expectedMimeType: 'image/png', 'lk.pii.actual_mime_type': 'image/jpeg' },
+        'image data URL MIME type differs from mimeType; using mimeType',
       );
       expect(result).toEqual({
         base64Data: '/9j/4AAQSkZJRg==',

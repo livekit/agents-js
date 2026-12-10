@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { JobJoinTiming } from '@livekit/protocol';
 import type { ChildProcess } from 'node:child_process';
 import { fork } from 'node:child_process';
 import { extname } from 'node:path';
 import type { RunningJobInfo } from '../job.js';
+import type { JobToken } from '../job_token.js';
 import { log } from '../log.js';
+import { markProcessDone } from '../telemetry/hosted_logs.js';
 import type { InferenceExecutor } from './inference_executor.js';
 import type { JobExecutor } from './job_executor.js';
 import { JobStatus } from './job_executor.js';
 import type { IPCMessage } from './message.js';
-import { SupervisedProc } from './supervised_proc.js';
+import { type ProcOpts, SupervisedProc } from './supervised_proc.js';
 
 const currentFileExtension = extname(import.meta.url);
 
@@ -21,34 +24,31 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
   #agent: string;
   #inferenceExecutor?: InferenceExecutor;
   #inferenceTasks: Promise<void>[] = [];
-  #logger = log();
+  #onJoinTiming?: (timing: JobJoinTiming) => void;
+  #createJobToken?: (jobId: string, claims: string) => Promise<JobToken>;
 
-  constructor(
-    agent: string,
-    inferenceExecutor: InferenceExecutor | undefined,
-    initializeTimeout: number,
-    closeTimeout: number,
-    memoryWarnMB: number,
-    memoryLimitMB: number,
-    pingInterval: number,
-    pingTimeout: number,
-    highPingThreshold: number,
-  ) {
-    super(
-      initializeTimeout,
-      closeTimeout,
-      memoryWarnMB,
-      memoryLimitMB,
-      pingInterval,
-      pingTimeout,
-      highPingThreshold,
-    );
+  constructor({
+    agent,
+    inferenceExecutor,
+    onJoinTiming,
+    createJobToken,
+    ...opts
+  }: ProcOpts & {
+    agent: string;
+    inferenceExecutor?: InferenceExecutor;
+    onJoinTiming?: (timing: JobJoinTiming) => void;
+    /** Asks the server for a token for a job this worker runs (token mode). */
+    createJobToken?: (jobId: string, claims: string) => Promise<JobToken>;
+  }) {
+    super(opts);
     this.#agent = agent;
     this.#inferenceExecutor = inferenceExecutor;
+    this.#onJoinTiming = onJoinTiming;
+    this.#createJobToken = createJobToken;
   }
 
   get status(): JobStatus {
-    if (this.#jobStatus) {
+    if (this.#jobStatus !== undefined) {
       return this.#jobStatus;
     }
     throw new Error('job status not available');
@@ -82,12 +82,50 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
   }
 
   async mainTask(proc: ChildProcess) {
+    proc.on('exit', () => {
+      if (this.#runningJob) {
+        markProcessDone(this.#runningJob.job.id);
+      }
+    });
     proc.on('message', (msg: IPCMessage) => {
       switch (msg.case) {
         case 'inferenceRequest':
           this.#inferenceTasks.push(this.#doInferenceTask(proc, msg.value));
+          break;
+        case 'joinTiming':
+          this.#onJoinTiming?.(JobJoinTiming.fromJson(msg.value));
+          break;
+        case 'createJobTokenRequest':
+          this.#doCreateJobToken(proc, msg.value).catch((error) =>
+            this.logger.warn({ error }, 'failed to answer the job token request'),
+          );
       }
     });
+  }
+
+  async #doCreateJobToken(proc: ChildProcess, req: { requestId: string; claims: string }) {
+    let response: IPCMessage;
+    try {
+      // the token is for the job this process runs, whatever the process asks
+      const jobId = this.#runningJob?.job.id;
+      if (!jobId || !this.#createJobToken) {
+        throw new Error('job tokens are not available: no running job');
+      }
+      const { token, expiresAt } = await this.#createJobToken(jobId, req.claims);
+      response = {
+        case: 'createJobTokenResponse',
+        value: { requestId: req.requestId, token, expiresAt },
+      };
+    } catch (error) {
+      response = {
+        case: 'createJobTokenResponse',
+        value: {
+          requestId: req.requestId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+    proc.send(response);
   }
 
   async #doInferenceTask(
@@ -95,19 +133,39 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
     req: { method: string; requestId: string; data: unknown },
   ) {
     if (!this.#inferenceExecutor) {
-      this.#logger.warn('inference request received but no inference executor');
+      this.logger.warn('inference request received but no inference executor');
       proc.send({
         case: 'inferenceResponse',
-        value: { requestId: req.requestId, error: new Error('no inference executor') },
-      });
+        value: {
+          requestId: req.requestId,
+          error: `inference of ${req.method} failed: no inference executor`,
+        },
+      } satisfies IPCMessage);
       return;
     }
 
     try {
       const data = await this.#inferenceExecutor.doInference(req.method, req.data);
-      proc.send({ case: 'inferenceResponse', value: { requestId: req.requestId, data } });
+      proc.send({
+        case: 'inferenceResponse',
+        value: { requestId: req.requestId, data },
+      } satisfies IPCMessage);
     } catch (error) {
-      proc.send({ case: 'inferenceResponse', value: { requestId: req.requestId, error } });
+      proc.send({
+        case: 'inferenceResponse',
+        value: {
+          requestId: req.requestId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      } satisfies IPCMessage);
+    }
+  }
+
+  async join() {
+    await super.join();
+    // a killed process has no exit code
+    if (this.#runningJob) {
+      this.#jobStatus = this.proc?.exitCode === 0 ? JobStatus.SUCCESS : JobStatus.FAILED;
     }
   }
 
@@ -120,7 +178,24 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
     }
     this.#jobStatus = JobStatus.RUNNING;
     this.#runningJob = info;
+    this.logger = log().child({
+      job_id: info.job.id,
+      room: info.job.room?.name,
+      room_id: info.job.room?.sid,
+      ...(info.job.agentName && { agent_name: info.job.agentName }),
+    });
 
-    this.proc!.send({ case: 'startJobRequest', value: { runningJob: info } });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.proc!.send({ case: 'startJobRequest', value: { runningJob: info } }, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    } catch (error) {
+      this.#runningJob = undefined;
+      this.#jobStatus = undefined;
+      throw error;
+    }
   }
 }

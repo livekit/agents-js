@@ -1,16 +1,23 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { ChatContext, ChatMessage, tool } from '../llm/index.js';
+import { APIConnectionError } from '../_exceptions.js';
+import { ChatContext, ChatMessage, ToolError, tool } from '../llm/index.js';
 import { initializeLogger } from '../log.js';
-import { SynthesizeStream } from '../tts/index.js';
-import { Task } from '../utils.js';
+import { FakeSTT } from '../stt/testing/fake_stt.js';
+import { ChunkedStream, SynthesizeStream, TTS } from '../tts/index.js';
+import type { APIConnectOptions } from '../types.js';
+import { Future, Task } from '../utils.js';
+import { VAD, VADStream } from '../vad.js';
 import { Agent, AgentTask, _setActivityTaskInfo } from './agent.js';
 import { AgentActivity, agentActivityStorage } from './agent_activity.js';
+import { AgentSession } from './agent_session.js';
+import { performTTSInference } from './generation.js';
+import { FakeLLM } from './testing/fake_llm.js';
 import { defaultEndpointingOptions } from './turn_config/endpointing.js';
 import { defaultInterruptionOptions } from './turn_config/interruption.js';
 
@@ -24,6 +31,108 @@ async function collectReadableStream<T>(stream: ReadableStream<T>): Promise<T[]>
     chunks.push(chunk);
   }
   return chunks;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeout: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new TimeoutError(timeout)), timeout);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+class TimeoutError extends Error {
+  constructor(timeout: number) {
+    super(`timed out after ${timeout}ms`);
+  }
+}
+
+class FakeVAD extends VAD {
+  label = 'fake-vad';
+
+  constructor() {
+    super({ updateInterval: 100 });
+  }
+
+  stream(): VADStream {
+    return new (class extends VADStream {})(this);
+  }
+}
+
+class NonStreamingSTT extends FakeSTT {
+  closeCount = 0;
+
+  constructor() {
+    super({ capabilities: { streaming: false, interimResults: false } });
+  }
+
+  override async close(): Promise<void> {
+    this.closeCount++;
+  }
+}
+
+class NonStreamingTTS extends TTS {
+  label = 'non-streaming-tts';
+  closeCount = 0;
+  synthesisStarted = new Future();
+
+  constructor(readonly mode: 'success' | 'failure' | 'blocked' = 'success') {
+    super(24_000, 1, { streaming: false });
+  }
+
+  synthesize(
+    text: string,
+    connOptions?: APIConnectOptions,
+    abortSignal?: AbortSignal,
+  ): ChunkedStream {
+    const { mode, synthesisStarted, sampleRate } = this;
+    return new (class extends ChunkedStream {
+      label = 'test.ChunkedStream';
+
+      protected async run(): Promise<void> {
+        synthesisStarted.resolve();
+        if (mode === 'blocked') {
+          if (!this.abortSignal.aborted) {
+            await new Promise<void>((resolve) =>
+              this.abortSignal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          }
+          return;
+        }
+        if (mode === 'failure') {
+          throw new APIConnectionError({ message: 'probe failure' });
+        }
+        this.queue.put({
+          requestId: 'test-request',
+          segmentId: 'test-segment',
+          frame: new AudioFrame(new Int16Array(240), sampleRate, 1, 240),
+          final: true,
+        });
+      }
+    })(text, this, connOptions, abortSignal);
+  }
+
+  stream(): SynthesizeStream {
+    throw new Error('non-streaming test TTS');
+  }
+
+  override async close(): Promise<void> {
+    this.closeCount++;
+  }
+}
+
+async function closeWithTimeout(session: AgentSession): Promise<void> {
+  try {
+    await withTimeout(session.close(), 30_000);
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+  }
 }
 
 describe('Agent', () => {
@@ -415,8 +524,10 @@ describe('Agent', () => {
           capabilities: { streaming: true },
           stream: () => ttsStream,
           close: async () => {},
+          _setExpressive: () => {},
         },
         agentSession: { connOptions: { ttsConnOptions: {} } },
+        _resolveExpressiveOptions: () => undefined,
       };
 
       async function* textInput() {
@@ -431,6 +542,118 @@ describe('Agent', () => {
       expect(capturedInput).toBeInstanceOf(ReadableStream);
       await expect(collectReadableStream(result!)).resolves.toEqual([frame]);
     });
+  });
+
+  describe('temporary speech stream adapters', () => {
+    it('closes the STT adapter when the session closes', async () => {
+      const stt = new NonStreamingSTT();
+      const baseline = stt.listenerCount('metrics_collected');
+      const agent = new Agent({
+        instructions: 'test',
+        llm: new FakeLLM(),
+        stt,
+        vad: new FakeVAD(),
+      });
+      const session = new AgentSession({ vad: null, turnHandling: { turnDetection: null } });
+
+      await session.start({ agent });
+      try {
+        expect(stt.listenerCount('metrics_collected')).toBeGreaterThan(baseline);
+      } finally {
+        await withTimeout(session.close(), 1_000);
+      }
+      expect(stt.listenerCount('metrics_collected')).toBe(baseline);
+      expect(stt.closeCount).toBe(0);
+    });
+
+    it.each([false, true])(
+      'closes TTS inference outputs after provider failure (audio canceled: %s)',
+      async (cancelAudio) => {
+        const tts = new NonStreamingTTS('failure');
+        const agent = new Agent({ instructions: 'test', llm: new FakeLLM(), tts });
+        const session = new AgentSession({
+          vad: null,
+          turnHandling: { turnDetection: null },
+          connOptions: { ttsConnOptions: { maxRetry: 0, timeoutMs: 1_000 } },
+        });
+        await session.start({ agent });
+        const input = new ReadableStream<string>({
+          start(controller) {
+            controller.enqueue('Hello world, this is a complete sentence.');
+            controller.close();
+          },
+        });
+        const [task, data] = performTTSInference(
+          (text, settings) => Agent.default.ttsNode(agent, text, settings),
+          input,
+          {},
+          new AbortController(),
+        );
+        const audioReader = data.audioStream.getReader();
+        const timedTextStream = await data.timedTextsFut.await;
+        const timedTextReader = timedTextStream?.getReader();
+
+        try {
+          expect(timedTextReader).toBeDefined();
+          if (cancelAudio) await audioReader.cancel();
+
+          await expect(task.result).rejects.toThrow('probe failure');
+          expect(data.error).toBeInstanceOf(APIConnectionError);
+          await expect(task.result).rejects.toBe(data.error);
+          await withTimeout(Promise.all([audioReader.closed, timedTextReader!.closed]), 1_000);
+        } finally {
+          await Promise.allSettled([audioReader.cancel(), timedTextReader?.cancel()]);
+          await withTimeout(session.close(), 1_000);
+        }
+      },
+    );
+
+    it.each(['success', 'failure', 'blocked'] as const)(
+      'closes the TTS adapter after %s',
+      async (mode) => {
+        const tts = new NonStreamingTTS(mode);
+        const agent = new Agent({ instructions: 'test', llm: new FakeLLM(), tts });
+        const session = new AgentSession({
+          vad: null,
+          turnHandling: { turnDetection: null },
+          connOptions: { ttsConnOptions: { maxRetry: 0, timeoutMs: 120_000 } },
+        });
+        await session.start({ agent });
+        const onMetrics = vi.fn();
+        tts.on('metrics_collected', onMetrics);
+        const baseline = tts.listenerCount('metrics_collected');
+        const errorBaseline = tts.listenerCount('error');
+
+        try {
+          for (let turn = 0; turn < (mode === 'success' ? 3 : 1); turn++) {
+            const input = new ReadableStream<string>({
+              start(controller) {
+                controller.enqueue('Hello world, this is a complete sentence.');
+                controller.close();
+              },
+            });
+            const output = await Agent.default.ttsNode(agent, input, {});
+            expect(output).not.toBeNull();
+
+            if (mode === 'success') {
+              expect(await collectReadableStream(output!)).toHaveLength(1);
+            } else if (mode === 'failure') {
+              await expect(collectReadableStream(output!)).rejects.toThrow('probe failure');
+            } else {
+              await withTimeout(tts.synthesisStarted.await, 1_000);
+              await output!.cancel();
+            }
+
+            expect(tts.listenerCount('metrics_collected')).toBe(baseline);
+            expect(tts.listenerCount('error')).toBe(errorBaseline);
+            expect(tts.closeCount).toBe(0);
+          }
+          if (mode === 'success') expect(onMetrics).toHaveBeenCalledTimes(3);
+        } finally {
+          await withTimeout(session.close(), 1_000);
+        }
+      },
+    );
   });
 
   it('should require AgentTask to run inside task context', async () => {
@@ -484,6 +707,8 @@ describe('Agent', () => {
       agent: oldAgent,
       agentSession: mockSession,
       _onEnterTask: undefined,
+      _addDrainBlockedTasks: vi.fn(),
+      _withInlineTaskSlot: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
       llm: undefined,
       close: async () => {},
     };
@@ -525,6 +750,8 @@ describe('Agent', () => {
         agent: oldAgent,
         agentSession: mockSession,
         _onEnterTask: undefined,
+        _addDrainBlockedTasks: vi.fn(),
+        _withInlineTaskSlot: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
         llm: undefined,
         close: async () => {},
       };
@@ -637,6 +864,8 @@ describe('Agent', () => {
       agent: oldAgent,
       agentSession: mockSession,
       _onEnterTask: undefined,
+      _addDrainBlockedTasks: vi.fn(),
+      _withInlineTaskSlot: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
       llm: undefined,
       close: closeOldActivity,
     };
@@ -653,6 +882,183 @@ describe('Agent', () => {
     await expect(wrapper.result).resolves.toBe('ok');
     expect(closeOldActivity).toHaveBeenCalledTimes(1);
   });
+
+  it('runs parallel AgentTasks in turn', async () => {
+    class DialogTask extends AgentTask<void> {
+      constructor() {
+        super({
+          instructions: 'dialog task',
+          tools: [
+            tool({
+              name: 'finish',
+              description: 'Complete the dialog.',
+              parameters: z.object({}),
+              execute: async () => {
+                this.complete(undefined);
+                return 'done';
+              },
+            }),
+          ],
+        });
+      }
+
+      async onEnter() {
+        this.session.generateReply({ instructions: 'dialog_greeting' });
+      }
+    }
+
+    class ParallelDialogAgent extends Agent {
+      outcomes: string[] = [];
+
+      constructor() {
+        super({
+          instructions: 'root agent',
+          tools: [
+            tool({
+              name: 'open_name_dialog',
+              description: 'Collect the name.',
+              parameters: z.object({}),
+              execute: async () => this.open('name'),
+            }),
+            tool({
+              name: 'open_email_dialog',
+              description: 'Collect the email.',
+              parameters: z.object({}),
+              execute: async () => this.open('email'),
+            }),
+          ],
+        });
+      }
+
+      private async open(which: string): Promise<string> {
+        try {
+          await new DialogTask().run();
+        } catch (error) {
+          if (!(error instanceof ToolError)) throw error;
+          this.outcomes.push(`${which}:refused`);
+          return `${which} refused: ${error.message}`;
+        }
+        this.outcomes.push(`${which}:ran`);
+        return `${which} captured`;
+      }
+    }
+
+    const llm = new FakeLLM([
+      {
+        input: 'go',
+        toolCalls: [
+          { name: 'open_name_dialog', args: {} },
+          { name: 'open_email_dialog', args: {} },
+        ],
+      },
+      { input: 'instructions:dialog_greeting', content: 'what is it?' },
+      { input: 'done', toolCalls: [{ name: 'finish', args: {} }] },
+    ]);
+    const agent = new ParallelDialogAgent();
+    const session = new AgentSession({ llm });
+    try {
+      await session.start({ agent });
+
+      await withTimeout(session.run({ userInput: 'go' }).wait(), 5000);
+      const first = session.currentAgent;
+      expect(first).toBeInstanceOf(DialogTask);
+
+      await withTimeout(session.run({ userInput: 'done' }).wait(), 5000);
+      const second = session.currentAgent;
+      expect(second).toBeInstanceOf(DialogTask);
+      expect(second).not.toBe(first);
+
+      await withTimeout(session.run({ userInput: 'done' }).wait(), 5000);
+      expect(session.currentAgent).toBe(agent);
+    } finally {
+      await closeWithTimeout(session);
+    }
+
+    expect(agent.outcomes.sort()).toEqual(['email:ran', 'name:ran']);
+    const outputs = agent.chatCtx.items.filter(
+      (item) =>
+        item.type === 'function_call_output' &&
+        (item.callId === 'fake_call_0' || item.callId === 'fake_call_1'),
+    );
+    expect(new Set(outputs.map((item) => item.callId))).toEqual(
+      new Set(['fake_call_0', 'fake_call_1']),
+    );
+    expect(outputs.some((item) => item.output.includes('refused'))).toBe(false);
+  }, 35_000);
+
+  it('allows a nested AgentTask from a later turn', async () => {
+    class InnerTask extends AgentTask<void> {
+      constructor() {
+        super({ instructions: 'inner task' });
+      }
+
+      async onEnter() {
+        this.session.generateReply({ instructions: 'inner_greeting' });
+      }
+    }
+
+    class OuterTask extends AgentTask<void> {
+      constructor() {
+        super({
+          instructions: 'outer task',
+          tools: [
+            tool({
+              name: 'start_inner',
+              description: 'Transition into the inner task.',
+              parameters: z.object({}),
+              execute: async () => {
+                await new InnerTask().run();
+                this.complete(undefined);
+                return 'inner completed';
+              },
+            }),
+          ],
+        });
+      }
+
+      async onEnter() {
+        this.session.generateReply({ instructions: 'outer_greeting' });
+      }
+    }
+
+    class RootAgent extends Agent {
+      constructor() {
+        super({
+          instructions: 'root agent',
+          tools: [
+            tool({
+              name: 'start_outer',
+              description: 'Transition into the outer task.',
+              parameters: z.object({}),
+              execute: async () => {
+                await new OuterTask().run();
+                return 'outer completed';
+              },
+            }),
+          ],
+        });
+      }
+    }
+
+    const llm = new FakeLLM([
+      { input: 'go', toolCalls: [{ name: 'start_outer', args: {} }] },
+      { input: 'instructions:outer_greeting', content: 'what is your name?' },
+      { input: 'Dana', toolCalls: [{ name: 'start_inner', args: {} }] },
+      { input: 'instructions:inner_greeting', content: 'and your date of birth?' },
+    ]);
+    const session = new AgentSession({ llm });
+    try {
+      await session.start({ agent: new RootAgent() });
+
+      await withTimeout(session.run({ userInput: 'go' }).wait(), 5000);
+      expect(session.currentAgent).toBeInstanceOf(OuterTask);
+
+      await withTimeout(session.run({ userInput: 'Dana' }).wait(), 5000);
+      expect(session.currentAgent).toBeInstanceOf(InnerTask);
+    } finally {
+      await closeWithTimeout(session);
+    }
+  }, 35_000);
 
   describe('Agent constructor option migration', () => {
     it('should set allowInterruptions to false via deprecated constructor field', () => {
@@ -798,10 +1204,11 @@ describe('Agent', () => {
 
     it.each([
       ['word', true],
+      [false, true],
       [false, false],
     ] as const)(
-      'should use the STT alignment claim to resolve automatic adaptive interruption (%s)',
-      (alignedTranscript, expectedAdaptive) => {
+      'should resolve automatic adaptive interruption independently of STT alignment (%s, streaming=%s)',
+      (alignedTranscript, streaming) => {
         const previousDevMode = process.env.LIVEKIT_DEV_MODE;
         const previousApiKey = process.env.LIVEKIT_API_KEY;
         const previousApiSecret = process.env.LIVEKIT_API_SECRET;
@@ -812,9 +1219,9 @@ describe('Agent', () => {
         try {
           const activity = Object.create(AgentActivity.prototype) as any;
           activity.agent = {
-            llm: {},
-            stt: { capabilities: { alignedTranscript, streaming: true } },
-            vad: {},
+            _llm: {},
+            _stt: { capabilities: { alignedTranscript, streaming } },
+            _vad: {},
             turnHandling: { interruption: { enabled: true }, turnDetection: 'stt' },
           };
           activity.agentSession = {
@@ -823,11 +1230,10 @@ describe('Agent', () => {
             turnDetection: 'stt',
           };
           activity.logger = { warn: vi.fn() };
-          activity.onInterruptionOverlappingSpeech = vi.fn();
           activity.onInterruptionMetricsCollected = vi.fn();
           activity.onInterruptionError = vi.fn();
 
-          expect(activity.resolveInterruptionDetector() !== undefined).toBe(expectedAdaptive);
+          expect(activity.resolveInterruptionDetector()).toBeDefined();
         } finally {
           if (previousDevMode === undefined) delete process.env.LIVEKIT_DEV_MODE;
           else process.env.LIVEKIT_DEV_MODE = previousDevMode;
@@ -839,6 +1245,49 @@ describe('Agent', () => {
       },
     );
 
+    it('should allow explicit adaptive interruption with an unaligned STT', () => {
+      const previousDevMode = process.env.LIVEKIT_DEV_MODE;
+      const previousRemoteEotUrl = process.env.LIVEKIT_REMOTE_EOT_URL;
+      const previousApiKey = process.env.LIVEKIT_API_KEY;
+      const previousApiSecret = process.env.LIVEKIT_API_SECRET;
+      delete process.env.LIVEKIT_DEV_MODE;
+      delete process.env.LIVEKIT_REMOTE_EOT_URL;
+      process.env.LIVEKIT_API_KEY = 'fake';
+      process.env.LIVEKIT_API_SECRET = 'fake-secret';
+
+      try {
+        const activity = Object.create(AgentActivity.prototype) as any;
+        activity.agent = {
+          _llm: {},
+          _stt: { capabilities: { alignedTranscript: false, streaming: true } },
+          _vad: {},
+          turnHandling: {
+            interruption: { enabled: true, mode: 'adaptive' },
+            turnDetection: 'stt',
+          },
+        };
+        activity.agentSession = {
+          _textOnly: false,
+          interruptionDetection: undefined,
+          turnDetection: 'stt',
+        };
+        activity.logger = { warn: vi.fn() };
+        activity.onInterruptionMetricsCollected = vi.fn();
+        activity.onInterruptionError = vi.fn();
+
+        expect(activity.resolveInterruptionDetector()).toBeDefined();
+      } finally {
+        if (previousDevMode !== undefined) process.env.LIVEKIT_DEV_MODE = previousDevMode;
+        if (previousRemoteEotUrl !== undefined) {
+          process.env.LIVEKIT_REMOTE_EOT_URL = previousRemoteEotUrl;
+        }
+        if (previousApiKey === undefined) delete process.env.LIVEKIT_API_KEY;
+        else process.env.LIVEKIT_API_KEY = previousApiKey;
+        if (previousApiSecret === undefined) delete process.env.LIVEKIT_API_SECRET;
+        else process.env.LIVEKIT_API_SECRET = previousApiSecret;
+      }
+    });
+
     it('should keep automatic adaptive interruption off in plain production', () => {
       const previousDevMode = process.env.LIVEKIT_DEV_MODE;
       const previousRemoteEotUrl = process.env.LIVEKIT_REMOTE_EOT_URL;
@@ -848,9 +1297,9 @@ describe('Agent', () => {
       try {
         const activity = Object.create(AgentActivity.prototype) as any;
         activity.agent = {
-          llm: {},
-          stt: { capabilities: { alignedTranscript: 'word', streaming: true } },
-          vad: {},
+          _llm: {},
+          _stt: { capabilities: { alignedTranscript: 'word', streaming: true } },
+          _vad: {},
           turnHandling: { interruption: { enabled: true }, turnDetection: 'stt' },
         };
         activity.agentSession = {
@@ -874,9 +1323,9 @@ describe('Agent', () => {
       (alignedTranscript) => {
         const activity = Object.create(AgentActivity.prototype) as any;
         activity.agent = {
-          llm: {},
-          stt: { capabilities: { alignedTranscript, streaming: true } },
-          vad: {},
+          _llm: {},
+          _stt: { capabilities: { alignedTranscript, streaming: true } },
+          _vad: {},
           turnHandling: {
             interruption: { enabled: true, mode: 'vad' },
             turnDetection: 'stt',
@@ -896,7 +1345,7 @@ describe('Agent', () => {
     it('should retain the session VAD for turn-detecting STT', () => {
       const vad = {};
       const activity = Object.create(AgentActivity.prototype) as any;
-      activity.agent = { vad: undefined };
+      activity.agent = { _vad: undefined };
       activity.agentSession = { _textOnly: false, vad };
 
       expect(activity.vad).toBe(vad);
@@ -931,9 +1380,9 @@ describe('Agent', () => {
             interruption: { enabled: false },
           },
           turnDetection: undefined,
-          stt: undefined,
-          vad: undefined,
-          llm: undefined,
+          _stt: undefined,
+          _vad: undefined,
+          _llm: undefined,
         };
         activity.agentSession = {
           interruptionDetection: undefined,

@@ -91,12 +91,18 @@ export type SpeechLanguages =
 export type Gender = 'male' | 'female' | 'neutral';
 
 export type GeminiTTSModels =
+  | 'gemini-3.8-flash-tts'
+  | 'gemini-3.8-flash-lite-tts'
   | 'gemini-3.1-flash-tts-preview'
   | 'gemini-2.5-flash-tts'
   | 'gemini-2.5-flash-lite-preview-tts'
   | 'gemini-2.5-pro-tts';
 
 export type ChatModels =
+  | 'gemini-4-argon'
+  | 'gemini-4-carbon'
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-neon'
   | 'gemini-3.5-flash'
   | 'gemini-3-pro-preview'
   | 'gemini-3-flash-preview'
@@ -108,3 +114,10 @@ export type ChatModels =
   | 'gemini-2.0-flash-lite-preview-02-05'
   | 'gemini-2.0-pro-exp-02-05'
   | 'gemini-1.5-pro';
+
+/**
+ * Known model identifiers for the Gemini Decisions API.
+ *
+ * @public
+ */
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';

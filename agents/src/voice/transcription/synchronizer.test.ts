@@ -4,7 +4,14 @@
 import { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as logModule from '../../log.js';
-import { AudioOutput, TextOutput } from '../io.js';
+import { Future } from '../../utils.js';
+import {
+  AudioOutput,
+  TextOutput,
+  type TimedString,
+  createTimedString,
+  isTimedString,
+} from '../io.js';
 import {
   SpeakingRateData,
   TranscriptionSynchronizer,
@@ -227,14 +234,79 @@ class MockAudioOutput extends AudioOutput {
 class MockTextOutput extends TextOutput {
   captured: string[] = [];
 
-  async captureText(text: string): Promise<void> {
-    this.captured.push(text);
+  async captureText(text: string | TimedString): Promise<void> {
+    this.captured.push(isTimedString(text) ? text.text : text);
   }
 
   flush(): void {}
 }
 
 describe('TranscriptionSynchronizer enabled behavior', () => {
+  it('retains words that finished pacing while the caption output was blocked', async () => {
+    vi.useFakeTimers();
+    const releaseCaption = new Future<void>();
+    const audio = new MockAudioOutput();
+    const captions = new (class extends MockTextOutput {
+      override async captureText(text: string | TimedString) {
+        await super.captureText(text);
+        await releaseCaption.await;
+      }
+    })();
+    const synchronizer = new TranscriptionSynchronizer(audio, captions, {
+      ...defaultTextSyncOptions,
+      hyphenateWord: (word) => [word],
+    });
+
+    try {
+      await synchronizer.textOutput.captureText('one two three');
+      await synchronizer.textOutput.flush();
+      await synchronizer.audioOutput.captureFrame(
+        new AudioFrame(new Int16Array(8000), 8000, 1, 8000),
+      );
+      synchronizer.audioOutput.flush();
+      audio.onPlaybackStarted(Date.now());
+
+      // At 3.83 syllables per second, two one-syllable words have finished pacing.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(captions.captured).toEqual(['one']);
+      audio.onPlaybackFinished({ playbackPosition: 0.6, interrupted: true });
+      await expect(synchronizer.audioOutput.waitForPlayout()).resolves.toMatchObject({
+        synchronizedTranscript: 'one two',
+      });
+    } finally {
+      releaseCaption.resolve();
+      await vi.runAllTimersAsync();
+      await synchronizer.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['It is', ' sunny'],
+    ['It is curren', 'tly sunny'],
+  ])(
+    'releases trailing words of timed spans before text input ends: %s + %s',
+    async (first, second) => {
+      const downstream = new MockTextOutput();
+      const synchronizer = new TranscriptionSynchronizer(new MockAudioOutput(), downstream);
+      await synchronizer.barrier();
+      const impl = synchronizer._impl;
+      try {
+        impl.pushAudio(new AudioFrame(new Int16Array(6400), 16_000, 1, 6400));
+        impl.endAudioInput();
+        impl.onPlaybackStarted(Date.now());
+        impl.pushText(createTimedString({ text: first, startTime: 0, endTime: 0.2 }));
+        impl.pushText(createTimedString({ text: second, startTime: 0.2, endTime: 0.4 }));
+        await vi.waitFor(() => expect(downstream.captured.join('')).toBe(first + second), {
+          timeout: 2000,
+        });
+        expect(impl.textInputEnded).toBe(false);
+      } finally {
+        await synchronizer.close();
+      }
+    },
+  );
+
   it('directly forwards text when synchronization is disabled', async () => {
     const downstream = new MockTextOutput();
     const synchronizer = new TranscriptionSynchronizer(new MockAudioOutput(), downstream, {
@@ -251,13 +323,9 @@ describe('TranscriptionSynchronizer enabled behavior', () => {
 
 describe('TranscriptionSynchronizer attachment warnings', () => {
   const textDetachedWarning =
-    'TranscriptSynchronizer text output was detached while audio output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.transcription was ' +
-    'replaced after AgentSession.start().';
+    'transcription output detached while audio was active; transcript synchronization is disabled';
   const audioDetachedWarning =
-    'TranscriptSynchronizer audio output was detached while text output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.audio was replaced after ' +
-    'AgentSession.start().';
+    'audio output detached while transcription was active; transcript synchronization is disabled';
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -278,13 +346,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.audioOutput.captureFrame(frame);
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(1);
 
     synchronizer.textOutput.onAttached();
     synchronizer.textOutput.onDetached();
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 
@@ -302,13 +370,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.textOutput.captureText('hello');
     await synchronizer.textOutput.captureText('again');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(1);
 
     synchronizer.audioOutput.onAttached();
     synchronizer.audioOutput.onDetached();
     await synchronizer.textOutput.captureText('third');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 });

@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { JsonValue } from '@bufbuild/protobuf';
 import type { RunningJobInfo } from '../job.js';
 import type { LoggerOptions } from '../log.js';
+
+export type InferenceResponse = {
+  requestId: string;
+} & ({ data: unknown; error?: never } | { error: string; data?: never });
 
 export type IPCMessage =
   | {
@@ -12,6 +17,7 @@ export type IPCMessage =
         pingInterval?: number;
         pingTimeout?: number;
         highPingThreshold?: number;
+        sessionEndTimeout?: number;
       };
     }
   | {
@@ -35,18 +41,41 @@ export type IPCMessage =
       value: { reason?: string };
     }
   | {
+      case: 'shutdownRequestAck';
+      value: undefined;
+    }
+  | {
+      case: 'shuttingDown';
+      value: undefined;
+    }
+  | {
       case: 'inferenceRequest';
       value: { method: string; requestId: string; data: unknown };
     }
   | {
       case: 'inferenceResponse';
-      value: { requestId: string; data: unknown; error?: Error };
+      value: InferenceResponse;
+    }
+  | {
+      // the job asks the worker for a token with these claims (token mode)
+      case: 'createJobTokenRequest';
+      value: { requestId: string; claims: string };
+    }
+  | {
+      // expiresAt in epoch milliseconds; error is set when there is no token
+      case: 'createJobTokenResponse';
+      value: { requestId: string; token?: string; expiresAt?: number; error?: string };
     }
   | {
       case: 'exiting';
-      value: { reason?: string };
+      value: { reason: string };
     }
   | {
       case: 'done';
       value: undefined;
+    }
+  | {
+      // the job connected: its join instants, a JobJoinTiming as JSON, for the worker to report
+      case: 'joinTiming';
+      value: JsonValue;
     };

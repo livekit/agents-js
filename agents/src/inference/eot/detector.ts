@@ -11,7 +11,8 @@ import { getJobContext } from '../../job.js';
 import { log } from '../../log.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import { isDevMode, isHosted, resolveEnvVar } from '../../utils.js';
-import { getDefaultInferenceUrl } from '../utils.js';
+import { _getLocalInferenceModule } from '../_warmup.js';
+import { getDefaultInferenceUrl, inferenceTokenMode } from '../utils.js';
 import {
   BaseStreamingTurnDetector,
   type BaseStreamingTurnDetectorOptions,
@@ -29,7 +30,9 @@ export interface TurnDetectorOptions {
    * over the inference gateway; model name `'turn-detector-v1'`); `'v1-mini'`
    * is the local in-process model (`'turn-detector-v1-mini'`). When omitted,
    * auto-selects `'v1'` on hosted/dev environments (falling back to `'v1-mini'`
-   * if cloud creds are missing) and `'v1-mini'` otherwise.
+   * if cloud creds are missing) and `'v1-mini'` otherwise. The worker still
+   * preloads the mini weights unless `LIVEKIT_AGENTS_PRELOAD_LOCAL_INFERENCE=0`
+   * is set. The shared inference process holds approximately 450 MB of mini model weights.
    */
   version?: TurnDetectorVersion;
   unlikelyThreshold?: number | Record<string, number>;
@@ -44,6 +47,15 @@ export interface TurnDetectorOptions {
   apiSecret?: string;
   /** Sample rate (Hz). Defaults to 16000. */
   sampleRate?: number;
+  /**
+   * Allow `v1` to fall back to the local `v1-mini` model. Defaults to true.
+   * When false, prediction timeouts keep the cloud transport active. A terminal
+   * cloud failure disables detection for the stream, so turns commit on the
+   * endpointing delay. Has no effect when `v1-mini` is selected.
+   * Set `LIVEKIT_AGENTS_PRELOAD_LOCAL_INFERENCE=0` separately to skip preloading
+   * the local model weights.
+   */
+  localFallback?: boolean;
   connOptions?: APIConnectOptions;
   /**
    * Inference executor that runs the local `turn-detector-v1-mini` model in the
@@ -59,6 +71,7 @@ export class TurnDetector extends BaseStreamingTurnDetector {
   protected _model: TurnDetectorModel;
   protected _cloudOpts: CloudTransportOptions | undefined;
   protected _executor: InferenceExecutor | undefined;
+  protected _localFallback: boolean;
 
   constructor(opts: TurnDetectorOptions = {}) {
     // auto = caller didn't pin a version; missing cloud creds warn-and-
@@ -80,10 +93,12 @@ export class TurnDetector extends BaseStreamingTurnDetector {
         'LIVEKIT_INFERENCE_API_SECRET',
         'LIVEKIT_API_SECRET',
       ]);
+      // token mode: no key or secret, createAccessToken uses the job's token
+      const tokenMode = inferenceTokenMode(opts.apiKey, opts.apiSecret);
       const missing: string[] = [];
       if (!baseUrl) missing.push('LIVEKIT_INFERENCE_URL');
-      if (!apiKey) missing.push('LIVEKIT_API_KEY');
-      if (!apiSecret) missing.push('LIVEKIT_API_SECRET');
+      if (!apiKey && !tokenMode) missing.push('LIVEKIT_API_KEY');
+      if (!apiSecret && !tokenMode) missing.push('LIVEKIT_API_SECRET');
       if (missing.length > 0) {
         if (auto) {
           log().warn(
@@ -118,12 +133,19 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     super(detectorOpts);
     this._model = resolvedModel;
     this._cloudOpts = cloudOpts;
+    this._localFallback = opts.localFallback ?? true;
+    if (!this._localFallback && resolvedModel === 'turn-detector-v1-mini') {
+      log().warn('localFallback=false has no effect on the v1-mini model, which runs locally');
+    }
     this._warnThresholdOverride();
     // Default to the current job's shared inference executor. `getJobContext`
     // throws outside a job (tests, standalone) — degrade to `undefined`
     // (the local model then resolves a positive default) rather than throwing.
     if (opts.executor !== undefined) {
       this._executor = opts.executor;
+    } else if (_getLocalInferenceModule() === undefined) {
+      // without the binding the inference process has no EOT runner
+      this._executor = undefined;
     } else {
       try {
         this._executor = getJobContext().inferenceExecutor;
@@ -142,6 +164,27 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     return this._model;
   }
 
+  /**
+   * What the session report shows for this detector (`telemetry.DescribesOptions`): the model
+   * and where it runs, plus the threshold overrides when the user set any. Server-calibrated
+   * defaults are not repeated here; credentials and endpoints never.
+   */
+  describeOptions(): Readonly<Record<string, unknown>> {
+    const options: Record<string, unknown> = {
+      model: this.model,
+      provider: this.provider,
+      sampleRate: this._opts.sampleRate,
+      localFallback: this._localFallback,
+    };
+    if (this._opts.thresholds.overrides !== undefined) {
+      options.thresholdOverrides = this._opts.thresholds.overrides;
+    }
+    if (this._opts.thresholds.backchannelOverrides !== undefined) {
+      options.backchannelThresholdOverrides = this._opts.thresholds.backchannelOverrides;
+    }
+    return options;
+  }
+
   /** @internal Written by the active stream on cloud→local fallback. */
   _setModel(model: TurnDetectorModel): void {
     this._model = model;
@@ -154,6 +197,7 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     return {
       model: this._model,
       sampleRate: this._opts.sampleRate,
+      localFallback: this._localFallback,
       thresholds: this._opts.thresholds.toJSON(),
       cloud: this._cloudOpts
         ? { baseUrl: this._cloudOpts.baseUrl, connOptions: this._cloudOpts.connOptions }
@@ -165,17 +209,21 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     const overrides = this._opts.thresholds.overrides;
     if (overrides !== undefined) {
       log().warn(
-        { unlikelyThreshold: overrides },
-        'a non-default turn detection threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          unlikelyThreshold: overrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default turn detection threshold may be suboptimal',
       );
     }
     const bcOverrides = this._opts.thresholds.backchannelOverrides;
     if (bcOverrides !== undefined) {
       log().warn(
-        { backchannelThreshold: bcOverrides },
-        'a non-default backchannel threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          backchannelThreshold: bcOverrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default backchannel threshold may be suboptimal',
       );
     }
   }
@@ -209,6 +257,7 @@ export class TurnDetector extends BaseStreamingTurnDetector {
       cloudOpts,
       model: this._model,
       executor: this._executor,
+      localFallback: this._localFallback,
     });
     this._streams.add(stream);
     return stream;
@@ -223,6 +272,7 @@ export interface TurnDetectorStreamImplArgs {
   /** Shared inference executor for the `turn-detector-v1-mini` (local) model
    * (undefined degrades to a positive-default prediction). */
   executor?: InferenceExecutor;
+  localFallback?: boolean;
   /** Optional transport override (for tests). When omitted, a transport is
    * constructed from `model` + `cloudOpts`. */
   transport?: StreamingTurnDetectionTransport;
@@ -239,6 +289,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
   protected _model: TurnDetectorModel;
   protected _cloudOpts: CloudTransportOptions | undefined;
   protected _executor: InferenceExecutor | undefined;
+  protected _localFallback: boolean;
   protected _isFallback = false;
   protected _warnedCloudFailure = false;
   protected _warnedLocalFailure = false;
@@ -258,6 +309,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
     this._model = args.model;
     this._cloudOpts = args.cloudOpts;
     this._executor = args.executor;
+    this._localFallback = args.localFallback ?? true;
   }
 
   /** This stream's *current* model name (flips to `'turn-detector-v1-mini'`
@@ -287,10 +339,14 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
   /** @internal Test-visible: same logic as the path taken when `_run` catches
    * a cloud transport error. Tests call this directly to verify the warning
    * dedupe across multiple invocations on the same stream. */
-  _fallBackToLocal(reason: Error): void {
+  _fallBackToLocal(reason: Error): boolean {
+    if (!this._localFallback) {
+      this._emitDefaultForInflight();
+      return false;
+    }
     if (!this._warnedCloudFailure) {
       this._detLogger.warn(
-        { reason: reason.message },
+        { error: reason },
         'cloud turn detector failed; falling back to local mini model',
       );
       this._warnedCloudFailure = true;
@@ -313,6 +369,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
     this._transport.attach(this);
     this._model = 'turn-detector-v1-mini';
     this._isFallback = true;
+    return true;
   }
 
   /** @internal Test-visible: same logic as the path taken when `_run` sees a
@@ -320,7 +377,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
   _onLocalFailure(reason: Error): void {
     if (!this._warnedLocalFailure) {
       this._detLogger.warn(
-        { reason: reason.message },
+        { error: reason },
         'local audio turn detector failed; defaulting to 1.0 and retrying on next turn',
       );
       this._warnedLocalFailure = true;
@@ -366,17 +423,21 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
         }
         const e = err instanceof Error ? err : new Error(String(err));
         if (this._model === 'turn-detector-v1') {
-          this._fallBackToLocal(e);
-          continue;
+          if (this._fallBackToLocal(e)) continue;
+          this._detLogger.warn(
+            { error: e },
+            'cloud turn detector failed; local fallback is disabled, so turns commit on the endpointing delay',
+          );
+          await this._disableDetection();
+          return;
         }
         this._onLocalFailure(e);
-        return;
       }
     }
   }
 
   protected override _onPredictTimeout(): void {
-    if (this._model === 'turn-detector-v1') {
+    if (this._model === 'turn-detector-v1' && this._localFallback) {
       // Signal the swap BEFORE mutating model/transport state. The
       // race in `_raceWithSwap` is rejected with `SwapAbortError`
       // immediately, so the main loop exits through the

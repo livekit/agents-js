@@ -13,16 +13,24 @@ import {
 import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
+import { DuplexModel, isDuplexModel } from './duplex.js';
+import { RealtimeModel, isRealtimeModel } from './realtime.js';
 import {
   type AnyString,
   INFERENCE_PRIORITY_HEADER,
   INFERENCE_PROVIDER_HEADER,
+  type InferenceClass,
+  accessTokenAvailable,
   buildMetadataHeaders,
   createAccessToken,
   getDefaultInferenceUrl,
+  resolveCredentials,
 } from './utils.js';
 
 export type OpenAIModels =
+  | 'openai/gpt-5.6-luna'
+  | 'openai/gpt-5.6-sol'
+  | 'openai/gpt-5.6-terra'
   | 'openai/gpt-5.5'
   | 'openai/gpt-5.4'
   | 'openai/gpt-5.4-mini'
@@ -44,6 +52,9 @@ export type OpenAIModels =
   | 'openai/gpt-oss-120b';
 
 export type GoogleModels =
+  | 'google/gemini-4-argon'
+  | 'google/gemini-4-hydrogen'
+  | 'google/gemini-4-neon'
   | 'google/gemini-3.1-pro'
   | 'google/gemini-3-flash'
   | 'google/gemini-3.1-flash-lite'
@@ -63,7 +74,11 @@ export type XAIModels =
   | 'xai/grok-4-1-fast-reasoning'
   | 'xai/grok-4.20-0309-non-reasoning'
   | 'xai/grok-4.20-0309-reasoning'
-  | 'xai/grok-4.20-multi-agent-0309';
+  | 'xai/grok-4.20-multi-agent-0309'
+  | 'xai/grok-4.3'
+  | 'xai/grok-4.5';
+
+export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
 
 type ChatCompletionPredictionContentParam =
   Expand<OpenAI.Chat.Completions.ChatCompletionPredictionContent>;
@@ -86,7 +101,7 @@ export interface ChatCompletionOptions extends Record<string, unknown> {
   presence_penalty?: number;
   prompt_cache_key?: string;
   prompt_cache_retention?: 'in_memory' | '24h';
-  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   safety_identifier?: string;
   seed?: number;
   service_tier?: 'auto' | 'default' | 'flex' | 'scale' | 'priority';
@@ -111,6 +126,7 @@ export type LLMModels =
   | DeepSeekModels
   | ZAIModels
   | XAIModels
+  | MetaModels
   | AnyString;
 
 const REASONING_UNSUPPORTED_PARAMS = new Set([
@@ -169,10 +185,16 @@ function dropUnsupportedParams(
   return result;
 }
 
-export type InferenceClass = 'priority' | 'standard';
-
+/**
+ * Scheduling class for a request. `low` yields to voice traffic, so it is only
+ * appropriate for work no caller is waiting on.
+ */
 export interface InferenceLLMOptions {
   model: LLMModels;
+  /**
+   * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+   * Omit this option to let LiveKit route requests and use fallback providers.
+   */
   provider?: string;
   baseURL: string;
   apiKey: string;
@@ -196,6 +218,10 @@ export class LLM extends llm.LLM {
 
   constructor(opts: {
     model: LLMModels;
+    /**
+     * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+     * Omit this option to let LiveKit route requests and use fallback providers.
+     */
     provider?: string;
     baseURL?: string;
     apiKey?: string;
@@ -218,16 +244,7 @@ export class LLM extends llm.LLM {
     } = opts;
 
     const lkBaseURL = baseURL || getDefaultInferenceUrl();
-    const lkApiKey = apiKey || process.env.LIVEKIT_INFERENCE_API_KEY || process.env.LIVEKIT_API_KEY;
-    if (!lkApiKey) {
-      throw new Error('apiKey is required: pass apiKey or set LIVEKIT_API_KEY');
-    }
-
-    const lkApiSecret =
-      apiSecret || process.env.LIVEKIT_INFERENCE_API_SECRET || process.env.LIVEKIT_API_SECRET;
-    if (!lkApiSecret) {
-      throw new Error('apiSecret is required: pass apiSecret or set LIVEKIT_API_SECRET');
-    }
+    const { apiKey: lkApiKey, apiSecret: lkApiSecret } = resolveCredentials(apiKey, apiSecret);
 
     this.opts = {
       model,
@@ -259,6 +276,17 @@ export class LLM extends llm.LLM {
 
   get provider(): string {
     return 'livekit';
+  }
+
+  override prewarm(): void {
+    // prewarm runs once: without a token yet (token mode, before the job) leave it for the
+    // call that the job makes
+    if (accessTokenAvailable(this.opts.apiKey, this.opts.apiSecret)) super.prewarm();
+  }
+
+  protected override async _prewarmImpl(signal: AbortSignal): Promise<void> {
+    this.client.apiKey = await createAccessToken(this.opts.apiKey, this.opts.apiSecret);
+    await this.client.models.list({ signal });
   }
 
   static fromModelString(modelString: string): LLM {
@@ -331,7 +359,15 @@ export class LLM extends llm.LLM {
     const resolvedInferenceClass =
       inferenceClass !== undefined ? inferenceClass : this.opts.inferenceClass;
 
+    const callHeaders = modelOptions.extra_headers as Record<string, string> | undefined;
+    const modelHeaders = (this.opts.modelOptions as Record<string, unknown>).extra_headers as
+      | Record<string, string>
+      | undefined;
     modelOptions = { ...modelOptions, ...this.opts.modelOptions };
+    // merge, don't replace: a turn's headers survive the model's own
+    if (callHeaders || modelHeaders) {
+      modelOptions.extra_headers = { ...modelHeaders, ...callHeaders };
+    }
 
     return new LLMStream(this, {
       model: this.opts.model,
@@ -454,10 +490,6 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      if (!tools) {
-        delete requestOptions.tool_choice;
-      }
-
       // Dynamically set the access token for the LiveKit Agent Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
@@ -467,7 +499,6 @@ export class LLMStream extends llm.LLMStream {
       }
 
       const extraHeaders: Record<string, string> = {
-        ...buildMetadataHeaders(),
         ...((requestOptions.extra_headers as Record<string, string> | undefined) ?? {}),
       };
       const extraBody = requestOptions.extra_body as Record<string, unknown> | undefined;
@@ -478,27 +509,35 @@ export class LLMStream extends llm.LLMStream {
       if (this.inferenceClass !== undefined) {
         extraHeaders[INFERENCE_PRIORITY_HEADER] = this.inferenceClass;
       }
+      // Job metadata is merged last so a job's own assertions (e.g. a text
+      // simulation forcing low priority) outrank the model's configured class.
+      Object.assign(
+        extraHeaders,
+        buildMetadataHeaders(undefined, { includeWorkerToken: Boolean(this.gatewayOptions) }),
+      );
       delete requestOptions.extra_headers;
       delete requestOptions.extra_body;
       delete requestOptions.extra_query;
 
-      const stream = await this.client.chat.completions.create(
-        {
-          model: this.model,
-          messages,
-          tools,
-          stream: true,
-          stream_options: { include_usage: true },
-          ...requestOptions,
-          ...extraBody,
-        },
-        {
-          headers: extraHeaders,
-          query: extraQuery,
-          timeout: this.connOptions.timeoutMs,
-          signal: this.abortController.signal,
-        },
-      );
+      const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
+        model: this.model,
+        messages,
+        tools,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...requestOptions,
+        ...extraBody,
+      };
+      if (!requestBody.tools?.length) {
+        delete requestBody.tools;
+        delete requestBody.tool_choice;
+      }
+      const stream = await this.client.chat.completions.create(requestBody, {
+        headers: extraHeaders,
+        query: extraQuery,
+        timeout: this.connOptions.timeoutMs,
+        signal: this.abortController.signal,
+      });
 
       if (this.abortController.signal.aborted) {
         return;
@@ -516,21 +555,23 @@ export class LLMStream extends llm.LLMStream {
         for (const choice of chunk.choices) {
           const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
           if (chatChunk) {
-            retryable = false;
+            if (llm.hasResponse(chatChunk)) {
+              retryable = false;
+            }
             this.queue.put(chatChunk);
           }
         }
 
         if (chunk.usage) {
           const usage = chunk.usage;
-          retryable = false;
           this.queue.put({
             id: chunk.id,
             usage: {
-              completionTokens: usage.completion_tokens,
-              promptTokens: usage.prompt_tokens,
+              completionTokens: usage.completion_tokens || 0,
+              promptTokens: usage.prompt_tokens || 0,
               promptCachedTokens: usage.prompt_tokens_details?.cached_tokens || 0,
-              totalTokens: usage.total_tokens,
+              reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
+              totalTokens: usage.total_tokens || 0,
             },
           });
         }
@@ -705,4 +746,14 @@ export class LLMStream extends llm.LLMStream {
     }
     return undefined;
   }
+}
+
+/**
+ * Create the inference model an `llm` string names: a {@link DuplexModel} for duplex
+ * models, a {@link RealtimeModel} for realtime models, or an {@link LLM} for everything else.
+ */
+export function llmFromModelString(model: string): LLM | RealtimeModel | DuplexModel {
+  if (isDuplexModel(model)) return DuplexModel.fromModelString(model);
+  if (isRealtimeModel(model)) return RealtimeModel.fromModelString(model);
+  return LLM.fromModelString(model);
 }

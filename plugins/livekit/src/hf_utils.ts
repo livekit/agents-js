@@ -52,35 +52,22 @@ async function getBranchHeadCommit(
 ): Promise<string | null> {
   const logger = log();
 
-  try {
-    // If already a commit hash, return it
-    if (REGEX_COMMIT_HASH.test(revision)) {
-      return revision;
-    }
-
-    // Get the first commit from listCommits - this is the HEAD
-    for await (const commit of listCommits({
-      repo,
-      revision,
-      ...params,
-    })) {
-      // The commit object structure varies, so we check multiple possible properties
-      const commitHash = (commit as any).oid || (commit as any).id || (commit as any).commitId;
-      if (commitHash) {
-        return commitHash;
-      }
-      break; // Only need the first one
-    }
-
-    logger.error({ repo: toRepoId(repo), revision }, 'No commits found for revision');
-    return null;
-  } catch (error) {
-    logger.error(
-      { error: (error as Error).message, repo: toRepoId(repo), revision },
-      'Error getting HEAD commit',
-    );
-    throw error;
+  // If already a commit hash, return it
+  if (REGEX_COMMIT_HASH.test(revision)) {
+    return revision;
   }
+
+  // Get the first commit from listCommits - this is the HEAD
+  for await (const commit of listCommits({
+    repo,
+    revision,
+    ...params,
+  })) {
+    return commit.oid;
+  }
+
+  logger.error({ repo: toRepoId(repo), revision }, 'no commits found for revision');
+  return null;
 }
 
 /**
@@ -112,18 +99,21 @@ async function createSymlink(sourcePath: string, targetPath: string): Promise<vo
     // Create relative symlink (better for portability)
     const relativePath = relative(dirname(absDst), absSrc);
     await symlink(relativePath, absDst);
-    logger.debug({ source: absSrc, target: absDst, relative: relativePath }, 'Created symlink');
+    logger.debug({ source: absSrc, target: absDst, relative: relativePath }, 'created symlink');
   } catch (symlinkError) {
     // Symlink failed (common on Windows without admin rights)
     // Fall back to copying the file
-    logger.warn({ source: absSrc, target: absDst }, 'Symlink not supported, falling back to copy');
+    logger.debug(
+      { error: symlinkError, source: absSrc, target: absDst },
+      'failed to create a symlink; copying the file',
+    );
     try {
       await copyFile(absSrc, absDst);
-      logger.debug({ source: absSrc, target: absDst }, 'File copied successfully');
+      logger.debug({ source: absSrc, target: absDst }, 'file copied successfully');
     } catch (copyError) {
-      logger.error(
-        { error: (copyError as Error).message, source: absSrc, target: absDst },
-        'Failed to copy file',
+      logger.debug(
+        { error: copyError, source: absSrc, target: absDst },
+        'failed to copy a file after symlink creation failed',
       );
       // If copy also fails, throw the original symlink error
       throw symlinkError;
@@ -216,7 +206,7 @@ export async function downloadFileToCacheDir(
     if (await exists(pointerPath, true)) {
       logger.debug(
         { pointerPath, commitHash: branchHeadCommit },
-        'File found in cache (commit hash)',
+        'file found in cache (commit hash)',
       );
       return pointerPath;
     }
@@ -224,12 +214,12 @@ export async function downloadFileToCacheDir(
 
   // If localFileOnly, check cache without making API calls
   if (params.localFileOnly) {
-    logger.debug({ repoId, path: params.path, revision }, 'Local file only mode - checking cache');
+    logger.debug({ repoId, path: params.path, revision }, 'local file only mode - checking cache');
 
     // Check with revision as-is (in case it's a commit hash)
     const directPath = getFilePointer(storageFolder, revision, params.path);
     if (await exists(directPath, true)) {
-      logger.debug({ directPath }, 'File found in cache (direct path)');
+      logger.debug({ directPath }, 'file found in cache (direct path)');
       return directPath;
     }
 
@@ -241,16 +231,16 @@ export async function downloadFileToCacheDir(
         const resolvedHash = readFileSync(refsPath, 'utf-8').trim();
         const resolvedPath = getFilePointer(storageFolder, resolvedHash, params.path);
         if (await exists(resolvedPath, true)) {
-          logger.debug({ resolvedPath, resolvedHash }, 'File found in cache (via refs)');
+          logger.debug({ resolvedPath, resolvedHash }, 'file found in cache (via refs)');
           return resolvedPath;
         }
       } catch {
-        logger.debug({ revision }, 'No ref mapping found for revision');
+        logger.debug({ revision }, 'no ref mapping found for revision');
       }
     }
 
     const error = `File not found in cache: ${repoId}/${params.path} (revision: ${revision}). Make sure to run the download-files command before running the agent worker.`;
-    logger.error({ repoId, path: params.path, revision }, error);
+    logger.debug({ repoId, path: params.path, revision, error }, 'failed to download model file');
     throw new Error(error);
   }
 
@@ -266,7 +256,7 @@ export async function downloadFileToCacheDir(
   // Check if file exists with the branch HEAD commit
   const pointerPath = getFilePointer(storageFolder, branchHeadCommit, params.path);
   if (await exists(pointerPath, true)) {
-    logger.debug({ pointerPath, branchHeadCommit }, 'File found in cache (branch HEAD)');
+    logger.debug({ pointerPath, branchHeadCommit }, 'file found in cache (branch HEAD)');
 
     await saveRevisionMapping({
       storageFolder,
@@ -280,7 +270,7 @@ export async function downloadFileToCacheDir(
   // Now get file metadata to download it
   logger.debug(
     { repoId, path: params.path, revision: branchHeadCommit },
-    'Fetching path info from HF API',
+    'fetching path info from HF API',
   );
   const pathsInformation: (PathInfo & { lastCommit: CommitInfo })[] = await pathsInfo({
     ...params,
@@ -291,29 +281,32 @@ export async function downloadFileToCacheDir(
 
   if (!pathsInformation || pathsInformation.length !== 1) {
     const error = `cannot get path info for ${params.path}`;
-    logger.error({ repoId, path: params.path, pathsInfoLength: pathsInformation?.length }, error);
+    logger.debug(
+      { repoId, path: params.path, pathsInfoLength: pathsInformation?.length, error },
+      'failed to resolve model files',
+    );
     throw new Error(error);
   }
 
   const pathInfo = pathsInformation[0];
   if (!pathInfo) {
     const error = `No path info returned for ${params.path}`;
-    logger.error({ repoId, path: params.path }, error);
+    logger.debug({ repoId, path: params.path, error }, 'failed to download model file');
     throw new Error(error);
   }
 
   let etag: string;
   if (pathInfo.lfs) {
     etag = pathInfo.lfs.oid; // get the LFS pointed file oid
-    logger.debug({ etag, path: params.path }, 'File is LFS pointer');
+    logger.debug({ etag, path: params.path }, 'file is LFS pointer');
   } else {
     etag = pathInfo.oid; // get the repo file if not a LFS pointer
-    logger.debug({ etag, path: params.path }, 'File is regular git object');
+    logger.debug({ etag, path: params.path }, 'file is regular git object');
   }
 
   const blobPath = join(storageFolder, 'blobs', etag);
 
-  logger.debug({ branchHeadCommit, pointerPath, blobPath }, 'Computed cache paths');
+  logger.debug({ branchHeadCommit, pointerPath, blobPath }, 'computed cache paths');
 
   // mkdir blob and pointer path parent directory
   await mkdir(dirname(blobPath), { recursive: true });
@@ -322,14 +315,14 @@ export async function downloadFileToCacheDir(
   // We might already have the blob but not the pointer
   // shortcut the download if needed
   if (await exists(blobPath)) {
-    logger.debug({ blobPath, etag }, 'Blob already exists in cache, creating symlink only');
+    logger.debug({ blobPath, etag }, 'blob already exists in cache, creating symlink only');
     // create symlinks in snapshot folder to blob object
     await createSymlink(blobPath, pointerPath);
     return pointerPath;
   }
 
   const incomplete = `${blobPath}.incomplete`;
-  logger.debug({ path: params.path, incomplete }, 'Starting file download');
+  logger.debug({ path: params.path, incomplete }, 'starting file download');
 
   // Use enhanced download with retry - use branch HEAD commit for download
   const blob: Blob | null = await downloadFile({
@@ -339,20 +332,20 @@ export async function downloadFileToCacheDir(
 
   if (!blob) {
     const error = `invalid response for file ${params.path}`;
-    logger.error({ path: params.path }, error);
+    logger.debug({ path: params.path, error }, 'failed to download model file');
     throw new Error(error);
   }
 
-  logger.debug({ size: blob.size }, 'Writing blob to disk');
+  logger.debug({ size: blob.size }, 'writing blob to disk');
   await pipeline(Readable.fromWeb(blob.stream() as ReadableStream), createWriteStream(incomplete));
 
   // rename .incomplete file to expected blob
   await rename(incomplete, blobPath);
-  logger.debug({ blobPath }, 'Renamed incomplete file to final blob');
+  logger.debug({ blobPath }, 'renamed incomplete file to final blob');
 
   // create symlinks in snapshot folder to blob object
   await createSymlink(blobPath, pointerPath);
-  logger.debug({ blobPath, pointerPath }, 'Created symlink from snapshot to blob');
+  logger.debug({ blobPath, pointerPath }, 'created symlink from snapshot to blob');
 
   await saveRevisionMapping({
     storageFolder,
@@ -360,6 +353,6 @@ export async function downloadFileToCacheDir(
     commitHash: branchHeadCommit,
   });
 
-  logger.debug({ pointerPath, size: blob.size }, 'File download completed successfully');
+  logger.debug({ pointerPath, size: blob.size }, 'file download completed successfully');
   return pointerPath;
 }

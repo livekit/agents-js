@@ -10,21 +10,42 @@ import type {
   Room,
   RtcConfiguration,
 } from '@livekit/rtc-node';
-import { ParticipantKind, RoomEvent, TrackKind } from '@livekit/rtc-node';
+import { ConnectionState, ParticipantKind, RoomEvent, TrackKind } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
-import { RoomServiceClient } from 'livekit-server-sdk';
+import type { Context } from '@opentelemetry/api';
+import {
+  AccessToken,
+  RoomServiceClient,
+  type VideoGrant,
+  claimsToJwtPayload,
+} from 'livekit-server-sdk';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Logger } from 'pino';
+import { INFERENCE_PRIORITY_HEADER } from './inference/utils.js';
 import type { InferenceExecutor } from './ipc/inference_executor.js';
+import { monotonicUs } from './ipc/job_trace.js';
+import type { JobTokenClient } from './job_token.js';
 import { log } from './log.js';
-import { SimulationContext, parseSimulationDispatch } from './simulation.js';
-import { flushOtelLogs, setupCloudTracer, uploadSessionReport } from './telemetry/index.js';
+import { Tagger } from './observability.js';
+import { SimulationContext, SimulationMode, parseSimulationDispatch } from './simulation.js';
+import {
+  discardPreparedCloudTracer,
+  participantAttributes,
+  prepareCloudTracer,
+  setupCloudTracer,
+  traceTypes,
+  uploadSessionReport,
+} from './telemetry/index.js';
+import * as rpcTracing from './telemetry/rpc.js';
+import { sessionSpan } from './telemetry/session_context.js';
 import {
   ATTRIBUTE_REDACTION_ENABLED,
   ATTRIBUTE_SIMULATION_ENABLED,
+  ATTRIBUTE_SIMULATION_JOB_ID,
+  ATTRIBUTE_SIMULATION_RUN_ID,
   ATTRIBUTE_SIMULATOR,
   ATTRIBUTE_SIMULATOR_DISPATCH,
   recordingEnabled,
@@ -32,7 +53,35 @@ import {
 import { isCloud } from './utils.js';
 import type { AgentSession, ResolvedRecordingOptions } from './voice/agent_session.js';
 import { AgentsConsole } from './voice/console_io.js';
+import type { SessionHost } from './voice/remote_session.js';
 import { type SessionReport, createSessionReport, sessionReportToJSON } from './voice/report.js';
+
+/**
+ * Base URL for LiveKit Cloud observability (`LIVEKIT_OBSERVABILITY_URL`, else the Cloud job URL).
+ * Consumers append their endpoint path, so the override keeps its scheme, port, and any base path.
+ * Invalid overrides are logged and ignored.
+ */
+function observabilityUrl(livekitUrl: string): string | undefined {
+  const override = process.env.LIVEKIT_OBSERVABILITY_URL;
+  if (override) {
+    try {
+      new URL(override);
+      return override.replace(/\/+$/, '');
+    } catch {
+      log().warn(
+        { hint: 'set LIVEKIT_OBSERVABILITY_URL to a valid URL' },
+        'invalid LIVEKIT_OBSERVABILITY_URL, falling back to the job URL',
+      );
+    }
+  }
+
+  try {
+    const url = new URL(livekitUrl);
+    return url.hostname && isCloud(url) ? `https://${url.hostname}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // AsyncLocalStorage for job context, similar to Python's contextvars
 const jobContextStorage = new AsyncLocalStorage<JobContext<unknown>>();
@@ -83,12 +132,46 @@ export enum AutoSubscribe {
   AUDIO_ONLY,
 }
 
+/** The Python SDK's spelling of the mode, for the `lk.room.auto_subscribe` attribute. */
+function autoSubscribeName(mode: AutoSubscribe): string {
+  switch (mode) {
+    case AutoSubscribe.SUBSCRIBE_ALL:
+      return 'subscribe_all';
+    case AutoSubscribe.SUBSCRIBE_NONE:
+      return 'subscribe_none';
+    case AutoSubscribe.VIDEO_ONLY:
+      return 'video_only';
+    case AutoSubscribe.AUDIO_ONLY:
+      return 'audio_only';
+  }
+}
+
 export type JobAcceptArguments = {
   name: string;
   identity: string;
   metadata: string;
   attributes?: { [key: string]: string };
 };
+
+/** Options for {@link JobContext.createParticipantToken}. */
+export interface ParticipantTokenOptions {
+  identity: string;
+  name?: string;
+  /** Participant kind, such as `'agent'`. */
+  kind?: string;
+  attributes?: Record<string, string>;
+  /** Defaults to joining the job's room. */
+  grant?: VideoGrant;
+  /**
+   * Lifetime of a token signed here, in seconds or as a string such as `'4h'`; defaults to that
+   * of `AccessToken`. Ignored in token mode, where the server sets it.
+   */
+  ttl?: number | string;
+  /** API key to sign with, in place of the worker's. */
+  apiKey?: string;
+  /** API secret to sign with, in place of the worker's. */
+  apiSecret?: string;
+}
 
 export type RunningJobInfo = {
   acceptArguments: JobAcceptArguments;
@@ -104,6 +187,23 @@ export type RunningJobInfo = {
    * recording uploads) become no-ops. Mirrors python `RunningJobInfo.fake_job`.
    */
   fakeJob?: boolean;
+  // dispatch timeline, epoch milliseconds; undefined when unknown (simulation, console)
+  /** The worker received the availability request. */
+  receivedAt?: number;
+  /** The request handler accepted the job. */
+  acceptedAt?: number;
+  /** The server's assignment (room token) arrived. */
+  assignedAt?: number;
+  /** A process was acquired from the pool and handed the job. */
+  launchedAt?: number;
+  // the same instants in microseconds on the host's monotonic clock, which the job processes
+  // share; reported to the server, where a wall clock step would skew the durations
+  receivedMonoUs?: number;
+  acceptedMonoUs?: number;
+  assignedMonoUs?: number;
+  launchedMonoUs?: number;
+  /** An idle warmed process took the job; false when the job waited for a new one. */
+  launchedWarm?: boolean;
 };
 
 /** Attempted to add a function callback, but the function already exists. */
@@ -135,12 +235,49 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   } = {};
   #logger: Logger;
   #inferenceExecutor: InferenceExecutor;
+  #tagger = new Tagger();
+
+  /**
+   * @internal Token mode: the job holds no API key or secret, and its server API calls get their
+   * tokens from here. Injected by the job runner.
+   */
+  _jobTokens?: JobTokenClient;
 
   /** @internal */
   _primaryAgentSession?: AgentSession;
 
+  /**
+   * @internal Owned by the job rather than the session, so onSimulationEnd can still be asked
+   * for after the agent ends the call.
+   */
+  _sessionHost?: SessionHost;
+
   /** @internal */
   _sessionDirectory: string;
+
+  /** @internal */
+  _redactionEnabled: boolean;
+
+  /** @internal whether initRecording reached the cloud tracer (the job "registered") */
+  _recordingInitialized = false;
+
+  /** @internal this job's log file, when LiveKit Cloud collects its logs */
+  _hostedOutput?: {
+    readonly decided: boolean;
+    undecidedChoice?: { logs: boolean; redaction: boolean };
+    decide(choice: { logs: boolean; redaction: boolean }): void;
+  };
+
+  /** @internal the logs and redaction choice of options that initRecording rejected */
+  _rejectedRecording?: { logs: boolean; redaction: boolean };
+
+  /**
+   * The trace context carrying the job's root span (`job_entrypoint`), for work that reaches
+   * the job from a task whose own context predates it (an RPC dispatched by the SDK, a stall
+   * reported by the loop monitor) and has no session to nest under.
+   * @internal
+   */
+  _jobSpanContext?: Context;
 
   // Lazily built from the job's simulation attributes; undefined when not
   // under a simulation. #simulationResolved guards the one-time parse.
@@ -149,6 +286,12 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   /** @internal onSimulationEnd callback, injected by the job runner from the
    * agent definition. */
   _simulationEndFnc?: (ctx: SimulationContext) => unknown;
+
+  /** @internal monotonic microseconds of the first connect() call: the end of the entrypoint's
+   * own work before it */
+  _connectCalledMonoUs = 0;
+  /** @internal monotonic microseconds when connect() returned, once the transport connected */
+  _connectedMonoUs = 0;
 
   private connected: boolean = false;
 
@@ -172,11 +315,20 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     // its lk.simulator attribute, and gating on simulationContext() here would
     // miss user-token runs where no dispatch rides the job.
     this.#room.on(RoomEvent.ParticipantDisconnected, this.onParticipantDisconnected);
+    // RPC tracing goes in whenever the room is connected, whether by connect() below, by a
+    // session, or by the entrypoint connecting ctx.room itself. On the SDK's event path the job
+    // is passed explicitly: there is no AsyncLocalStorage there
+    this.#room.on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
+      if (state === ConnectionState.CONN_CONNECTED && this.#room.isConnected) {
+        rpcTracing.install(this.#room.localParticipant, this as JobContext<unknown> as JobContext);
+      }
+    });
     this.#logger = log().child({
       jobId: this.#info.job.id,
       roomName: this.#info.job.room?.name,
     });
     this.#inferenceExecutor = inferenceExecutor;
+    this._redactionEnabled = Boolean(info.job.enableRedaction && !this.simulationContext());
     // In console mode, recordings land in a local user-visible directory
     // (mirrors python's AgentsConsole); real jobs use a temp dir.
     const agentsConsole = AgentsConsole.getInstance();
@@ -232,6 +384,27 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     return this.#simulationCtx;
   }
 
+  /** Headers this job asserts about itself on every inference request.
+   *
+   * Merged last by `buildMetadataHeaders`, so what the job asserts about
+   * itself outranks what an individual model was configured with. Empty for
+   * an ordinary job. */
+  get inferenceHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {};
+
+    // A text simulation is batch load: a run fans out many jobs at once and nobody
+    // is waiting on the answers, so it must not compete with live traffic for
+    // gateway capacity, and it must not be able to ask for priority either. Audio
+    // simulations are excluded: they run in real time against the audio pipeline,
+    // so their latency has to stay representative of production.
+    const sim = this.simulationContext();
+    if (sim !== undefined && sim.simulationMode === SimulationMode.TEXT) {
+      headers[INFERENCE_PRIORITY_HEADER] = 'low';
+    }
+
+    return headers;
+  }
+
   get workerId(): string {
     return this.#info.workerId;
   }
@@ -255,6 +428,13 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     return this.#room.localParticipant;
   }
 
+  /** The identity of the agent's participant: from the job's token, else from the room. */
+  get localParticipantIdentity(): string {
+    const payload = this.#info.token.split('.')[1];
+    const sub = payload ? JSON.parse(Buffer.from(payload, 'base64url').toString()).sub : undefined;
+    return sub || this.#room.localParticipant?.identity || '';
+  }
+
   /** @returns The global inference executor */
   get inferenceExecutor(): InferenceExecutor {
     return this.#inferenceExecutor;
@@ -272,11 +452,67 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     this.shutdownCallbacks.push(callback);
   }
 
+  /**
+   * Have the cloud trace pipeline up before the job's first span; whether anything is uploaded
+   * is decided in {@link initRecording}, and the job's spans are held until then.
+   *
+   * @internal
+   */
+  async _prepareTelemetry(): Promise<void> {
+    if (this.isFakeJob) return;
+    const observabilityBaseUrl = observabilityUrl(this.#info.url);
+    if (!observabilityBaseUrl) return;
+    try {
+      await prepareCloudTracer({
+        roomId: this.job.room?.sid ?? '',
+        jobId: this.job.id,
+        agentName: this.job.agentName,
+        observabilityUrl: observabilityBaseUrl,
+      });
+    } catch (error) {
+      this.#logger.error({ error }, 'failed to prepare the cloud trace pipeline');
+    }
+  }
+
+  /**
+   * Per-job telemetry teardown: a job that never registered still had spans held for it by the
+   * gate, which are dropped here.
+   *
+   * @internal
+   */
+  _onCleanup(): void {
+    if (this._hostedOutput && !this._hostedOutput.decided) {
+      this._hostedOutput.decide(
+        // no session decided: export, and LiveKit Cloud applies the project setting
+        this._rejectedRecording ?? { logs: true, redaction: this._redactionEnabled },
+      );
+    }
+    if (!this._recordingInitialized) {
+      discardPreparedCloudTracer(this.job.id);
+    }
+  }
+
   async waitForParticipant(identity?: string): Promise<RemoteParticipant> {
     if (!this.#room.isConnected) {
       throw new Error('room is not connected');
     }
 
+    // nests under session_start when the session is starting, else the ambient context
+    return sessionSpan(
+      'wait_for_participant',
+      async (span) => {
+        const participant = await this.#waitForParticipant(identity);
+        span.setAttributes(participantAttributes(participant));
+        return participant;
+      },
+      {
+        attributes: { [traceTypes.ATTR_ROOM_IO_PARTICIPANT_FILTER]: identity !== undefined },
+        jobCtx: this as JobContext<unknown> as JobContext,
+      },
+    );
+  }
+
+  async #waitForParticipant(identity?: string): Promise<RemoteParticipant> {
     for (const p of this.#room.remoteParticipants.values()) {
       if ((!identity || p.identity === identity) && p.info.kind != ParticipantKind.AGENT) {
         return p;
@@ -326,6 +562,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     if (this.connected) {
       return;
     }
+    this._connectCalledMonoUs ||= monotonicUs();
 
     if (this.isFakeJob) {
       this.#logger.debug('job_ctx.connect() is a no-op in console mode');
@@ -341,7 +578,31 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
       dynacast: false,
     };
 
-    await this.#room.connect(this.#info.url, this.#info.token, opts);
+    // room_connect: under job_entrypoint when called from the entrypoint, under session_start
+    // when the session is starting. Never made current: room.connect() spawns the room's event
+    // tasks, which live for the whole session.
+    await sessionSpan(
+      'room_connect',
+      async (span) => {
+        await this.#room.connect(this.#info.url, this.#info.token, opts);
+        this._connectedMonoUs = monotonicUs();
+        const local = this.#room.localParticipant;
+        span.setAttributes({
+          ...(local?.sid ? { [traceTypes.ATTR_PARTICIPANT_ID]: local.sid } : {}),
+          ...(local?.identity ? { [traceTypes.ATTR_PARTICIPANT_IDENTITY]: local.identity } : {}),
+          [traceTypes.ATTR_ROOM_REMOTE_PARTICIPANT_COUNT]: this.#room.remoteParticipants.size,
+        });
+      },
+      {
+        attributes: {
+          [traceTypes.ATTR_ROOM_NAME]: this.#info.job.room?.name ?? '',
+          [traceTypes.ATTR_ROOM_SID]: this.#info.job.room?.sid ?? '',
+          [traceTypes.ATTR_ROOM_AUTO_SUBSCRIBE]: autoSubscribeName(autoSubscribe),
+          [traceTypes.ATTR_ROOM_E2EE]: e2ee !== undefined,
+        },
+        jobCtx: this as JobContext<unknown> as JobContext,
+      },
+    );
     this.#onConnect();
 
     this.#room.remoteParticipants.forEach(this.onParticipantConnected);
@@ -383,12 +644,47 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     }
 
     try {
-      const client = new RoomServiceClient(this.#info.url, this.#info.apiKey, this.#info.apiSecret);
+      // token mode: the server issues the token for each call
+      const client = this._jobTokens
+        ? new RoomServiceClient(this.#info.url, undefined, undefined, {
+            tokenProvider: this._jobTokens.tokenProvider,
+          })
+        : new RoomServiceClient(this.#info.url, this.#info.apiKey, this.#info.apiSecret);
       await client.deleteRoom(targetRoomName);
       this.#logger.info({ roomName: targetRoomName }, 'room deleted');
     } catch (error) {
       this.#logger.warn({ error, roomName: targetRoomName }, 'error while deleting room');
     }
+  }
+
+  /**
+   * Creates a token for another participant to join the room, such as an avatar worker.
+   *
+   * The token is signed with `apiKey` and `apiSecret` when both are given, else with the worker's
+   * credentials. In token mode (no API key or secret), the server creates it through the worker
+   * and sets its lifetime.
+   */
+  async createParticipantToken(options: ParticipantTokenOptions): Promise<string> {
+    const { identity, name, kind, attributes, ttl, apiKey, apiSecret } = options;
+    const grant = options.grant ?? { roomJoin: true, room: this.#info.job.room?.name };
+
+    if (!(apiKey && apiSecret) && this._jobTokens) {
+      const claims = claimsToJwtPayload({ name, kind, attributes, video: grant });
+      return this._jobTokens.token(JSON.stringify({ ...claims, identity }));
+    }
+
+    const key = apiKey || this.#info.apiKey || process.env.LIVEKIT_API_KEY;
+    const secret = apiSecret || this.#info.apiSecret || process.env.LIVEKIT_API_SECRET;
+    if (!key || !secret) {
+      throw new Error(
+        'apiKey and apiSecret are required to create a participant token: pass them, or set ' +
+          'LIVEKIT_API_KEY and LIVEKIT_API_SECRET',
+      );
+    }
+    const at = new AccessToken(key, secret, { identity, name, attributes, ttl });
+    if (kind) at.kind = kind;
+    at.addGrant(grant);
+    return at.toJwt();
   }
 
   makeSessionReport(session?: AgentSession): SessionReport {
@@ -408,16 +704,34 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
       jobId: this.job.id,
       roomId: this.job.room?.sid || '',
       room: this.job.room?.name || '',
+      agentName: this.job.agentName,
       options: targetSession.sessionOptions,
       events: targetSession._recordedEvents,
       enableRecording: targetSession._enableRecording,
-      recordingOptions: targetSession._recordingOptions,
       chatHistory: targetSession.history.copy(),
       startedAt: targetSession._startedAt,
       audioRecordingPath: recorderIO?.outputPath,
       audioRecordingStartedAt: recorderIO?.recordingStartedAt,
       modelUsage: targetSession._usageCollector.flatten(),
     });
+  }
+
+  /**
+   * The tagger used to add tags and outcomes to this session.
+   *
+   * Enable at least one recording option (audio, transcript, traces, or logs)
+   * to upload tags and outcomes to LiveKit Cloud at session end.
+   */
+  get tagger(): Tagger {
+    return this.#tagger;
+  }
+
+  /** The primary agent session for this job. */
+  get primarySession(): AgentSession {
+    if (!this._primaryAgentSession) {
+      throw new Error('No AgentSession was started for this job');
+    }
+    return this._primaryAgentSession;
   }
 
   async _onSessionEnd(): Promise<void> {
@@ -451,25 +765,29 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     // Upload session report to LiveKit Cloud if enabled. A fake job (console
     // mode) has no backing cloud URL, so skip the upload entirely.
     if (!this.isFakeJob) {
-      const url = new URL(this.#info.url);
+      const observabilityBaseUrl = observabilityUrl(this.#info.url);
 
-      if ((recordingEnabled(report.recordingOptions) || report.enableRecording) && isCloud(url)) {
+      if (
+        (recordingEnabled(report.options.recordingOptions) || report.enableRecording) &&
+        observabilityBaseUrl
+      ) {
         try {
           await uploadSessionReport({
             agentName: this.job.agentName,
-            cloudHostname: url.hostname,
+            observabilityUrl: observabilityBaseUrl,
             report,
-            metadata: this._otelMetadata(report.recordingOptions),
+            tagger: this.#tagger,
+            metadata: this._otelMetadata(report.options.recordingOptions),
           });
           this.#logger.info(
             {
               jobId: report.jobId,
               roomId: report.roomId,
             },
-            'Session report uploaded to LiveKit Cloud',
+            'session report uploaded to LiveKit Cloud',
           );
         } catch (error) {
-          this.#logger.error({ error }, 'Failed to upload session report');
+          this.#logger.error({ error }, 'failed to upload session report');
         }
       }
     }
@@ -480,17 +798,11 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
         roomId: report.roomId,
         eventsCount: report.events.length,
       },
-      'Session ended, report generated',
+      'session ended, report generated',
     );
 
     // Explicitly clear the recorded events to avoid leaking memory
     session._recordedEvents = [];
-
-    try {
-      await flushOtelLogs();
-    } catch (error) {
-      this.#logger.error({ error }, 'Failed to flush OTEL logs');
-    }
   }
 
   /**
@@ -498,7 +810,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
    *
    * @param reason - Optional reason for shutdown
    */
-  shutdown(reason = '') {
+  shutdown(reason = 'user requested') {
     this.#onShutdown(reason);
   }
 
@@ -545,12 +857,36 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   }
 
   async initRecording(options: ResolvedRecordingOptions) {
+    return this._initRecording(options);
+  }
+
+  /**
+   * @param options - what this SDK uploads to LiveKit Cloud
+   * @param exportJobLogFile - whether the job's hosted log file is exported; follows
+   *   `options.logs` when omitted
+   *
+   * @internal
+   */
+  async _initRecording(options: ResolvedRecordingOptions, exportJobLogFile?: boolean) {
     if (this.isFakeJob) {
       return;
     }
+    const logs = exportJobLogFile ?? options.logs;
 
-    const url = new URL(this.#info.url);
-    if (!isCloud(url)) {
+    const redactionEnabled = Boolean(
+      options.redaction || (this.job.enableRedaction && !this.simulationContext()),
+    );
+    if (redactionEnabled && options.audio && !options.transcript) {
+      this._rejectedRecording = { logs, redaction: redactionEnabled };
+      if (this._hostedOutput) this._hostedOutput.undecidedChoice = this._rejectedRecording;
+      throw new Error('audio upload requires transcript upload when redaction is enabled');
+    }
+    this._hostedOutput?.decide({ logs, redaction: redactionEnabled });
+    // never lowered: a later session without redaction must not expose an earlier session's data
+    this._redactionEnabled ||= redactionEnabled;
+
+    const observabilityBaseUrl = observabilityUrl(this.#info.url);
+    if (!observabilityBaseUrl) {
       return;
     }
 
@@ -560,11 +896,15 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
       return;
     }
 
-    this.#logger.debug({ hostname: url.hostname }, 'Configuring session recording (cloud tracer)');
+    this.#logger.debug(
+      { url: observabilityBaseUrl },
+      'configuring session recording (cloud tracer)',
+    );
+    this._recordingInitialized = true;
     await setupCloudTracer({
       roomId: this.job.room!.sid,
       jobId: this.job.id,
-      cloudHostname: url.hostname,
+      observabilityUrl: observabilityBaseUrl,
       agentName: this.job.agentName,
       enableTraces: options.traces,
       enableLogs: options.logs,
@@ -573,23 +913,19 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   }
 
   /** @internal */
-  _otelMetadata(options?: ResolvedRecordingOptions): Record<string, boolean> | undefined {
-    const metadata: Record<string, boolean> = {};
-    const dispatch = this.job.attributes?.[ATTRIBUTE_SIMULATOR_DISPATCH];
-    if (dispatch) {
-      try {
-        const parsed = JSON.parse(dispatch) as {
-          simulationRunId?: unknown;
-          simulation_run_id?: unknown;
-        };
-        if (parsed.simulationRunId || parsed.simulation_run_id) {
-          metadata[ATTRIBUTE_SIMULATION_ENABLED] = true;
-        }
-      } catch {
-        // Ignore malformed simulation dispatch metadata, matching Python's parse-failure behavior.
+  _otelMetadata(options?: ResolvedRecordingOptions): Record<string, boolean | string> | undefined {
+    const metadata: Record<string, boolean | string> = {};
+    const simulation = this.simulationContext();
+    if (simulation) {
+      metadata[ATTRIBUTE_SIMULATION_ENABLED] = true;
+      if (simulation.simulationRunId) {
+        metadata[ATTRIBUTE_SIMULATION_RUN_ID] = simulation.simulationRunId;
+      }
+      if (simulation.simulationJobId) {
+        metadata[ATTRIBUTE_SIMULATION_JOB_ID] = simulation.simulationJobId;
       }
     }
-    if (options?.redaction) {
+    if (this._redactionEnabled || options?.redaction) {
       metadata[ATTRIBUTE_REDACTION_ENABLED] = true;
     }
     return Object.keys(metadata).length > 0 ? metadata : undefined;

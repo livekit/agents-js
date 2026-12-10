@@ -33,7 +33,7 @@ export class AssignmentTimeoutError extends Error {
  * Interface for API error options
  */
 interface APIErrorOptions {
-  body?: object | null;
+  body?: object | string | number | boolean | null;
   retryable?: boolean;
 }
 
@@ -44,7 +44,7 @@ const API_ERROR_SYMBOL = Symbol('APIError');
  * This is used on our TTS/STT/LLM plugins.
  */
 export class APIError extends Error {
-  readonly body: object | null;
+  readonly body: object | string | number | boolean | null;
   readonly retryable: boolean;
 
   constructor(message: string, { body = null, retryable = true }: APIErrorOptions = {}) {
@@ -73,6 +73,10 @@ export class APIError extends Error {
 interface APIStatusErrorOptions extends APIErrorOptions {
   statusCode?: number;
   requestId?: string | null;
+  /** HTTP Retry-After header value, if present. */
+  retryAfter?: string | null;
+  /** Provider delay in milliseconds. Takes precedence over the HTTP header. */
+  retryAfterMs?: number;
 }
 
 /**
@@ -81,6 +85,8 @@ interface APIStatusErrorOptions extends APIErrorOptions {
 export class APIStatusError extends APIError {
   readonly statusCode: number;
   readonly requestId: string | null;
+  /** Provider-requested delay before retrying, in milliseconds. */
+  readonly retryAfterMs?: number;
 
   constructor({
     message = 'API error.',
@@ -102,6 +108,11 @@ export class APIStatusError extends APIError {
 
     this.statusCode = statusCode;
     this.requestId = options.requestId ?? null;
+    const retryAfterMs = options.retryAfterMs;
+    this.retryAfterMs =
+      typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+        ? retryAfterMs
+        : parseRetryAfterMs(options.retryAfter);
     Error.captureStackTrace(this, APIStatusError);
   }
 
@@ -114,6 +125,19 @@ export class APIStatusError extends APIError {
       `retryable=${this.retryable})`
     );
   }
+}
+
+function parseRetryAfterMs(header: string | null | undefined): number | undefined {
+  const value = header?.trim();
+  if (!value) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    return Math.ceil(Number(value) * 1000);
+  }
+  if (!/^[a-z]{3}/i.test(value)) return undefined;
+  // Legacy asctime HTTP dates imply UTC even though they omit the timezone.
+  const isAsctime = /^[a-z]{3} [a-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/i.test(value);
+  const date = Date.parse(isAsctime ? `${value} GMT` : value);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
 /**

@@ -16,19 +16,33 @@ import {
   normalizeLanguage,
   shortuuid,
   stream,
+  telemetry,
   tokenize,
   tts,
 } from '@livekit/agents';
 import { Mutex } from '@livekit/mutex';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { WebSocket } from 'ws';
-import type { TTSEncoding, TTSModels } from './models.js';
+import {
+  type TTSEncoding,
+  type TTSModels,
+  isDialogueModel,
+  supportsCloneStrength,
+} from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const DEFAULT_VOICE_ID = 'bIHbv24MWmeRgasZH58o';
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
 const WS_INACTIVITY_TIMEOUT = 180;
 const DEFAULT_ENCODING: TTSEncoding = 'pcm_22050';
+const DIALOGUE_KEEP_ALIVE_INTERVAL = 10_000;
+const DIALOGUE_VOICE_SETTINGS_FIELDS = new Set<keyof VoiceSettings>([
+  'stability',
+  'similarity_boost',
+  'clone_strength',
+]);
 
 export interface VoiceSettings {
   stability: number; // [0.0 - 1.0]
@@ -36,6 +50,7 @@ export interface VoiceSettings {
   style?: number; // [0.0 - 1.0]
   speed?: number; // [0.8 - 1.2]
   use_speaker_boost?: boolean;
+  clone_strength?: number; // [0.0 - 1.0], eleven_v4 only
 }
 
 export interface Voice {
@@ -55,6 +70,11 @@ export interface TTSOptions {
   // New interface
   voiceId?: string;
   voiceSettings?: VoiceSettings;
+  /**
+   * TTS model to use. Defaults to `eleven_turbo_v2_5`. `eleven_v3`, `eleven_v3_conversational`,
+   * `eleven_v4` and `eleven_v4_turbo` go through ElevenLabs' text-to-dialogue API instead
+   * (single voice per instance, same as other models).
+   */
   model?: TTSModels | string;
   /**
    * Language code used to enforce a language for the model and text normalization. If the
@@ -115,6 +135,7 @@ interface SynthesizeContent {
 
 interface CloseContext {
   contextId: string;
+  force?: boolean;
 }
 
 interface StreamData {
@@ -128,6 +149,11 @@ interface StreamData {
   durationsMs: number[];
   /** First word offset for timestamp normalization (removes leading silence) */
   firstWordOffsetMs: number | null;
+  timeoutMs: number;
+  timeoutTimer?: ReturnType<typeof setTimeout>;
+  /** Set once close_context is sent: no more input, only provider output is pending */
+  inputClosed?: boolean;
+  terminate: () => void;
 }
 
 type ConnectionMessage = SynthesizeContent | CloseContext;
@@ -146,6 +172,10 @@ function synthesizeUrl(opts: ResolvedTTSOptions): string {
     url += `&optimize_streaming_latency=${streamingLatency}`;
   }
   return url;
+}
+
+function dialogueSynthesizeUrl(opts: ResolvedTTSOptions): string {
+  return `${opts.baseURL}/text-to-dialogue/stream?output_format=${opts.encoding}&enable_logging=${String(opts.enableLogging).toLowerCase()}`;
 }
 
 function multiStreamUrl(opts: ResolvedTTSOptions): string {
@@ -172,6 +202,23 @@ function multiStreamUrl(opts: ResolvedTTSOptions): string {
   return `${baseURL}/text-to-speech/${opts.voiceId}/multi-stream-input?${params.join('&')}`;
 }
 
+function dialogueMultiStreamUrl(opts: ResolvedTTSOptions): string {
+  const baseURL = opts.baseURL.replace('https://', 'wss://').replace('http://', 'ws://');
+  const params = [
+    `model_id=${opts.model}`,
+    `output_format=${opts.encoding}`,
+    `enable_logging=${opts.enableLogging}`,
+    `apply_text_normalization=${opts.applyTextNormalization}`,
+  ];
+  if (opts.language) {
+    params.splice(2, 0, `language_code=${getBaseLanguage(opts.language)}`);
+  }
+  if (opts.syncAlignment) {
+    params.push('sync_alignment=true');
+  }
+  return `${baseURL}/text-to-dialogue/multi-stream-input?${params.join('&')}`;
+}
+
 function stripUndefined<T extends object>(obj: T): Partial<T> {
   const result: Partial<T> = {};
   for (const key in obj) {
@@ -180,6 +227,32 @@ function stripUndefined<T extends object>(obj: T): Partial<T> {
     }
   }
   return result;
+}
+
+function voiceSettingsPayload(opts: ResolvedTTSOptions): Partial<VoiceSettings> | undefined {
+  if (!opts.voiceSettings) return undefined;
+  const settings = stripUndefined(opts.voiceSettings);
+  if (!supportsCloneStrength(opts.model)) delete settings.clone_strength;
+  return settings;
+}
+
+function dialogueVoiceSettings(opts: ResolvedTTSOptions): Record<string, number> | undefined {
+  if (!opts.voiceSettings) return undefined;
+  const settings: Record<string, number> = {
+    stability: opts.voiceSettings.stability,
+    similarity: opts.voiceSettings.similarity_boost,
+  };
+  if (opts.voiceSettings.clone_strength !== undefined && supportsCloneStrength(opts.model)) {
+    settings.clone_strength = opts.voiceSettings.clone_strength;
+  }
+  return settings;
+}
+
+function pronunciationDictionaryLocators(opts: ResolvedTTSOptions) {
+  return opts.pronunciationDictionaryLocators?.map((locator) => ({
+    pronunciation_dictionary_id: locator.pronunciation_dictionary_id,
+    version_id: locator.version_id,
+  }));
 }
 
 /**
@@ -263,6 +336,8 @@ class Connection {
   #closed = false;
   #logger = log();
   #inputQueueResolver: (() => void) | null = null;
+  #closingContexts = new Set<string>();
+  #lastContextSend = new Map<string, number>();
 
   constructor(opts: ResolvedTTSOptions) {
     this.#opts = opts;
@@ -289,7 +364,9 @@ class Connection {
       return;
     }
 
-    const url = multiStreamUrl(this.#opts);
+    const url = isDialogueModel(this.#opts.model)
+      ? dialogueMultiStreamUrl(this.#opts)
+      : multiStreamUrl(this.#opts);
     const headers = { [AUTHORIZATION_HEADER]: this.#opts.apiKey };
 
     return new Promise((resolve, reject) => {
@@ -309,10 +386,12 @@ class Connection {
   }
 
   registerStream(
+    contextId: string,
     stream: SynthesizeStream,
     waiter: { resolve: (value: void) => void; reject: (error: Error) => void },
+    timeoutMs: number,
+    terminate: () => void,
   ): void {
-    const contextId = stream.contextId;
     this.#contextData.set(contextId, {
       stream,
       waiter,
@@ -320,7 +399,15 @@ class Connection {
       startTimesMs: [],
       durationsMs: [],
       firstWordOffsetMs: null,
+      timeoutMs,
+      terminate,
     });
+  }
+
+  unregisterStream(contextId: string): void {
+    const ctx = this.#contextData.get(contextId);
+    if (ctx?.timeoutTimer) clearTimeout(ctx.timeoutTimer);
+    this.#contextData.delete(contextId);
   }
 
   sendContent(content: SynthesizeContent): void {
@@ -339,21 +426,85 @@ class Connection {
     this.#inputQueueResolver?.();
   }
 
+  #nextKeepAliveDelay(): number {
+    const now = performance.now();
+    const eligible = [...this.#activeContexts].filter(
+      (contextId) => !this.#closingContexts.has(contextId),
+    );
+    if (eligible.length === 0) return DIALOGUE_KEEP_ALIVE_INTERVAL;
+    return Math.max(
+      0,
+      Math.min(
+        ...eligible.map(
+          (contextId) =>
+            (this.#lastContextSend.get(contextId) ?? now) + DIALOGUE_KEEP_ALIVE_INTERVAL - now,
+        ),
+      ),
+    );
+  }
+
+  async #sendDueKeepAlives(): Promise<void> {
+    if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    for (const contextId of this.#activeContexts) {
+      if (this.#closingContexts.has(contextId)) continue;
+      const lastSent = this.#lastContextSend.get(contextId);
+      if (lastSent === undefined || now - lastSent >= DIALOGUE_KEEP_ALIVE_INTERVAL) {
+        this.#ws.send(JSON.stringify({ context_id: contextId, keep_alive: true }));
+        this.#lastContextSend.set(contextId, now);
+      }
+    }
+  }
+
+  async #waitForInput(timeout?: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (timer) clearTimeout(timer);
+        if (this.#inputQueueResolver === done) this.#inputQueueResolver = null;
+        resolve();
+      };
+      this.#inputQueueResolver = done;
+      if (timeout !== undefined) timer = setTimeout(done, timeout);
+    });
+  }
+
+  /**
+   * Stop a context whose stream failed or was interrupted, dropping its unsent messages. A context
+   * the provider opened and was not yet asked to close gets one close_context so it stops
+   * generating. A context that was never opened, was already closed, or already ended on the
+   * provider side gets nothing more.
+   */
+  cancelContext(contextId: string, error: Error): void {
+    const context = this.#contextData.get(contextId);
+    this.#inputQueue = this.#inputQueue.filter((message) => message.contextId !== contextId);
+    const needsClose = this.#activeContexts.has(contextId) && !this.#closingContexts.has(contextId);
+
+    context?.waiter.reject(error);
+    this.#cleanupContext(contextId);
+
+    if (needsClose && !this.#closed && this.#ws?.readyState === WebSocket.OPEN) {
+      // Cleanup detached the context, so the close must bypass the active-context check.
+      this.#inputQueue.push({ contextId, force: true });
+      this.#inputQueueResolver?.();
+    }
+  }
+
   async #sendLoop(): Promise<void> {
+    const dialogue = isDialogueModel(this.#opts.model);
     try {
       while (!this.#closed) {
-        // Wait for messages in queue
         if (this.#inputQueue.length === 0) {
-          await new Promise<void>((resolve) => {
-            this.#inputQueueResolver = resolve;
-          });
-          this.#inputQueueResolver = null;
+          await this.#waitForInput(dialogue ? this.#nextKeepAliveDelay() : undefined);
         }
 
         if (this.#closed) break;
 
         const msg = this.#inputQueue.shift();
-        if (!msg) continue;
+        if (!msg) {
+          if (dialogue) await this.#sendDueKeepAlives();
+          continue;
+        }
 
         if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN) {
           break;
@@ -362,36 +513,41 @@ class Connection {
         if ('text' in msg) {
           // SynthesizeContent
           const content = msg as SynthesizeContent;
-          const isNewContext = !this.#activeContexts.has(content.contextId);
-
-          // If not current and this is a new context, ignore it
-          if (!this.#isCurrent && isNewContext) {
+          // A context that ended, failed, or was asked to close must not be opened again.
+          if (
+            !this.#contextData.has(content.contextId) ||
+            this.#closingContexts.has(content.contextId)
+          ) {
             continue;
           }
+          const isNewContext = !this.#activeContexts.has(content.contextId);
 
           if (isNewContext) {
-            const voiceSettings = this.#opts.voiceSettings
-              ? stripUndefined(this.#opts.voiceSettings)
-              : {};
+            const voiceSettings = voiceSettingsPayload(this.#opts) ?? {};
 
-            const initPkt: Record<string, unknown> = {
-              text: ' ',
-              voice_settings: voiceSettings,
-              context_id: content.contextId,
-            };
+            const initPkt: Record<string, unknown> = dialogue
+              ? {
+                  context_id: content.contextId,
+                  voices: [this.#opts.voiceId],
+                }
+              : {
+                  text: ' ',
+                  voice_settings: voiceSettings,
+                  context_id: content.contextId,
+                };
 
-            if (this.#opts.chunkLengthSchedule) {
+            if (dialogue) {
+              const settings = dialogueVoiceSettings(this.#opts);
+              if (settings) initPkt.voice_settings = settings;
+            } else if (this.#opts.chunkLengthSchedule) {
               initPkt.generation_config = {
                 chunk_length_schedule: this.#opts.chunkLengthSchedule,
               };
             }
 
-            if (this.#opts.pronunciationDictionaryLocators) {
-              initPkt.pronunciation_dictionary_locators =
-                this.#opts.pronunciationDictionaryLocators.map((locator) => ({
-                  pronunciation_dictionary_id: locator.pronunciation_dictionary_id,
-                  version_id: locator.version_id,
-                }));
+            const locators = pronunciationDictionaryLocators(this.#opts);
+            if (locators) {
+              initPkt.pronunciation_dictionary_locators = locators;
             }
 
             const initPktStr = JSON.stringify(initPkt);
@@ -399,40 +555,59 @@ class Connection {
             this.#activeContexts.add(content.contextId);
           }
 
-          const pkt: Record<string, unknown> = {
-            text: content.text,
-            context_id: content.contextId,
-          };
+          const pkt: Record<string, unknown> = dialogue
+            ? {
+                context_id: content.contextId,
+                inputs: [{ text: content.text, voice_id: this.#opts.voiceId }],
+              }
+            : {
+                text: content.text,
+                context_id: content.contextId,
+              };
           if (content.flush) {
             pkt.flush = true;
           }
 
           const pktStr = JSON.stringify(pkt);
+          this.#startTimeoutTimer(content.contextId);
           this.#ws.send(pktStr);
+          if (dialogue) this.#lastContextSend.set(content.contextId, performance.now());
         } else {
           // CloseContext
           const closeMsg = msg as CloseContext;
-          if (this.#activeContexts.has(closeMsg.contextId)) {
+          if (
+            closeMsg.force ||
+            (this.#activeContexts.has(closeMsg.contextId) &&
+              !this.#closingContexts.has(closeMsg.contextId))
+          ) {
+            if (!closeMsg.force) this.#closingContexts.add(closeMsg.contextId);
             const closePkt = {
               context_id: closeMsg.contextId,
               close_context: true,
             };
             const closePktStr = JSON.stringify(closePkt);
+            this.#markInputClosed(closeMsg.contextId);
             this.#ws.send(closePktStr);
           }
         }
+
+        if (dialogue) await this.#sendDueKeepAlives();
       }
     } catch (e) {
-      this.#logger.warn({ error: e }, 'send loop error');
+      this.#logger.warn(
+        { api: dialogue ? 'text-to-dialogue' : 'TTS', error: e },
+        'ElevenLabs send loop failed',
+      );
     } finally {
       if (!this.#closed) {
-        await this.close();
+        await this.close('send');
       }
     }
   }
 
   async #recvLoop(): Promise<void> {
     if (!this.#ws) return;
+    const dialogue = isDialogueModel(this.#opts.model);
 
     const messageChannel = stream.createStreamChannel<Record<string, unknown>>();
 
@@ -449,7 +624,9 @@ class Connection {
       if (!this.#closed && this.#contextData.size > 0) {
         messageChannel.abort(
           new APIStatusError({
-            message: 'ElevenLabs websocket connection closed unexpectedly',
+            message: dialogue
+              ? 'ElevenLabs dialogue websocket connection closed unexpectedly'
+              : 'ElevenLabs websocket connection closed unexpectedly',
             options: { statusCode: code },
           }),
         );
@@ -474,17 +651,26 @@ class Connection {
         if (result.done || this.#closed) break;
 
         const data = result.value;
-        const contextId = (data.contextId || data.context_id) as string | undefined;
+        const contextId = (dialogue ? data.context_id : data.contextId || data.context_id) as
+          | string
+          | undefined;
         const ctx = contextId ? this.#contextData.get(contextId) : undefined;
 
         if (data.error) {
           this.#logger.error(
-            { context_id: contextId, error: data.error, data },
-            'elevenlabs tts returned error',
+            {
+              contextId,
+              api: dialogue ? 'text-to-dialogue' : 'TTS',
+              [ATTR_LK_ERROR]: data.error,
+            },
+            'ElevenLabs returned a TTS error',
           );
           if (contextId) {
             if (ctx) {
-              ctx.waiter.reject(new APIError(data.error as string));
+              ctx.terminate();
+              ctx.waiter.reject(
+                new APIError(data.error as string, { retryable: dialogue ? false : true }),
+              );
             }
             this.#cleanupContext(contextId);
           }
@@ -492,34 +678,58 @@ class Connection {
         }
 
         if (!ctx) {
-          if (data.type === 'flush_done') {
+          if (!dialogue && data.type === 'flush_done') {
             this.#logger.debug(
-              { context_id: contextId, data },
+              { context_id: contextId, 'lk.pii.data': data },
               'ignoring elevenlabs flush_done message for inactive context',
             );
             continue;
           }
 
-          this.#logger.warn({ data }, 'unexpected message received from elevenlabs tts');
+          if (contextId) {
+            this.#logger.debug(
+              {
+                context_id: contextId,
+                'lk.pii.data': data,
+                contextId,
+                api: dialogue ? 'text-to-dialogue' : 'TTS',
+              },
+              'ignoring ElevenLabs message for inactive context',
+            );
+            if (data[dialogue ? 'is_final' : 'isFinal']) {
+              this.#cleanupContext(contextId);
+              if (!this.#isCurrent && this.#activeContexts.size === 0) break;
+            }
+          } else {
+            this.#logger.debug(
+              { 'lk.pii.data': data, api: dialogue ? 'text-to-dialogue' : 'TTS' },
+              'received unexpected ElevenLabs message',
+            );
+          }
           continue;
         }
 
         const stream = ctx.stream;
 
         // Process alignment data
-        const alignment =
-          this.#opts.preferredAlignment === 'normalized'
+        const alignment = dialogue
+          ? (data.alignment as Record<string, unknown>)
+          : this.#opts.preferredAlignment === 'normalized'
             ? (data.normalizedAlignment as Record<string, unknown>)
             : (data.alignment as Record<string, unknown>);
 
         if (alignment && stream) {
           const chars = alignment.chars as string[] | undefined;
-          const starts = (alignment.charStartTimesMs || alignment.charsStartTimesMs) as
-            | number[]
-            | undefined;
-          const durs = (alignment.charDurationsMs || alignment.charsDurationsMs) as
-            | number[]
-            | undefined;
+          const starts = (
+            dialogue
+              ? alignment.char_start_times_ms
+              : alignment.charStartTimesMs || alignment.charsStartTimesMs
+          ) as number[] | undefined;
+          const durs = (
+            dialogue
+              ? alignment.char_durations_ms
+              : alignment.charDurationsMs || alignment.charsDurationsMs
+          ) as number[] | undefined;
 
           if (
             chars &&
@@ -538,7 +748,7 @@ class Connection {
 
               // Capture the first word's start time for normalization
               // This removes leading silence from timestamps
-              if (ctx.firstWordOffsetMs === null && start > 0) {
+              if (!dialogue && ctx.firstWordOffsetMs === null && start > 0) {
                 ctx.firstWordOffsetMs = start;
               }
 
@@ -557,7 +767,7 @@ class Connection {
               ctx.startTimesMs,
               ctx.durationsMs,
               false,
-              ctx.firstWordOffsetMs ?? 0,
+              dialogue ? 0 : ctx.firstWordOffsetMs ?? 0,
             );
 
             if (timedWords.length > 0) {
@@ -573,9 +783,17 @@ class Connection {
         if (data.audio) {
           const audioData = Buffer.from(data.audio as string, 'base64');
           stream.pushAudio(audioData);
+          if (ctx.timeoutTimer) {
+            clearTimeout(ctx.timeoutTimer);
+            ctx.timeoutTimer = undefined;
+          }
+          if (ctx.inputClosed) {
+            // the final response is still pending, keep the idle timeout active
+            this.#startTimeoutTimer(contextId!);
+          }
         }
 
-        if (data.isFinal) {
+        if (data[dialogue ? 'is_final' : 'isFinal']) {
           // Flush remaining alignment data
           if (ctx.textBuffer) {
             const [timedWords] = toTimedWords(
@@ -583,7 +801,7 @@ class Connection {
               ctx.startTimesMs,
               ctx.durationsMs,
               true,
-              ctx.firstWordOffsetMs ?? 0,
+              dialogue ? 0 : ctx.firstWordOffsetMs ?? 0,
             );
             if (timedWords.length > 0) {
               stream.pushTimedTranscript(timedWords);
@@ -601,8 +819,13 @@ class Connection {
         }
       }
     } catch (e) {
-      this.#logger.warn({ error: e }, 'recv loop error');
+      this.#logger.warn(
+        { api: dialogue ? 'text-to-dialogue' : 'TTS', error: e },
+        'ElevenLabs receive loop failed',
+      );
       for (const ctx of this.#contextData.values()) {
+        if (ctx.timeoutTimer) clearTimeout(ctx.timeoutTimer);
+        ctx.terminate();
         ctx.waiter.reject(asError(e));
       }
       this.#contextData.clear();
@@ -612,17 +835,44 @@ class Connection {
       this.#ws?.off('close', onClose);
       this.#ws?.off('error', onError);
       if (!this.#closed) {
-        await this.close();
+        await this.close('recv');
       }
     }
   }
 
-  #cleanupContext(contextId: string): void {
-    this.#contextData.delete(contextId);
-    this.#activeContexts.delete(contextId);
+  #startTimeoutTimer(contextId: string): void {
+    const ctx = this.#contextData.get(contextId);
+    if (!ctx || ctx.timeoutTimer) return;
+
+    const label = isDialogueModel(this.#opts.model) ? '11labs text-to-dialogue' : '11labs tts';
+    ctx.timeoutTimer = setTimeout(() => {
+      ctx.waiter.reject(
+        new APITimeoutError({
+          message: `${label} timed out after ${ctx.timeoutMs}ms`,
+          options: { retryable: false },
+        }),
+      );
+      ctx.terminate();
+      this.#cleanupContext(contextId);
+    }, ctx.timeoutMs);
   }
 
-  async close(): Promise<void> {
+  /** Arm the timeout for the final response once no more input will be sent */
+  #markInputClosed(contextId: string): void {
+    const ctx = this.#contextData.get(contextId);
+    if (!ctx) return;
+    ctx.inputClosed = true;
+    this.#startTimeoutTimer(contextId);
+  }
+
+  #cleanupContext(contextId: string): void {
+    this.unregisterStream(contextId);
+    this.#activeContexts.delete(contextId);
+    this.#closingContexts.delete(contextId);
+    this.#lastContextSend.delete(contextId);
+  }
+
+  async close(caller?: 'send' | 'recv'): Promise<void> {
     if (this.#closed) {
       return;
     }
@@ -631,6 +881,7 @@ class Connection {
     this.#inputQueueResolver?.();
 
     for (const ctx of this.#contextData.values()) {
+      if (ctx.timeoutTimer) clearTimeout(ctx.timeoutTimer);
       ctx.waiter.reject(new APIStatusError({ message: 'connection closed' }));
     }
     this.#contextData.clear();
@@ -640,10 +891,10 @@ class Connection {
       this.#ws = null;
     }
 
-    if (this.#sendTask) {
+    if (this.#sendTask && caller !== 'send') {
       await this.#sendTask.catch(() => {});
     }
-    if (this.#recvTask) {
+    if (this.#recvTask && caller !== 'recv') {
       await this.#recvTask.catch(() => {});
     }
   }
@@ -679,12 +930,12 @@ export class TTS extends tts.TTS {
     let wordTokenizer = opts.wordTokenizer;
     if (!wordTokenizer) {
       wordTokenizer = autoMode
-        ? new tokenize.basic.SentenceTokenizer()
+        ? new tokenize.blingfire.SentenceTokenizer({ xmlAware: opts.enableSsmlParsing })
         : new tokenize.basic.WordTokenizer(false);
     } else if (autoMode && !(wordTokenizer instanceof tokenize.SentenceTokenizer)) {
       this.#logger.warn(
-        'autoMode is enabled, it expects full sentences or phrases, ' +
-          'please provide a SentenceTokenizer instead of a WordTokenizer.',
+        { hint: 'use SentenceTokenizer instead of WordTokenizer' },
+        'autoMode expects complete sentences or phrases',
       );
     }
 
@@ -717,6 +968,41 @@ export class TTS extends tts.TTS {
       autoMode,
       pronunciationDictionaryLocators: opts.pronunciationDictionaryLocators,
     };
+    this.#warnIfModelIgnoresOptions();
+  }
+
+  #warnIfModelIgnoresOptions(): void {
+    if (
+      this.#opts.voiceSettings?.clone_strength !== undefined &&
+      !supportsCloneStrength(this.#opts.model)
+    ) {
+      this.#logger.warn(
+        { model: this.#opts.model },
+        'voiceSettings.clone_strength is not supported by this model; ignoring',
+      );
+    }
+
+    if (!isDialogueModel(this.#opts.model)) return;
+    const ignored: string[] = [];
+    if (this.#opts.chunkLengthSchedule !== undefined) ignored.push('chunkLengthSchedule');
+    if (this.#opts.streamingLatency !== undefined) ignored.push('streamingLatency');
+    if (this.#opts.enableSsmlParsing) ignored.push('enableSsmlParsing');
+    if (this.#opts.applyLanguageTextNormalization !== undefined) {
+      ignored.push('applyLanguageTextNormalization');
+    }
+    if (this.#opts.voiceSettings) {
+      for (const key of Object.keys(stripUndefined(this.#opts.voiceSettings))) {
+        if (!DIALOGUE_VOICE_SETTINGS_FIELDS.has(key as keyof VoiceSettings)) {
+          ignored.push(`voiceSettings.${key}`);
+        }
+      }
+    }
+    if (ignored.length > 0) {
+      this.#logger.warn(
+        { model: this.#opts.model, ignoredOptions: ignored },
+        'ElevenLabs text-to-dialogue does not support these options; ignoring them',
+      );
+    }
   }
 
   get model(): string {
@@ -773,6 +1059,10 @@ export class TTS extends tts.TTS {
     if (opts.pronunciationDictionaryLocators !== undefined) {
       this.#opts.pronunciationDictionaryLocators = opts.pronunciationDictionaryLocators;
       changed = true;
+    }
+
+    if (opts.model !== undefined || opts.voiceSettings !== undefined) {
+      this.#warnIfModelIgnoresOptions();
     }
 
     if (changed && this.#currentConnection) {
@@ -838,9 +1128,7 @@ export class ChunkedStream extends tts.ChunkedStream {
   }
 
   protected async run(): Promise<void> {
-    const voiceSettings = this.#opts.voiceSettings
-      ? stripUndefined(this.#opts.voiceSettings)
-      : undefined;
+    const voiceSettings = voiceSettingsPayload(this.#opts);
     const extraParams: Record<string, string | boolean> = {};
     if (this.#opts.language) {
       extraParams.language_code = getBaseLanguage(this.#opts.language);
@@ -853,21 +1141,40 @@ export class ChunkedStream extends tts.ChunkedStream {
     const bstream = new AudioByteStream(this.#opts.sampleRate, 1);
 
     try {
-      const response = await fetch(synthesizeUrl(this.#opts), {
-        method: 'POST',
-        headers: {
-          [AUTHORIZATION_HEADER]: this.#opts.apiKey,
-          'Content-Type': 'application/json',
+      const dialogue = isDialogueModel(this.#opts.model);
+      const settings = dialogueVoiceSettings(this.#opts);
+      const body = dialogue
+        ? {
+            inputs: [{ text: this.inputText, voice_id: this.#opts.voiceId }],
+            model_id: this.#opts.model,
+            apply_text_normalization: this.#opts.applyTextNormalization,
+            ...(settings ? { settings } : {}),
+            ...(this.#opts.language ? { language_code: getBaseLanguage(this.#opts.language) } : {}),
+            ...(this.#opts.pronunciationDictionaryLocators
+              ? {
+                  pronunciation_dictionary_locators: pronunciationDictionaryLocators(this.#opts),
+                }
+              : {}),
+          }
+        : {
+            text: this.inputText,
+            model_id: this.#opts.model,
+            voice_settings: voiceSettings,
+            apply_text_normalization: this.#opts.applyTextNormalization,
+            ...extraParams,
+          };
+      const response = await fetch(
+        dialogue ? dialogueSynthesizeUrl(this.#opts) : synthesizeUrl(this.#opts),
+        {
+          method: 'POST',
+          headers: {
+            [AUTHORIZATION_HEADER]: this.#opts.apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal: this.abortSignal,
         },
-        body: JSON.stringify({
-          text: this.inputText,
-          model_id: this.#opts.model,
-          voice_settings: voiceSettings,
-          apply_text_normalization: this.#opts.applyTextNormalization,
-          ...extraParams,
-        }),
-        signal: this.abortSignal,
-      });
+      );
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -928,8 +1235,8 @@ export class ChunkedStream extends tts.ChunkedStream {
 export class SynthesizeStream extends tts.SynthesizeStream {
   #tts: TTS;
   #opts: ResolvedTTSOptions;
-  #contextId: string;
-  #sentTokenizerStream: tokenize.SentenceStream | tokenize.WordStream;
+  readonly #contextId: string;
+  #contextRegistered = false;
   #logger = log();
   #audioQueue: Buffer[] = [];
   #timedTranscriptQueue: TimedString[] = [];
@@ -942,7 +1249,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     this.#tts = tts;
     this.#opts = opts;
     this.#contextId = shortuuid();
-    this.#sentTokenizerStream = this.#opts.wordTokenizer.stream();
   }
 
   get contextId(): string {
@@ -966,10 +1272,14 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   }
 
   protected async run(): Promise<void> {
+    if (this.abortSignal.aborted) return;
+
+    this.#audioQueue.length = 0;
+    this.#timedTranscriptQueue.length = 0;
+    this.#streamDone = false;
+
     const requestId = this.#contextId;
     const segmentId = this.#contextId;
-    const bstream = new AudioByteStream(this.#opts.sampleRate, 1);
-
     let connection: Connection;
     try {
       connection = await this.#tts.currentConnection();
@@ -977,10 +1287,31 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       throw new APIConnectionError({ message: 'could not connect to ElevenLabs' });
     }
 
+    if (this.abortSignal.aborted) return;
+
+    // Keep audio correlated with the public stream ID while isolating each provider context.
+    const contextId = this.#contextRegistered ? shortuuid() : this.#contextId;
+    this.#contextRegistered = true;
+    const sentTokenizerStream = this.#opts.wordTokenizer.stream();
+    const bstream = new AudioByteStream(this.#opts.sampleRate, 1);
+
+    // Set once this attempt failed or was interrupted: nothing more may be sent for its context.
+    let stopped = false;
     let waiterReject: ((reason: Error) => void) | undefined;
     const waiterPromise = new Promise<void>((resolve, reject) => {
       waiterReject = reject;
-      connection.registerStream(this, { resolve, reject });
+      connection.registerStream(
+        contextId,
+        this,
+        { resolve, reject },
+        this.connOptions.timeoutMs,
+        () => {
+          stopped = true;
+          this.#streamDone = true;
+          sentTokenizerStream.close();
+          if (!this.input.closed) this.input.close();
+        },
+      );
     });
     let contextClosed = false;
 
@@ -992,14 +1323,14 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       if (suppressErrors) {
         contextClosed = true;
         try {
-          connection.closeContext(this.#contextId);
+          connection.closeContext(contextId);
         } catch {
           // The connection may already be closed during cancellation.
         }
         return;
       }
 
-      connection.closeContext(this.#contextId);
+      connection.closeContext(contextId);
       contextClosed = true;
     };
 
@@ -1015,12 +1346,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       for await (const data of this.input) {
         if (this.abortController.signal.aborted) break;
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          this.#sentTokenizerStream.flush();
+          sentTokenizerStream.flush();
           continue;
         }
-        this.#sentTokenizerStream.pushText(data);
+        sentTokenizerStream.pushText(data);
       }
-      this.#sentTokenizerStream.endInput();
+      sentTokenizerStream.endInput();
     };
 
     const sentenceStreamTask = async () => {
@@ -1029,7 +1360,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
       let xmlContent: string[] = [];
 
-      for await (const data of this.#sentTokenizerStream) {
+      for await (const data of sentTokenizerStream) {
         if (this.abortController.signal.aborted) break;
 
         let text = data.token;
@@ -1051,10 +1382,11 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           }
         }
 
+        if (stopped) return;
         const formattedText = `${text} `; // must always end with a space
         this.markStarted();
         connection.sendContent({
-          contextId: this.#contextId,
+          contextId,
           text: formattedText,
           flush: flushOnChunk,
         });
@@ -1064,8 +1396,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         this.#logger.warn('ElevenLabs stream ended with incomplete xml content');
       }
 
+      if (stopped || contextClosed || this.abortSignal.aborted) return;
       // Send final empty text to signal end of input
-      connection.sendContent({ contextId: this.#contextId, text: '', flush: true });
+      connection.sendContent({ contextId, text: '', flush: true });
       closeContext();
     };
 
@@ -1079,6 +1412,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           this.queue.put({
             requestId,
             segmentId,
+            providerRequestId: contextId,
             frame: lastFrame,
             final,
             timedTranscripts:
@@ -1127,23 +1461,32 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       sendLastFrame(true);
     };
 
+    const tasks = [inputTask(), sentenceStreamTask(), audioProcessTask(), waiterPromise];
     try {
-      await Promise.all([inputTask(), sentenceStreamTask(), audioProcessTask(), waiterPromise]);
+      await Promise.all(tasks);
     } catch (e) {
+      stopped = true;
+      // cancelContext sends the only close this context still needs.
+      contextClosed = true;
+      if (!this.input.closed) this.input.close();
+      sentTokenizerStream.close();
+      this.#streamDone = true;
+      connection.cancelContext(contextId, e instanceof Error ? e : new Error(String(e)));
+      await Promise.allSettled(tasks);
+
       // If aborted, this is a normal termination - don't throw
       if (this.abortController.signal.aborted) {
         return;
       }
 
-      if (e instanceof APITimeoutError) {
-        throw e;
-      }
-      if (e instanceof APIStatusError) {
+      if (e instanceof APIError) {
         throw e;
       }
       throw new APIStatusError({ message: 'Could not synthesize' });
     } finally {
+      connection.unregisterStream(contextId);
       closeContext(true);
+      sentTokenizerStream.close();
       // Clean up abort listener
       this.abortController.signal.removeEventListener('abort', abortHandler);
     }
@@ -1154,7 +1497,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     this.#audioQueue.length = 0;
     this.#timedTranscriptQueue.length = 0;
     this.#streamDone = true;
-    this.#sentTokenizerStream.close();
     super.close();
   }
 }

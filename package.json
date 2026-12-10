@@ -1,5 +1,8 @@
 {
   "name": "@livekit/agents-monorepo",
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
+  },
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,13 +12,12 @@
     "build:agents": "turbo run build --filter=@livekit/agents...",
     "build:plugins": "turbo run build --filter=@livekit/agents-plugin-*...",
     "agents:download-files": "pnpm --filter livekit-agents-examples exec livekit-agents download-files",
-    "ci:publish": "pnpm build && changeset publish",
     "api:check": "turbo run api:check",
     "api:update": "turbo run api:update",
     "format:check": "prettier --check \"**/src/**/*.{ts,tsx,md,json}\"",
     "format:write": "prettier --write \"**/src/**/*.{ts,tsx,md,json}\"",
-    "lint": "turbo lint",
-    "lint:fix": "turbo lint -- --fix",
+    "lint": "node scripts/checkExceptionLogging.js && eslint -f unix \"agents/src/**/*.ts\" \"plugins/*/src/**/*.{ts,js}\" \"examples/src/**/*.ts\"",
+    "lint:fix": "pnpm lint --fix",
     "typecheck": "turbo typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -24,14 +26,12 @@
     "doc": "typedoc && mkdir -p docs/assets/github && cp .github/*.png docs/assets/github/ && find docs -name '*.html' -type f -exec sed -i.bak 's|=\"/.github/|=\"assets/github/|g' {} + && find docs -name '*.bak' -delete"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.30.0",
-    "@livekit/changesets-changelog-github": "^0.2.0",
     "@rushstack/heft": "^1.2.21",
     "@trivago/prettier-plugin-sort-imports": "^4.3.0",
     "@types/node": "^22.13.10",
     "@typescript-eslint/eslint-plugin": "^6.21.0",
     "@typescript-eslint/parser": "^6.21.0",
-    "@vitest/coverage-v8": "4.1.0",
+    "@vitest/coverage-v8": "4.1.11",
     "eslint": "^8.56.0",
     "eslint-config-next": "^14.1.0",
     "eslint-config-prettier": "^8.10.0",
@@ -45,11 +45,12 @@
     "eslint-plugin-tsdoc": "^0.2.17",
     "prettier": "^3.2.5",
     "tsup": "^8.4.0",
+    "tsx": "^4.23.1",
     "turbo": "2.9.14",
     "typedoc": "^0.25.13",
     "typescript": "^5.9.3",
     "vite": "^7.3.6",
-    "vitest": "^4.0.17"
+    "vitest": "^4.1.11"
   },
   "packageManager": "pnpm@11.13.1"
 }

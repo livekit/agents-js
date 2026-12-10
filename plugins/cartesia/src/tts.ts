@@ -18,6 +18,7 @@ import {
   normalizeLanguage,
   shortuuid,
   stream,
+  telemetry,
   tokenize,
   tts,
 } from '@livekit/agents';
@@ -40,7 +41,10 @@ import {
   isDoneMessage,
   isErrorMessage,
   isFlushDoneMessage,
+  isPhonemeTimestampsMessage,
 } from './types.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const AUTHORIZATION_HEADER = 'X-API-Key';
 const VERSION_HEADER = 'Cartesia-Version';
@@ -86,6 +90,18 @@ export interface TTSOptions {
    */
   wordTimestamps?: boolean;
 
+  /**
+   * Whether to request phoneme-level timestamps from streaming responses.
+   * @defaultValue false
+   */
+  addPhonemeTimestamps: boolean;
+
+  /**
+   * Whether streaming responses should timestamp the normalized transcript.
+   * @defaultValue false
+   */
+  useNormalizedTimestamps: boolean;
+
   pronunciationDictId?: string;
 }
 
@@ -100,6 +116,8 @@ const defaultTTSOptions: TTSOptions = {
   apiVersion: API_VERSION,
   chunkTimeout: 5000,
   wordTimestamps: true,
+  addPhonemeTimestamps: false,
+  useNormalizedTimestamps: false,
 };
 
 const checkGenerationConfig = (opts: TTSOptions) => {
@@ -119,9 +137,13 @@ const checkGenerationConfig = (opts: TTSOptions) => {
   ) {
     if (opts.speed || opts.emotion) {
       logger.warn(
-        { model: opts.model, speed: opts.speed, emotion: opts.emotion },
-        `speed and emotion controls are only supported for model '${MODEL_WITH_EXPERIMENTAL_CONTROLS}' ` +
-          `or sonic-3 models, see https://docs.cartesia.ai/developer-tools/changelog for details`,
+        {
+          model: opts.model,
+          speed: opts.speed,
+          emotion: opts.emotion,
+          supportedModel: MODEL_WITH_EXPERIMENTAL_CONTROLS,
+        },
+        'speed and emotion controls are not supported by this model',
       );
     }
   }
@@ -241,6 +263,11 @@ export class TTS extends tts.TTS {
     this.#pool.prewarm();
   }
 
+  /** Release pooled connections; an in-flight synthesis keeps its until it finishes. */
+  override async releaseIdleConnections(): Promise<void> {
+    await this.#pool.releaseIdle();
+  }
+
   override async close(): Promise<void> {
     this.#closed = true;
     await this.#pool.close();
@@ -310,7 +337,7 @@ export class ChunkedStream extends tts.ChunkedStream {
   protected async run() {
     const requestId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
-    const json = toCartesiaOptions(this.#opts);
+    const json = _toCartesiaOptions(this.#opts);
     json.transcript = this.#text;
 
     const baseUrl = new URL(this.#opts.baseUrl);
@@ -384,9 +411,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   #opts: TTSOptions;
   #pool: ConnectionPool<WebSocket>;
   #logger = log();
-  #tokenizer = new tokenize.basic.SentenceTokenizer({
-    minSentenceLength: BUFFERED_WORDS_COUNT,
-  }).stream();
   label = 'cartesia.SynthesizeStream';
 
   constructor(tts: TTS, opts: TTSOptions, connOptions?: APIConnectOptions) {
@@ -412,12 +436,15 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
   protected async run() {
     const requestId = shortuuid();
+    const tokenizer = new tokenize.blingfire.SentenceTokenizer({
+      minSentenceLength: BUFFERED_WORDS_COUNT,
+    }).stream();
     // Only finish the generation once both: 1) Cartesia returns done, AND 2) all sentences have been sent
     let sentenceStreamClosed = false;
 
     const sentenceStreamTask = async (ws: WebSocket) => {
-      const packet = toCartesiaOptions(this.#opts, true);
-      for await (const event of this.#tokenizer) {
+      const packet = _toCartesiaOptions(this.#opts, true);
+      for await (const event of tokenizer) {
         const msg = {
           ...packet,
           context_id: requestId,
@@ -442,13 +469,13 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const inputTask = async () => {
       for await (const data of this.input) {
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          this.#tokenizer.flush();
+          tokenizer.flush();
           continue;
         }
-        this.#tokenizer.pushText(data);
+        tokenizer.pushText(data);
       }
-      this.#tokenizer.endInput();
-      this.#tokenizer.close();
+      tokenizer.endInput();
+      tokenizer.close();
     };
 
     // Use event channel and set up listeners ONCE to avoid missing messages during listener re-registration
@@ -498,7 +525,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // Set up WebSocket listeners ONCE (not in a loop)
       const onMessage = (data: RawData) => {
         void eventChannel.write(data).catch((error: unknown) => {
-          this.#logger.debug({ error }, 'Failed writing Cartesia event to channel (likely closed)');
+          this.#logger.debug({ error }, 'failed writing Cartesia event to channel (likely closed)');
         });
       };
 
@@ -507,7 +534,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         // socket lifecycle and does not close it between turns. If it happens
         // before `done`, surface it so the turn retries rather than ending mid
         // speech, and so withConnection discards the dead socket.
-        this.#logger.debug(`WebSocket closed with code ${code}: ${reason.toString()}`);
+        this.#logger.debug(
+          { code, 'lk.pii.reason': reason.toString() },
+          'Cartesia WebSocket closed',
+        );
         clearTTSChunkTimeout();
         if (!completed && !timedOut && !streamError) {
           streamError = new APIConnectionError({
@@ -546,11 +576,15 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             const json = JSON.parse(rawMsg.toString());
             serverMsg = cartesiaMessageSchema.parse(json);
           } catch (parseErr) {
-            this.#logger.warn({ parseErr }, 'Failed to parse Cartesia message');
+            this.#logger.debug({ error: parseErr }, 'failed to parse Cartesia TTS message');
             continue;
           }
 
           const segmentId = serverMsg.context_id;
+
+          // A pooled websocket may still hold audio/done from an interrupted
+          // previous context; ignore messages tagged with another context id.
+          if (segmentId !== requestId) continue;
 
           // Handle error frames first. 4xx (e.g. empty-transcript on
           // function-call turns) is non-fatal — log and fall through so an
@@ -558,9 +592,11 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           // below. 5xx bubbles up so the base SynthesizeStream can retry.
           if (isErrorMessage(serverMsg)) {
             if (serverMsg.status_code >= 400 && serverMsg.status_code < 500) {
-              this.#logger.debug({ error: serverMsg.error }, 'Cartesia sent a non-fatal error');
+              this.#logger.debug(
+                { statusCode: serverMsg.status_code, [ATTR_LK_ERROR]: serverMsg.error },
+                'Cartesia TTS returned a recoverable error',
+              );
             } else {
-              this.#logger.error({ error: serverMsg.error }, 'Cartesia returned error');
               throw new APIStatusError({
                 message: `Cartesia returned error: ${serverMsg.error}`,
                 options: { statusCode: serverMsg.status_code, retryable: true },
@@ -587,7 +623,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             timeout = setTimeout(() => {
               // cartesia chunk timeout quite often, so we make it a debug log
               this.#logger.debug(
-                `Cartesia WebSocket TTS chunk stream timeout after ${this.#opts.chunkTimeout}ms`,
+                { chunkTimeoutMs: this.#opts.chunkTimeout },
+                'Cartesia TTS chunk stream timed out',
               );
               // The socket is stuck mid-generation, so it must not return to the
               // pool. Poison it and unblock the reader; the post-loop check turns
@@ -612,6 +649,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 );
               }
             }
+          } else if (isPhonemeTimestampsMessage(serverMsg)) {
+            // Phoneme timestamps are accepted but not surfaced by the TTS output API.
           } else if (isDoneMessage(serverMsg) || (isErrorMessage(serverMsg) && serverMsg.done)) {
             // This ensures all sentences have been sent before closing
             if (sentenceStreamClosed) {
@@ -635,7 +674,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           } else if (!isFlushDoneMessage(serverMsg) && !isErrorMessage(serverMsg)) {
             // flush_done is an ack with nothing to do; error frames without
             // done:true were already logged above.
-            this.#logger.warn({ message: serverMsg }, 'Unknown Cartesia message');
+            this.#logger.warn({ 'lk.pii.message': serverMsg }, 'unknown Cartesia message');
           }
         }
 
@@ -659,10 +698,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           ) {
             this.#logger.warn(
               { err },
-              'Channel closed during transcript processing (expected during disconnect)',
+              'channel closed during transcript processing (expected during disconnect)',
             );
           } else {
-            this.#logger.error({ err }, 'Error in recvTask from Cartesia WebSocket');
+            this.#logger.error({ err }, 'error in recvTask from Cartesia WebSocket');
           }
         }
       } finally {
@@ -683,7 +722,18 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           if (ws.readyState !== WebSocket.OPEN) {
             throw new APIConnectionError({ message: 'Cartesia pooled websocket is not open' });
           }
-          await Promise.all([inputTask(), sentenceStreamTask(ws), recvTask(ws)]);
+          const tasks = [inputTask(), sentenceStreamTask(ws), recvTask(ws)];
+          try {
+            await Promise.all(tasks);
+          } catch (error) {
+            // Stop every task that belongs to the failed attempt before the
+            // base stream replays input into a fresh tokenizer and context.
+            if (!this.input.closed) this.input.close();
+            tokenizer.close();
+            safeCloseWebSocket(ws);
+            await Promise.allSettled(tasks);
+            throw error;
+          }
         },
         { timeout: this.connOptions.timeoutMs, signal: this.abortSignal },
       );
@@ -693,6 +743,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       }
       if (e instanceof APIError) throw e;
       throw toRetryableConnectionError(e);
+    } finally {
+      tokenizer.close();
     }
   }
 }
@@ -708,6 +760,14 @@ const transientNetworkCodes = new Set([
 
 const isRecord = (v: unknown): v is Record<string, unknown> => {
   return v !== null && typeof v === 'object';
+};
+
+const sanitizedErrorName = (error: Error): string => {
+  if (error instanceof SyntaxError) return 'SyntaxError';
+  if (error instanceof TypeError) return 'TypeError';
+  if (error instanceof RangeError) return 'RangeError';
+  if (error instanceof AggregateError) return 'AggregateError';
+  return 'Error';
 };
 
 const isAggregateErrorLike = (e: unknown): e is { errors: unknown[]; name?: string } => {
@@ -763,6 +823,7 @@ const waitForWsOpen = async ({
   const cleanup = () => {
     if (timeout) clearTimeout(timeout);
     ws.off('open', onOpen);
+    ws.off('unexpected-response', onUnexpectedResponse);
     ws.off('error', onError);
     ws.off('close', onClose);
     abortSignal?.removeEventListener('abort', onAbort);
@@ -770,6 +831,16 @@ const waitForWsOpen = async ({
 
   const onOpen = () => fut.resolve();
   const onError = (err: Error) => fut.reject(asError(err));
+  const onUnexpectedResponse = (_request: unknown, response: { statusCode?: number }) => {
+    // Authentication headers can appear in WebSocket handshake errors.
+    const statusCode = response.statusCode ?? -1;
+    fut.reject(
+      new APIStatusError({
+        message: `Cartesia WebSocket connection rejected with status ${statusCode}`,
+        options: { statusCode },
+      }),
+    );
+  };
   const onClose = (code: number, reason: Buffer) =>
     fut.reject(
       new Error(`WebSocket closed before open (code=${code}, reason=${reason.toString()})`),
@@ -777,12 +848,16 @@ const waitForWsOpen = async ({
   const onAbort = () => fut.reject(new Error('aborted'));
 
   ws.on('open', onOpen);
+  ws.on('unexpected-response', onUnexpectedResponse);
   ws.on('error', onError);
   ws.on('close', onClose);
   abortSignal?.addEventListener('abort', onAbort, { once: true });
 
   if (timeoutMs > 0) {
-    timeout = setTimeout(() => fut.reject(new Error('connect timeout')), timeoutMs);
+    timeout = setTimeout(
+      () => fut.reject(new APITimeoutError({ message: 'Cartesia WebSocket connection timed out' })),
+      timeoutMs,
+    );
   }
 
   try {
@@ -859,9 +934,11 @@ const connectCartesiaWebSocket = async ({
     }
   };
 
+  let connectError: unknown;
   try {
     return await connectOnce();
   } catch (e) {
+    connectError = e;
     // Mitigation for Node.js dual-stack (IPv6/IPv4) connect flakiness ("happy eyeballs"):
     // some environments surface `AggregateError` with nested `ETIMEDOUT` during the initial
     // WebSocket open. In that case we do a one-off retry forcing IPv4 (`family: 4`) before
@@ -871,14 +948,28 @@ const connectCartesiaWebSocket = async ({
     // - Increase the session TTS connect timeout (`connOptions.ttsConnOptions.timeoutMs`)
     // - Or adjust Node's family autoselection behavior via `NODE_OPTIONS`, e.g.
     //   `--network-family-autoselection-attempt-timeout=5000` (or disable it entirely).
-    if (hasAnyTransientCode(e) || isAggregateErrorLike(e)) {
-      return await connectOnce(4);
+    if (!(e instanceof APIError) && (hasAnyTransientCode(e) || isAggregateErrorLike(e))) {
+      try {
+        return await connectOnce(4);
+      } catch (retryError) {
+        connectError = retryError;
+      }
     }
-    throw e;
   }
+
+  if (connectError instanceof APIError) throw connectError;
+  const error = asError(connectError);
+  const isTimeout =
+    hasErrorCode(connectError, 'ETIMEDOUT') || /timed?\s*out|timeout/i.test(error.message);
+  if (isTimeout) {
+    throw new APITimeoutError({ message: 'Cartesia WebSocket connection timed out' });
+  }
+  // Transport errors can contain credentials in URLs.
+  throw new APIConnectionError({ message: sanitizedErrorName(error) });
 };
 
-const toCartesiaOptions = (
+/** @internal */
+export const _toCartesiaOptions = (
   opts: TTSOptions,
   streaming: boolean = false,
 ): { [id: string]: unknown } => {
@@ -938,6 +1029,12 @@ const toCartesiaOptions = (
 
   if (streaming && opts.wordTimestamps !== false) {
     result.add_timestamps = true;
+  }
+  if (streaming && opts.addPhonemeTimestamps) {
+    result.add_phoneme_timestamps = true;
+  }
+  if (streaming && opts.useNormalizedTimestamps) {
+    result.use_normalized_timestamps = true;
   }
 
   return result;

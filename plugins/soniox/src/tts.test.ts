@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { APIStatusError, tts } from '@livekit/agents';
+import { APIStatusError, Future, tts } from '@livekit/agents';
 import { once } from 'node:events';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { TTS } from './tts.js';
+import { TTS, type TTSOptions, _Connection } from './tts.js';
 
 const servers: WebSocketServer[] = [];
 const synthesizers: TTS[] = [];
@@ -16,6 +16,7 @@ async function startServer(
     message: Record<string, unknown>,
     messages: Record<string, unknown>[],
   ) => void,
+  onConnection?: (authorization: string | undefined) => void,
 ): Promise<{ url: string; messages: Record<string, unknown>[] }> {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   servers.push(server);
@@ -27,7 +28,8 @@ async function startServer(
   }
 
   const messages: Record<string, unknown>[] = [];
-  server.on('connection', (socket) => {
+  server.on('connection', (socket, request) => {
+    onConnection?.(request.headers.authorization);
     socket.on('message', (raw) => {
       const message: Record<string, unknown> = JSON.parse(raw.toString());
       messages.push(message);
@@ -36,6 +38,18 @@ async function startServer(
   });
   return { url: `ws://127.0.0.1:${address.port}`, messages };
 }
+
+const testOptions: TTSOptions = {
+  apiKey: 'test-key',
+  websocketUrl: '',
+  model: 'tts-rt-v1-preview',
+  language: 'en',
+  voice: 'Maya',
+  audioFormat: 'pcm_s16le',
+  sampleRate: 24000,
+  speed: 1,
+  reduceSilence: false,
+};
 
 function createTTS(options: ConstructorParameters<typeof TTS>[0] = {}): TTS {
   const synthesizer = new TTS({ apiKey: 'test-key', ...options });
@@ -85,6 +99,110 @@ afterEach(async () => {
       for (const client of server.clients) client.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }),
+  );
+});
+
+describe('Soniox TTS WebSocket authentication', () => {
+  it('authenticates once for multiple streams and omits API keys from configs', async () => {
+    const authorizations: Array<string | undefined> = [];
+    const { url, messages } = await startServer(
+      (socket, message) => {
+        if (typeof message.stream_id === 'string' && typeof message.text === 'string') {
+          socket.send(
+            JSON.stringify({
+              stream_id: message.stream_id,
+              audio: Buffer.alloc(480).toString('base64'),
+              audio_end: true,
+              terminated: true,
+            }),
+          );
+        }
+      },
+      (authorization) => authorizations.push(authorization),
+    );
+    const synthesizer = createTTS({ websocketUrl: url });
+
+    await consume(synthesizer.synthesize('first'));
+    await consume(synthesizer.synthesize('second'));
+
+    expect(authorizations).toEqual(['Bearer test-key']);
+    const configs = messages.filter((message) => 'model' in message);
+    expect(configs).toHaveLength(2);
+    expect(configs.every((config) => !('api_key' in config))).toBe(true);
+    expect(configs.map((config) => config.model)).toEqual([synthesizer.model, synthesizer.model]);
+  });
+});
+
+describe('Soniox TTS connection errors', () => {
+  const cases = ([undefined, ''] as const).flatMap((streamId) =>
+    [401, 429].flatMap((statusCode) =>
+      [false, true].map((registerBeforeError) => ({
+        streamId,
+        statusCode,
+        registerBeforeError,
+      })),
+    ),
+  );
+
+  it.each(cases)(
+    'preserves $statusCode errors with stream ID "$streamId" when registerBeforeError=$registerBeforeError',
+    async ({ streamId, statusCode, registerBeforeError }) => {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      servers.push(server);
+      await once(server, 'listening');
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('expected a TCP address');
+      }
+      const socketPromise = once(server, 'connection').then(([socket]) => socket as WebSocket);
+      const connection = new _Connection(`ws://127.0.0.1:${address.port}`, testOptions.apiKey!);
+      await connection.connect();
+      const socket = await socketPromise;
+      const waiters: Future<void>[] = [];
+      const registerStream = (name: string) => {
+        const waiter = new Future<void>();
+        waiters.push(waiter);
+        connection.registerStream(name, {
+          opts: testOptions,
+          waiter,
+          pushAudio: () => {},
+          endAudio: () => {},
+        });
+      };
+
+      if (registerBeforeError) {
+        registerStream('first');
+        registerStream('second');
+      }
+      socket.send(
+        JSON.stringify({
+          error_code: statusCode,
+          error_message: 'Connection rejected',
+          request_id: 'test-request',
+          ...(streamId !== undefined ? { stream_id: streamId } : {}),
+        }),
+      );
+      await once(socket, 'close');
+      registerStream('closing');
+      registerStream('closed');
+
+      for (const waiter of waiters) {
+        const error = await waiter.await.then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+        expect(error).toBeInstanceOf(APIStatusError);
+        expect(error).toMatchObject({
+          statusCode,
+          message: 'Connection rejected',
+          retryable: statusCode === 429,
+          requestId: 'test-request',
+        });
+      }
+      expect(connection.isCurrent).toBe(false);
+      expect(connection.closed).toBe(true);
+      await connection.close();
+    },
   );
 });
 
@@ -152,6 +270,53 @@ describe('Soniox TTS speed options', () => {
   });
 });
 
+describe('Soniox TTS reduce silence options', () => {
+  it('propagates reduce silence from constructor and updates', async () => {
+    const { url, messages } = await startServer((socket, message) => {
+      if (typeof message.stream_id === 'string' && typeof message.text === 'string') {
+        socket.send(
+          JSON.stringify({
+            stream_id: message.stream_id,
+            audio: Buffer.alloc(480).toString('base64'),
+            audio_end: true,
+            terminated: true,
+          }),
+        );
+      }
+    });
+    const synthesizer = createTTS({ websocketUrl: url, model: 'tts-rt-v2' });
+
+    await consume(synthesizer.synthesize('default'));
+    synthesizer.updateOptions({ reduceSilence: true });
+    await consume(synthesizer.synthesize('updated'));
+    const enabledSynthesizer = createTTS({
+      websocketUrl: url,
+      model: 'tts-rt-v2',
+      reduceSilence: true,
+    });
+    await consume(enabledSynthesizer.synthesize('enabled'));
+
+    const configs = messages.filter((message) => 'model' in message);
+    expect(configs[0]).not.toHaveProperty('reduce_silence');
+    expect(configs[1]).toMatchObject({ reduce_silence: true });
+    expect(configs[2]).toMatchObject({ reduce_silence: true });
+  });
+
+  it('rejects reduce silence on unsupported models without changing options', () => {
+    expect(() => createTTS({ reduceSilence: true })).toThrow(/reduceSilence/);
+    expect(() => createTTS({ model: 'tts-rt-v1', reduceSilence: true })).toThrow(/reduceSilence/);
+
+    const synthesizer = createTTS();
+    expect(() => synthesizer.updateOptions({ reduceSilence: true })).toThrow(/reduceSilence/);
+    synthesizer.updateOptions({ model: 'tts-rt-v2' });
+    expect(() => synthesizer.updateOptions({ model: 'tts-rt-v1' })).not.toThrow();
+
+    const enabledSynthesizer = createTTS({ model: 'tts-rt-v2', reduceSilence: true });
+    expect(() => enabledSynthesizer.updateOptions({ model: 'tts-rt-v1' })).toThrow(/reduceSilence/);
+    expect(enabledSynthesizer.model).toBe('tts-rt-v2');
+  });
+});
+
 describe('Soniox TTS stream cleanup', () => {
   it('delivers retry audio before ending a streaming consumer', async () => {
     let requestCount = 0;
@@ -214,6 +379,86 @@ describe('Soniox TTS stream cleanup', () => {
     expect(messages.filter((message) => message.text_end === true)).toHaveLength(2);
     expect(outputOrder).toEqual(['audio', 'end']);
     expect(audioBytes).toEqual(expect.arrayContaining([1]));
+  });
+
+  it('keeps the text pushed after a retried failure', async () => {
+    let requestCount = 0;
+    let failedResolve: (() => void) | undefined;
+    const failed = new Promise<void>((resolve) => {
+      failedResolve = resolve;
+    });
+    const textsByStream = new Map<string, string[]>();
+    const { url } = await startServer((socket, message) => {
+      if (typeof message.stream_id !== 'string') return;
+      if (typeof message.text === 'string' && message.text !== '') {
+        if (!textsByStream.has(message.stream_id)) requestCount += 1;
+        textsByStream.set(message.stream_id, [
+          ...(textsByStream.get(message.stream_id) ?? []),
+          message.text,
+        ]);
+        if (requestCount === 1) {
+          socket.send(
+            JSON.stringify({
+              stream_id: message.stream_id,
+              error_code: 503,
+              error_message: 'temporarily unavailable',
+            }),
+          );
+          failedResolve?.();
+        }
+      }
+      if (message.text_end === true && requestCount === 2) {
+        socket.send(
+          JSON.stringify({
+            stream_id: message.stream_id,
+            audio: Buffer.alloc(480, 1).toString('base64'),
+            audio_end: true,
+            terminated: true,
+          }),
+        );
+      }
+    });
+    const synthesizer = createTTS({ websocketUrl: url });
+    const stream = synthesizer.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    stream.pushText('The answer is ');
+    const output = consume(stream);
+    await waitFor(failed);
+    // The rest of the answer arrives from the LLM after the retry began.
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    stream.pushText('forty-two.');
+    stream.endInput();
+    await waitFor(output, 3000);
+
+    const attempts = [...textsByStream.values()];
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toEqual(['The answer is ', 'forty-two.']);
+  });
+
+  it.each([
+    ['the server finishes early', { terminated: true }],
+    ['retries run out', { error_code: 503, error_message: 'temporarily unavailable' }],
+  ])('stops taking text once %s', async (_, reply) => {
+    const { url } = await startServer((socket, message) => {
+      if (typeof message.stream_id !== 'string' || typeof message.text !== 'string') return;
+      socket.send(JSON.stringify({ stream_id: message.stream_id, ...reply }));
+    });
+    const synthesizer = createTTS({ websocketUrl: url });
+    const stream = synthesizer.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    synthesizer.on('error', () => {});
+    stream.pushText('Hello, ');
+    await waitFor(
+      consume(stream).catch(() => {}),
+      3000,
+    );
+
+    // The caller is still producing text, but no attempt is left to send it.
+    stream.pushText('and more.');
+    const { input } = stream as unknown as { input: { closed: boolean } };
+    expect(input.closed).toBe(true);
   });
 
   it('cancels and settles an active streaming retry when TTS closes', async () => {

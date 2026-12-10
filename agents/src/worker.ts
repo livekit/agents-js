@@ -4,9 +4,14 @@
 import type { JobAssignment, JobTermination, TrackSource } from '@livekit/protocol';
 import {
   type AvailabilityRequest,
+  type JobJoinTiming,
+  JobState,
   JobType,
+  MigrateJobRequest,
   ParticipantPermission,
+  JobStatus as ProtoJobStatus,
   ServerMessage,
+  UpdateJobStatus,
   WorkerMessage,
   WorkerStatus,
 } from '@livekit/protocol';
@@ -25,18 +30,41 @@ import { _getLocalInferenceModule } from './inference/_warmup.js';
 import { EOT_INFERENCE_METHOD } from './inference/eot/runner.js';
 import { InferenceRunner } from './inference_runner.js';
 import { InferenceProcExecutor } from './ipc/inference_proc_executor.js';
-import { ProcPool } from './ipc/proc_pool.js';
+import { type JobExecutor, JobStatus } from './ipc/job_executor.js';
+import { monotonicUs } from './ipc/job_trace.js';
+import { type JobLaunchHandle, ProcPool } from './ipc/proc_pool.js';
 import type { JobAcceptArguments, JobProcess, RunningJobInfo } from './job.js';
 import { JobRequest } from './job.js';
+import { DEFAULT_SESSION_END_TIMEOUT, validateSessionEndTimeout } from './job_lifecycle.js';
+import { CreateJobTokenRequests } from './job_token.js';
 import { log } from './log.js';
+import {
+  type EventLoopMonitor,
+  startMonitoring,
+  stopMonitoring,
+} from './telemetry/loop_monitor.js';
 import { Future, rejectOnAbort } from './utils.js';
 import { version } from './version.js';
 
 const MAX_RECONNECT_ATTEMPTS = 10;
 const ASSIGNMENT_TIMEOUT = 7.5 * 1000;
-const UPDATE_LOAD_INTERVAL = 2.5 * 1000;
+const UPDATE_STATUS_INTERVAL = 1.5 * 1000;
+const UPDATE_LOAD_INTERVAL = 0.5 * 1000;
+const WORKER_PING_INTERVAL = 1000;
+const WORKER_PONG_TIMEOUT = 2000;
+const WORKER_REGISTRATION_TIMEOUT = 10_000;
+// number of load samples averaged by the default load function (2.5s window)
+const LOAD_AVG_SAMPLES = 5;
 const DRAIN_TIMEOUT = 60 * 60 * 1000;
+const MAX_QUEUED_MESSAGES = 128;
 const PROJECT_TYPE = 'nodejs';
+// Mirrors CurrentWorkerProtocol in livekit/protocol. LiveKit Cloud reads this off
+// the /worker endpoint to decide whether the SDK supports agent deployments; a
+// worker that omits it is treated as legacy and registered without its deployment.
+const WORKER_PROTOCOL_VERSION = 1;
+// The first agent protocol (ServerInfo.agent_protocol) whose servers handle CreateJobToken. An
+// older server closes the worker connection on that message, so token mode needs at least this.
+const TOKEN_MODE_AGENT_PROTOCOL = 2;
 
 let localEotRunnerRegistered = false;
 /**
@@ -44,16 +72,16 @@ let localEotRunnerRegistered = false;
  * inference process. Idempotent and guarded by native-binding availability;
  * a no-op (with a one-time warning) when `@livekit/local-inference` can't be
  * loaded so the worker still starts on unsupported platforms.
+ *
+ * @internal
  */
-function maybeRegisterLocalEotRunner(): void {
+export function _maybeRegisterLocalEotRunner(): void {
   if (localEotRunnerRegistered) return;
   localEotRunnerRegistered = true;
   if (InferenceRunner.registeredRunners[EOT_INFERENCE_METHOD]) return;
   if (_getLocalInferenceModule() === undefined) {
     log().warn(
-      '@livekit/local-inference native binding unavailable; local audio EOT disabled ' +
-        '(predictions will degrade to a positive default). cloud EOT and other turn ' +
-        'detection modes are unaffected.',
+      'local inference binding is unavailable; local audio EOT will use a positive prediction',
     );
     return;
   }
@@ -114,9 +142,54 @@ const defaultRequestFunc = async (ctx: JobRequest) => {
 
 const cpuMonitor = getCpuMonitor();
 
+/**
+ * Samples CPU every UPDATE_LOAD_INTERVAL in the background and averages the last
+ * LOAD_AVG_SAMPLES samples, so the load can be read without waiting for a sample.
+ */
+class DefaultLoadCalc {
+  static #instance?: DefaultLoadCalc;
+  #samples: number[] = [];
+  #stopped = false;
+
+  private constructor() {
+    this.#run();
+  }
+
+  static get(): DefaultLoadCalc {
+    return (DefaultLoadCalc.#instance ??= new DefaultLoadCalc());
+  }
+
+  /** Stops sampling. The next get() starts a new sampler. */
+  static stop(): void {
+    if (DefaultLoadCalc.#instance) DefaultLoadCalc.#instance.#stopped = true;
+    DefaultLoadCalc.#instance = undefined;
+  }
+
+  async #run(): Promise<void> {
+    while (!this.#stopped) {
+      try {
+        this.#samples.push(await cpuMonitor.cpuPercent(UPDATE_LOAD_INTERVAL));
+        if (this.#samples.length > LOAD_AVG_SAMPLES) this.#samples.shift();
+      } catch {
+        // cpu stats are unreadable; drop old samples so the load does not go stale,
+        // and wait before trying again rather than spin
+        this.#samples = [];
+        await new Promise((resolve) => setTimeout(resolve, UPDATE_LOAD_INTERVAL).unref());
+      }
+    }
+  }
+
+  async load(): Promise<number> {
+    // no samples yet, or the last read failed: measure now, so the caller gets a
+    // real value or the error
+    if (this.#samples.length === 0) return cpuMonitor.cpuPercent(UPDATE_LOAD_INTERVAL);
+    return this.#samples.reduce((a, b) => a + b, 0) / this.#samples.length;
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const defaultCpuLoad = async (_worker: AgentServer): Promise<number> => {
-  return cpuMonitor.cpuPercent(UPDATE_LOAD_INTERVAL);
+  return DefaultLoadCalc.get().load();
 };
 
 /** Participant permissions to pass to every agent spun up by this worker. */
@@ -162,6 +235,10 @@ export class ServerOptions {
   numIdleProcesses: number;
   drainTimeout: number;
   shutdownProcessTimeout: number;
+  /**
+   * Maximum time to wait for `onSessionEnd`. Defaults to five minutes.
+   */
+  sessionEndTimeout: number;
   initializeProcessTimeout: number;
   permissions: WorkerPermissions;
   agentName: string;
@@ -171,6 +248,8 @@ export class ServerOptions {
   wsURL: string;
   apiKey?: string;
   apiSecret?: string;
+  /** Token mode: a pre-minted worker token, used in place of `apiKey` and `apiSecret`. */
+  token?: string;
   workerToken?: string;
   host: string;
   port: number;
@@ -189,6 +268,7 @@ export class ServerOptions {
     numIdleProcesses = undefined,
     drainTimeout = DRAIN_TIMEOUT,
     shutdownProcessTimeout = 60 * 1000,
+    sessionEndTimeout = DEFAULT_SESSION_END_TIMEOUT,
     initializeProcessTimeout = 10 * 1000,
     permissions = new WorkerPermissions(),
     agentName = '',
@@ -198,6 +278,7 @@ export class ServerOptions {
     wsURL = 'ws://localhost:7880',
     apiKey = undefined,
     apiSecret = undefined,
+    token = undefined,
     workerToken = undefined,
     host = '0.0.0.0',
     port = undefined,
@@ -221,6 +302,10 @@ export class ServerOptions {
     /** Number of milliseconds to wait for current jobs to finish upon shutdown. */
     drainTimeout?: number;
     shutdownProcessTimeout?: number;
+    /**
+     * Maximum number of milliseconds to wait for `onSessionEnd`.
+     */
+    sessionEndTimeout?: number;
     initializeProcessTimeout?: number;
     permissions?: WorkerPermissions;
     /**
@@ -242,6 +327,14 @@ export class ServerOptions {
     wsURL?: string;
     apiKey?: string;
     apiSecret?: string;
+    /**
+     * A pre-minted worker token, for an agent that holds no API key or secret. Used only when
+     * neither an API key nor an API secret is set. The worker registers with it, uses it for its
+     * own calls, and asks the server for each token a job needs.
+     *
+     * By default it uses `LIVEKIT_TOKEN` from environment.
+     */
+    token?: string;
     workerToken?: string;
     host?: string;
     port?: number;
@@ -261,6 +354,7 @@ export class ServerOptions {
     this.numIdleProcesses = numIdleProcesses || Default.numIdleProcesses(production);
     this.drainTimeout = drainTimeout;
     this.shutdownProcessTimeout = shutdownProcessTimeout;
+    this.sessionEndTimeout = validateSessionEndTimeout(sessionEndTimeout);
     this.initializeProcessTimeout = initializeProcessTimeout;
     this.permissions = permissions;
     // agentNameIsEnv may be passed explicitly when ServerOptions is re-constructed (e.g.
@@ -285,6 +379,7 @@ export class ServerOptions {
     this.wsURL = wsURL;
     this.apiKey = apiKey;
     this.apiSecret = apiSecret;
+    this.token = token;
     this.workerToken = workerToken;
     this.host = host;
     this.port = port || Default.port(production);
@@ -293,15 +388,6 @@ export class ServerOptions {
     this.simulation = simulation;
     this.jobMemoryWarnMB = jobMemoryWarnMB;
     this.jobMemoryLimitMB = jobMemoryLimitMB;
-  }
-}
-
-class PendingAssignment {
-  promise = new ThrowsPromise<JobAssignment, never>((resolve) => {
-    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-  });
-  resolve(arg: JobAssignment) {
-    arg; // useless call to counteract TypeScript E6133
   }
 }
 
@@ -318,38 +404,61 @@ export class AgentServer {
   #opts: ServerOptions;
   #procPool: ProcPool;
 
+  #deployment = process.env.LIVEKIT_AGENT_DEPLOYMENT || '';
   #id = 'unregistered';
   #closed = true;
   #draining = false;
   #connecting = false;
   #tasks: Promise<void>[] = [];
-  #pending: { [id: string]: PendingAssignment } = {};
+  #pending: { [id: string]: Future<JobAssignment, never> } = {};
+  #jobLaunchHandles = new Map<string, JobLaunchHandle>();
   #close = new Future();
 
   event = new EventEmitter();
   #session: WebSocket | undefined = undefined;
+  // the connection that registered; until one does, messages wait in the queue
+  #registeredWS: WebSocket | undefined = undefined;
+  #msgQueue: WorkerMessage[] = [];
   #httpServer?: HTTPServer;
   #logger = log().child({ version });
   #inferenceExecutor?: InferenceProcExecutor;
+  #loopMonitor?: EventLoopMonitor;
+  // token mode: no API key or secret, a pre-minted worker token instead
+  #tokenMode: boolean;
+  // sent now or not at all: a request that waits for a connection could outlive its job
+  #jobTokens = new CreateJobTokenRequests((msg) => {
+    if (this.#registeredWS?.readyState !== WebSocket.OPEN) return false;
+    this.#registeredWS.send(msg.toBinary());
+    return true;
+  });
+  // the server cannot serve this worker: set once, ends the run without retrying
+  #fatalError?: WorkerError;
 
   /* @throws {@link MissingCredentialsError} if URL, API key or API secret are missing */
   constructor(opts: ServerOptions) {
     opts.wsURL = opts.wsURL || process.env.LIVEKIT_URL || '';
     opts.apiKey = opts.apiKey || process.env.LIVEKIT_API_KEY || '';
     opts.apiSecret = opts.apiSecret || process.env.LIVEKIT_API_SECRET || '';
+    opts.token = opts.token || process.env.LIVEKIT_TOKEN || '';
+    this.#tokenMode = opts.apiKey === '' && opts.apiSecret === '' && opts.token !== '';
 
     if (opts.wsURL === '')
       throw new MissingCredentialsError(
         'URL is required: Set LIVEKIT_URL, run with --url, or pass wsURL in ServerOptions',
       );
-    if (opts.apiKey === '')
+    if (opts.apiKey === '' && !this.#tokenMode)
       throw new MissingCredentialsError(
         'API Key is required: Set LIVEKIT_API_KEY, run with --api-key, or pass apiKey in ServerOptions',
       );
-    if (opts.apiSecret === '')
+    if (opts.apiSecret === '' && !this.#tokenMode)
       throw new MissingCredentialsError(
         'API Secret is required: Set LIVEKIT_API_SECRET, run with --api-secret, or pass apiSecret in ServerOptions',
       );
+
+    if (this.#tokenMode) {
+      // Exported so forked job processes inherit it, as the token mode marker.
+      process.env.LIVEKIT_TOKEN = opts.token;
+    }
 
     if (opts.workerToken) {
       // Re-export into the environment so forked subprocesses inherit it (fork()
@@ -374,25 +483,29 @@ export class AgentServer {
     }
 
     // Register the local audio-EOT runner so it runs in the shared inference
-    // process (loaded once per host, ~138 MB) instead of in every job worker.
+    // process (loaded once per host, ~450 MB) instead of in every job worker.
     // Guarded by binding availability: on a platform where
     // `@livekit/local-inference` can't load, skip registration so the worker
     // still starts (local EOT then degrades to a positive-default prediction).
-    maybeRegisterLocalEotRunner();
+    _maybeRegisterLocalEotRunner();
 
     this.#inferenceExecutor = InferenceProcExecutor.createIfNeeded();
 
-    this.#procPool = new ProcPool(
-      opts.agent,
-      opts.numIdleProcesses,
-      opts.initializeProcessTimeout,
-      opts.shutdownProcessTimeout,
-      this.#inferenceExecutor,
-      opts.jobMemoryWarnMB,
-      opts.jobMemoryLimitMB,
-    );
+    this.#procPool = new ProcPool({
+      agent: opts.agent,
+      numIdleProcesses: opts.numIdleProcesses,
+      initializeTimeout: opts.initializeProcessTimeout,
+      closeTimeout: opts.shutdownProcessTimeout,
+      sessionEndTimeout: opts.sessionEndTimeout,
+      inferenceExecutor: this.#inferenceExecutor,
+      memoryWarnMB: opts.jobMemoryWarnMB,
+      memoryLimitMB: opts.jobMemoryLimitMB,
+      onJobUpdate: (proc, joinTiming) => this.#updateJobStatus(proc, joinTiming),
+      createJobToken: (jobId, claims) => this.#jobTokens.request(jobId, claims),
+    });
 
     this.#opts = opts;
+    this.event.on('worker_msg', (msg: WorkerMessage) => this.#sendMsg(msg));
 
     // Simulations run ephemeral workers side by side; a health endpoint on a fixed port would make
     // concurrent runs collide.
@@ -419,10 +532,12 @@ export class AgentServer {
       const getWorkerInfo = () => ({
         agent_name: opts.agentName,
         agent_name_is_env: opts.agentNameIsEnv,
+        deployment: this.#deployment,
         worker_type: JobType[opts.serverType],
         active_jobs: this.activeJobs.length,
         sdk_version: version,
         project_type: PROJECT_TYPE,
+        protocol_version: WORKER_PROTOCOL_VERSION,
       });
 
       this.#httpServer = new HTTPServer(opts.host, opts.port, healthCheck, getWorkerInfo);
@@ -442,18 +557,25 @@ export class AgentServer {
 
     this.#logger.info('starting worker');
     this.#closed = false;
+    this.#loopMonitor = startMonitoring({ name: 'worker', emitSpans: false });
     this.#procPool.start();
 
     const workerWS = async () => {
       let retries = 0;
-      this.#connecting = true;
 
       while (!this.#closed) {
+        this.#connecting = true;
         const url = new URL(this.#opts.wsURL);
         url.protocol = url.protocol.replace('http', 'ws');
-        const token = new AccessToken(this.#opts.apiKey, this.#opts.apiSecret);
-        token.addGrant({ agent: true });
-        const jwt = await token.toJwt();
+        let jwt: string;
+        if (this.#tokenMode) {
+          // the worker token is the bearer, as is
+          jwt = this.#opts.token!;
+        } else {
+          const token = new AccessToken(this.#opts.apiKey, this.#opts.apiSecret);
+          token.addGrant({ agent: true });
+          jwt = await token.toJwt();
+        }
         const wsUrl = new URL(url + 'agent');
         if (this.#opts.workerToken) {
           wsUrl.searchParams.append('worker_token', this.#opts.workerToken);
@@ -469,11 +591,12 @@ export class AgentServer {
             this.#session!.on('close', (code) => reject(new Error(`WebSocket returned ${code}`)));
           });
 
-          retries = 0;
           this.#logger.debug('connected to LiveKit server');
           await this.#runWS(this.#session);
         } catch (e: unknown) {
           if (this.#closed) return;
+          if (this.#fatalError) throw this.#fatalError;
+          if (!this.#connecting) retries = 0;
           if (retries >= this.#opts.maxRetry) {
             throw new WorkerError(
               `failed to connect to LiveKit server (${this.#opts.wsURL}) after ${retries} attempts: ${e}`,
@@ -484,8 +607,13 @@ export class AgentServer {
           const delay = Math.min(retries * 2, 10);
 
           this.#logger.warn(
-            { error: e, retry_count: retries, max_retry: this.#opts.maxRetry },
-            `failed to connect to LiveKit server (${this.#opts.wsURL}), retrying in ${delay} seconds: (${retries}/${this.#opts.maxRetry})`,
+            {
+              error: e,
+              retryCount: retries,
+              maxRetries: this.#opts.maxRetry,
+              retryDelayMs: delay * 1000,
+            },
+            'failed to connect to LiveKit; retrying',
           );
 
           await new ThrowsPromise<void, never>((resolve) => setTimeout(resolve, delay * 1000));
@@ -497,8 +625,15 @@ export class AgentServer {
     if (this.#httpServer) {
       tasks.push(this.#httpServer.run());
     }
-    await ThrowsPromise.all(tasks);
-    this.#close.resolve();
+    try {
+      await ThrowsPromise.all(tasks);
+      this.#close.resolve();
+    } catch (e) {
+      if (!this.#close.done) {
+        this.#close.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+      throw e;
+    }
   }
 
   get id(): string {
@@ -509,6 +644,72 @@ export class AgentServer {
     return this.#procPool.processes
       .filter((proc) => proc.runningJob)
       .map((proc) => proc.runningJob!);
+  }
+
+  /**
+   * Replaces the worker token (token mode), given by `lk agent dev` over its dev channel: the
+   * next connection registers with it.
+   *
+   * @internal
+   */
+  _updateWorkerToken(token: string) {
+    if (!this.#tokenMode) {
+      this.#logger.warn('ignoring a worker token: the worker runs with an API key and secret');
+      return;
+    }
+    if (!token) {
+      this.#logger.warn('ignoring an empty worker token');
+      return;
+    }
+    this.#opts.token = token;
+    // jobs use it only as the token mode marker
+    process.env.LIVEKIT_TOKEN = token;
+  }
+
+  #updateJobStatus(proc: JobExecutor, joinTiming?: JobJoinTiming) {
+    const info = proc.runningJob;
+    if (!info) return;
+
+    let status = ProtoJobStatus.JS_RUNNING;
+    if (proc.status === JobStatus.FAILED) {
+      status = ProtoJobStatus.JS_FAILED;
+    } else if (proc.status === JobStatus.SUCCESS) {
+      status = ProtoJobStatus.JS_SUCCESS;
+    }
+
+    this.event.emit(
+      'worker_msg',
+      new WorkerMessage({
+        message: {
+          case: 'updateJob',
+          value: new UpdateJobStatus({ jobId: info.job.id, status, error: '', joinTiming }),
+        },
+      }),
+    );
+  }
+
+  // a reconnected worker reports the jobs it still runs, as they were assigned,
+  // so the server tracks them again
+  #reportActiveJobs() {
+    const jobs = this.activeJobs.map(({ job, acceptArguments }) => {
+      const j = job.clone();
+      j.state = j.state ?? new JobState();
+      j.state.participantIdentity = acceptArguments.identity;
+      return j;
+    });
+    if (jobs.length === 0) return;
+
+    const jobIds = jobs.map((j) => j.id);
+    this.event.emit(
+      'worker_msg',
+      new WorkerMessage({
+        message: {
+          case: 'migrateJob',
+          value: new MigrateJobRequest({ jobIds, jobs }),
+        },
+      }),
+    );
+    this.#logger.child({ jobIds }).debug('reported active jobs after registration');
   }
 
   /** @throws {@link WorkerError} if worker did not drain in time */
@@ -532,18 +733,23 @@ export class AgentServer {
       }),
     );
 
-    const joinJobs = async (): Promise<Throws<void[], Error>> => {
-      return ThrowsPromise.all(
-        this.#procPool.processes.map((proc): Promise<Throws<void, Error>> => {
-          if (!proc.runningJob) {
-            proc.close();
-          }
-          return proc.join();
-        }),
-      );
+    const joinJobs = async (): Promise<Throws<void, Error>> => {
+      // Let in-flight job requests finish launching their jobs: they accepted before draining.
+      await ThrowsPromise.allSettled(this.#tasks);
+      // Then wait for the launched jobs to complete, including jobs that launched meanwhile.
+      // Track joined executors: an on-demand executor stays listed after its job ends.
+      const joined = new Set<JobExecutor>();
+      for (;;) {
+        const running = this.#procPool.processes.filter(
+          (proc) => proc.runningJob && !joined.has(proc),
+        );
+        if (running.length === 0) return;
+        running.forEach((proc) => joined.add(proc));
+        await ThrowsPromise.all(running.map((proc) => proc.join()));
+      }
     };
 
-    const promises = [joinJobs()];
+    const promises: Promise<Throws<void, Error>>[] = [joinJobs()];
 
     const timeoutMs = timeout ?? this.#opts.drainTimeout;
 
@@ -558,6 +764,7 @@ export class AgentServer {
   }
 
   async simulateJob(roomName: string, participantIdentity?: string) {
+    if (this.#tokenMode) throw new WorkerError('simulateJob needs an API key and secret');
     const client = new RoomServiceClient(this.#opts.wsURL, this.#opts.apiKey, this.#opts.apiSecret);
     const room = await client.createRoom({ name: roomName });
     let participant: ParticipantInfo | undefined = undefined;
@@ -570,7 +777,8 @@ export class AgentServer {
         )) as unknown as ParticipantInfo;
       } catch (e) {
         this.#logger.fatal(
-          `participant with identity ${participantIdentity} not found in room ${roomName}`,
+          { participantIdentity, roomName },
+          'participant was not found in the room',
         );
         throw e;
       }
@@ -591,21 +799,51 @@ export class AgentServer {
     );
   }
 
+  /** Sends a message on the registered connection, or queues it until a connection registers. */
+  #sendMsg(msg: WorkerMessage) {
+    if (this.#registeredWS?.readyState === WebSocket.OPEN) {
+      this.#registeredWS.send(msg.toBinary());
+      return;
+    }
+    // the next connection sends its own load
+    const kind = msg.message.case;
+    if (kind === 'updateWorker' || kind === 'ping') return;
+    if (this.#msgQueue.length >= MAX_QUEUED_MESSAGES) {
+      this.#logger.child({ kind }).warn('worker message queue full, dropping message');
+      return;
+    }
+    this.#msgQueue.push(msg);
+  }
+
   async #runWS(ws: WebSocket) {
     let closingWS = false;
+    let heartbeat: NodeJS.Timeout | undefined;
+    let pendingPing: { timestamp: bigint; timeout: NodeJS.Timeout } | undefined;
 
-    const send = (msg: WorkerMessage) => {
-      if (closingWS) {
-        this.event.off('worker_msg', send);
-        return;
-      }
-      ws.send(msg.toBinary());
+    const sendPing = () => {
+      if (pendingPing || ws.readyState !== WebSocket.OPEN) return;
+      const timestamp = BigInt(Date.now());
+      const timeout = setTimeout(() => {
+        this.#logger.warn('worker ping timed out waiting for LiveKit pong');
+        ws.terminate();
+      }, WORKER_PONG_TIMEOUT);
+      pendingPing = { timestamp, timeout };
+      ws.send(new WorkerMessage({ message: { case: 'ping', value: { timestamp } } }).toBinary());
     };
-    this.event.on('worker_msg', send);
 
-    const close = new ThrowsPromise<void, APIStatusError>((resolve, reject) => {
+    const registerTimeout = setTimeout(() => {
+      this.#logger.warn('worker registration timed out');
+      ws.terminate();
+    }, WORKER_REGISTRATION_TIMEOUT);
+
+    const close = new ThrowsPromise<void, APIStatusError | WorkerError>((resolve, reject) => {
       ws.addEventListener('close', (event) => {
         closingWS = true;
+        if (this.#registeredWS === ws) this.#registeredWS = undefined;
+        if (this.#fatalError) {
+          reject(this.#fatalError);
+          return;
+        }
         if (!this.#closed) {
           reject(
             new APIStatusError({
@@ -627,7 +865,10 @@ export class AgentServer {
     });
 
     ws.addEventListener('error', (event) => {
-      this.#logger.error('worker error:', event.message);
+      this.#logger.error(
+        { error: event.error, 'lk.pii.message': event.message },
+        'worker WebSocket reported a transport error',
+      );
     });
 
     ws.addEventListener('message', (event) => {
@@ -644,7 +885,10 @@ export class AgentServer {
           wsData = `${wsData.slice(0, 128)}...(+${wsData.length - 128} more)`;
         }
         const type = typeof event.data;
-        this.#logger.warn({ type, ws_data: wsData }, `unexpected message type: ${type}`);
+        this.#logger.warn(
+          { type, 'lk.pii.ws_data': wsData },
+          'received unexpected worker message type',
+        );
         return;
       }
 
@@ -659,12 +903,33 @@ export class AgentServer {
 
       switch (msg.message.case) {
         case 'register': {
+          clearTimeout(registerTimeout);
+          const agentProtocol = msg.message.value.serverInfo?.agentProtocol ?? 0;
+          if (this.#tokenMode && agentProtocol < TOKEN_MODE_AGENT_PROTOCOL) {
+            // checked before the connection is used: such a server must never get CreateJobToken
+            this.#fatalError = new WorkerError(
+              `the LiveKit server does not support token mode (LIVEKIT_TOKEN): it reports agent ` +
+                `protocol ${agentProtocol}, and token mode needs ${TOKEN_MODE_AGENT_PROTOCOL}. ` +
+                'Upgrade the server, or run the agent with LIVEKIT_API_KEY and LIVEKIT_API_SECRET',
+            );
+            this.#logger.error(
+              {
+                expectedProtocol: TOKEN_MODE_AGENT_PROTOCOL,
+                actualProtocol: agentProtocol,
+                hint: 'upgrade LiveKit Server or authenticate with an API key and secret',
+              },
+              'token-mode worker could not register with the server',
+            );
+            ws.close();
+            return;
+          }
           this.#id = msg.message.value.workerId;
           this.#logger
             .child({
               id: this.id,
               agentName: this.#opts.agentName,
               agentNameIsEnv: this.#opts.agentNameIsEnv,
+              deployment: this.#deployment,
               server_info: msg.message.value.serverInfo,
             })
             .info('registered worker');
@@ -674,58 +939,64 @@ export class AgentServer {
             msg.message.value.serverInfo,
           );
           this.#connecting = false;
+          this.#registeredWS = ws;
+          // the server learns the running jobs before their queued updates
+          this.#reportActiveJobs();
+          for (const queued of this.#msgQueue.splice(0)) ws.send(queued.toBinary());
+          if (!heartbeat) {
+            sendPing();
+            heartbeat = setInterval(sendPing, WORKER_PING_INTERVAL);
+          }
           break;
         }
         case 'availability': {
           if (!msg.message.value.job) return;
-          const task = this.#availability(msg.message.value);
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          // receipt is now, not when the handler gets to run: that delay is dispatch latency
+          this.#trackTask(this.#availability(msg.message.value, Date.now(), monotonicUs()));
           break;
         }
         case 'assignment': {
           if (!msg.message.value.job) return;
           const job = msg.message.value.job;
-          if (job.id in this.#pending) {
-            const task = this.#pending[job.id];
-            delete this.#pending[job.id];
-            task?.resolve(msg.message.value);
+          const pending = this.#pending[job.id];
+          if (pending && !pending.done) {
+            pending.resolve(msg.message.value);
           } else {
-            this.#logger.child({ job }).warn('received assignment for unknown job ' + job.id);
+            this.#logger.warn({ jobId: job.id }, 'discarding assignment for an unknown job');
+          }
+          break;
+        }
+        case 'createJobToken': {
+          if (!this.#jobTokens.handleResponse(msg.message.value)) {
+            this.#logger
+              .child({ requestId: msg.message.value.requestId })
+              .warn('received job token for unknown request');
+          }
+          break;
+        }
+        case 'pong': {
+          if (pendingPing?.timestamp === msg.message.value.lastTimestamp) {
+            clearTimeout(pendingPing.timeout);
+            pendingPing = undefined;
           }
           break;
         }
         case 'termination': {
-          const task = this.#termination(msg.message.value);
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          this.#termination(msg.message.value);
           break;
         }
       }
     });
 
-    this.event.emit(
-      'worker_msg',
+    // register goes first, ahead of the queue
+    ws.send(
       new WorkerMessage({
         message: {
           case: 'register',
           value: {
             type: this.#opts.serverType,
             agentName: this.#opts.agentName,
+            deployment: this.#deployment,
             allowedPermissions: new ParticipantPermission({
               canPublish: this.#opts.permissions.canPublish,
               canSubscribe: this.#opts.permissions.canSubscribe,
@@ -737,29 +1008,29 @@ export class AgentServer {
             version,
           },
         },
-      }),
+      }).toBinary(),
     );
 
     let currentStatus = WorkerStatus.WS_AVAILABLE;
     const loadMonitor = setInterval(() => {
       if (closingWS) clearInterval(loadMonitor);
 
+      // keep reporting while draining, so the server does not take a silent
+      // worker for a dead one
       if (this.#draining) {
-        if (currentStatus !== WorkerStatus.WS_FULL) {
-          currentStatus = WorkerStatus.WS_FULL;
-          this.event.emit(
-            'worker_msg',
-            new WorkerMessage({
-              message: {
-                case: 'updateWorker',
-                value: {
-                  load: 1,
-                  status: WorkerStatus.WS_FULL,
-                },
+        currentStatus = WorkerStatus.WS_FULL;
+        this.event.emit(
+          'worker_msg',
+          new WorkerMessage({
+            message: {
+              case: 'updateWorker',
+              value: {
+                load: 1,
+                status: WorkerStatus.WS_FULL,
               },
-            }),
-          );
-        }
+            },
+          }),
+        );
         return;
       }
 
@@ -796,16 +1067,26 @@ export class AgentServer {
         .catch((e) => {
           this.#logger.warn({ error: e }, 'failed to measure CPU load');
         });
-    }, UPDATE_LOAD_INTERVAL);
+    }, UPDATE_STATUS_INTERVAL);
 
     try {
       await close;
     } finally {
+      clearTimeout(registerTimeout);
+      clearTimeout(pendingPing?.timeout);
+      clearInterval(heartbeat);
+      // stop the sampler only after the last status tick, as a tick starts it again
+      clearInterval(loadMonitor);
+      DefaultLoadCalc.stop();
       ws.removeAllListeners();
     }
   }
 
-  async #availability(msg: AvailabilityRequest) {
+  async #availability(
+    msg: AvailabilityRequest,
+    receivedAt: number = Date.now(),
+    receivedMonoUs: number = monotonicUs(),
+  ) {
     let answered = false;
 
     const onReject = async () => {
@@ -826,6 +1107,10 @@ export class AgentServer {
 
     const onAccept = async (args: JobAcceptArguments) => {
       answered = true;
+      const acceptedAt = Date.now();
+      const acceptedMonoUs = monotonicUs();
+      const pending = new Future<JobAssignment, never>();
+      this.#pending[req.id] = pending;
 
       this.event.emit(
         'worker_msg',
@@ -850,45 +1135,87 @@ export class AgentServer {
         }),
       );
 
-      this.#pending[req.id] = new PendingAssignment();
-
-      const timer = setTimeout(() => {
-        this.#logger.child({ req }).warn(`assignment for job ${req.id} timed out`);
+      let timer: NodeJS.Timeout | undefined;
+      let asgn: JobAssignment;
+      let assignmentStillPending = false;
+      try {
+        const timeout = new ThrowsPromise<never, Error>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('assignment timed out')), ASSIGNMENT_TIMEOUT);
+        });
+        asgn = await Promise.race([pending.await, timeout]);
+      } catch {
+        this.#logger.warn(
+          { jobId: req.id, timeoutMs: ASSIGNMENT_TIMEOUT },
+          'job assignment timed out; skipping the job',
+        );
         return;
-      }, ASSIGNMENT_TIMEOUT);
-      const asgn = await this.#pending[req.id]?.promise.then(async (asgn) => {
-        clearTimeout(timer);
-        return asgn;
-      });
+      } finally {
+        if (timer) clearTimeout(timer);
+        assignmentStillPending = this.#pending[req.id] === pending;
+        if (assignmentStillPending) delete this.#pending[req.id];
+      }
 
-      if (asgn) {
-        try {
-          await this.#procPool.launchJob({
-            acceptArguments: args,
-            job: msg.job!,
-            url: asgn.url || this.#opts.wsURL,
-            token: asgn.token,
-            workerId: this.id,
-            apiKey: this.#opts.apiKey,
-            apiSecret: this.#opts.apiSecret,
-          });
-        } catch (e) {
-          this.#logger.child({ requestId: req.id }).error(e, 'error launching job');
-        }
-      } else {
-        this.#logger.child({ requestId: req.id }).warn('pending assignment not found');
+      if (!assignmentStillPending) {
+        // A termination can remove an assignment after it resolves but before launch.
+        return;
+      }
+
+      const info: RunningJobInfo = {
+        acceptArguments: args,
+        job: msg.job!,
+        url: asgn.url || this.#opts.wsURL,
+        token: asgn.token,
+        workerId: this.id,
+        apiKey: this.#opts.apiKey,
+        apiSecret: this.#opts.apiSecret,
+        receivedAt,
+        acceptedAt,
+        assignedAt: Date.now(),
+        receivedMonoUs,
+        acceptedMonoUs,
+        assignedMonoUs: monotonicUs(),
+      };
+      try {
+        await this.#launchJob(info);
+      } catch (e) {
+        this.event.emit(
+          'worker_msg',
+          new WorkerMessage({
+            message: {
+              case: 'updateJob',
+              value: new UpdateJobStatus({ jobId: req.id, status: ProtoJobStatus.JS_FAILED }),
+            },
+          }),
+        );
+        this.#logger.child({ requestId: req.id }).error({ error: e }, 'error launching job');
       }
     };
 
-    const req = new JobRequest(msg.job!, onReject, onAccept);
+    // JobRequest.accept() does not await the launch. The request task waits for it instead, as
+    // Python's does, so close() and drain() cover a launch that a slow requestFunc accepts late.
+    let acceptTask: Promise<void> | undefined;
+    const req = new JobRequest(msg.job!, onReject, (args) => {
+      acceptTask = this.#trackTask(onAccept(args));
+      return acceptTask;
+    });
     this.#logger
-      .child({ jobId: msg.job?.id, resuming: msg.resuming, agentName: this.#opts.agentName })
+      .child({
+        jobId: msg.job?.id,
+        room_id: msg.job?.room?.sid,
+        resuming: msg.resuming,
+        agentName: this.#opts.agentName,
+      })
       .info('received job request');
 
-    if (this.#draining) {
+    if (this.#draining || this.#closed) {
       this.#logger
-        .child({ jobId: msg.job?.id, resuming: msg.resuming, agentName: this.#opts.agentName })
-        .info('Worker is draining and no longer available, rejecting job');
+        .child({
+          jobId: msg.job?.id,
+          room_id: msg.job?.room?.sid,
+          resuming: msg.resuming,
+          agentName: this.#opts.agentName,
+        })
+        .info('worker is draining or closing and no longer available, rejecting job');
       await req.reject();
       return;
     }
@@ -902,6 +1229,8 @@ export class AgentServer {
           .info('jobRequestFunc failed');
         await onReject();
       }
+      // #trackTask observes a rejection; this only waits for the launch.
+      await acceptTask?.catch(() => undefined);
 
       if (!answered) {
         this.#logger
@@ -910,44 +1239,74 @@ export class AgentServer {
       }
     };
 
-    const task = jobRequestTask();
-    this.#tasks.push(task);
-    task.finally(() => {
-      const taskIndex = this.#tasks.indexOf(task);
-      if (taskIndex !== -1) {
-        this.#tasks.splice(taskIndex, 1);
-      } else {
-        throw new Error(`task ${task} not found in tasks`);
-      }
-    });
+    this.#trackTask(jobRequestTask());
   }
 
-  async #termination(msg: JobTermination) {
-    const proc = this.#procPool.getByJobId(msg.jobId);
-    if (proc === null) {
-      // safe to ignore
+  async #launchJob(info: RunningJobInfo): Promise<Throws<void, Error>> {
+    const handle = this.#procPool.launchJob(info);
+    this.#jobLaunchHandles.set(info.job.id, handle);
+    try {
+      await handle.waitForLaunch();
+    } finally {
+      if (this.#jobLaunchHandles.get(info.job.id) === handle) {
+        this.#jobLaunchHandles.delete(info.job.id);
+      }
+    }
+  }
+
+  #termination(msg: JobTermination) {
+    const pending = this.#pending[msg.jobId];
+    if (pending?.done) {
+      delete this.#pending[msg.jobId];
       return;
     }
-    await proc.close().catch((e) => this.#logger.error(e, 'Error terminating job'));
+
+    const handle = this.#jobLaunchHandles.get(msg.jobId);
+    if (handle?.cancel()) return;
+
+    const proc = this.#procPool.getByJobId(msg.jobId);
+    if (proc === null) return;
+
+    this.#trackTask(
+      proc.close().catch((e) => this.#logger.error({ error: e }, 'error terminating job')),
+    );
+  }
+
+  #trackTask(task: Promise<void>): Promise<void> {
+    this.#tasks.push(task);
+    const remove = () => {
+      const index = this.#tasks.indexOf(task);
+      if (index !== -1) this.#tasks.splice(index, 1);
+    };
+    void task.then(remove, (error) => {
+      remove();
+      // No caller reports these rejections: log them here.
+      this.#logger.error({ error }, 'worker task failed');
+    });
+    return task;
   }
 
   async close() {
     if (this.#closed) {
-      await this.#close.await;
+      await this.#close.await.catch(() => undefined);
       return;
     }
 
     this.#logger.debug('shutting down worker');
 
     this.#closed = true;
+    if (this.#loopMonitor) stopMonitoring(this.#loopMonitor);
+    this.#loopMonitor = undefined;
 
+    // Let in-flight job requests finish launching their jobs before closing the pool: they
+    // accepted before shutdown. The pool then shuts those jobs down.
+    await ThrowsPromise.allSettled(this.#tasks);
     await this.#inferenceExecutor?.close();
     await this.#procPool.close();
     await this.#httpServer?.close();
-    await ThrowsPromise.allSettled(this.#tasks);
 
     this.#session?.close();
-    await this.#close.await;
+    await this.#close.await.catch(() => undefined);
   }
 }
 

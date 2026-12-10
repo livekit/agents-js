@@ -12,20 +12,26 @@ import {
   DEFAULT_API_CONNECT_OPTIONS,
   Future,
   Task,
+  type VAD,
   calculateAudioDurationSeconds,
   createTimedString,
   delay,
+  getBaseLanguage,
   intervalForRetry,
   log,
   mergeFrames,
   normalizeLanguage,
   stt,
+  telemetry,
   waitForAbort,
 } from '@livekit/agents';
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame } from '@livekit/rtc-node';
 import { type RawData, WebSocket } from 'ws';
+import { TurnDetection, resolveCommitStrategy } from './_turn_detection.js';
 import { PeriodicCollector } from './_utils.js';
 import type { STTRealtimeSampleRates } from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
@@ -37,7 +43,26 @@ export interface VADOptions {
   minSilenceDurationMs?: number | null;
 }
 
-export type ElevenLabsSTTModels = 'scribe_v1' | 'scribe_v2' | 'scribe_v2_realtime';
+export type ElevenLabsSTTModels =
+  | 'scribe_v1'
+  | 'scribe_v2'
+  | 'scribe_v2_realtime'
+  | 'scribe_v3'
+  | 'scribe_v3_live';
+
+/**
+ * How a realtime session commits transcript segments.
+ *
+ * - `manual`: the client commits on `flush()`.
+ * - `vad`: the provider commits after server-side VAD detects silence.
+ * - `turn_prediction`: the provider commits when its turn model predicts the user is done.
+ *   Only supported by `scribe_v3_live`.
+ */
+export type CommitStrategy = 'manual' | 'vad' | 'turn_prediction';
+
+const REALTIME_MODELS = new Set(['scribe_v2_realtime', 'scribe_v3_live']);
+const sttVads = new WeakMap<STT, VAD>();
+const streamReconnectors = new WeakMap<SpeechStream, () => void>();
 
 export interface STTHTTPSession {
   fetch?: typeof fetch;
@@ -54,14 +79,46 @@ export interface STTOptions {
   tagAudioEvents?: boolean;
   useRealtime?: boolean;
   sampleRate?: STTRealtimeSampleRates;
+  /**
+   * Duration of each outgoing realtime audio chunk in milliseconds. Must be a positive integer.
+   * Defaults to 50. Larger chunks reduce message frequency but increase buffering latency.
+   * Flushes send any shorter remaining chunk before committing. Only used for realtime models.
+   */
+  audioChunkDuration?: number;
   serverVad?: VADOptions | null;
+  /**
+   * Realtime commit strategy. Defaults to `vad` when `serverVad` is set and `manual` otherwise.
+   * `turn_prediction` requires `scribe_v3_live`. Changing it with `updateOptions()` reconnects
+   * open streams.
+   */
+  commitStrategy?: CommitStrategy;
+  /** Optional local VAD that guards Scribe v3 Live forced commits and uncommitted partial turns. */
+  vad?: VAD;
   includeTimestamps?: boolean;
   httpSession?: STTHTTPSession;
   model?: ElevenLabsSTTModels | string;
   /** @deprecated Use `model` instead. */
   modelId?: ElevenLabsSTTModels | string;
+  /**
+   * Keywords or phrases to bias transcription towards. Scribe v2 batch accepts up to 1000
+   * keyterms of at most 50 characters each; realtime accepts up to 50 keyterms of at most 20
+   * characters each. Usage incurs additional costs.
+   */
   keyterms?: string[];
+  /**
+   * Language codes to constrain speech prediction to in addition to `languageCode`. Useful for
+   * bilingual applications where audio switches between a primary and a limited set of secondary
+   * languages. Only supported for realtime models. When omitted, the model predicts from its full
+   * set of supported languages.
+   */
+  secondaryLanguages?: string[];
+  /**
+   * Whether committed transcripts report the detected language. Defaults to true when no
+   * `languageCode` is set and false otherwise. Only supported for realtime models.
+   */
+  includeLanguageDetection?: boolean;
   noVerbatim?: boolean;
+  enableLogging?: boolean;
 }
 
 interface ResolvedSTTOptions {
@@ -72,9 +129,14 @@ interface ResolvedSTTOptions {
   tagAudioEvents: boolean;
   includeTimestamps: boolean;
   sampleRate: STTRealtimeSampleRates;
+  audioChunkDuration: number;
   serverVad?: VADOptions | null;
+  commitStrategy?: CommitStrategy;
   keyterms?: string[];
+  secondaryLanguages?: string[];
+  includeLanguageDetection?: boolean;
   noVerbatim: boolean;
+  enableLogging: boolean;
 }
 
 export interface STTRecognizeOptions {
@@ -88,6 +150,8 @@ interface ElevenLabsWord {
   start?: number;
   end?: number;
   speaker_id?: string | null;
+  type?: string;
+  logprob?: number;
 }
 
 interface ElevenLabsBatchResponse {
@@ -105,6 +169,7 @@ interface ElevenLabsStreamEvent {
   session_id?: string;
   message?: string;
   details?: string;
+  turn_probability?: number;
 }
 
 function isAbortSignal(value: unknown): value is AbortSignal {
@@ -158,8 +223,24 @@ function asWords(value: unknown): ElevenLabsWord[] {
       start: asNumber(record.start),
       end: asNumber(record.end),
       speaker_id: asString(record.speaker_id) ?? null,
+      type: asString(record.type),
+      logprob: asNumber(record.logprob),
     };
   });
+}
+
+function speechConfidence(words?: ElevenLabsWord[]): number {
+  if (!words) return 0;
+
+  const logprobs = words.flatMap((word) =>
+    word.type === 'word' && word.logprob !== undefined ? [word.logprob] : [],
+  );
+  if (logprobs.length === 0) return 0;
+
+  return Math.min(
+    1,
+    Math.max(0, Math.exp(logprobs.reduce((sum, value) => sum + value, 0) / logprobs.length)),
+  );
 }
 
 function parseBatchResponse(value: unknown): ElevenLabsBatchResponse {
@@ -182,53 +263,110 @@ function parseStreamEvent(value: unknown): ElevenLabsStreamEvent {
     session_id: asString(record.session_id),
     message: asString(record.message),
     details: asString(record.details),
+    turn_probability: asNumber(record.turn_probability),
   };
+}
+
+function validateCommitStrategy(model: string, strategy?: CommitStrategy): void {
+  if (strategy === 'turn_prediction' && model !== 'scribe_v3_live') {
+    throw new Error('turn_prediction is only supported for scribe_v3_live');
+  }
+}
+
+function warnMissingTurnPredictionVad(
+  model: string,
+  strategy: CommitStrategy | undefined,
+  vad?: VAD,
+) {
+  if (model === 'scribe_v3_live' && strategy === 'turn_prediction' && !vad) {
+    log().warn(
+      "scribe_v3_live with turn_prediction can force-commit transcription segments after approximately 36 seconds of audio, ending the user's turn while they are still speaking. Pass a local VAD to elevenlabs.STT({ vad: ... }) to enable the forced-commit guard",
+    );
+  }
 }
 
 export class STT extends stt.STT {
   #opts: ResolvedSTTOptions;
   #session: STTHTTPSession;
+  #vad?: VAD;
   #streams = new Set<WeakRef<SpeechStream>>();
   #logger = log();
 
   label = 'elevenlabs.STT';
 
   constructor(opts: STTOptions = {}) {
+    const audioChunkDuration = opts.audioChunkDuration === undefined ? 50 : opts.audioChunkDuration;
+    if (!Number.isInteger(audioChunkDuration) || audioChunkDuration <= 0) {
+      throw new Error('audioChunkDuration must be a positive integer');
+    }
+
     let model = opts.model;
     if (opts.modelId !== undefined) {
       if (model !== undefined) {
-        log().warn(
-          'both `model` and `modelId` parameters are provided. `modelId` will be ignored.',
-        );
+        log().warn('both `model` and `modelId` parameters are provided. `modelId` will be ignored');
       } else {
-        log().warn('`modelId` parameter is deprecated, use `model` instead.');
+        log().warn('`modelId` parameter is deprecated, use `model` instead');
         model = opts.modelId;
       }
     }
     if (opts.useRealtime !== undefined) {
       if (model !== undefined) {
         log().warn(
-          'both `useRealtime` and `model` parameters are provided. `useRealtime` will be ignored.',
+          'both `useRealtime` and `model` parameters are provided. `useRealtime` will be ignored',
         );
       } else {
         log().warn(
-          '`useRealtime` parameter is deprecated. Specify a realtime model to enable streaming. Defaulting model to one based on useRealtime parameter.',
+          '`useRealtime` parameter is deprecated. Specify a realtime model to enable streaming. Defaulting model to one based on useRealtime parameter',
         );
         model = opts.useRealtime ? 'scribe_v2_realtime' : 'scribe_v1';
       }
     }
     const modelId = model ?? 'scribe_v1';
-    const useRealtime = modelId === 'scribe_v2_realtime';
+    const useRealtime = REALTIME_MODELS.has(modelId);
+    validateCommitStrategy(modelId, opts.commitStrategy);
+    warnMissingTurnPredictionVad(modelId, opts.commitStrategy, opts.vad);
 
     if (!useRealtime && opts.serverVad !== undefined) {
-      log().warn('Server-side VAD is only supported for Scribe v2 realtime model');
+      log().warn('server-side VAD is only supported for realtime models');
+    }
+
+    let secondaryLanguages = opts.secondaryLanguages;
+    if (!useRealtime && secondaryLanguages !== undefined) {
+      log().warn('`secondaryLanguages` is only supported for realtime models and will be ignored');
+      secondaryLanguages = undefined;
+    }
+
+    let includeLanguageDetection = opts.includeLanguageDetection;
+    if (!useRealtime && includeLanguageDetection !== undefined) {
+      log().warn(
+        '`includeLanguageDetection` is only supported for realtime models and will be ignored',
+      );
+      includeLanguageDetection = undefined;
     }
 
     const includeTimestamps = opts.includeTimestamps ?? false;
+    const resolvedOptions: ResolvedSTTOptions = {
+      apiKey: '',
+      baseURL: opts.baseURL ?? API_BASE_URL_V1,
+      languageCode: opts.languageCode ? normalizeLanguage(opts.languageCode) : undefined,
+      tagAudioEvents: opts.tagAudioEvents ?? true,
+      sampleRate: opts.sampleRate ?? 16000,
+      audioChunkDuration,
+      serverVad: opts.serverVad,
+      commitStrategy: opts.commitStrategy,
+      includeTimestamps,
+      modelId,
+      keyterms: opts.keyterms,
+      secondaryLanguages: secondaryLanguages?.map(normalizeLanguage),
+      includeLanguageDetection,
+      noVerbatim: opts.noVerbatim ?? false,
+      enableLogging: opts.enableLogging ?? true,
+    };
     super({
       streaming: useRealtime,
       interimResults: true,
       alignedTranscript: includeTimestamps && useRealtime ? 'word' : false,
+      manualFlush: useRealtime && resolveCommitStrategy(resolvedOptions) === 'manual',
     });
 
     const apiKey = opts.apiKey ?? process.env.ELEVEN_API_KEY;
@@ -238,19 +376,11 @@ export class STT extends stt.STT {
       );
     }
 
-    this.#opts = {
-      apiKey,
-      baseURL: opts.baseURL ?? API_BASE_URL_V1,
-      languageCode: opts.languageCode ? normalizeLanguage(opts.languageCode) : undefined,
-      tagAudioEvents: opts.tagAudioEvents ?? true,
-      sampleRate: opts.sampleRate ?? 16000,
-      serverVad: opts.serverVad,
-      includeTimestamps,
-      modelId,
-      keyterms: opts.keyterms,
-      noVerbatim: opts.noVerbatim ?? false,
-    };
+    resolvedOptions.apiKey = apiKey;
+    this.#opts = resolvedOptions;
     this.#session = opts.httpSession ?? {};
+    this.#vad = opts.vad;
+    if (opts.vad) sttVads.set(this, opts.vad);
   }
 
   get model(): string {
@@ -306,8 +436,8 @@ export class STT extends stt.STT {
             });
           } else {
             this.#logger.warn(
-              { stt: this.label, attempt: i + 1, error },
-              `failed to recognize speech, retrying in ${retryInterval}ms`,
+              { stt: this.label, attempt: i + 1, retryIntervalMs: retryInterval, error },
+              'failed to recognize speech; retrying',
             );
           }
 
@@ -367,19 +497,35 @@ export class STT extends stt.STT {
 
     try {
       const fetchFn = this.#session.fetch ?? fetch;
-      const response = await fetchFn(`${this.#opts.baseURL}/speech-to-text`, {
-        method: 'POST',
-        headers: { [AUTHORIZATION_HEADER]: this.#opts.apiKey },
-        body: form,
-        signal: abortSignal ?? null,
-      });
-      const responseJson = parseBatchResponse(await response.json());
+      const response = await fetchFn(
+        `${this.#opts.baseURL}/speech-to-text?enable_logging=${String(this.#opts.enableLogging).toLowerCase()}`,
+        {
+          method: 'POST',
+          headers: { [AUTHORIZATION_HEADER]: this.#opts.apiKey },
+          body: form,
+          signal: abortSignal ?? null,
+        },
+      );
       if (response.status !== 200) {
+        const text = await response.text();
+        let body: object | string | number | boolean | null = text;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          // Error responses may be empty or not JSON.
+        }
+        const detail =
+          typeof body === 'object' && body !== null && 'detail' in body ? body.detail : undefined;
+        const message =
+          typeof detail === 'object' && detail !== null && 'message' in detail
+            ? detail.message
+            : detail;
         throw new APIStatusError({
-          message: responseJson.detail ?? 'Unknown ElevenLabs error',
-          options: { statusCode: response.status, requestId: null, body: responseJson },
+          message: String(message || text || 'Unknown ElevenLabs error'),
+          options: { statusCode: response.status, requestId: null, body },
         });
       }
+      const responseJson = parseBatchResponse(await response.json());
 
       const words = responseJson.words ?? [];
       const speakerId = words.length > 0 ? words[0]?.speaker_id ?? null : null;
@@ -402,7 +548,7 @@ export class STT extends stt.STT {
         throw error;
       }
       if (error instanceof APIStatusError) {
-        throw new APIConnectionError({ message: error.message });
+        throw error;
       }
       if (error instanceof Error && error.name === 'AbortError') {
         throw new APITimeoutError({});
@@ -428,7 +574,7 @@ export class STT extends stt.STT {
           speakerId,
           startTime,
           endTime,
-          confidence: 0,
+          confidence: speechConfidence(words),
           words: words?.map((word) =>
             createTimedString({
               text: word.text ?? '',
@@ -444,9 +590,18 @@ export class STT extends stt.STT {
   updateOptions(opts: {
     tagAudioEvents?: boolean;
     serverVad?: VADOptions | null;
+    commitStrategy?: CommitStrategy;
     keyterms?: string[];
+    secondaryLanguages?: string[];
     noVerbatim?: boolean;
   }): void {
+    validateCommitStrategy(this.#opts.modelId, opts.commitStrategy);
+    if (
+      opts.commitStrategy !== undefined &&
+      opts.commitStrategy !== resolveCommitStrategy(this.#opts)
+    ) {
+      warnMissingTurnPredictionVad(this.#opts.modelId, opts.commitStrategy, this.#vad);
+    }
     if (opts.tagAudioEvents !== undefined) {
       this.#opts.tagAudioEvents = opts.tagAudioEvents;
     }
@@ -454,9 +609,29 @@ export class STT extends stt.STT {
     if (opts.serverVad !== undefined) {
       this.#opts.serverVad = opts.serverVad;
     }
+    if (opts.commitStrategy !== undefined) {
+      this.#opts.commitStrategy = opts.commitStrategy;
+    }
+    if (opts.serverVad !== undefined || opts.commitStrategy !== undefined) {
+      this.updateCapabilities({
+        manualFlush: this.capabilities.streaming && resolveCommitStrategy(this.#opts) === 'manual',
+      });
+    }
 
     if (opts.keyterms !== undefined) {
       this.#opts.keyterms = opts.keyterms;
+    }
+
+    let secondaryLanguages = opts.secondaryLanguages;
+    if (secondaryLanguages !== undefined) {
+      if (REALTIME_MODELS.has(this.#opts.modelId)) {
+        this.#opts.secondaryLanguages = secondaryLanguages.map(normalizeLanguage);
+      } else {
+        this.#logger.warn(
+          '`secondaryLanguages` is only supported for realtime models and will be ignored',
+        );
+        secondaryLanguages = undefined;
+      }
     }
 
     if (opts.noVerbatim !== undefined) {
@@ -466,7 +641,13 @@ export class STT extends stt.STT {
     for (const ref of this.#streams) {
       const stream = ref.deref();
       if (stream) {
-        stream.updateOptions({ serverVad: opts.serverVad, noVerbatim: opts.noVerbatim });
+        stream.updateOptions({
+          serverVad: opts.serverVad,
+          noVerbatim: opts.noVerbatim,
+          keyterms: opts.keyterms,
+          secondaryLanguages: secondaryLanguages?.map(normalizeLanguage),
+        });
+        if (opts.commitStrategy !== undefined) streamReconnectors.get(stream)?.();
       } else {
         this.#streams.delete(ref);
       }
@@ -492,8 +673,11 @@ export class SpeechStream extends stt.SpeechStream {
   #opts: ResolvedSTTOptions;
   #language?: string;
   #session: STTHTTPSession;
+  #sttInstance: STT;
   #reconnectEvent = new Future<void>();
   #speaking = false;
+  #finalAlternatives: stt.SpeechData[] = [];
+  #turnDetection: TurnDetection;
   #audioDurationCollector: PeriodicCollector<number>;
   #logger = log();
 
@@ -510,13 +694,32 @@ export class SpeechStream extends stt.SpeechStream {
     this.#opts = opts;
     this.#language = language;
     this.#session = httpSession;
+    this.#sttInstance = sttInstance;
+    this.#turnDetection = new TurnDetection({
+      options: opts,
+      vad: sttVads.get(sttInstance),
+      onEndOfSpeech: () => this.#emitEndOfSpeech(),
+    });
+    streamReconnectors.set(this, () => {
+      if (!this.#reconnectEvent.done) this.#reconnectEvent.resolve();
+    });
     this.#audioDurationCollector = new PeriodicCollector(
       (duration) => this.#onAudioDurationReport(duration),
       { duration: 5.0 },
     );
   }
 
-  updateOptions(opts: { serverVad?: VADOptions | null; noVerbatim?: boolean }): void {
+  updateOptions(opts: {
+    serverVad?: VADOptions | null;
+    commitStrategy?: CommitStrategy;
+    noVerbatim?: boolean;
+    keyterms?: string[];
+    secondaryLanguages?: string[];
+  }): void {
+    if (opts.commitStrategy !== undefined) {
+      this.#sttInstance.updateOptions(opts);
+      return;
+    }
     if (opts.serverVad !== undefined) {
       this.#opts.serverVad = opts.serverVad;
       if (!this.#reconnectEvent.done) {
@@ -525,6 +728,18 @@ export class SpeechStream extends stt.SpeechStream {
     }
     if (opts.noVerbatim !== undefined) {
       this.#opts.noVerbatim = opts.noVerbatim;
+      if (!this.#reconnectEvent.done) {
+        this.#reconnectEvent.resolve();
+      }
+    }
+    if (opts.keyterms !== undefined) {
+      this.#opts.keyterms = opts.keyterms;
+      if (!this.#reconnectEvent.done) {
+        this.#reconnectEvent.resolve();
+      }
+    }
+    if (opts.secondaryLanguages !== undefined) {
+      this.#opts.secondaryLanguages = opts.secondaryLanguages.map(normalizeLanguage);
       if (!this.#reconnectEvent.done) {
         this.#reconnectEvent.resolve();
       }
@@ -538,14 +753,29 @@ export class SpeechStream extends stt.SpeechStream {
     });
   }
 
+  get #languageDetection(): boolean {
+    return this.#opts.includeLanguageDetection ?? !this.#language;
+  }
+
+  get #finalMessageType(): string {
+    return this.#opts.includeTimestamps || this.#languageDetection
+      ? 'committed_transcript_with_timestamps'
+      : 'committed_transcript';
+  }
+
   protected async run(): Promise<void> {
     while (!this.closed && !this.input.closed) {
       let ws: WebSocket | null = null;
       let closingWs = false;
+      let detachRecvListeners = () => {};
       const sessionController = new AbortController();
+      const tasks: Task<void>[] = [];
 
       try {
+        // A replacement socket cannot deliver the previous connection's pending final.
+        this.#emitEndOfSpeech();
         ws = await this.#connectWs();
+        await this.#turnDetection.start();
 
         const keepaliveTask = Task.from(async (controller) => {
           while (!controller.signal.aborted) {
@@ -563,32 +793,44 @@ export class SpeechStream extends stt.SpeechStream {
         }, sessionController);
 
         const sendTask = Task.from(async (controller) => {
-          const samples50Ms = Math.floor(this.#opts.sampleRate / 20);
-          const audioByteStream = new AudioByteStream(this.#opts.sampleRate, 1, samples50Ms);
-          const abortPromise = waitForAbort(controller.signal);
-          const streamAbortPromise = waitForAbort(this.abortSignal);
+          const samplesPerChunk = Math.floor(
+            (this.#opts.sampleRate * this.#opts.audioChunkDuration) / 1000,
+          );
+          const audioByteStream = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerChunk);
+          // Scribe closes the session on a commit with less than 300ms of audio since the
+          // previous commit or the connect
+          const minCommitSamples = (this.#opts.sampleRate * 3) / 10;
+          let uncommittedSamples = 0;
           let hasEnded = false;
 
           try {
             while (!this.closed) {
-              const result = await Promise.race([
-                this.input.next(),
-                abortPromise,
-                streamAbortPromise,
-              ]);
-              if (result === undefined) return;
+              let result: IteratorResult<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
+              try {
+                // Cancel the read on teardown so a replacement sender receives the next input.
+                result = await this.input.next({ signal: controller.signal });
+              } catch (error) {
+                if (controller.signal.aborted) return;
+                throw error;
+              }
               if (result.done) break;
 
               const data = result.value;
               let frames: AudioFrame[];
               if (data === SpeechStream.FLUSH_SENTINEL) {
                 frames = audioByteStream.flush();
+                const missing = minCommitSamples - uncommittedSamples;
+                if (missing > 0) {
+                  frames.push(AudioFrame.create(this.#opts.sampleRate, 1, missing));
+                }
                 hasEnded = true;
               } else {
+                uncommittedSamples += data.samplesPerChannel;
                 frames = audioByteStream.write(data.data);
               }
 
               for (const frame of frames) {
+                await this.#turnDetection.pushFrame(frame);
                 this.#audioDurationCollector.push(frame.samplesPerChannel / frame.sampleRate);
                 const audioBase64 = Buffer.from(
                   frame.data.buffer,
@@ -607,6 +849,7 @@ export class SpeechStream extends stt.SpeechStream {
 
               if (hasEnded) {
                 this.#audioDurationCollector.flush();
+                this.#turnDetection.onCommitRequested();
                 ws?.send(
                   JSON.stringify({
                     message_type: 'input_audio_chunk',
@@ -615,9 +858,11 @@ export class SpeechStream extends stt.SpeechStream {
                     sample_rate: this.#opts.sampleRate,
                   }),
                 );
+                uncommittedSamples = 0;
                 hasEnded = false;
               }
             }
+            await this.#turnDetection.endInput();
           } finally {
             closingWs = true;
           }
@@ -631,9 +876,21 @@ export class SpeechStream extends stt.SpeechStream {
                 return;
               }
               try {
-                this.#processStreamEvent(parseStreamEvent(JSON.parse(msg.toString())));
+                const parsed = parseStreamEvent(JSON.parse(msg.toString()));
+                this.#processStreamEvent(parsed);
+                if (
+                  parsed.message_type === 'partial_transcript' ||
+                  parsed.message_type === 'committed_transcript' ||
+                  parsed.message_type === 'committed_transcript_with_timestamps'
+                ) {
+                  this.markProviderProgress();
+                }
               } catch (error) {
-                this.#logger.error({ error }, 'failed to process ElevenLabs STT message');
+                if (error instanceof APIError) {
+                  reject(error);
+                } else {
+                  this.#logger.error({ error }, 'failed to process ElevenLabs STT message');
+                }
               }
             };
             const onClose = (code: number, reason: Buffer) => {
@@ -656,14 +913,29 @@ export class SpeechStream extends stt.SpeechStream {
               sessionController.abort();
               reject(new APIConnectionError({ message: error.message }));
             };
+            const detach = () => {
+              ws?.off('message', onMessage);
+              ws?.off('close', onClose);
+              ws?.off('error', onError);
+            };
+            detachRecvListeners = detach;
             ws?.on('message', onMessage);
             ws?.once('close', onClose);
             ws?.once('error', onError);
           });
 
-          await Promise.race([receiveMessages, waitForAbort(controller.signal)]);
+          try {
+            await Promise.race([receiveMessages, waitForAbort(controller.signal)]);
+          } finally {
+            detachRecvListeners();
+            detachRecvListeners = () => {};
+          }
         }, sessionController);
 
+        // VADStream.endInput() does not close its output iterator. Keep consuming VAD events for
+        // forced-commit classification, but do not make clean connection completion wait on it.
+        tasks.push(keepaliveTask, sendTask, recvTask);
+        void this.#turnDetection.runVad();
         const runResult = await Promise.race([
           Promise.all([keepaliveTask.result, sendTask.result, recvTask.result]).then(
             () => 'done' as const,
@@ -679,22 +951,31 @@ export class SpeechStream extends stt.SpeechStream {
         break;
       } finally {
         closingWs = true;
+        detachRecvListeners();
+        detachRecvListeners = () => {};
         sessionController.abort();
-        ws?.close();
+        try {
+          // The old sender must stop reading input before a reconnect starts a new one.
+          await Promise.allSettled(tasks.map((task) => task.result));
+          await this.#turnDetection.close();
+        } finally {
+          ws?.close();
+        }
       }
     }
   }
 
   async #connectWs(): Promise<WebSocket> {
     const serverVad = this.#opts.serverVad;
-    const commitStrategy = serverVad === undefined || serverVad === null ? 'manual' : 'vad';
+    const commitStrategy = resolveCommitStrategy(this.#opts);
     const params = [
       `model_id=${this.#opts.modelId}`,
       `audio_format=pcm_${this.#opts.sampleRate}`,
       `commit_strategy=${commitStrategy}`,
+      `enable_logging=${String(this.#opts.enableLogging).toLowerCase()}`,
     ];
 
-    if (!this.#language) {
+    if (this.#languageDetection) {
       params.push('include_language_detection=true');
     }
 
@@ -717,7 +998,7 @@ export class SpeechStream extends stt.SpeechStream {
     }
 
     if (this.#language) {
-      params.push(`language_code=${this.#language}`);
+      params.push(`language_code=${encodeURIComponent(getBaseLanguage(this.#language))}`);
     }
 
     if (this.#opts.includeTimestamps) {
@@ -726,6 +1007,20 @@ export class SpeechStream extends stt.SpeechStream {
 
     if (this.#opts.noVerbatim) {
       params.push('no_verbatim=true');
+    }
+
+    if (this.#opts.keyterms !== undefined) {
+      params.push(
+        ...this.#opts.keyterms.map((keyterm) => `keyterms=${encodeURIComponent(keyterm)}`),
+      );
+    }
+
+    if (this.#opts.secondaryLanguages !== undefined) {
+      params.push(
+        ...this.#opts.secondaryLanguages.map(
+          (language) => `secondary_languages=${encodeURIComponent(getBaseLanguage(language))}`,
+        ),
+      );
     }
 
     const baseURL = this.#opts.baseURL.replace('https://', 'wss://').replace('http://', 'ws://');
@@ -788,7 +1083,7 @@ export class SpeechStream extends stt.SpeechStream {
     const words = data.words ?? [];
     const startTime = words.length > 0 ? words[0]?.start ?? 0 : 0;
     const endTime = words.length > 0 ? words[words.length - 1]?.end ?? 0 : 0;
-    const languageCode = data.language_code ?? this.#language;
+    const languageCode = data.language_code || this.#language;
     const normalizedLanguage = languageCode
       ? normalizeLanguage(languageCode)
       : normalizeLanguage('en');
@@ -798,9 +1093,9 @@ export class SpeechStream extends stt.SpeechStream {
       text,
       startTime: startTime + this.startTimeOffset,
       endTime: endTime + this.startTimeOffset,
-      confidence: 0,
+      confidence: speechConfidence(words),
     };
-    if (words.length > 0) {
+    if (words.length > 0 && this.#opts.includeTimestamps) {
       speechData.words = words.map((word) =>
         createTimedString({
           text: word.text ?? '',
@@ -811,9 +1106,20 @@ export class SpeechStream extends stt.SpeechStream {
       );
     }
 
+    let isForcedCommit = false;
+    if (
+      messageType === 'committed_transcript' ||
+      messageType === 'committed_transcript_with_timestamps'
+    ) {
+      isForcedCommit = this.#turnDetection.onCommittedTranscript(data, this.#finalMessageType);
+    }
     if (messageType === 'partial_transcript') {
-      this.#logger.debug({ data }, 'Received message type partial_transcript');
-      if (text) {
+      const textChanged = this.#turnDetection.onPartialTranscript(
+        data.turn_probability,
+        text,
+        !this.#speaking,
+      );
+      if (textChanged) {
         if (!this.#speaking) {
           this.queue.put({ type: stt.SpeechEventType.START_OF_SPEECH });
           this.#speaking = true;
@@ -823,10 +1129,7 @@ export class SpeechStream extends stt.SpeechStream {
           alternatives: [speechData],
         });
       }
-    } else if (
-      (messageType === 'committed_transcript' && !this.#opts.includeTimestamps) ||
-      (messageType === 'committed_transcript_with_timestamps' && this.#opts.includeTimestamps)
-    ) {
+    } else if (messageType === this.#finalMessageType) {
       if (text) {
         if (!this.#speaking) {
           this.queue.put({ type: stt.SpeechEventType.START_OF_SPEECH });
@@ -836,18 +1139,18 @@ export class SpeechStream extends stt.SpeechStream {
           type: stt.SpeechEventType.FINAL_TRANSCRIPT,
           alternatives: [speechData],
         });
-        if (this.#opts.serverVad !== undefined && this.#opts.serverVad !== null) {
-          this.queue.put({ type: stt.SpeechEventType.END_OF_SPEECH });
-          this.#speaking = false;
-        }
-      } else if (this.#speaking) {
-        this.queue.put({ type: stt.SpeechEventType.END_OF_SPEECH });
-        this.#speaking = false;
+        this.#finalAlternatives = endTime > 0 ? [speechData] : [];
       }
-    } else if (messageType === 'committed_transcript') {
+      if (!isForcedCommit && (!text || resolveCommitStrategy(this.#opts) !== 'manual')) {
+        this.#turnDetection.endSpeech();
+      }
+    } else if (
+      messageType === 'committed_transcript' ||
+      messageType === 'committed_transcript_with_timestamps'
+    ) {
       return;
     } else if (messageType === 'session_started') {
-      this.#logger.debug(`Session started with ID: ${data.session_id ?? 'unknown'}`);
+      this.#logger.debug({ sessionId: data.session_id ?? 'unknown' }, 'ElevenLabs session started');
     } else if (
       messageType === 'auth_error' ||
       messageType === 'quota_exceeded' ||
@@ -855,17 +1158,34 @@ export class SpeechStream extends stt.SpeechStream {
       messageType === 'input_error' ||
       messageType === 'error'
     ) {
-      const errorMsg = data.message ?? 'Unknown error';
-      const detailsSuffix = data.details ? ` - ${data.details}` : '';
-      this.#logger.error(`ElevenLabs STT error [${messageType}]: ${errorMsg}${detailsSuffix}`);
-      throw new APIConnectionError({ message: `${messageType}: ${errorMsg}${detailsSuffix}` });
-    } else if (
-      messageType === 'committed_transcript_with_timestamps' &&
-      !this.#opts.includeTimestamps
-    ) {
-      return;
+      this.#logger.error(
+        { [ATTR_LK_ERROR]: data.message, messageType },
+        'ElevenLabs STT rejected the stream',
+      );
+      throw new APIConnectionError({
+        message: `ElevenLabs STT error [${messageType}]`,
+        options: {
+          retryable: !['auth_error', 'quota_exceeded', 'input_error'].includes(messageType),
+        },
+      });
     } else {
-      this.#logger.warn(`ElevenLabs STT unknown message type: ${messageType}, data: ${data}`);
+      this.#logger.debug(
+        { 'lk.pii.message_type': messageType },
+        'ignored an unknown ElevenLabs STT message',
+      );
     }
+  }
+
+  #emitEndOfSpeech(): void {
+    const alternatives = this.#finalAlternatives as [stt.SpeechData, ...stt.SpeechData[]];
+    const speaking = this.#speaking;
+    this.#finalAlternatives = [];
+    this.#speaking = false;
+    // A deferred end of speech can fire during teardown after the event queue closes.
+    if (!speaking || this.queue.closed) return;
+    this.queue.put({
+      type: stt.SpeechEventType.END_OF_SPEECH,
+      ...(alternatives.length > 0 && { alternatives }),
+    });
   }
 }

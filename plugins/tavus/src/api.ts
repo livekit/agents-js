@@ -14,7 +14,8 @@ import { log } from './log.js';
 /** @public */
 export const DEFAULT_API_URL = 'https://tavusapi.com/v2';
 
-// Stock Tavus PAL. Use createPal() to create a PAL with the appearance you'd like.
+// Stock Tavus PAL, used when no pal is given. Its own default face is used unless a face is given.
+// Use createPal() to create a PAL with the appearance you'd like.
 const DEFAULT_PAL_ID = 'pb87e71797da';
 
 /**
@@ -53,7 +54,10 @@ function coalesceWithDeprecated(
 ): string | undefined {
   // Prefer the new option; fall back to the deprecated alias and warn only when it's used.
   if (!newValue && deprecatedValue) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return newValue || deprecatedValue;
 }
@@ -62,7 +66,10 @@ function deprecatedEnv(deprecatedName: string, newName: string): string | undefi
   // Read a deprecated env var, warning if it's set so callers migrate to `newName`.
   const value = process.env[deprecatedName];
   if (value) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return value;
 }
@@ -124,28 +131,23 @@ export class TavusAPI {
       process.env.TAVUS_FACE_ID ||
       deprecatedEnv('TAVUS_REPLICA_ID', 'TAVUS_FACE_ID');
 
-    let palId =
+    // no pal supplied — use the stock pal (extraPayload may still override it below)
+    const palId =
       coalesceWithDeprecated(options.palId, options.personaId, 'personaId', 'palId') ||
       process.env.TAVUS_PAL_ID ||
-      deprecatedEnv('TAVUS_PERSONA_ID', 'TAVUS_PAL_ID');
-
-    if (!palId) {
-      // no pal supplied — use the default stock pal (carries its own face)
-      palId = DEFAULT_PAL_ID;
-    }
+      deprecatedEnv('TAVUS_PERSONA_ID', 'TAVUS_PAL_ID') ||
+      DEFAULT_PAL_ID;
 
     const payload: Record<string, unknown> = {
       pal_id: palId,
       properties: options.properties ?? {},
     };
-    // send face_id only when given; otherwise the pal's default_face_id is used
+    // every pal carries its own default face, so only send face_id to override it
     if (faceId) {
       payload.face_id = faceId;
     }
 
-    if (options.extraPayload) {
-      Object.assign(payload, options.extraPayload);
-    }
+    Object.assign(payload, options.extraPayload ?? {});
 
     if (!('conversation_name' in payload)) {
       payload.conversation_name = shortuuid('lk_conversation_');
@@ -192,10 +194,20 @@ export class TavusAPI {
     return responseData.persona_id;
   }
 
-  private async post(endpoint: string, payload: Record<string, unknown>): Promise<unknown> {
-    const url = `${this.apiUrl}/${endpoint}`;
+  /** End a conversation, releasing its replica. */
+  async endConversation(conversationId: string): Promise<void> {
+    await this.post(`conversations/${conversationId}/end`, {}, { expectJson: false });
+  }
 
-    for (let i = 0; i <= this.connOptions.maxRetry; i++) {
+  private async post(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    { expectJson = true }: { expectJson?: boolean } = {},
+  ): Promise<unknown> {
+    const url = `${this.apiUrl}/${endpoint}`;
+    const body = JSON.stringify(payload);
+
+    for (let attempt = 0; attempt <= this.connOptions.maxRetry; attempt++) {
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -203,34 +215,78 @@ export class TavusAPI {
             'Content-Type': 'application/json',
             'x-api-key': this.apiKey,
           },
-          body: JSON.stringify(payload),
+          body,
           signal: AbortSignal.timeout(this.connOptions.timeoutMs),
         });
 
         if (!response.ok) {
-          const text = await response.text();
-          throw new APIStatusError({
+          let responseBody: object | null = null;
+          let cause: unknown;
+          try {
+            responseBody = { error: await response.text() };
+          } catch (e) {
+            cause = e;
+          }
+          const error = new APIStatusError({
             message: 'Server returned an error',
-            options: { statusCode: response.status, body: { error: text } },
+            options: { statusCode: response.status, body: responseBody },
           });
+          if (cause !== undefined) {
+            error.cause = cause;
+          }
+          throw error;
         }
 
-        return await response.json();
+        if (!expectJson) {
+          return undefined;
+        }
+
+        try {
+          return await response.json();
+        } catch (cause) {
+          // Tavus already accepted the POST; retrying could create a duplicate.
+          const error = new APIConnectionError({
+            message: 'Tavus returned an invalid response',
+            options: { retryable: false },
+          });
+          error.cause = cause;
+          throw error;
+        }
       } catch (e) {
-        if (e instanceof APIStatusError && !e.retryable) {
+        if (e instanceof APIStatusError) {
+          if (!e.retryable) {
+            throw e;
+          }
+          this.#logger.warn(
+            {
+              attempt: attempt + 1,
+              statusCode: e.statusCode,
+              retryable: e.retryable,
+            },
+            'failed to call tavus api',
+          );
+          if (attempt >= this.connOptions.maxRetry) {
+            throw e;
+          }
+        } else if (
+          e instanceof TypeError ||
+          (e instanceof DOMException && e.name === 'TimeoutError')
+        ) {
+          this.#logger.warn({ attempt: attempt + 1, error: e }, 'failed to call tavus api');
+          if (attempt >= this.connOptions.maxRetry) {
+            const error = new APIConnectionError({
+              message: 'Failed to call Tavus API after all retries',
+            });
+            error.cause = e;
+            throw error;
+          }
+        } else {
           throw e;
         }
-        if (e instanceof APIConnectionError) {
-          this.#logger.warn({ error: String(e) }, 'failed to call tavus api');
-        } else {
-          this.#logger.error({ error: e }, 'failed to call tavus api');
-        }
 
-        if (i < this.connOptions.maxRetry) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, intervalForRetry(this.connOptions, i)),
-          );
-        }
+        await new Promise((resolve) =>
+          setTimeout(resolve, intervalForRetry(this.connOptions, attempt)),
+        );
       }
     }
 
