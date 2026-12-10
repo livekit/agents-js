@@ -37,6 +37,10 @@ Use STT turn detection on the `AgentSession` to treat server commits as turn bou
 `serverVad` is optional and configures the VAD fallback. Other models do not support
 `turn_prediction`.
 
+To start the LLM before Scribe commits, set `preflightThreshold: 0.7` when you create `STT`.
+Keep preemptive generation enabled on `AgentSession`. Use a threshold greater than 0 and less than
+0.9. The default is `undefined` (disabled).
+
 > **Warning:** With `scribe_v3_live` and `turn_prediction`, the server can force a segment commit
 > after approximately 36 seconds of audio while the user is still speaking. Without a local `vad`
 > passed to `STT`, the plugin treats that commit as end of speech and can trigger an early response.

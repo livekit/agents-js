@@ -151,6 +151,7 @@ export interface STTOptions {
     modelId?: ElevenLabsSTTModels | string;
     // (undocumented)
     noVerbatim?: boolean;
+    preflightThreshold?: number;
     // (undocumented)
     sampleRate?: STTRealtimeSampleRates;
     secondaryLanguages?: string[];
