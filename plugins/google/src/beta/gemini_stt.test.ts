@@ -2,7 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type * as genai from '@google/genai';
-import { APIConnectionError, APIStatusError, stt } from '@livekit/agents';
+import {
+  APIConnectionError,
+  APIStatusError,
+  DEFAULT_API_CONNECT_OPTIONS,
+  stt,
+} from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { STT, type STTOptions, _isSessionDurationClose, _smartTurnText } from './gemini_stt.js';
@@ -362,6 +367,8 @@ describe('Gemini STT', () => {
     ['価格は１，２００円。', '価格は２００円。', '２００'],
     ['Yes. No. Yes. Yes.', 'Yes. Yes. Yes.', ''],
     ['Take 5 mg.', 'Take .5 mg.', '.5'],
+    ['Use NET.', 'Use .NET.', '.NET.'],
+    ['and then', '...and then', ''],
     ['ខ្ញុំចង់', 'ខ្ញុំចង់ទៅ', 'ទៅ'],
     ['ကျွန်', 'ကျွန်သွား', 'သွား'],
     ['ខ្ញុំចង់ទៅ', 'ខ្ញុំចង់មក', 'ខ្ញុំចង់មក'],
@@ -695,5 +702,32 @@ describe('Gemini STT', () => {
   ])('uses model-specific Vertex location for %s / %s', (model, location, expected) => {
     new STT({ model, vertexai: true, project: 'p', location });
     expect(mocks.clientOptions.at(-1)!.location).toBe(expected);
+  });
+
+  it('uses the request timeout from httpOptions, else the default', async () => {
+    const configured = await recognize(interaction('hi', []), { httpOptions: { timeout: 60000 } });
+    expect(configured.requestOptions.timeout).toBe(60000);
+    const fallback = await recognize(interaction('hi', []));
+    expect(fallback.requestOptions.timeout).toBe(DEFAULT_API_CONNECT_OPTIONS.timeoutMs);
+  });
+
+  it('holds a bad credentials file until recognize() instead of rejecting unhandled', async () => {
+    const googleSTT = new STT({
+      model: 'gemini-transcribe-1',
+      credentialsPath: 'does-not-exist/credentials.json',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(googleSTT.recognize(frame())).rejects.toThrow();
+    await googleSTT.close();
+  });
+
+  it('sends every frame of a multi-frame clip once', async () => {
+    mocks.interactionsCreate.mockResolvedValueOnce(interaction('hi', []));
+    const googleSTT = new STT({ model: 'gemini-transcribe-1', apiKey: 'k' });
+    await googleSTT.recognize(Array.from({ length: 50 }, () => frame(320)));
+    const request = mocks.interactionsCreate.mock.calls.at(-1)![0] as {
+      input: Array<{ data: string }>;
+    };
+    expect(Buffer.from(request.input[0]!.data, 'base64').byteLength).toBe(44 + 50 * 320 * 2);
   });
 });

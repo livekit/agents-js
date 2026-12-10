@@ -17,13 +17,12 @@ import {
   type LanguageCode,
   createTimedString,
   log,
-  mergeFrames,
   normalizeLanguage,
   stt,
   telemetry,
   waitForAbort,
 } from '@livekit/agents';
-import { type AudioFrame, AudioResampler } from '@livekit/rtc-node';
+import { AudioFrame, AudioResampler } from '@livekit/rtc-node';
 import { readFile } from 'node:fs/promises';
 import { withDefaultApiVersion } from '../utils.js';
 
@@ -164,8 +163,9 @@ function isAbugidaLetter(char: string): boolean {
 function wordKey(word: string): string {
   let start = 0;
   while (start < word.length && SENTENCE_PUNCTUATION.includes(word[start]!)) start++;
-  // a period right before a digit is part of the number (".5" isn't "5")
-  if (start > 0 && word[start - 1] === '.' && /\p{Nd}/u.test(word[start] ?? '')) start--;
+  // a lone period before a letter or digit is part of the word (".NET" isn't "NET",
+  // ".5" isn't "5"); an ellipsis ("...and") still isn't
+  if (start === 1 && word[0] === '.' && /[\p{L}\p{N}]/u.test(word[1] ?? '')) start = 0;
   let end = word.length;
   while (end > start && SENTENCE_PUNCTUATION.includes(word[end - 1]!)) end--;
   return word.slice(start, end).toLocaleLowerCase();
@@ -285,6 +285,7 @@ export class STT extends stt.STT {
   readonly label = 'google.gemini.STT';
   readonly #opts: InternalOptions;
   readonly #client: Promise<GoogleGenAI>;
+  readonly #requestTimeout: number;
 
   constructor({
     model = DEFAULT_MODEL,
@@ -336,6 +337,10 @@ export class STT extends stt.STT {
       { apiKey, vertexai, credentials, credentialsPath, project, location, httpOptions },
       unary ? 'us' : 'global',
     );
+    // bad credentials reject this before any stream or recognize() awaits it; those still
+    // see the rejection, but it mustn't go unhandled in the meantime
+    this.#client.catch(() => {});
+    this.#requestTimeout = httpOptions?.timeout ?? DEFAULT_API_CONNECT_OPTIONS.timeoutMs;
   }
 
   get model(): string {
@@ -356,7 +361,7 @@ export class STT extends stt.STT {
       );
     }
 
-    const frame = resample(mergeFrames(buffer), this.#opts.sampleRate);
+    const frame = resample(concatFrames(buffer), this.#opts.sampleRate);
     const durationInS = frame.samplesPerChannel / frame.sampleRate;
     if (this.#opts.diarization && durationInS > MAX_DIARIZATION_DURATION_IN_S) {
       throw new TypeError(
@@ -388,7 +393,8 @@ export class STT extends stt.STT {
       interaction = (await (
         await this.#client
       ).interactions.create(request, {
-        timeout: DEFAULT_API_CONNECT_OPTIONS.timeoutMs,
+        // a timeout set in httpOptions applies, since this one takes precedence over it
+        timeout: this.#requestTimeout,
         signal: abortSignal,
       })) as InteractionResult;
     } catch (error) {
@@ -439,8 +445,8 @@ export class STT extends stt.STT {
   }
 
   override async close(): Promise<void> {
-    const client = await this.#client;
-    (client as GoogleGenAI & { close?: () => void }).close?.();
+    const client = await this.#client.catch(() => undefined);
+    (client as (GoogleGenAI & { close?: () => void }) | undefined)?.close?.();
     await super.close();
   }
 }
@@ -510,12 +516,33 @@ function transcriptionConfig(options: InternalOptions): Record<string, unknown> 
   return config;
 }
 
+/** Join a clip's frames with one copy; mergeFrames recopies every earlier sample per frame. */
+function concatFrames(buffer: AudioFrame | AudioFrame[]): AudioFrame {
+  if (!Array.isArray(buffer)) return buffer;
+  if (buffer.length === 1) return buffer[0]!;
+  const first = buffer[0];
+  if (!first) throw new TypeError('buffer is empty');
+  let samplesPerChannel = 0;
+  for (const frame of buffer) {
+    if (frame.sampleRate !== first.sampleRate) throw new TypeError('sample rate mismatch');
+    if (frame.channels !== first.channels) throw new TypeError('channel count mismatch');
+    samplesPerChannel += frame.samplesPerChannel;
+  }
+  const data = new Int16Array(samplesPerChannel * first.channels);
+  let offset = 0;
+  for (const frame of buffer) {
+    data.set(frame.data, offset);
+    offset += frame.data.length;
+  }
+  return new AudioFrame(data, first.sampleRate, first.channels, samplesPerChannel);
+}
+
 function resample(frame: AudioFrame, sampleRate: number): AudioFrame {
   if (frame.sampleRate === sampleRate) return frame;
   const resampler = new AudioResampler(frame.sampleRate, sampleRate, frame.channels);
   const frames = [...resampler.push(frame), ...resampler.flush()];
   resampler.close();
-  return mergeFrames(frames);
+  return concatFrames(frames);
 }
 
 function createWav(frame: AudioFrame): Buffer {
