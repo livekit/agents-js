@@ -1960,10 +1960,13 @@ export class AgentActivity implements RecognitionHooks {
     if (
       !audio &&
       !this.tts &&
+      !(this.llm instanceof RealtimeModel && this.llm.capabilities.supportsSay) &&
       this.agentSession.output.audio &&
       this.agentSession.output.audioEnabled
     ) {
-      throw new Error('trying to generate speech from text without a TTS model');
+      throw new Error(
+        'trying to generate speech from text without a TTS model or a realtime session that supports say()',
+      );
     }
 
     const handle = SpeechHandle.create({
@@ -1980,14 +1983,38 @@ export class AgentActivity implements RecognitionHooks {
     );
 
     const stateLease = this.createAgentStateLease(handle);
-    const task = this.createSpeechTask({
-      taskFn: (abortController: AbortController) =>
-        this.ttsTask(stateLease, text, addToChatCtx, {}, abortController, audio),
-      ownedSpeechHandle: handle,
-      name: 'AgentActivity.tts_say',
-    });
-
-    task.addDoneCallback(() => this.onPipelineReplyDone(stateLease));
+    if (
+      this.realtimeSession &&
+      !audio &&
+      !this.tts &&
+      this.llm instanceof RealtimeModel &&
+      this.llm.capabilities.supportsSay
+    ) {
+      if (!addToChatCtx) {
+        this.logger.warn(
+          'addToChatCtx=false is not supported when say() uses a realtime model; the message will still be added to the chat context',
+        );
+      }
+      this.createSpeechTask({
+        taskFn: (abortController: AbortController) =>
+          this.realtimeReplyTask({
+            stateLease,
+            modelSettings: {},
+            abortController,
+            text,
+          }),
+        ownedSpeechHandle: handle,
+        name: 'AgentActivity.realtime_say',
+      });
+    } else {
+      const task = this.createSpeechTask({
+        taskFn: (abortController: AbortController) =>
+          this.ttsTask(stateLease, text, addToChatCtx, {}, abortController, audio),
+        ownedSpeechHandle: handle,
+        name: 'AgentActivity.tts_say',
+      });
+      task.addDoneCallback(() => this.onPipelineReplyDone(stateLease));
+    }
     this.scheduleSpeech(handle, SpeechHandle.SPEECH_PRIORITY_NORMAL);
     return handle;
   }
@@ -5704,6 +5731,7 @@ export class AgentActivity implements RecognitionHooks {
     tools,
     userInput,
     instructions,
+    text,
     abortController,
   }: {
     stateLease: AgentStateLease;
@@ -5712,6 +5740,7 @@ export class AgentActivity implements RecognitionHooks {
     tools?: ToolContextEntry[];
     userInput?: string;
     instructions?: string | Instructions;
+    text?: string | ReadableStream<string>;
   }): Promise<void> {
     const { speechHandle } = stateLease;
     speechHandleStorage.enterWith(speechHandle);
@@ -5726,6 +5755,18 @@ export class AgentActivity implements RecognitionHooks {
     }
     await speechHandle.waitIfNotInterrupted(authorizationTasks);
     if (speechHandle.interrupted) {
+      return;
+    }
+
+    if (text !== undefined) {
+      const generationPromise = this.realtimeSession.say(text);
+      void generationPromise.catch(() => undefined);
+      await speechHandle.waitIfNotInterrupted([generationPromise]);
+      if (speechHandle.interrupted) {
+        await this.realtimeSession.interrupt();
+        return;
+      }
+      await this.realtimeGenerationTask(stateLease, await generationPromise, {}, abortController);
       return;
     }
 

@@ -4,7 +4,7 @@
     "node": ">=22"
   },
   "version": "1.11.1",
-  "description": "Fish Audio plugin for LiveKit Node Agents",
+  "description": "Agent Framework plugin for voice synthesis and realtime conversation with Fish Audio's API.",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
   "types": "dist/index.d.ts",

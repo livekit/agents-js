@@ -8,6 +8,9 @@ export type TTSModels = 's1' | 's2-pro' | 's2.1-pro' | 'drama-3';
 /** @public */
 export type LatencyMode = 'normal' | 'balanced' | 'low';
 
+/** Languages the agent can speak in a Converse (Duplex API) conversation. @public */
+export type ConverseLanguages = 'en' | 'zh' | 'ja' | 'es' | 'pt' | 'fr' | 'de' | 'ko';
+
 /**
  * MP3 bitrate request value in kbps.
  *
