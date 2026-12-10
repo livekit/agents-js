@@ -4929,17 +4929,28 @@ export class AgentActivity implements RecognitionHooks {
       // Increment step count on the existing handle.
       speechHandle._numSteps += 1;
 
-      const respondToolChoice =
-        maxStepsReached || schedulingPaused || modelSettings.toolChoice === 'none'
-          ? 'none'
-          : (replyRequired ? pendingToolChoice : undefined) ??
-            _replyToolChoice(
-              toolOutput.output
-                .filter((out) => out.toolCallOutput.replyRequired)
-                .map((out) => out.replyToolChoice),
-            ) ??
-            pendingToolChoice ??
-            'auto';
+      // Avoid setting tool_choice to "required" or a specific function when passing the
+      // results of the LLM's own tool calls back.
+      let respondToolChoice: ToolChoice;
+      if (maxStepsReached || schedulingPaused || modelSettings.toolChoice === 'none') {
+        // 'none' when max steps are reached guarantees a final text response
+        respondToolChoice = 'none';
+      } else if (replyRequired && pendingToolChoice !== undefined) {
+        // a tool the caller named outranks a progress report's request to keep the tools
+        // out of its answer
+        respondToolChoice = pendingToolChoice;
+      } else {
+        // After direct tool calls the LLM hasn't had its step yet, so a tool choice given
+        // with them is passed on, unless the tools ask for another.
+        respondToolChoice =
+          _replyToolChoice(
+            toolOutput.output
+              .filter((out) => out.toolCallOutput.replyRequired)
+              .map((out) => out.replyToolChoice),
+          ) ??
+          pendingToolChoice ??
+          'auto';
+      }
 
       // Reuse the same speechHandle for the tool response.
       const toolResponseLease = this.createAgentStateLease(speechHandle);
