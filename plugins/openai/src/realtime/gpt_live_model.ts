@@ -22,6 +22,7 @@ export {
  */
 export class GPTLiveModel extends BaseGPTLiveModel {
   /** @internal */
+  // @ts-expect-error The core and plugin intentionally use different OpenAI SDK major versions.
   override _providerToolConfig(tool: llm.ProviderTool): OpenAI.Responses.Tool | undefined {
     return tool instanceof OpenAITool
       ? (tool.toToolConfig() as unknown as OpenAI.Responses.Tool)
