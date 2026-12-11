@@ -9,7 +9,6 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -173,6 +172,7 @@ export interface STTOptions {
     keyterm?: string[];
     // (undocumented)
     language: STTLanguages | string;
+    model?: string;
     // (undocumented)
     sampleRate: number;
     smartTurn?: number;
@@ -246,7 +246,7 @@ export interface TTSOptions {
 
 // Warnings were encountered during analysis:
 //
-// src/stt.ts:151:22 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/stt.ts:160:22 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
