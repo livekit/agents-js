@@ -34,6 +34,7 @@ export type OpenAIRealtimeModels =
 export type GoogleRealtimeModels =
   | 'google/gemini-3.8-live'
   | 'google/gemini-3.8-live-extended-thinking'
+  | 'google/gemini-4-live'
   | 'google/gemini-live';
 
 export type XAIRealtimeModels = 'xai/grok-voice' | 'xai/grok-voice-latest' | 'xai/grok-voice-3.0';
@@ -55,6 +56,7 @@ const REALTIME_MODEL_IDS: ReadonlySet<string> = new Set<string>([
     'openai/gpt-realtime-2.1-mini',
     'google/gemini-3.8-live',
     'google/gemini-3.8-live-extended-thinking',
+    'google/gemini-4-live',
     'google/gemini-live',
     'xai/grok-voice',
     'xai/grok-voice-latest',
