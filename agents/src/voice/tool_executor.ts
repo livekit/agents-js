@@ -108,6 +108,7 @@ type ToolExecutorAgent = {
 type ToolExecutorActivity = {
   agent: ToolExecutorAgent;
   waitForIdle(): Promise<void>;
+  _trackUnheardResults(items: Iterable<FunctionCall | FunctionCallOutput>): void;
 };
 
 type RunningTask = {
@@ -458,6 +459,7 @@ export class ToolExecutor {
     chatCtx.insert(items);
     await target.updateChatCtx(chatCtx);
     ctx.session.history.insert(items);
+    (this.owningActivity ?? ctx.session._activity)?._trackUnheardResults(items);
     if (!items[1].replyRequired) return;
 
     // recorded above for the model; a silent update is not queued to be voiced

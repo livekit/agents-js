@@ -4,14 +4,15 @@
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatContext } from '../llm/chat_context.js';
+import { type ChatContext, ChatMessage, FunctionCallOutput } from '../llm/chat_context.js';
 import { tool } from '../llm/tool_context.js';
 import { FakeSTT } from '../stt/testing/fake_stt.js';
 import { Future } from '../utils.js';
 import { Agent } from './agent.js';
+import type { AgentActivity } from './agent_activity.js';
 import { AgentSession } from './agent_session.js';
 import { AudioRecognition } from './audio_recognition.js';
-import { RUNNING_TOOL_PLACEHOLDER } from './generation.js';
+import { RUNNING_TOOL_PLACEHOLDER, UNHEARD_RESULTS_NOTE_ID } from './generation.js';
 import { AudioOutput } from './io.js';
 import { FakeLLM } from './testing/fake_llm.js';
 
@@ -52,6 +53,37 @@ class ContextInspectingLLM extends FakeLLM {
     }
     return super.chat(options);
   }
+}
+
+class RecordingLLM extends FakeLLM {
+  readonly requests: ChatContext[] = [];
+
+  override chat(options: Parameters<FakeLLM['chat']>[0]) {
+    this.requests.push(options.chatCtx.copy());
+    // Keep FakeLLM driven by the actual conversation tail; the recorded request retains the note.
+    const chatCtx = options.chatCtx.copy();
+    chatCtx.items = chatCtx.items.filter((item) => item.id !== UNHEARD_RESULTS_NOTE_ID);
+    return super.chat({ ...options, chatCtx });
+  }
+}
+
+function failedResult(createdAt = Date.now() - 10_000): FunctionCallOutput {
+  return FunctionCallOutput.create({
+    callId: 'c1',
+    output: 'FAILED',
+    isError: false,
+    createdAt,
+  });
+}
+
+function cutOffResult(activity: AgentActivity) {
+  activity._unheardResults.add([failedResult()]);
+  activity._unheardResults.onReplyEnded({
+    generatedAt: Date.now() - 5_000,
+    text: 'Unfortunately,',
+    interrupted: true,
+    duplex: false,
+  });
 }
 
 class ImmediateOutput extends AudioOutput {
@@ -105,6 +137,110 @@ class FrameAgent extends Agent {
 }
 
 describe('AgentActivity tool output commit ordering', () => {
+  it('stops adding the pipeline note on the fourth user turn', async () => {
+    const llm = new RecordingLLM();
+    const session = new AgentSession({ llm, vad: null, turnHandling: { turnDetection: null } });
+    session.output.setAudioEnabled(false);
+    session.output.setTranscriptionEnabled(false);
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    try {
+      cutOffResult(session._activity!);
+      for (const userInput of ['Reschedule.', 'Tuesday.', 'At ten.', 'Bye.']) {
+        await session.run({ userInput }).wait();
+      }
+      expect(
+        llm.requests.map((request) =>
+          request.items.some((item) => item.id === UNHEARD_RESULTS_NOTE_ID),
+        ),
+      ).toEqual([true, true, true, false]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('does not make a discarded preemptive reply leave a note', async () => {
+    const llm = new FakeLLM();
+    const agent = new Agent({ instructions: 'test' });
+    const session = new AgentSession({ llm, vad: null, turnHandling: { turnDetection: null } });
+    session.output.setAudioEnabled(false);
+    session.output.setTranscriptionEnabled(false);
+    await session.start({ agent });
+    try {
+      const activity = session._activity!;
+      activity._unheardResults.add([failedResult()]);
+      const handle = activity.generateReply({
+        userMessage: ChatMessage.create({ role: 'user', content: 'Reschedule.' }),
+        chatCtx: agent.chatCtx.copy(),
+        scheduleSpeech: false,
+      });
+      handle._cancel();
+      await expect.poll(() => handle._tasks.every((task) => task.done)).toBe(true);
+      expect(activity._unheardResults.note()).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('adds a cut-off-result note only to the next pipeline request', async () => {
+    const llm = new RecordingLLM();
+    const session = new AgentSession({ llm, vad: null, turnHandling: { turnDetection: null } });
+    session.output.setAudioEnabled(false);
+    session.output.setTranscriptionEnabled(false);
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    try {
+      cutOffResult(session._activity!);
+      await session.run({ userInput: 'Reschedule.' }).wait();
+      expect(llm.requests).toHaveLength(1);
+      const note = llm.requests[0]!.items.find((item) => item.id === UNHEARD_RESULTS_NOTE_ID);
+      expect(note?.type === 'message' ? note.textContent : '').toContain(
+        'They heard up to: "Unfortunately,"',
+      );
+      expect(
+        session.history.items.some(
+          (item) => item.type === 'message' && item.textContent?.includes('may not have told'),
+        ),
+      ).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('removes the note from a tool continuation after the reply told the result', async () => {
+    const llm = new RecordingLLM([
+      {
+        input: 'Reschedule.',
+        content: 'It failed. Let me check Thursday.',
+        toolCalls: [{ name: 'check_thursday', args: {} }],
+      },
+      { input: '"free"', content: 'Thursday is free.' },
+    ]);
+    const session = new AgentSession({ llm, vad: null, turnHandling: { turnDetection: null } });
+    session.output.setAudioEnabled(false);
+    session.output.setTranscriptionEnabled(false);
+    await session.start({
+      agent: new Agent({
+        instructions: 'test',
+        tools: {
+          check_thursday: tool({
+            description: 'Check Thursday.',
+            execute: async () => 'free',
+          }),
+        },
+      }),
+    });
+    try {
+      cutOffResult(session._activity!);
+      await session.run({ userInput: 'Reschedule.' }).wait();
+      expect(llm.requests).toHaveLength(2);
+      expect(llm.requests[0]!.items.some((item) => item.id === UNHEARD_RESULTS_NOTE_ID)).toBe(true);
+      expect(llm.requests[1]!.items.some((item) => item.id === UNHEARD_RESULTS_NOTE_ID)).toBe(
+        false,
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   it('ends active speech after entering the tool-call thinking state', async () => {
     const llm = new FakeLLM([
       {

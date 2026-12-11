@@ -1958,12 +1958,16 @@ export class AgentSession<
   /** @internal */
   _conversationItemAdded(item: ChatMessage | AgentHandoffItem): void {
     this._chatCtx.insert(item);
+    if (item.type === 'message' && item.role === 'user') {
+      this.activity?._unheardResults.onUserMessage(item);
+    }
     this.emit(AgentSessionEventTypes.ConversationItemAdded, createConversationItemAddedEvent(item));
   }
 
   /** @internal */
   _toolItemsAdded(items: (FunctionCall | FunctionCallOutput)[]): void {
     this._chatCtx.insert(items);
+    this.activity?._trackUnheardResults(items);
   }
 
   /** @internal */

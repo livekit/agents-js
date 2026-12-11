@@ -187,6 +187,16 @@ export abstract class RealtimeSession extends EventEmitter {
 
   abstract updateTools(tools: ToolContext): Promise<void>;
 
+  /** Tell the model about results the user did not hear in full, to say in its next reply. */
+  async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {
+    if (!this.realtimeModel.capabilities.midSessionChatCtxUpdate) return;
+    const message = chatCtx.addMessage({ role: 'system', content: note });
+    // The agent's copy can lack items the model has, which a sync of that copy would delete.
+    const modelCtx = this.chatCtx.copy();
+    modelCtx.insert(message);
+    await this.updateChatCtx(modelCtx);
+  }
+
   abstract updateOptions(options: { toolChoice?: ToolChoice | null }): void;
 
   abstract pushAudio(frame: AudioFrame): void;

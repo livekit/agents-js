@@ -40,6 +40,8 @@ const NUM_CHANNELS = 1;
 const BASE_URL = 'https://api.openai.com/v1';
 
 const MOCK_AUDIO_ID_PREFIX = 'lk_mock_audio_item_';
+// Item IDs take only letters, digits, "_" and "-".
+const UNHEARD_RESULTS_NOTE_ID = 'lk_unheard_results_note';
 
 interface RealtimeOptions {
   model: api_proto.Model;
@@ -829,6 +831,23 @@ export class RealtimeSession extends llm.RealtimeSession {
       await createItem(previousId, id);
     }
     return events;
+  }
+
+  override async _sendUnheardResultsNote(chatCtx: llm.ChatContext, note: string): Promise<void> {
+    // The agent's copy can lack items the model has, which a sync of that copy would delete.
+    const modelCtx = this.chatCtx.copy();
+    // The server deletes items, so a note replaces the one before it instead of piling up.
+    for (const ctx of [chatCtx, modelCtx]) {
+      const index = ctx.indexById(UNHEARD_RESULTS_NOTE_ID);
+      if (index !== undefined) ctx.items.splice(index, 1);
+    }
+    const message = chatCtx.addMessage({
+      id: UNHEARD_RESULTS_NOTE_ID,
+      role: 'system',
+      content: note,
+    });
+    modelCtx.insert(message);
+    await this.updateChatCtx(modelCtx);
   }
 
   async updateTools(_tools: llm.ToolContext): Promise<void> {

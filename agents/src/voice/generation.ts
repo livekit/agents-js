@@ -7,7 +7,7 @@ import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import type { Span } from '@opentelemetry/api';
 import { context as otelContext } from '@opentelemetry/api';
 import type { ReadableStream, ReadableStreamDefaultReader } from 'stream/web';
-import type { Instructions } from '../llm/chat_context.js';
+import type { ChatItem, Instructions } from '../llm/chat_context.js';
 import {
   type ChatContext,
   ChatMessage,
@@ -15,6 +15,7 @@ import {
   FunctionCallOutput,
   isInstructions,
 } from '../llm/chat_context.js';
+import { _DelegatedResponse } from '../llm/delegation.js';
 import type { ChatChunk } from '../llm/llm.js';
 import { hasResponse } from '../llm/llm.js';
 import {
@@ -140,6 +141,179 @@ export function _stripRunningToolCalls(chatCtx: ChatContext): void {
         (item.type === 'function_call_output' &&
           item.id.startsWith(RUNNING_TOOL_PLACEHOLDER_OUTPUT_ID_PREFIX))
       ),
+  );
+}
+
+// Follows a reply that left results unheard, so the next reply tells the user what they missed.
+const UNHEARD_RESULTS_NOTE =
+  'Your last reply may not have told the user these results:\n{results}\n{heard}\n' +
+  "If that already told them a result, don't repeat it. In your next reply, tell them the " +
+  "rest in your own words. The calls behind these results are done, so don't make them again.";
+// The note quotes at most this tail of each heard reply.
+const UNHEARD_RESULTS_HEARD_MAX_CHARS = 200;
+// ID of the pipeline's per-request note, so it is stripped before the request is forwarded.
+export const UNHEARD_RESULTS_NOTE_ID = 'lk.unheard_results_note';
+// User turns results are kept for at most, so the user can move on from them.
+const UNHEARD_RESULTS_TURNS = 3;
+
+type UnheardResult = FunctionCallOutput | _DelegatedResponse;
+
+/** Results the user must hear, kept until a reply after them plays out. @internal */
+export class _UnheardResults {
+  private results: UnheardResult[] = [];
+  // Calls each running delegation made, whose outputs only its final response tells.
+  readonly _delegatedToolCalls = new Map<string | null, Set<string>>();
+  // What the user heard of replies that left the results, undefined until a reply does.
+  private heard: string[] | undefined;
+  // Duplex replies playing when a result arrived, which may have told it.
+  private saidAsResultsArrived: string[] = [];
+  // When the note last went out; a reply generated after it had the note.
+  private notedAt: number | undefined;
+  private userSpokeAt: number | undefined;
+  private turns = 0;
+  private inUserTurn = false;
+
+  get hasResults(): boolean {
+    return this.results.length > 0;
+  }
+
+  add(items: Iterable<ChatItem | _DelegatedResponse>): void {
+    for (const item of items) {
+      if (item instanceof _DelegatedResponse) {
+        let calls = this._delegatedToolCalls.get(item.delegationId);
+        if (calls === undefined) {
+          calls = new Set();
+          this._delegatedToolCalls.set(item.delegationId, calls);
+        }
+        for (const call of item.functionCalls) calls.add(call.callId);
+        // An output can land before the response that made its call ends.
+        this.results = this.results.filter(
+          (result) => !(result instanceof FunctionCallOutput && calls.has(result.callId)),
+        );
+        if (!item.final) continue;
+        this._delegatedToolCalls.delete(item.delegationId);
+        if (!item.text) continue;
+      } else if (
+        item.type !== 'function_call_output' ||
+        !item.replyRequired ||
+        Array.from(this._delegatedToolCalls.values()).some((calls) => calls.has(item.callId)) ||
+        this.results.some((result) => result instanceof FunctionCallOutput && result.id === item.id)
+      ) {
+        continue;
+      }
+      this.results.push(item);
+      this.turns = 0;
+    }
+  }
+
+  onUserMessage(message: ChatMessage): void {
+    // What the user said before the results arrived is not about them.
+    if (
+      this.results.length === 0 ||
+      !message.textContent ||
+      message.createdAt < arrivedAt(this.results[0]!)
+    ) {
+      return;
+    }
+    this.userSpokeAt ??= message.createdAt;
+    // User messages with no reply between them are one turn.
+    if (!this.inUserTurn) {
+      this.inUserTurn = true;
+      this.turns += 1;
+      if (this.turns > UNHEARD_RESULTS_TURNS) {
+        this.results = [];
+        this.heard = undefined;
+        this.notedAt = undefined;
+        this.userSpokeAt = undefined;
+        this.saidAsResultsArrived = [];
+      }
+    }
+  }
+
+  /** Take a reply that ended and return the note when it left the results unheard. */
+  onReplyEnded(options: {
+    generatedAt: number;
+    text: string;
+    interrupted: boolean;
+    duplex: boolean;
+  }): string | undefined {
+    const { generatedAt, text, interrupted, duplex } = options;
+    this.inUserTurn = false;
+    // A duplex model speaks a result as soon as it arrives, even in a reply already playing.
+    if (duplex && text && this.results.some((result) => arrivedAt(result) > generatedAt)) {
+      this.saidAsResultsArrived.push(text.trim());
+    }
+    // The note quotes those replies too, so the model can tell whether they told the results.
+    const said = Array.from(new Set([...this.saidAsResultsArrived, text.trim()]));
+    // The results the model had when it generated this reply.
+    const resultsInContext = new Set(
+      this.results.filter((result) => arrivedAt(result) <= generatedAt),
+    );
+    if (resultsInContext.size === 0) return undefined;
+    const heard = this.heard;
+    if (interrupted) {
+      // A reply cut off before a word adds nothing to what the user heard.
+      if (text || heard === undefined) this.heard = said;
+    } else if (!text) {
+      return undefined;
+    } else if (
+      duplex &&
+      heard === undefined &&
+      this.userSpokeAt !== undefined &&
+      this.userSpokeAt < generatedAt
+    ) {
+      // A duplex model may answer the user first, so the results are still to tell.
+      this.heard = said;
+    } else {
+      this.results = this.results.filter((result) => !resultsInContext.has(result));
+      this.heard = undefined;
+      this.notedAt = undefined;
+      this.userSpokeAt = undefined;
+      // The results left arrived while this reply played, so only it may have told them.
+      this.saidAsResultsArrived = duplex && this.results.length > 0 ? [text.trim()] : [];
+      return undefined;
+    }
+    // A note goes out when what the user heard changed, or when this reply had the last note
+    // and still left the results unheard.
+    const hadNote = this.notedAt !== undefined && generatedAt >= this.notedAt;
+    if (sameStrings(this.heard, heard) && !hadNote) return undefined;
+    this.notedAt = Date.now();
+    return this.note();
+  }
+
+  /** The note for the next reply, while a reply left the results unheard. */
+  note(): string | undefined {
+    if (this.heard === undefined) return undefined;
+    const tail = this.heard
+      .filter(Boolean)
+      .map((text) =>
+        text.length <= UNHEARD_RESULTS_HEARD_MAX_CHARS
+          ? text
+          : `...${text.slice(-UNHEARD_RESULTS_HEARD_MAX_CHARS)}`,
+      )
+      .join(' ... ');
+    const results = this.results
+      .map(
+        (result, index) =>
+          `${index + 1}. "${result instanceof _DelegatedResponse ? result.text : result.output}"`,
+      )
+      .join('\n');
+    const heard = tail ? `They heard up to: "${tail}"` : 'They heard none of that reply.';
+    return UNHEARD_RESULTS_NOTE.replace('{results}', results).replace('{heard}', heard);
+  }
+}
+
+function arrivedAt(result: UnheardResult): number {
+  return result instanceof _DelegatedResponse ? result.endedAt : result.createdAt;
+}
+
+function sameStrings(left: string[] | undefined, right: string[] | undefined): boolean {
+  return (
+    left === right ||
+    (left !== undefined &&
+      right !== undefined &&
+      left.length === right.length &&
+      left.every((value, index) => value === right[index]))
   );
 }
 

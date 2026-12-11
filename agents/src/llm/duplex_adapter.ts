@@ -305,6 +305,7 @@ export class DuplexRealtimeSession extends RealtimeSession {
     this.listen('input_speech_stopped', (ev) => this.emit('input_speech_stopped', ev));
     this.listen('metrics_collected', (ev) => this.emit('metrics_collected', ev));
     this.listen('error', (ev) => this.emit('error', ev));
+    this.listen('_delegated_response', (ev) => this.emit('_delegated_response', ev));
     this.segmentTask = this.segment().catch(() => {
       this.logger.error('duplex audio consumer failed');
     });
@@ -486,6 +487,10 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   async updateInstructions(instructions: string): Promise<void> {
     await this.duplexSession._updateInstructions(instructions);
+  }
+
+  override async _sendUnheardResultsNote(_chatCtx: ChatContext, note: string): Promise<void> {
+    this.duplexSession._sendUnheardResultsNote(note);
   }
 
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
