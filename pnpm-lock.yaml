@@ -641,8 +641,8 @@ importers:
         specifier: ^3.0.0
         version: 3.1.3
       openai:
-        specifier: ^6.8.1
-        version: 6.8.1(ws@8.21.3)(zod@4.3.6)
+        specifier: ^7.34.0
+        version: 7.71.0(google-auth-library@10.6.2)(ws@8.21.3)(zod@4.3.6)
     devDependencies:
       '@livekit/agents':
         specifier: workspace:*
@@ -1226,8 +1226,8 @@ importers:
   plugins/perplexity:
     dependencies:
       openai:
-        specifier: ^6.8.1
-        version: 6.8.1(ws@8.21.3)(zod@4.3.6)
+        specifier: ^7.34.0
+        version: 7.71.0(google-auth-library@10.6.2)(ws@8.21.3)(zod@4.3.6)
       zod:
         specifier: ^3.25.76 || ^4.1.8
         version: 4.3.6
@@ -1638,8 +1638,8 @@ importers:
   plugins/xai:
     dependencies:
       openai:
-        specifier: ^6.8.1
-        version: 6.8.1(ws@8.21.3)(zod@4.3.6)
+        specifier: ^7.34.0
+        version: 7.71.0(google-auth-library@10.6.2)(ws@8.21.3)(zod@4.3.6)
       ws:
         specifier: 'catalog:'
         version: 8.21.3
