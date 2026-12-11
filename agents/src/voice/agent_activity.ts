@@ -3860,15 +3860,62 @@ export class AgentActivity implements RecognitionHooks {
         );
       }
     };
-    const transcriptionInput = createActivityInput(textSource, forwardingController.signal);
-
     const tasks: Array<Task<void>> = [];
 
     let audioOut: _AudioOut | null = null;
     let textOut: _TextOut | null = null;
     let replyTtsGenData: _TTSGenerationData | null = null;
     let trNode: ReadableStream<string | TimedString> | null = null;
+    let transcriptionInput:
+      | ReturnType<typeof createActivityInput<string | TimedString>>
+      | undefined;
     try {
+      let ttsTask: Task<void> | undefined;
+      if (audioSource) {
+        // Start synthesis before the transcription node so it can read aligned transcripts.
+        const [task, ttsGenData] = performTTSInference(
+          (...args) => this.agent.ttsNode(...args),
+          audioSource,
+          modelSettings,
+          forwardingController,
+          this.tts?.model,
+          this.tts?.provider,
+          this.agentSession.sessionOptions.ttsReadIdleTimeout,
+          this.agentSession.sessionOptions.ttsTextTransforms,
+          { cancelOnFinish: true, onError: abortForwarding },
+        );
+        tasks.push(task);
+        ttsTask = task;
+        replyTtsGenData = ttsGenData;
+      }
+
+      let transcriptionSource: ReadableStream<string | TimedString> = textSource;
+      let usingAlignedTranscript = false;
+      if (
+        replyTtsGenData &&
+        ttsTask &&
+        this.useTtsAlignedTranscript &&
+        this.tts?.capabilities.alignedTranscript
+      ) {
+        const timedTextsStream = await ThrowsPromise.race([
+          replyTtsGenData.timedTextsFut.await,
+          ttsTask.result.catch(() =>
+            this.logger.warn('TTS task failed before resolving timedTextsFut'),
+          ),
+        ]);
+        if (timedTextsStream) {
+          this.logger.debug('Using TTS aligned transcripts for transcription node input');
+          transcriptionSource = timedTextsStream;
+          usingAlignedTranscript = true;
+          // Synthesis keeps reading its own branch, so release the plain-text one now.
+          cancelUnused(textSource);
+        }
+      }
+
+      // Synthesis owns the timed transcript stream and closes it when it finishes.
+      transcriptionInput = createActivityInput(transcriptionSource, forwardingController.signal, {
+        preventCancel: usingAlignedTranscript,
+      });
       trNode = await this.resolveTranscriptionNode(
         this.agent.transcriptionNode(transcriptionInput.stream, {}),
         speechHandle,
@@ -3912,29 +3959,14 @@ export class AgentActivity implements RecognitionHooks {
             .catch(() => this.logger.debug('firstTextFut cancelled before first frame'));
         }
       } else {
-        if (audioSource) {
-          // generate audio using TTS
-          const [ttsTask, ttsGenData] = performTTSInference(
-            (...args) => this.agent.ttsNode(...args),
-            audioSource,
-            modelSettings,
-            forwardingController,
-            this.tts?.model,
-            this.tts?.provider,
-            this.agentSession.sessionOptions.ttsReadIdleTimeout,
-            this.agentSession.sessionOptions.ttsTextTransforms,
-            { cancelOnFinish: true, onError: abortForwarding },
-          );
-          tasks.push(ttsTask);
-          replyTtsGenData = ttsGenData;
-
+        if (replyTtsGenData) {
           const [forwardTask, _audioOut] = performAudioForwarding(
-            ttsGenData.audioStream,
+            replyTtsGenData.audioStream,
             audioOutput,
             forwardingController,
             () => this.reconcilePlayoutPause(speechHandle),
             this.agentSession.sessionOptions.forwardAudioIdleTimeout,
-            ttsGenData,
+            replyTtsGenData,
           );
           tasks.push(forwardTask);
           audioOut = _audioOut;
@@ -4030,14 +4062,14 @@ export class AgentActivity implements RecognitionHooks {
       // Release every sibling before joining cancellation, including consumers
       // skipped by a null or failed hook.
       abortForwarding();
-      transcriptionInput.cancel();
+      transcriptionInput?.cancel();
       cancelUnused(trNode);
       cancelUnused(textSource);
       cancelUnused(audioSource);
       cancelUnused(audio);
       cancelUnused(replyTtsGenData?.audioStream);
       await Promise.allSettled([
-        transcriptionInput.done,
+        transcriptionInput?.done,
         ...tasks.map((task) => task.result),
         ...unusedSources,
       ]);
