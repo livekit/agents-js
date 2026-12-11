@@ -3,7 +3,7 @@
   "engines": {
     "node": ">=22"
   },
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "Fish Audio plugin for LiveKit Node Agents",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
