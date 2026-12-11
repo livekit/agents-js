@@ -147,6 +147,60 @@ async function drainSpeechSegment(
   }
 }
 
+describe('Silero VADStream input completion', () => {
+  it('drains the final inference event and ends iteration after endInput()', async () => {
+    const vad = await VAD.load();
+    const stream = vad.stream();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      stream.pushFrame(
+        new AudioFrame(new Int16Array(WINDOW_SAMPLES), TARGET_SAMPLE_RATE, 1, WINDOW_SAMPLES),
+      );
+      stream.endInput();
+
+      const drain = async () => {
+        const events: VADEvent[] = [];
+        for await (const event of stream) events.push(event);
+        return events;
+      };
+      const events = await Promise.race([
+        drain(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('VAD output did not end')), 1000);
+        }),
+      ]);
+      expect(events.map(({ type }) => type)).toEqual([VADEventType.INFERENCE_DONE]);
+      expect(events[0]?.samplesIndex).toBe(WINDOW_SAMPLES);
+    } finally {
+      clearTimeout(timeout);
+      stream.close();
+    }
+  });
+
+  it('discards unread inference events on explicit close after input drains', async () => {
+    const vad = await VAD.load({ forceCPU: true });
+    const stream = vad.stream();
+    try {
+      for (let i = 0; i < 2; i++) {
+        stream.pushFrame(
+          new AudioFrame(new Int16Array(WINDOW_SAMPLES), TARGET_SAMPLE_RATE, 1, WINDOW_SAMPLES),
+        );
+      }
+      stream.endInput();
+      await stream['outputWriter'].closed;
+
+      const first = await stream.next();
+      expect(first.value?.type).toBe(VADEventType.INFERENCE_DONE);
+      expect(first.value?.samplesIndex).toBe(WINDOW_SAMPLES);
+
+      stream.close();
+      await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
+    } finally {
+      stream.close();
+    }
+  });
+});
+
 describe('Silero VADStream inference errors', () => {
   it('closes the output when inference fails', async () => {
     const error = new Error('inference failed');

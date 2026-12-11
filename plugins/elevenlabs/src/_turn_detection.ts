@@ -31,6 +31,7 @@ export class TurnDetection {
   readonly #logger = log();
   #vadStream?: VADStream;
   #vadClosePromise?: Promise<void>;
+  #vadInputEnded = false;
   #eosTimeout?: ReturnType<typeof setTimeout>;
   #partialTimeout?: ReturnType<typeof setTimeout>;
   #partialPending = false;
@@ -86,6 +87,7 @@ export class TurnDetection {
     if (!this.#vadStream) return;
     try {
       this.#vadStream.endInput();
+      this.#vadInputEnded = true;
     } catch (error) {
       await this.#disableVad(error);
     }
@@ -109,9 +111,17 @@ export class TurnDetection {
       }
     } catch (error) {
       if (stream === this.#vadStream) await this.#disableVad(error);
-    } finally {
-      if (stream === this.#vadStream) await this.#closeVad();
+      return;
     }
+    if (stream !== this.#vadStream) return;
+    if (!this.#vadInputEnded) {
+      await this.#closeVad();
+      return;
+    }
+    // The socket can still commit a pending partial after local VAD finishes.
+    const closing = this.#releaseVadStream();
+    this.#startPartialTimeout();
+    await closing;
   }
 
   /** Records a client commit so its transcript is never classified as forced. */
@@ -196,7 +206,7 @@ export class TurnDetection {
     try {
       if (
         this.#eosPending ||
-        (this.#partialStartedTurn && this.#partialPending && this.#vadStream)
+        (this.#partialStartedTurn && this.#partialPending && this.#canGuardPartial)
       ) {
         this.endSpeech();
       }
@@ -279,12 +289,16 @@ export class TurnDetection {
     return ((this.#opts.serverVad?.vadSilenceThresholdSecs ?? 1.5) + 0.5) * 1000;
   }
 
+  get #canGuardPartial(): boolean {
+    return this.#vadStream !== undefined || this.#vadInputEnded;
+  }
+
   #startPartialTimeout(): void {
     if (
       this.#partialTimeout ||
       !this.#partialStartedTurn ||
       !this.#partialPending ||
-      !this.#vadStream ||
+      !this.#canGuardPartial ||
       this.#vadSpeaking
     )
       return;
@@ -316,9 +330,14 @@ export class TurnDetection {
   }
 
   async #closeVad(): Promise<void> {
+    this.#vadInputEnded = false;
     this.#cancelPartialTimeout();
     this.#partialPending = false;
     this.#partialStartedTurn = false;
+    await this.#releaseVadStream();
+  }
+
+  async #releaseVadStream(): Promise<void> {
     const stream = this.#vadStream;
     this.#vadStream = undefined;
     this.#vadSpeaking = false;
