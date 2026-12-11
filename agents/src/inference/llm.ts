@@ -541,7 +541,9 @@ export class LLMStream extends llm.LLMStream {
       let client = this.client;
       const readTimeoutMs = this.streamReadTimeoutMs;
       if (readTimeoutMs !== undefined) {
-        client = client.withOptions({});
+        // The SDK clone uses the current key string unless we pass the original callback.
+        const apiKey = client['_options']?.apiKey;
+        client = client.withOptions(typeof apiKey === 'function' ? { apiKey } : {});
         // The SDK owns the timeout until headers arrive. Use its per-attempt
         // controller for the body, which the SDK may read before create() returns.
         client.fetchWithTimeout = async (url, init, timeout, controller) => {

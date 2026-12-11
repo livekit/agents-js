@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { DEFAULT_API_CONNECT_OPTIONS, llm, voice } from '@livekit/agents';
-import type OpenAI from 'openai';
+import OpenAI from 'openai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LLM } from './llm.js';
 
@@ -404,6 +404,27 @@ describe('VLM Run LLM', () => {
       expect(requests[0]?.url).toBe('https://gateway.vlm.run/openai/chat/completions');
     },
   );
+
+  it('resolves an injected SDK client API key for each request', async () => {
+    const apiKey = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('first-token')
+      .mockResolvedValueOnce('second-token');
+    const client = new OpenAI({ apiKey, baseURL: 'https://gateway.vlm.run/openai' });
+    const model = new LLM({ client });
+    try {
+      await runWithOptions(model);
+      await runWithOptions(model);
+
+      expect(apiKey).toHaveBeenCalledTimes(2);
+      expect(requests.map(({ headers }) => headers.get('authorization'))).toEqual([
+        'Bearer first-token',
+        'Bearer second-token',
+      ]);
+    } finally {
+      await model.aclose();
+    }
+  });
 
   it('preserves a 401 from the plugin SDK without retrying', async () => {
     const fetch = vi.fn(async () =>
