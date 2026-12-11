@@ -310,17 +310,16 @@ export class SpeechStream extends stt.SpeechStream {
       try {
         while (!this.closed) {
           const result = await this.input.next({ signal: attemptSignal });
-
-          if (result.done) break;
+          if (attemptSignal.aborted) return;
 
           const data = result.value;
-          let frames: AudioFrame[];
-
-          if (data === SpeechStream.FLUSH_SENTINEL) {
-            frames = stream.flush();
+          const flushing = data === SpeechStream.FLUSH_SENTINEL;
+          const frames =
+            result.done || flushing
+              ? stream.flush()
+              : stream.write(data.data.buffer as ArrayBuffer);
+          if (flushing) {
             this.#audioDurationCollector.flush();
-          } else {
-            frames = stream.write(data.data.buffer as ArrayBuffer);
           }
 
           for (const frame of frames) {
@@ -328,6 +327,7 @@ export class SpeechStream extends stt.SpeechStream {
             this.#audioDurationCollector.push(frameDuration);
             ws.send(frame.data.buffer);
           }
+          if (result.done) break;
         }
       } catch (error) {
         if (!attemptSignal.aborted) throw error;

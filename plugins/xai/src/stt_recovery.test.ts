@@ -159,6 +159,42 @@ describe('xai STT recovery', () => {
     expect(onError).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(server.clients.size).toBe(0));
   });
+
+  it.each([480, 2080])('sends all %d PCM samples before audio.done', async (sampleCount) => {
+    await startServer();
+    const packets: (Buffer | string)[] = [];
+    let ready = false;
+    server.on('connection', (socket) => {
+      socket.once('pong', () => {
+        socket.send(JSON.stringify({ type: 'transcript.created' }));
+        ready = true;
+      });
+      socket.ping();
+      socket.on('message', (raw, isBinary) => {
+        if (isBinary) {
+          packets.push(Buffer.from(raw as Buffer));
+        } else {
+          const { type } = JSON.parse(raw.toString());
+          packets.push(type);
+          if (type === 'audio.done') socket.close();
+        }
+      });
+    });
+    const { stream, onError } = startStream();
+    await vi.waitFor(() => expect(ready).toBe(true));
+    const samples = Int16Array.from({ length: sampleCount }, (_, index) => index + 1);
+    stream.pushFrame(new AudioFrame(samples, 16000, 1, sampleCount));
+    stream.endInput();
+    await drain(stream);
+
+    expect(packets.at(-1)).toBe('audio.done');
+    const audioPackets = packets.slice(0, -1) as Buffer[];
+    const audio = Buffer.concat(audioPackets);
+    expect(audio.byteLength).toBe(samples.byteLength);
+    expect(audio).toEqual(Buffer.from(samples.buffer));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('propagates provider errors while the socket stays open', async () => {
     await startServer();
     const sensitive = 'private speech from the caller';
