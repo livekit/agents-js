@@ -395,6 +395,7 @@ export class LLMStream extends llm.LLMStream {
   private modelOptions: Record<string, unknown>;
   private strictToolSchema: boolean;
   private inferenceClass?: InferenceClass;
+  private streamReadTimeoutMs?: number;
 
   private gatewayOptions?: GatewayOptions;
   private toolCallId?: string;
@@ -417,6 +418,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt,
       strictToolSchema,
       inferenceClass,
+      streamReadTimeoutMs,
     }: {
       model: LLMModels;
       provider?: string;
@@ -429,6 +431,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt?: llm.ProviderFormat;
       strictToolSchema: boolean;
       inferenceClass?: InferenceClass;
+      streamReadTimeoutMs?: number;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -440,12 +443,15 @@ export class LLMStream extends llm.LLMStream {
     this.model = model;
     this.strictToolSchema = strictToolSchema;
     this.inferenceClass = inferenceClass;
+    this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
     let retryable = true;
+    const readController =
+      this.streamReadTimeoutMs === undefined ? undefined : new AbortController();
     this.toolCallId = this.fncName = this.fncRawArguments = this.toolIndex = undefined;
     this.toolExtra = undefined;
 
@@ -532,70 +538,95 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
-      const stream = await this.client.chat.completions.create(requestBody, {
-        headers: extraHeaders,
-        query: extraQuery,
-        timeout: this.connOptions.timeoutMs,
-        signal: this.abortController.signal,
-      });
+      // The SDK request timeout stops at the headers, even before a non-2xx body is read.
+      const readTimer = readController
+        ? setTimeout(() => readController.abort(), this.streamReadTimeoutMs)
+        : undefined;
+      try {
+        const stream = await this.client.chat.completions.create(requestBody, {
+          headers: extraHeaders,
+          query: extraQuery,
+          timeout: this.connOptions.timeoutMs,
+          signal: readController
+            ? AbortSignal.any([this.abortController.signal, readController.signal])
+            : this.abortController.signal,
+        });
 
-      if (this.abortController.signal.aborted) {
-        return;
-      }
-
-      const thinkingFilter = new ThinkingTokenFilter(
-        ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
-      );
-
-      for await (const chunk of stream) {
         if (this.abortController.signal.aborted) {
-          break;
+          return;
         }
 
-        for (const choice of chunk.choices) {
-          const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
-          if (chatChunk) {
-            if (llm.hasResponse(chatChunk)) {
-              retryable = false;
+        const thinkingFilter = new ThinkingTokenFilter(
+          ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
+        );
+
+        readTimer?.refresh();
+        for await (const chunk of stream) {
+          if (this.abortController.signal.aborted || readController?.signal.aborted) {
+            break;
+          }
+          readTimer?.refresh();
+
+          for (const choice of chunk.choices) {
+            const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
+            if (chatChunk) {
+              if (llm.hasResponse(chatChunk)) {
+                retryable = false;
+              }
+              this.queue.put(chatChunk);
             }
-            this.queue.put(chatChunk);
+          }
+
+          if (chunk.usage) {
+            const usage = chunk.usage;
+            this.queue.put({
+              id: chunk.id,
+              usage: {
+                completionTokens: usage.completion_tokens || 0,
+                promptTokens: usage.prompt_tokens || 0,
+                promptCachedTokens: usage.prompt_tokens_details?.cached_tokens || 0,
+                reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
+                totalTokens: usage.total_tokens || 0,
+              },
+            });
           }
         }
-
-        if (chunk.usage) {
-          const usage = chunk.usage;
-          this.queue.put({
-            id: chunk.id,
-            usage: {
-              completionTokens: usage.completion_tokens || 0,
-              promptTokens: usage.prompt_tokens || 0,
-              promptCachedTokens: usage.prompt_tokens_details?.cached_tokens || 0,
-              reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
-              totalTokens: usage.total_tokens || 0,
-            },
-          });
-        }
+      } catch (error) {
+        if (!readController?.signal.aborted) throw error;
+      } finally {
+        clearTimeout(readTimer);
+      }
+      if (readController?.signal.aborted) {
+        throw new OpenAI.APIConnectionTimeoutError();
       }
     } catch (error) {
       if (this.abortController.signal.aborted) {
         return;
       }
 
-      if (error instanceof OpenAI.APIConnectionTimeoutError) {
+      // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
+      const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
+      if (sdkError.constructor.name === 'APIConnectionTimeoutError') {
         throw new APITimeoutError({ options: { retryable } });
-      } else if (error instanceof OpenAI.APIError) {
+      } else if (
+        sdkError instanceof OpenAI.APIError ||
+        typeof sdkError.status === 'number' ||
+        sdkError.error !== undefined ||
+        sdkError.requestID !== undefined
+      ) {
         throw new APIStatusError({
-          message: error.message,
+          message: sdkError.message,
           options: {
-            statusCode: error.status,
-            body: error.error,
-            requestId: error.requestID,
+            statusCode: sdkError.status,
+            body: sdkError.error,
+            requestId: sdkError.requestID,
+            retryAfter: sdkError.headers?.get('retry-after'),
             retryable,
           },
         });
       } else {
         throw new APIConnectionError({
-          message: toError(error).message,
+          message: sdkError.message,
           options: { retryable },
         });
       }

@@ -164,6 +164,27 @@ describe('VLM Run LLM', () => {
     );
   });
 
+  it('lets unlisted models send sampling parameters', async () => {
+    await run(new LLM({ model: 'constructor', temperature: 0.2 }));
+    expect(requests[0]?.body).toMatchObject({ model: 'constructor', temperature: 0.2 });
+  });
+
+  it('uses the configured extra body when present', async () => {
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+    const extraKwargs = { extra_body: { method: 'request', max_tokens: 18 } };
+    for (const model of [new LLM(), new LLM({ extraBody: { method: 'configured' } })]) {
+      for await (const _chunk of model.chat({ chatCtx, extraKwargs })) {
+        // Consume the response so the request runs.
+      }
+      await model.aclose();
+    }
+
+    expect(requests[0]?.body).toMatchObject({ method: 'request', max_tokens: 18 });
+    expect(requests[1]?.body).toMatchObject({ method: 'configured' });
+    expect(requests[1]?.body).not.toHaveProperty('max_tokens');
+  });
+
   it('sends images as image URL parts', async () => {
     await run(new LLM({ model: 'qwen/qwen3.5-0.8b' }), [
       'What is this?',
@@ -204,6 +225,15 @@ describe('VLM Run LLM', () => {
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
   });
 
+  it('keeps the system preamble first when the context begins with a handoff', async () => {
+    const chatCtx = new llm.ChatContext([new llm.AgentHandoffItem({ newAgentId: 'greeter' })]);
+    chatCtx.addMessage({ role: 'system', content: 'Greet the user.' });
+    const messages = await messagesSent(chatCtx);
+
+    expect(messages.map((message) => message.role)).toEqual(['system', 'user']);
+    expect(messages[1]?.content).toBe('(empty)');
+  });
+
   it('leaves an existing user message alone', async () => {
     const chatCtx = new llm.ChatContext();
     chatCtx.addMessage({ role: 'system', content: 'Be terse.' });
@@ -229,6 +259,24 @@ describe('VLM Run LLM', () => {
     expect(messages.at(-1)?.content).toContain('Offer to describe the view.');
   });
 
+  it.each([true, false])('keeps an image in a later instruction with text=%s', async (withText) => {
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+    const content: llm.ChatContent[] = [llm.createImageContent({ image: PIXEL })];
+    if (withText) content.unshift('Describe this frame.');
+    chatCtx.addMessage({ role: 'developer', content });
+
+    const message = (await messagesSent(chatCtx)).at(-1);
+    expect(message?.role).toBe('user');
+    const parts = message?.content as Array<{ type: string; text?: string }>;
+    expect(parts[0]).toMatchObject({ type: 'image_url', image_url: { url: PIXEL } });
+    if (withText) {
+      expect(parts[1]?.text).toContain('Describe this frame.');
+    } else {
+      expect(parts).toHaveLength(1);
+    }
+  });
+
   it('normalizes the SDK v1 base URL suffix', async () => {
     vi.stubEnv('VLMRUN_GATEWAY_BASE_URL', 'https://gw.internal/v1');
     await run(new LLM({ model: 'qwen/qwen3.5-0.8b' }));
@@ -244,7 +292,7 @@ describe('VLM Run LLM', () => {
     expect(requests[1]?.url).toBe('https://base.example.com/openai/chat/completions');
   });
 
-  it('uses a default request timeout beyond the gateway first-token deadline', async () => {
+  it('sets chat timeouts above the default and hosted model deadlines', async () => {
     const direct = mockClient();
     await runWithOptions(new LLM({ client: direct.client }));
     expect(direct.create.mock.calls[0]?.[1]).toMatchObject({ timeout: 70_000 });
@@ -254,6 +302,10 @@ describe('VLM Run LLM', () => {
     const session = new voice.AgentSession({ llm: model, vad: null });
     await runWithOptions(model, session.connOptions.llmConnOptions);
     expect(sessionDefault.create.mock.calls[0]?.[1]).toMatchObject({ timeout: 70_000 });
+
+    const hosted = mockClient();
+    await runWithOptions(new LLM({ client: hosted.client, model: 'google/gemini-3.8-flash' }));
+    expect(hosted.create.mock.calls[0]?.[1]).toMatchObject({ timeout: 130_000 });
   });
 
   it('keeps an explicit connection timeout', async () => {
@@ -265,13 +317,163 @@ describe('VLM Run LLM', () => {
     expect(create.mock.calls[0]?.[1]).toMatchObject({ timeout: 10_000 });
   });
 
-  it('normalizes an OpenAI base URL suffix', async () => {
-    await run(
-      new LLM({
-        model: 'qwen/qwen3.5-0.8b',
-        baseURL: 'https://gateway.vlm.run/openai',
+  it('keeps explicit session timeout changes and inherited timeouts on retry-only copies', async () => {
+    const { client, create } = mockClient();
+    const model = new LLM({ client });
+    const session = new voice.AgentSession({ llm: model, vad: null });
+    await runWithOptions(model, { ...session.connOptions.llmConnOptions, maxRetry: 1 });
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ timeout: 70_000 });
+
+    await runWithOptions(model, { ...session.connOptions.llmConnOptions, timeoutMs: 10_000 });
+    expect(create.mock.calls[1]?.[1]).toMatchObject({ timeout: 10_000 });
+
+    session.connOptions.llmConnOptions.timeoutMs = 10_000;
+    await runWithOptions(model, session.connOptions.llmConnOptions);
+    expect(create.mock.calls[2]?.[1]).toMatchObject({ timeout: 10_000 });
+
+    const configured = new voice.AgentSession({
+      llm: model,
+      vad: null,
+      connOptions: { llmConnOptions: { timeoutMs: 1200 } },
+    });
+    await runWithOptions(model, configured.connOptions.llmConnOptions);
+    expect(create.mock.calls[3]?.[1]).toMatchObject({ timeout: 1200 });
+  });
+
+  it.each(['/openai', '/openai/v1', '/v1/openai/'])(
+    'normalizes the %s SDK suffix',
+    async (suffix) => {
+      await run(
+        new LLM({
+          model: 'qwen/qwen3.5-0.8b',
+          baseURL: `https://gateway.vlm.run${suffix}`,
+        }),
+      );
+      expect(requests[0]?.url).toBe('https://gateway.vlm.run/openai/chat/completions');
+    },
+  );
+
+  it('preserves a 401 from the plugin SDK without retrying', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json(
+        { error: { message: 'invalid key' } },
+        {
+          status: 401,
+          headers: { 'x-request-id': 'invalid-key' },
+        },
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const model = new LLM();
+    const onError = vi.fn();
+    model.on('error', onError);
+    await runWithOptions(model, { timeoutMs: 1000, maxRetry: 1, retryIntervalMs: 0 });
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recoverable: false,
+        error: expect.objectContaining({ statusCode: 401, requestId: 'invalid-key' }),
       }),
     );
-    expect(requests[0]?.url).toBe('https://gateway.vlm.run/openai/chat/completions');
+    await model.aclose();
   });
+
+  it.each([1, 90])('honors a chat rate-limit cooldown of %i seconds', async (seconds) => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(
+      async () =>
+        new Response(STREAM_RESPONSE, {
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+    );
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'slow down' } },
+        {
+          status: 429,
+          headers: { 'retry-after': String(seconds) },
+        },
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const model = new LLM();
+    const onError = vi.fn();
+    model.on('error', onError);
+    try {
+      const request = runWithOptions(model, { timeoutMs: 2000, maxRetry: 1, retryIntervalMs: 0 });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await request;
+      const recoverable = seconds === 1;
+      expect(fetch).toHaveBeenCalledTimes(recoverable ? 2 : 1);
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recoverable,
+          error: expect.objectContaining({ statusCode: 429, retryAfterMs: seconds * 1000 }),
+        }),
+      );
+    } finally {
+      await model.aclose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { status: 200, withOutput: true },
+    { status: 200, withOutput: false },
+    { status: 503, withOutput: false },
+  ])(
+    'times out a stalled HTTP $status body after output=$withOutput',
+    async ({ status, withOutput }) => {
+      vi.useFakeTimers();
+      const encoder = new TextEncoder();
+      const handleAbort = vi.fn();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: unknown, init?: RequestInit) => {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (withOutput) {
+                controller.enqueue(encoder.encode(STREAM_RESPONSE.split('\n\n')[0] + '\n\n'));
+              }
+              init?.signal?.addEventListener(
+                'abort',
+                () => {
+                  handleAbort();
+                  controller.error(init.signal?.reason);
+                },
+                { once: true },
+              );
+            },
+          });
+          return new Response(body, {
+            status,
+            headers: { 'content-type': status === 200 ? 'text/event-stream' : 'application/json' },
+          });
+        }),
+      );
+      const model = new LLM();
+      const onError = vi.fn();
+      model.on('error', onError);
+      try {
+        const request = runWithOptions(model, { timeoutMs: 25, maxRetry: 0, retryIntervalMs: 0 });
+        await vi.advanceTimersByTimeAsync(24);
+        expect(onError).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await request;
+        expect(handleAbort).toHaveBeenCalledOnce();
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            recoverable: false,
+            error: expect.objectContaining({ name: 'APITimeoutError', retryable: !withOutput }),
+          }),
+        );
+      } finally {
+        await model.aclose();
+        vi.useRealTimers();
+      }
+    },
+  );
 });

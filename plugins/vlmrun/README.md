@@ -61,9 +61,6 @@ const response = await new DecisionModel().evaluate({
 Decision input may also be a string, which is sent as-is. Each requested decision appears in
 either `response.results` or `response.errors`; request failures and malformed responses throw.
 
-Requests time out after 70 seconds by default, above the gateway's first-token deadline. Explicit
-connection options passed to chat, decisions, or `AgentSession` are preserved. Configure
-`AgentSession({ connOptions: ... })` or pass `connOptions` directly to `DecisionModel.evaluate()`
-to change the timeout.
-
-See the [LiveKit docs](https://docs.livekit.io/agents/models/llm/vlmrun/) for more.
+The default connection timeout is 70 seconds, or 130 seconds for hosted chat models. The same
+timeout applies between streamed chat chunks. Pass `connOptions` to `AgentSession`, `LLM.chat()`,
+or `DecisionModel.evaluate()` to set a timeout explicitly.

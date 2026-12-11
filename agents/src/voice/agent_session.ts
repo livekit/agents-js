@@ -81,6 +81,8 @@ import {
   DEFAULT_SESSION_CONNECT_OPTIONS,
   type ResolvedSessionConnectOptions,
   type SessionConnectOptions,
+  type _SessionLLMConnectOptions,
+  _inheritedAPITimeout,
   recordingEnabled,
 } from '../types.js';
 import { Event, Task, asError, waitUntilAborted } from '../utils.js';
@@ -760,9 +762,12 @@ export class AgentSession<
     this._expressive = expressive ?? false;
     // Merge user-provided connOptions with defaults
     this._connOptions = {
-      sttConnOptions: resolveAPIConnectOptions(connOptions?.sttConnOptions),
-      llmConnOptions: resolveAPIConnectOptions(connOptions?.llmConnOptions),
-      ttsConnOptions: resolveAPIConnectOptions(connOptions?.ttsConnOptions),
+      sttConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.sttConnOptions },
+      llmConnOptions: resolveLLMConnectOptions(connOptions?.llmConnOptions, () => {
+        const model = this.activity?.llm ?? this.llm;
+        return model instanceof BaseLLM ? model._defaultTimeoutMs : undefined;
+      }),
+      ttsConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.ttsConnOptions },
       maxUnrecoverableErrors:
         connOptions?.maxUnrecoverableErrors ??
         DEFAULT_SESSION_CONNECT_OPTIONS.maxUnrecoverableErrors,
@@ -2477,12 +2482,26 @@ export class AgentSession<
   }
 }
 
-const inheritedAPITimeout = Symbol.for('livekit.agents.inheritedAPITimeout');
-
-function resolveAPIConnectOptions(connOptions?: SessionConnectOptions['llmConnOptions']) {
-  const resolved = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
+function resolveLLMConnectOptions(
+  connOptions: SessionConnectOptions['llmConnOptions'],
+  providerTimeout: () => number | undefined,
+) {
+  const resolved: _SessionLLMConnectOptions = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
   if (connOptions?.timeoutMs === undefined) {
-    Object.defineProperty(resolved, inheritedAPITimeout, { value: true });
+    // Copies receive the active provider's timeout as an ordinary number.
+    const defaultTimeoutMs = resolved.timeoutMs;
+    let explicitTimeoutMs: number | undefined;
+    Object.defineProperties(resolved, {
+      timeoutMs: {
+        configurable: true,
+        enumerable: true,
+        get: () => explicitTimeoutMs ?? providerTimeout() ?? defaultTimeoutMs,
+        set: (value: number) => {
+          explicitTimeoutMs = value;
+        },
+      },
+      [_inheritedAPITimeout]: { get: () => explicitTimeoutMs === undefined },
+    });
   }
   return resolved;
 }

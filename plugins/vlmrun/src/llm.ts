@@ -4,13 +4,7 @@
 import { type APIConnectOptions, llm } from '@livekit/agents';
 import { LLM as OpenAILLM } from '@livekit/agents-plugin-openai';
 import OpenAI from 'openai';
-import {
-  DEFAULT_CONN_OPTIONS,
-  clientHeaders,
-  connOptionsOrDefault,
-  openAIBaseURL,
-  resolveAPIKey,
-} from './common.js';
+import { clientHeaders, connOptionsOrDefault, openAIBaseURL, resolveAPIKey } from './common.js';
 import { type ChatModels, SUPPORTED_SAMPLING } from './models.js';
 
 /** Options for VLM Run chat completions. @public */
@@ -65,9 +59,25 @@ export class LLM extends OpenAILLM {
     return 'vlmrun.LLM';
   }
 
+  /** @internal */
+  protected override get _streamReadTimeoutEnabled(): boolean {
+    return true;
+  }
+
+  /** @internal */
+  override get _defaultTimeoutMs(): number | undefined {
+    // The hosted models can take up to 120 seconds to produce the first token.
+    return /^(google\/gemini-|moonshotai\/|minimax\/|meta\/)/.test(this.model) ? 130_000 : 70_000;
+  }
+
+  /** @internal */
+  override get _honorRetryAfter(): boolean {
+    return true;
+  }
+
   override chat({
     chatCtx,
-    connOptions = DEFAULT_CONN_OPTIONS,
+    connOptions,
     ...options
   }: {
     chatCtx: llm.ChatContext;
@@ -77,30 +87,21 @@ export class LLM extends OpenAILLM {
     toolChoice?: llm.ToolChoice;
     extraKwargs?: Record<string, unknown>;
   }) {
-    const extraKwargs = { ...options.extraKwargs };
-    if (this.#extraBody !== undefined) {
-      const requestExtraBody = extraKwargs.extra_body;
-      extraKwargs.extra_body = {
-        ...this.#extraBody,
-        ...(isRecord(requestExtraBody) ? requestExtraBody : {}),
-      };
-    }
     return super.chat({
       ...options,
       chatCtx: gatewayChatContext(chatCtx),
-      connOptions: connOptionsOrDefault(connOptions),
-      extraKwargs,
+      connOptions: connOptionsOrDefault(connOptions, this._defaultTimeoutMs),
+      extraKwargs:
+        this.#extraBody === undefined
+          ? options.extraKwargs
+          : { ...options.extraKwargs, extra_body: this.#extraBody },
     });
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function checkSampling(model: string, options: Pick<LLMOptions, 'temperature' | 'topP'>): void {
-  const supported = SUPPORTED_SAMPLING[model];
-  if (!supported) return;
+  if (!Object.hasOwn(SUPPORTED_SAMPLING, model)) return;
+  const supported = SUPPORTED_SAMPLING[model]!;
   for (const name of ['temperature', 'topP'] as const) {
     if (options[name] !== undefined && !supported.has(name)) {
       const wireName = name === 'topP' ? 'top_p' : name;
@@ -111,31 +112,34 @@ function checkSampling(model: string, options: Pick<LLMOptions, 'temperature' | 
 
 function gatewayChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
   let preambleAllowed = true;
-  let preamble: llm.ChatMessage | undefined;
+  let preambleIndex = -1;
   const items: llm.ChatItem[] = [];
 
   for (const item of chatCtx.items) {
     if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) {
       if (preambleAllowed) {
         preambleAllowed = false;
-        preamble = item;
+        preambleIndex = items.length;
         items.push(item);
-      } else if (preamble && items.length === 1 && item.id === 'lk.agent_task.instructions') {
-        items[0] = llm.ChatMessage.create({
-          role: preamble.role,
-          content: [...preamble.content, ...item.content],
-          id: preamble.id,
-          createdAt: preamble.createdAt,
-        });
-      } else if (item.rawTextContent) {
-        items.push(
-          llm.ChatMessage.create({
-            role: 'user',
-            content: `New instructions received. Apply them carefully: ${item.rawTextContent}`,
-            id: item.id,
-            createdAt: item.createdAt,
-          }),
+      } else {
+        const content: llm.ChatContent[] = item.content.filter(
+          (part) => typeof part !== 'string' && 'type' in part && part.type === 'image_content',
         );
+        if (item.rawTextContent) {
+          content.unshift(
+            `New instructions received. Apply them carefully: ${item.rawTextContent}`,
+          );
+        }
+        if (content.length > 0) {
+          items.push(
+            llm.ChatMessage.create({
+              role: 'user',
+              content,
+              id: item.id,
+              createdAt: item.createdAt,
+            }),
+          );
+        }
       }
       continue;
     }
@@ -147,9 +151,7 @@ function gatewayChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
   }
 
   if (!items.some((item) => item.type === 'message' && item.role === 'user')) {
-    const afterSystem =
-      items[0]?.type === 'message' && (items[0].role === 'system' || items[0].role === 'developer');
-    items.splice(afterSystem ? 1 : 0, 0, new llm.ChatMessage({ role: 'user', content: '(empty)' }));
+    items.splice(preambleIndex + 1, 0, new llm.ChatMessage({ role: 'user', content: '(empty)' }));
   }
   return new llm.ChatContext(items);
 }

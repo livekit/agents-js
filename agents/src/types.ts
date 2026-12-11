@@ -48,9 +48,13 @@ export function isFlushSentinel(value: unknown): value is FlushSentinel {
   return value === FlushSentinel;
 }
 
-/**
- * Connection options for API calls, controlling retry and timeout behavior.
- */
+/** @internal Records when a session's LLM timeout can use a provider default. */
+export const _inheritedAPITimeout = Symbol.for('livekit.agents.inheritedAPITimeout');
+
+/** @internal */
+export type _SessionLLMConnectOptions = APIConnectOptions & { [_inheritedAPITimeout]?: boolean };
+
+/** Connection options for API calls, controlling retry and timeout behavior. */
 export interface APIConnectOptions {
   /** Maximum number of retries to connect to the API. Default: 3 */
   maxRetry: number;

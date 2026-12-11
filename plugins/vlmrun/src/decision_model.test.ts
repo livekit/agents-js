@@ -2,11 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import {
+  APIConnectionError,
   APIError,
   APIStatusError,
   APITimeoutError,
   DEFAULT_API_CONNECT_OPTIONS,
   llm,
+  voice,
 } from '@livekit/agents';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DecisionModel, type DecisionModelOptions } from './decision_model.js';
@@ -144,6 +146,31 @@ describe('VLM Run DecisionModel', () => {
     }
   });
 
+  it('uses the fallback attempt timeout even when the session timeout was inherited', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Promise<Response>(() => {}));
+    const model = new DecisionModel({ apiKey: 'vlm-test', fetch });
+    const fallback = new llm.DecisionModelFallbackAdapter({
+      models: [model],
+      attemptTimeoutMs: 10_000,
+    });
+    try {
+      const session = new voice.AgentSession({ vad: null });
+      const request = fallback.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: session.connOptions.llmConnOptions,
+      });
+      const rejected = expect(request).rejects.toBeInstanceOf(APIConnectionError);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await rejected;
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      await fallback.aclose();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps IPv6 brackets and ports in the provider', () => {
     const model = new DecisionModel({ apiKey: 'vlm-test', baseURL: 'http://[::1]:8080' });
     expect(model.provider).toBe('[::1]:8080');
@@ -160,6 +187,13 @@ describe('VLM Run DecisionModel', () => {
     expect([model.model, model.provider]).toEqual(['qwen/qwen3.5-0.8b', 'gw.example.com']);
     expect(sent(fetch).url).toBe('https://user:secret@gw.example.com/typesafe/v1/systemone');
     expect(sent(fetch).headers.get('authorization')).toBe('Bearer vlm-env');
+  });
+
+  it('uses the System One route when configured with an OpenAI SDK URL', async () => {
+    vi.stubEnv('VLMRUN_GATEWAY_URL', 'https://gateway.vlm.run/v1/openai/');
+    const { model, fetch } = modelFor();
+    await model.evaluate({ input: '', decisions: QUESTIONS });
+    expect(sent(fetch).url).toBe(URL);
   });
 
   it('decodes every kind with distributions and usage', async () => {
@@ -219,6 +253,38 @@ describe('VLM Run DecisionModel', () => {
       connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([429, 503])('honors Retry-After on HTTP %i', async (status) => {
+    vi.useFakeTimers();
+    try {
+      const { model, fetch } = modelFor();
+      fetch.mockResolvedValueOnce(new Response('{}', { status, headers: { 'Retry-After': '1' } }));
+      const request = model.evaluate({
+        input: '',
+        decisions: QUESTIONS,
+        connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 2000 },
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await request;
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces a cooldown longer than the retry limit without another request', async () => {
+    const { model, fetch } = modelFor();
+    fetch.mockResolvedValueOnce(
+      new Response('{}', { status: 429, headers: { 'Retry-After': '90' } }),
+    );
+    await expect(model.evaluate({ input: '', decisions: QUESTIONS })).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfterMs: 90_000,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('does not retry a non-JSON successful response', async () => {

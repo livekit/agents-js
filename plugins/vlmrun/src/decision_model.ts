@@ -10,13 +10,7 @@ import {
   llm,
 } from '@livekit/agents';
 import { decodeAnswers, encodeQuestions, responseSchema } from '@livekit/agents/llm/systemone';
-import {
-  DEFAULT_CONN_OPTIONS,
-  clientHeaders,
-  connOptionsOrDefault,
-  gatewayURL,
-  resolveAPIKey,
-} from './common.js';
+import { clientHeaders, connOptionsOrDefault, gatewayURL, resolveAPIKey } from './common.js';
 import type { DecisionModels } from './models.js';
 
 /** Options for VLM Run System One decisions. @public */
@@ -63,7 +57,7 @@ export class DecisionModel extends llm.DecisionModel {
   override evaluate(options: Parameters<llm.DecisionModel['evaluate']>[0]) {
     return super.evaluate({
       ...options,
-      connOptions: connOptionsOrDefault(options.connOptions ?? DEFAULT_CONN_OPTIONS),
+      connOptions: connOptionsOrDefault(options.connOptions),
     });
   }
 
@@ -102,6 +96,7 @@ export class DecisionModel extends llm.DecisionModel {
           options: {
             statusCode: response.status,
             requestId: headerRequestId,
+            retryAfter: response.headers.get('retry-after'),
             body: text,
             retryable: [408, 429].includes(response.status) || response.status >= 500,
           },

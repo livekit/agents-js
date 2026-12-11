@@ -1,20 +1,24 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '@livekit/agents';
-
-const inheritedAPITimeout = Symbol.for('livekit.agents.inheritedAPITimeout');
+import {
+  type APIConnectOptions,
+  DEFAULT_API_CONNECT_OPTIONS,
+  type _SessionLLMConnectOptions,
+  _inheritedAPITimeout,
+} from '@livekit/agents';
 
 export const DEFAULT_GATEWAY_URL = 'https://gateway.vlm.run';
-export const DEFAULT_CONN_OPTIONS: APIConnectOptions = {
-  ...DEFAULT_API_CONNECT_OPTIONS,
-  timeoutMs: 70_000,
-};
+const DEFAULT_TIMEOUT_MS = 70_000;
 
-export function connOptionsOrDefault(connOptions: APIConnectOptions): APIConnectOptions {
-  return connOptions === DEFAULT_API_CONNECT_OPTIONS ||
-    (connOptions as APIConnectOptions & { [inheritedAPITimeout]?: true })[inheritedAPITimeout]
-    ? { ...connOptions, timeoutMs: DEFAULT_CONN_OPTIONS.timeoutMs }
+export function connOptionsOrDefault(
+  connOptions: APIConnectOptions | undefined,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): APIConnectOptions {
+  return !connOptions ||
+    connOptions === DEFAULT_API_CONNECT_OPTIONS ||
+    (connOptions as _SessionLLMConnectOptions)[_inheritedAPITimeout]
+    ? { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions, timeoutMs }
     : connOptions;
 }
 
@@ -25,9 +29,7 @@ export function gatewayURL(baseURL?: string): string {
     process.env.VLMRUN_GATEWAY_URL ||
     DEFAULT_GATEWAY_URL;
   url = url.replace(/\/+$/, '');
-  if (url.endsWith('/v1')) url = url.slice(0, -3);
-  if (url.endsWith('/openai')) url = url.slice(0, -7);
-  return url;
+  return url.replace(/(?:\/v1\/openai|\/openai\/v1|\/v1|\/openai)$/, '');
 }
 
 export function openAIBaseURL(baseURL?: string): string {

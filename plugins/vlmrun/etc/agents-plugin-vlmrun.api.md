@@ -92,8 +92,14 @@ export class LLM extends LLM_3 {
         toolChoice?: llm.ToolChoice;
         extraKwargs?: Record<string, unknown>;
     }): LLMStream_2;
+    // @internal (undocumented)
+    get _defaultTimeoutMs(): number | undefined;
+    // @internal (undocumented)
+    get _honorRetryAfter(): boolean;
     // (undocumented)
     label(): string;
+    // @internal (undocumented)
+    protected get _streamReadTimeoutEnabled(): boolean;
 }
 
 // @public
@@ -124,7 +130,7 @@ export interface LLMOptions {
 
 // Warnings were encountered during analysis:
 //
-// src/decision_model.ts:78:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/decision_model.ts:72:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
