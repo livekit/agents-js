@@ -1,5 +1,14 @@
 # @livekit/agents-plugin-openai
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Add an OpenAI DecisionModel for batched probability, choice, and score decisions. - [#3198](https://github.com/livekit/agents-js/pull/3198) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.1
+
 ## 1.12.0
 
 ### Minor Changes
