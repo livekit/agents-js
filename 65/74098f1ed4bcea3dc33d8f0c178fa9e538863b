@@ -1,0 +1,215 @@
+agents/CHANGELOG.md
+  s_1d86683bb9e15c::t_4a69c0b99da182 3-24
+agents/etc/agents.api.md
+  s_1d86683bb9e15c::t_563177da92802d 1084,4587,6224-6226,8544,10822
+agents/package.json
+  s_1d86683bb9e15c::t_505c40c08a0ebc 6
+agents/src/inference/stt.test.ts
+  s_1d86683bb9e15c::t_41502b411f40fa 750,773-783
+agents/src/inference/stt.ts
+  s_1d86683bb9e15c::t_1bb33a2461feff 78-80,84-85,433-434,501-508,519-520,524-525,640-643
+agents/src/inference/tts.test.ts
+  s_1d86683bb9e15c::t_8f6d769ff27c79 6,11,513-657
+agents/src/inference/tts.ts
+  s_1d86683bb9e15c::t_be05ab3ed0d870 18,76-79,90-93,980-981,988-1001,1003
+plugins/anam/CHANGELOG.md
+  s_1d86683bb9e15c::t_76befc66c23de2 3-13
+plugins/anam/package.json
+  s_1d86683bb9e15c::t_1c895838be35be 6
+plugins/anthropic/CHANGELOG.md
+  s_1d86683bb9e15c::t_d4b99906dcd5e2 3-12
+plugins/anthropic/package.json
+  s_1d86683bb9e15c::t_b3469f8238ffaa 6
+plugins/assemblyai/CHANGELOG.md
+  s_1d86683bb9e15c::t_622c23cb706b24 3-14
+plugins/assemblyai/README.md
+  s_1d86683bb9e15c::t_7d0646e7f5a65c 66-74,81-103
+plugins/assemblyai/etc/agents-plugin-assemblyai.api.md
+  s_1d86683bb9e15c::t_225debae22669f 157-158,206,211
+plugins/assemblyai/package.json
+  s_1d86683bb9e15c::t_7b8356bb2c7ce7 6
+plugins/assemblyai/src/tts.test.ts
+  s_1d86683bb9e15c::t_0a96143d94e8e7 9,20,24,26,30,55-158,182,217,237,292,313,322,373,396,417-418,434,452,456,538-571,596-606,622-671,675,678,699-704,706,739-747,752,755-831,861-872,1077-1078,1089-1182,1190-1371,1479,1684-1708,1834,1840-1842
+plugins/assemblyai/src/tts.ts
+  s_1d86683bb9e15c::t_77f6cc80dfdeea 30,42-56,65-66,69-70,86,88,124,150,172,174,191,204-209,216-221,361-363,392,409-416,446,460-463,474,478,487-488,494,513-516,545-549,553,555,566-571,576,620-660,674-675,682,688,743,804-807,897-902,904-909,912-917,919-933,936,948-953,956,963-994,1293,1298,1300,1318-1336,1345,1363-1408
+plugins/azure/CHANGELOG.md
+  s_1d86683bb9e15c::t_69e495ba71d8cd 3-15
+plugins/azure/package.json
+  s_1d86683bb9e15c::t_ee4440e575a099 6
+plugins/baseten/CHANGELOG.md
+  s_1d86683bb9e15c::t_86a874322da877 3-13
+plugins/baseten/package.json
+  s_1d86683bb9e15c::t_fb087d377925a8 6
+plugins/bey/CHANGELOG.md
+  s_1d86683bb9e15c::t_67d96f4e3208a1 3-13
+plugins/bey/package.json
+  s_1d86683bb9e15c::t_b76b395ce9fa30 6
+plugins/cartesia/CHANGELOG.md
+  s_1d86683bb9e15c::t_86741c78e6ced4 3-13
+plugins/cartesia/package.json
+  s_1d86683bb9e15c::t_df46eeeb8eb0a7 6
+plugins/cerebras/CHANGELOG.md
+  s_1d86683bb9e15c::t_8ccad484c8106d 3-12
+plugins/cerebras/package.json
+  s_1d86683bb9e15c::t_9110f9da04aa95 6
+plugins/deepgram/CHANGELOG.md
+  s_1d86683bb9e15c::t_595807ecc63590 3-13
+plugins/deepgram/package.json
+  s_1d86683bb9e15c::t_75036725b24811 6
+plugins/did/CHANGELOG.md
+  s_1d86683bb9e15c::t_17c4c600d093b6 3-13
+plugins/did/package.json
+  s_1d86683bb9e15c::t_b33a5f29963695 6
+plugins/elevenlabs/CHANGELOG.md
+  s_1d86683bb9e15c::t_29b71351850181 3-13
+plugins/elevenlabs/package.json
+  s_1d86683bb9e15c::t_c41a7f72afe993 6
+plugins/fishaudio/CHANGELOG.md
+  s_1d86683bb9e15c::t_856cc64b506997 3-12
+plugins/fishaudio/package.json
+  s_1d86683bb9e15c::t_cc44e04b544d77 6
+plugins/google/CHANGELOG.md
+  s_1d86683bb9e15c::t_ff9b5f47c51a5b 3-16
+plugins/google/etc/agents-plugin-google.api.md
+  s_1d86683bb9e15c::t_b3752cac434751 136,138,247-249,569-570,577,598-599,608-610,617-618,630-632,727
+plugins/google/package.json
+  s_1d86683bb9e15c::t_e15e4ede64f640 3
+plugins/google/src/beta/gemini_stt.test.ts
+  s_1d86683bb9e15c::t_9484eed5ba5785 5-10,13,16-28,30-37,45,48-49,52-53,60,62-65,67-68,72-76,85-86,89-96,109-152,155-161,234-235,238-240,256-733
+plugins/google/src/beta/gemini_stt.ts
+  s_1d86683bb9e15c::t_c042e9d2bdcd3b 5-10,18,25,35-47,50,54-56,67,72-74,76-78,92-115,123-291,294-296,303-305,315-333,339-341,344-351,362-432,436-440,450,454-618,623-633,636,645,687-693,738-741,747-750,758,766-777,794,801-802,814,820,823,828,833-834,836-850,854,859-863,865,870-876,878-889,897-905,910
+plugins/google/src/beta/index.ts
+  s_1d86683bb9e15c::t_6c15754c3c170f 6-11
+plugins/hume/CHANGELOG.md
+  s_1d86683bb9e15c::t_9d8969549d35e2 3-12
+plugins/hume/package.json
+  s_1d86683bb9e15c::t_f05bde5c28c0bd 6
+plugins/inworld/CHANGELOG.md
+  s_1d86683bb9e15c::t_c02684fd18e352 3-13
+plugins/inworld/package.json
+  s_1d86683bb9e15c::t_0e871bde40684e 6
+plugins/krisp/CHANGELOG.md
+  s_1d86683bb9e15c::t_bbc224dcb40b17 3-13
+plugins/krisp/package.json
+  s_1d86683bb9e15c::t_61833bc45ecc3e 6
+plugins/lemonslice/CHANGELOG.md
+  s_1d86683bb9e15c::t_b4d9ae4bb258c4 3-13
+plugins/lemonslice/package.json
+  s_1d86683bb9e15c::t_45f75fc1e3d862 6
+plugins/liveavatar/CHANGELOG.md
+  s_1d86683bb9e15c::t_4e9fd308588513 3-13
+plugins/liveavatar/package.json
+  s_1d86683bb9e15c::t_749ae6cee3eae2 6
+plugins/livekit/CHANGELOG.md
+  s_1d86683bb9e15c::t_b30a87353216a4 3-13
+plugins/livekit/package.json
+  s_1d86683bb9e15c::t_b1ca651a0ee1c3 6
+plugins/meta/CHANGELOG.md
+  s_1d86683bb9e15c::t_cb3f48fc4768a4 3-12
+plugins/meta/package.json
+  s_1d86683bb9e15c::t_3e13577ae113bc 6
+plugins/minimax/CHANGELOG.md
+  s_1d86683bb9e15c::t_5a6dac0daa8dd9 3-13
+plugins/minimax/package.json
+  s_1d86683bb9e15c::t_d962305448fef3 6
+plugins/mistral/CHANGELOG.md
+  s_1d86683bb9e15c::t_3f943251962ebc 3-13
+plugins/mistral/package.json
+  s_1d86683bb9e15c::t_5ff861bcc47ab1 6
+plugins/mistralai/CHANGELOG.md
+  s_1d86683bb9e15c::t_96563ace22ffa5 3-12
+plugins/mistralai/package.json
+  s_1d86683bb9e15c::t_db6c1859af9a86 6
+plugins/neuphonic/CHANGELOG.md
+  s_1d86683bb9e15c::t_8a5227fdfb98ef 3-13
+plugins/neuphonic/package.json
+  s_1d86683bb9e15c::t_ae469394bbac09 6
+plugins/nvidia/CHANGELOG.md
+  s_1d86683bb9e15c::t_6a4f7f433aab21 3-13
+plugins/nvidia/package.json
+  s_1d86683bb9e15c::t_5d7ddb334b12cb 6
+plugins/openai/CHANGELOG.md
+  s_1d86683bb9e15c::t_21930755401a45 3-13
+plugins/openai/package.json
+  s_1d86683bb9e15c::t_5133e5134e2a73 6
+plugins/perplexity/CHANGELOG.md
+  s_1d86683bb9e15c::t_15d2d125dec2e3 3-13
+plugins/perplexity/package.json
+  s_1d86683bb9e15c::t_e9b4ca7e6d3245 6
+plugins/phonic/CHANGELOG.md
+  s_1d86683bb9e15c::t_87fc2168cbc7ae 3-13
+plugins/phonic/package.json
+  s_1d86683bb9e15c::t_33916a0bb80730 6
+plugins/protoface/CHANGELOG.md
+  s_1d86683bb9e15c::t_eb480b4b03698e 3-13
+plugins/protoface/package.json
+  s_1d86683bb9e15c::t_3f2ec668561a47 6
+plugins/resemble/CHANGELOG.md
+  s_1d86683bb9e15c::t_429c935345827c 3-13
+plugins/resemble/package.json
+  s_1d86683bb9e15c::t_41d41a3a41ed38 6
+plugins/rime/CHANGELOG.md
+  s_1d86683bb9e15c::t_477ffccd7a5c04 3-13
+plugins/rime/package.json
+  s_1d86683bb9e15c::t_5cfd3cc5c9bc49 6
+plugins/runway/CHANGELOG.md
+  s_1d86683bb9e15c::t_76e27e621273ef 3-13
+plugins/runway/package.json
+  s_1d86683bb9e15c::t_396bdd5ec058ab 6
+plugins/sarvam/CHANGELOG.md
+  s_1d86683bb9e15c::t_3b51145c66cf3f 3-13
+plugins/sarvam/package.json
+  s_1d86683bb9e15c::t_f6728460a31dd8 6
+plugins/silero/CHANGELOG.md
+  s_1d86683bb9e15c::t_0da27f0b2bde3c 3-13
+plugins/silero/package.json
+  s_1d86683bb9e15c::t_33bd68b962c36a 6
+plugins/soniox/CHANGELOG.md
+  s_1d86683bb9e15c::t_d66e73e21b7fc3 3-13
+plugins/soniox/package.json
+  s_1d86683bb9e15c::t_e11cef0b5d9229 6
+plugins/speechify/CHANGELOG.md
+  s_1d86683bb9e15c::t_bbf7c1fac1c122 3-12
+plugins/speechify/package.json
+  s_1d86683bb9e15c::t_39ce88189956c3 6
+plugins/synthesia/CHANGELOG.md
+  s_1d86683bb9e15c::t_10f21b95eef23e 3-13
+plugins/synthesia/package.json
+  s_1d86683bb9e15c::t_3911e7a97d4550 6
+plugins/tavus/CHANGELOG.md
+  s_1d86683bb9e15c::t_3e6ba75010b40d 3-13
+plugins/tavus/package.json
+  s_1d86683bb9e15c::t_6a16413355e436 6
+plugins/trugen/CHANGELOG.md
+  s_1d86683bb9e15c::t_4709eceb189739 3-13
+plugins/trugen/package.json
+  s_1d86683bb9e15c::t_90fba5eac134d1 6
+plugins/typesafe/CHANGELOG.md
+  s_1d86683bb9e15c::t_e4a81f74a607c3 1-9
+plugins/typesafe/package.json
+  s_1d86683bb9e15c::t_bb26a4bcf7f98e 6,48
+plugins/xai/CHANGELOG.md
+  s_1d86683bb9e15c::t_b7d7d86a66dafb 3-13
+plugins/xai/package.json
+  s_1d86683bb9e15c::t_6ebe3f56eb4de3 6
+plugins/zoom/CHANGELOG.md
+  s_1d86683bb9e15c::t_3d69843fdaf6af 1-8
+plugins/zoom/package.json
+  s_1d86683bb9e15c::t_0e37cc78c6381a 6,48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6574098f1ed4bcea3dc33d8f0c178fa9e538863b",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
