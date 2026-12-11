@@ -139,10 +139,13 @@ export function audioFramesFromFile(
     .audioFrequency(sampleRate);
 
   let commandRunning = true;
+  let commandStarted = false;
+  let stopRequested = false;
   let consumerGone = false;
 
   const stopCommand = () => {
-    if (commandRunning) {
+    stopRequested = true;
+    if (commandRunning && commandStarted) {
       commandRunning = false;
       command.kill('SIGKILL');
     }
@@ -179,6 +182,13 @@ export function audioFramesFromFile(
     }
     commandRunning = false;
     onClose();
+  });
+
+  command.on('start', () => {
+    commandStarted = true;
+    if (stopRequested) {
+      stopCommand();
+    }
   });
 
   const outputStream = command.pipe();

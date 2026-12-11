@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import ffmpeg from 'fluent-ffmpeg';
-import { execFileSync } from 'node:child_process';
+import { type ChildProcess, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -52,6 +52,29 @@ describe('audioFramesFromFile', () => {
     }
 
     expect(rejections).toEqual([]);
+  });
+
+  it('stops ffmpeg when cancelled before the child process starts', async () => {
+    let childExitSignal: string | null | undefined;
+    const originalKill = ffmpeg.prototype.kill;
+    const kill = vi.spyOn(ffmpeg.prototype, 'kill').mockImplementation(function (signal) {
+      const child = Reflect.get(this, 'ffmpegProc') as ChildProcess | undefined;
+      child?.once('exit', (_code, childSignal) => {
+        childExitSignal = childSignal;
+      });
+      return originalKill.call(this, signal);
+    });
+
+    try {
+      const reader = audioFramesFromFile(wav).getReader();
+      await reader.cancel();
+      await vi.waitFor(() => expect(childExitSignal).toBe('SIGKILL'), {
+        timeout: 5000,
+      });
+      expect(kill).toHaveBeenCalledWith('SIGKILL');
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it.skipIf(process.platform === 'win32')(
