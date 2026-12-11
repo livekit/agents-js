@@ -329,6 +329,10 @@ export class TTS extends tts.TTS {
     this.#opts = resolved;
   }
 
+  override get sampleRate(): number {
+    return this.#opts.sampleRate;
+  }
+
   /**
    * Update TTS options after initialization.
    *
