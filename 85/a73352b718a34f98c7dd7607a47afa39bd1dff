@@ -1,0 +1,74 @@
+plugins/vlmrun/src/llm.ts
+  s_1d86683bb9e15c::t_06613734063fd1 62,64-66,69,79-82,86-90,96-97,108,115,117-119,121,125-135,147
+  s_1d86683bb9e15c::t_1a3dae9613d32f 7,122-124
+  s_1d86683bb9e15c::t_643606a97c25ff 63
+plugins/vlmrun/README.md
+  s_1d86683bb9e15c::t_06613734063fd1 64-66
+agents/etc/agents.api.md
+  s_1d86683bb9e15c::t_d908b761988b0a 1005,4756,5646,10672-10676
+  s_1d86683bb9e15c::t_643606a97c25ff 1006,4757
+  s_1d86683bb9e15c::t_4ebbe104e13c56 4758
+agents/src/voice/agent_session.ts
+  s_1d86683bb9e15c::t_643606a97c25ff 84,2482,2500
+  s_1d86683bb9e15c::t_ed9788208af896 2483-2485
+  s_1d86683bb9e15c::t_606ef000321d32 764-766,2481,2487-2499,2501
+.changeset/add-vlmrun-plugin.md
+  s_1d86683bb9e15c::t_242da7ff2582ac 3,8
+agents/src/llm/fallback_adapter.ts
+  s_1d86683bb9e15c::t_ed9788208af896 9-11,13,279
+  s_1d86683bb9e15c::t_643606a97c25ff 12,277
+plugins/vlmrun/src/llm.test.ts
+  s_1d86683bb9e15c::t_1e860cae052c58 167-187,228-236,262-279,295,305-308,320-338,352-353,363-373,376,378,404-405
+  s_1d86683bb9e15c::t_1a3dae9613d32f 340-351,354-362,379-403,406-427
+  s_1d86683bb9e15c::t_ef24b581cea3a3 339
+plugins/openai/src/llm.ts
+  s_1d86683bb9e15c::t_606ef000321d32 533,535-537
+  s_1d86683bb9e15c::t_643606a97c25ff 534,618
+plugins/vlmrun/src/decision_model.ts
+  s_1d86683bb9e15c::t_606ef000321d32 60,99
+  s_1d86683bb9e15c::t_1a3dae9613d32f 13
+plugins/vlmrun/etc/agents-plugin-vlmrun.api.md
+  s_1d86683bb9e15c::t_643606a97c25ff 98
+  s_1d86683bb9e15c::t_def2e271911242 97,129
+plugins/vlmrun/src/common.ts
+  s_1d86683bb9e15c::t_606ef000321d32 13-14,16-18,21,32
+  s_1d86683bb9e15c::t_15af0fade506f4 11,15
+  s_1d86683bb9e15c::t_ed9788208af896 4-6,8,20
+  s_1d86683bb9e15c::t_643606a97c25ff 7,19
+plugins/vlmrun/src/decision_model.test.ts
+  s_1d86683bb9e15c::t_1a3dae9613d32f 262,280-282
+  s_1d86683bb9e15c::t_66d7b6c054b8bc 170-172,192-198,258-261,263-279,283-288
+  s_1d86683bb9e15c::t_6169bcc4f06c41 5
+  s_1d86683bb9e15c::t_698fe570fd5771 11,149-154,156-169
+  s_1d86683bb9e15c::t_43107f81ad0a24 155,173,289
+agents/src/types.ts
+  s_1d86683bb9e15c::t_643606a97c25ff 52,63
+  s_1d86683bb9e15c::t_ed9788208af896 51,53-54,62
+agents/src/inference/llm.ts
+  s_1d86683bb9e15c::t_66d7b6c054b8bc 605
+  s_1d86683bb9e15c::t_606ef000321d32 398,421,434,446,455,546-548,559-562,564,567,593-594,624-625
+  s_1d86683bb9e15c::t_242da7ff2582ac 595,600-602,606
+  s_1d86683bb9e15c::t_b07289b9a3aa47 604,608,610,612-614,620
+  s_1d86683bb9e15c::t_1a3dae9613d32f 453-454
+agents/src/inference/llm.test.ts
+  s_1d86683bb9e15c::t_92b70e6d2934d4 221-264
+agents/src/llm/decision_fallback_adapter.ts
+  s_1d86683bb9e15c::t_ed9788208af896 8-10,12,154
+  s_1d86683bb9e15c::t_643606a97c25ff 11,152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "85a73352b718a34f98c7dd7607a47afa39bd1dff",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
