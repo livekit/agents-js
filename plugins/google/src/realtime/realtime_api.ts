@@ -36,6 +36,13 @@ import { type LLMTools } from '../tools.js';
 import { toToolsConfig, withDefaultApiVersion } from '../utils.js';
 import type * as api_proto from './api_proto.js';
 import type { LiveAPIModels, Voice } from './api_proto.js';
+import type { AvatarSession } from './avatar.js';
+import {
+  AvatarStreamDecoder,
+  avatarFrameTime,
+  isSpeech,
+  markAvatarFrame,
+} from './avatar_stream.js';
 
 // Input audio constants (matching Python)
 const INPUT_AUDIO_SAMPLE_RATE = 16000;
@@ -44,6 +51,9 @@ const INPUT_AUDIO_CHANNELS = 1;
 // Output audio constants (matching Python)
 const OUTPUT_AUDIO_SAMPLE_RATE = 24000;
 const OUTPUT_AUDIO_CHANNELS = 1;
+
+const AVATAR_QUIET_TIMEOUT = 2;
+const AVATAR_SPEECH_ONSET = 0.1;
 
 const LK_GOOGLE_DEBUG = Number(process.env.LK_GOOGLE_DEBUG ?? 0);
 
@@ -225,6 +235,7 @@ interface RealtimeOptions {
   thinkingConfig?: types.ThinkingConfig;
   toolBehavior?: types.Behavior;
   toolResponseScheduling?: types.FunctionResponseScheduling;
+  avatarConfig?: types.AvatarConfig;
 }
 
 /**
@@ -267,6 +278,8 @@ export class RealtimeModel extends llm.RealtimeModel {
   /** @internal */
   _options: RealtimeOptions;
   #sessions = new Set<RealtimeSession>();
+  /** @internal */
+  _avatarSession?: AvatarSession;
 
   get model(): string {
     return this._options.model;
@@ -444,6 +457,12 @@ export class RealtimeModel extends llm.RealtimeModel {
        * Note: Vertex AI currently does not support the scheduling parameter.
        */
       toolResponseScheduling?: types.FunctionResponseScheduling;
+
+      /**
+       * Live Avatar configuration for Gemini 3.8 Live on Vertex AI. When set, response
+       * modalities default to VIDEO and the rendered stream can be published with AvatarSession.
+       */
+      avatarConfig?: types.AvatarConfig;
     } = {},
   ) {
     const inputAudioTranscription =
@@ -454,6 +473,14 @@ export class RealtimeModel extends llm.RealtimeModel {
     let serverTurnDetection = true;
     if (options.realtimeInputConfig?.automaticActivityDetection?.disabled) {
       serverTurnDetection = false;
+    }
+    const responseModalities =
+      options.modalities ?? (options.avatarConfig ? [Modality.VIDEO] : [Modality.AUDIO]);
+    if (options.avatarConfig && !responseModalities.includes(Modality.VIDEO)) {
+      throw new Error('avatarConfig requires the VIDEO modality');
+    }
+    if (responseModalities.includes(Modality.VIDEO) && !options.avatarConfig) {
+      throw new Error('the VIDEO modality requires avatarConfig');
     }
     // Environment variable fallbacks
     const apiKey = options.apiKey || process.env.GOOGLE_API_KEY;
@@ -491,7 +518,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       turnDetection: serverTurnDetection,
       userTranscription: inputAudioTranscription !== null,
       autoToolReplyGeneration: true,
-      audioOutput: options.modalities?.includes(Modality.AUDIO) ?? true,
+      audioOutput:
+        responseModalities.includes(Modality.AUDIO) || responseModalities.includes(Modality.VIDEO),
       manualFunctionCalls: false,
       midSessionChatCtxUpdate: true,
       midSessionInstructionsUpdate: true,
@@ -504,7 +532,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       apiKey,
       voice: options.voice || 'Puck',
       language: options.language ? normalizeLanguage(options.language) : undefined,
-      responseModalities: options.modalities || [Modality.AUDIO],
+      responseModalities,
       vertexai,
       project,
       location,
@@ -531,6 +559,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       thinkingConfig: options.thinkingConfig,
       toolBehavior: options.toolBehavior ?? defaultToolBehavior(model),
       toolResponseScheduling: options.toolResponseScheduling,
+      avatarConfig: options.avatarConfig,
     };
   }
 
@@ -542,6 +571,7 @@ export class RealtimeModel extends llm.RealtimeModel {
     // honored yet (canDisableTurnDetection is false).
     const session = new RealtimeSession(this, options);
     this.#sessions.add(session);
+    this._avatarSession?._onModelSessionOpened();
     return session;
   }
 
@@ -552,6 +582,7 @@ export class RealtimeModel extends llm.RealtimeModel {
    */
   _removeSession(session: RealtimeSession): void {
     this.#sessions.delete(session);
+    if (this.#sessions.size === 0) this._avatarSession?._onModelSessionsClosed();
   }
 
   /**
@@ -633,6 +664,19 @@ export class RealtimeSession extends llm.RealtimeSession {
   private toolCallStatuses = new Map<string, ToolCallStatus>();
   private toolResponseCallIds = new WeakMap<types.FunctionResponse, string>();
   private generationPendingTurnComplete?: ResponseGeneration;
+  private avatarDecoder?: AvatarStreamDecoder;
+  private avatarSpeakingGeneration?: ResponseGeneration;
+  private avatarInterruptedGeneration?: ResponseGeneration;
+  private avatarMediaGeneration?: ResponseGeneration;
+  private avatarTurnOpen = false;
+  private avatarTurnEnd = Number.NEGATIVE_INFINITY;
+  private avatarTurnGeneration?: ResponseGeneration;
+  private avatarClosingGeneration?: ResponseGeneration;
+  private avatarToolGeneration?: ResponseGeneration;
+  private avatarEndedToolGeneration?: ResponseGeneration;
+  private avatarQuiet = 0;
+  private avatarOnset: AudioFrame[] = [];
+  private openingGeneration = false;
 
   private client: GoogleGenAI;
   #task: Promise<void>;
@@ -1189,6 +1233,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       return;
     }
     if (this.currentGeneration && !this.currentGeneration._done) {
+      if (!this.openingGeneration) this.avatarInterruptedGeneration = this.currentGeneration;
       this.pendingInterruptText = true;
       if (this.generationHasOutput(this.currentGeneration)) {
         this.earlyCompletionPending = true;
@@ -1209,6 +1254,8 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     this.sessionShouldClose.set();
     this.inputResampler?.close();
+
+    await this.closeAvatarDecoder();
 
     await this.closeActiveSession();
 
@@ -1354,6 +1401,21 @@ export class RealtimeSession extends llm.RealtimeSession {
         this._sessionId = session.setupComplete?.sessionId;
         this.#logger.info({ sessionId: this._sessionId }, 'connected to Gemini Realtime API');
 
+        if (this.options.avatarConfig) {
+          this.avatarDecoder = new AvatarStreamDecoder({
+            onVideo: (frame) => this.onAvatarVideo(frame),
+            onAudio: (frame) => this.onAvatarAudio(frame),
+            onError: (error) => this.onAvatarDecoderError(error),
+          });
+          this.avatarTurnOpen = false;
+          this.avatarTurnEnd = Number.NEGATIVE_INFINITY;
+          this.avatarTurnGeneration = undefined;
+          this.avatarClosingGeneration = undefined;
+          this.avatarQuiet = 0;
+          this.avatarOnset = [];
+          (this.realtimeModel as RealtimeModel)._avatarSession?._onStreamStarted();
+        }
+
         await sessionOpened.wait();
 
         const unlock = await this.sessionLock.lock();
@@ -1472,6 +1534,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         this.numRetries++;
       } finally {
         connected.stale = true;
+        await this.closeAvatarDecoder();
         await this.closeActiveSession();
       }
     }
@@ -1615,6 +1678,10 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     } finally {
       unlock();
+    }
+
+    if (this.options.avatarConfig && !this.routeAvatarMedia(response)) {
+      return;
     }
 
     const shouldStartNewGeneration =
@@ -1770,6 +1837,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   private markCurrentGenerationDone(
     keepFunctionChannelOpen: boolean = false,
     gen?: ResponseGeneration,
+    drained = false,
+    closeAudio = true,
   ): void {
     const target = gen ?? this.currentGeneration;
     if (!target || target._done) {
@@ -1817,7 +1886,15 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
 
     targetGen.textChannel.close();
-    targetGen.audioChannel.close();
+    if (!closeAudio) {
+      // A tool call can arrive before the sentence announcing it has finished rendering.
+    } else if (this.avatarDecoder && !drained) {
+      this.avatarDecoder.callWhenDrained(() => {
+        void targetGen.audioChannel.close();
+      });
+    } else {
+      targetGen.audioChannel.close();
+    }
     if (!keepFunctionChannelOpen) {
       targetGen.functionChannel.close();
     }
@@ -1868,6 +1945,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       sessionResumption: this.sessionResumptionHandle
         ? { handle: this.sessionResumptionHandle }
         : {},
+      avatarConfig: opts.avatarConfig,
     };
 
     // Add generation fields at TOP LEVEL (NO generationConfig!)
@@ -1970,7 +2048,12 @@ export class RealtimeSession extends llm.RealtimeSession {
     } else {
       // emit input_speech_started event before starting an agent initiated generation
       // to interrupt the previous audio playout if any
-      this.handleInputSpeechStarted();
+      this.openingGeneration = true;
+      try {
+        this.handleInputSpeechStarted();
+      } finally {
+        this.openingGeneration = false;
+      }
     }
 
     this.emit('generation_created', generationEvent);
@@ -2080,8 +2163,28 @@ export class RealtimeSession extends llm.RealtimeSession {
       gen._completedTimestamp = Date.now();
     }
 
+    if (
+      this.avatarDecoder &&
+      this.avatarToolGeneration &&
+      (serverContent.generationComplete || serverContent.turnComplete)
+    ) {
+      const toolGeneration = this.avatarToolGeneration;
+      this.avatarToolGeneration = undefined;
+      if (!serverContent.turnComplete) this.avatarEndedToolGeneration = toolGeneration;
+      this.avatarDecoder.callWhenDrained(() => {
+        void toolGeneration.audioChannel.close();
+      });
+    }
+
+    if (serverContent.interrupted) this.avatarInterruptedGeneration = gen;
     if (serverContent.interrupted && !this.pendingGenerationFut) {
       this.handleInputSpeechStarted();
+    }
+
+    if (serverContent.generationComplete && !serverContent.turnComplete && this.avatarDecoder) {
+      this.avatarDecoder.callWhenDrained(() => {
+        void gen.audioChannel.close();
+      });
     }
 
     if (serverContent.turnComplete && !this.earlyCompletionPending) {
@@ -2089,7 +2192,16 @@ export class RealtimeSession extends llm.RealtimeSession {
         this.markCurrentGenerationDone(false, this.generationPendingTurnComplete);
         this.generationPendingTurnComplete = undefined;
       } else {
-        this.markCurrentGenerationDone();
+        if (this.avatarDecoder) {
+          const target = this.currentGeneration;
+          this.avatarClosingGeneration = this.avatarTurnGeneration;
+          this.avatarDecoder.callWithMediaEndWhenDrained((mediaEnd) => {
+            if (target && !target._done) this.markCurrentGenerationDone(false, target, true);
+            this.closeAvatarTurn(mediaEnd);
+          });
+        } else {
+          this.markCurrentGenerationDone();
+        }
       }
     }
 
@@ -2101,6 +2213,141 @@ export class RealtimeSession extends llm.RealtimeSession {
     ) {
       this.earlyCompletionPending = false;
     }
+  }
+
+  private routeAvatarMedia(response: types.LiveServerMessage): boolean {
+    const content = response.serverContent;
+    const parts = content?.modelTurn?.parts;
+    if (!content || !parts?.length) return true;
+    const remaining: types.Part[] = [];
+    for (const part of parts) {
+      const blob = part.inlineData;
+      if (blob?.mimeType?.startsWith('video/')) {
+        if (blob.data) this.avatarDecoder?.push(Buffer.from(blob.data, 'base64'));
+      } else {
+        remaining.push(part);
+      }
+    }
+    if (remaining.length) {
+      content.modelTurn = { ...content.modelTurn!, parts: remaining };
+      return true;
+    }
+    content.modelTurn = undefined;
+    return Boolean(
+      content.inputTranscription ||
+        content.outputTranscription ||
+        content.generationComplete ||
+        content.turnComplete ||
+        content.interrupted,
+    );
+  }
+
+  private onAvatarVideo(frame: VideoFrame): void {
+    this.numRetries = 0;
+    (this.realtimeModel as RealtimeModel)._avatarSession?._pushFrame(frame);
+  }
+
+  private onAvatarAudio(frame: AudioFrame): void {
+    markAvatarFrame(frame);
+    this.numRetries = 0;
+    const avatar = (this.realtimeModel as RealtimeModel)._avatarSession;
+    const speech = isSpeech(frame);
+    const start = avatarFrameTime(frame);
+    if (!this.avatarTurnOpen && start !== undefined && start < this.avatarTurnEnd) {
+      this.avatarOnset = [];
+      avatar?._pushFrame(frame);
+      return;
+    }
+    if (this.avatarClosingGeneration && this.currentGeneration !== this.avatarClosingGeneration) {
+      this.avatarOnset = [];
+      avatar?._pushFrame(frame);
+      return;
+    }
+    if (!speech && !this.avatarTurnOpen) this.avatarOnset = [];
+    if (speech && !this.avatarTurnOpen) {
+      let generation = this.currentGeneration;
+      if (!generation || (generation._done && generation.audioChannel.closed)) {
+        const requested = this.pendingGenerationFut && !this.pendingGenerationFut.done;
+        this.avatarOnset.push(frame);
+        avatar?._setAudioMuted(false);
+        const onsetSamples = this.avatarOnset.reduce(
+          (sum, item) => sum + item.samplesPerChannel,
+          0,
+        );
+        if (!requested && onsetSamples < Math.round(AVATAR_SPEECH_ONSET * frame.sampleRate)) {
+          avatar?._pushFrame(frame);
+          return;
+        }
+        this.startNewGeneration();
+        generation = this.currentGeneration;
+        this.avatarMediaGeneration = generation;
+      }
+      this.avatarTurnOpen = true;
+      this.avatarTurnGeneration = generation;
+    }
+
+    const generation = this.currentGeneration;
+    if (generation && !generation.audioChannel.closed) {
+      const held = this.avatarOnset;
+      this.avatarOnset = [];
+      for (const item of [...held, frame]) {
+        if (
+          this.avatarSpeakingGeneration !== generation &&
+          this.avatarInterruptedGeneration !== generation &&
+          (item !== frame || speech)
+        ) {
+          this.avatarSpeakingGeneration = generation;
+          avatar?._setAudioMuted(false);
+        }
+        if (this.avatarSpeakingGeneration === generation) generation.audioChannel.write(item);
+      }
+    }
+    avatar?._pushFrame(frame);
+    const blockingToolWaits =
+      this.avatarToolGeneration !== undefined && !this.isNonBlockingToolBehavior();
+    if (speech || !(this.avatarTurnOpen || blockingToolWaits)) {
+      this.avatarQuiet = 0;
+      return;
+    }
+    this.avatarQuiet += frame.samplesPerChannel / frame.sampleRate;
+    const mediaGeneration = generation === this.avatarMediaGeneration && !generation?._done;
+    const staleToolTurn =
+      this.avatarTurnOpen &&
+      this.avatarTurnGeneration !== undefined &&
+      this.avatarTurnGeneration === this.avatarEndedToolGeneration;
+    if (
+      this.avatarQuiet >= AVATAR_QUIET_TIMEOUT &&
+      (mediaGeneration || this.avatarToolGeneration || staleToolTurn)
+    ) {
+      if (this.avatarToolGeneration) {
+        void this.avatarToolGeneration.audioChannel.close();
+        this.avatarToolGeneration = undefined;
+      }
+      if (mediaGeneration) this.markCurrentGenerationDone(false, generation, true);
+      this.closeAvatarTurn(start ?? this.avatarTurnEnd);
+    }
+  }
+
+  private closeAvatarTurn(mediaEnd: number): void {
+    this.avatarTurnOpen = false;
+    this.avatarTurnEnd = Math.max(this.avatarTurnEnd, mediaEnd);
+    this.avatarTurnGeneration = undefined;
+    this.avatarClosingGeneration = undefined;
+    this.avatarQuiet = 0;
+    this.avatarOnset = [];
+    this.avatarEndedToolGeneration = undefined;
+  }
+
+  private onAvatarDecoderError(error: Error): void {
+    if (this.sessionShouldClose.isSet) return;
+    this.#sessionError = error;
+    this.markRestartNeeded(true);
+  }
+
+  private async closeAvatarDecoder(): Promise<void> {
+    const decoder = this.avatarDecoder;
+    this.avatarDecoder = undefined;
+    await decoder?.close();
   }
 
   private handleToolCall(toolCall: types.LiveServerToolCall): void {
@@ -2163,8 +2410,16 @@ export class RealtimeSession extends llm.RealtimeSession {
         }),
       );
     }
-    // This closes message/text/audio/function streams so the consumer can continue.
-    this.markCurrentGenerationDone();
+    if (this.avatarDecoder) {
+      if (this.avatarToolGeneration && this.avatarToolGeneration !== gen) {
+        void this.avatarToolGeneration.audioChannel.close();
+      }
+      this.avatarToolGeneration = gen;
+      this.markCurrentGenerationDone(false, gen, false, false);
+    } else {
+      // This closes message/text/audio/function streams so the consumer can continue.
+      this.markCurrentGenerationDone();
+    }
   }
 
   private handleToolCallCancellation(cancellation: types.LiveServerToolCallCancellation): void {

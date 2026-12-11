@@ -13,6 +13,7 @@ export {
   type AgentTaskContext,
   type AgentTaskCreateOptions,
   type AgentUpdateOptions,
+  getCurrentSpeechHandle,
   type ModelSettings,
 } from './agent.js';
 export * from './amd/index.js';
