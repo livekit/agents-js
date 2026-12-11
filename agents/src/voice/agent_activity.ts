@@ -3483,8 +3483,10 @@ export class AgentActivity implements RecognitionHooks {
     oldTask?: Task<void>,
     turnHooks?: TurnHooks,
   ): Promise<void> {
+    // Capture this turn's preemptive generation before waiting for the previous turn.
+    const preemptiveAtCommit = this._preemptiveGeneration;
     try {
-      await this.userTurnCompletedImpl(info, oldTask, turnHooks);
+      await this.userTurnCompletedImpl(info, oldTask, turnHooks, preemptiveAtCommit);
     } finally {
       endAdoptedUserTurnSpan(info);
     }
@@ -3492,8 +3494,9 @@ export class AgentActivity implements RecognitionHooks {
 
   private async userTurnCompletedImpl(
     info: EndOfTurnInfo,
-    oldTask?: Task<void>,
-    turnHooks?: TurnHooks,
+    oldTask: Task<void> | undefined,
+    turnHooks: TurnHooks | undefined,
+    preemptiveAtCommit: PreemptiveGeneration | undefined,
   ): Promise<void> {
     if (oldTask) {
       // We never cancel user code as this is very confusing.
@@ -3617,7 +3620,13 @@ export class AgentActivity implements RecognitionHooks {
         attributes: { [traceTypes.ATTR_AGENT_LABEL]: this.agent.id },
       },
     );
-    if (stopped) return;
+    if (stopped) {
+      // The next turn can start preemptive generation while this hook runs.
+      if (preemptiveAtCommit && this._preemptiveGeneration === preemptiveAtCommit) {
+        this.cancelPreemptiveGeneration();
+      }
+      return;
+    }
 
     const callbackDuration = Date.now() - startTime;
 
