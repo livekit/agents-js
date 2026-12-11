@@ -1,0 +1,38 @@
+plugins/xai/package.json
+  s_1d86683bb9e15c::t_7c098c52cad557 51,59
+plugins/openai/package.json
+  s_1d86683bb9e15c::t_7c098c52cad557 50,58
+plugins/perplexity/package.json
+  s_1d86683bb9e15c::t_7c098c52cad557 48,56
+plugins/cerebras/package.json
+  s_1d86683bb9e15c::t_7c098c52cad557 51,58
+plugins/openai/src/decision_model.ts
+  s_1d86683bb9e15c::t_f5cc57e847e1fe 39,86,88-91,93-96,104-110,116-124,151,180,182,192,199-202,204,276,279,281-290,292-293
+  s_1d86683bb9e15c::t_66d7b6c054b8bc 280
+plugins/openai/src/decision_model.test.ts
+  s_1d86683bb9e15c::t_cccad3e33d4283 407
+  s_1d86683bb9e15c::t_bfca3fc34fe4eb 14,27,63,66-67,69-70,77-79,81-85,89,98,105,126-137,225-245,356-383,388-406
+  s_1d86683bb9e15c::t_f9eb3d16a5c2e1 168,384-387
+plugins/openai/src/models.ts
+  s_1d86683bb9e15c::t_f5cc57e847e1fe 83
+pnpm-lock.yaml
+  s_1d86683bb9e15c::t_bde8c7f44a3f2a 644-645,1192-1193,1229-1230,1641-1642
+plugins/openai/etc/agents-plugin-openai.api.md
+  s_1d86683bb9e15c::t_f5cc57e847e1fe 418
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ad63fe9c3e0c8f5dd0f846c201691221cc9370a",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
