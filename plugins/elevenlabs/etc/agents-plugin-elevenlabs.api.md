@@ -140,7 +140,6 @@ export interface STTOptions {
     // (undocumented)
     httpSession?: STTHTTPSession;
     includeLanguageDetection?: boolean;
-    // (undocumented)
     includeTimestamps?: boolean;
     keyterms?: string[];
     // (undocumented)
