@@ -160,19 +160,20 @@ export class AvatarSession extends voice.AvatarSession {
     const livekitUrl = options.livekitUrl || process.env.LIVEKIT_URL;
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new LiveAvatarException(
         'livekit_url, livekit_api_key, and livekit_api_secret must be set',
       );
     }
 
-    try {
-      const jobCtx = getJobContext();
+    if (jobCtx) {
       this.localParticipantIdentity = jobCtx.agent?.identity || '';
       if (!this.localParticipantIdentity && room.localParticipant) {
         this.localParticipantIdentity = room.localParticipant.identity;
       }
-    } catch {
+    } else {
       if (!room.isConnected || !room.localParticipant) {
         throw new LiveAvatarException('failed to get local participant identity');
       }
@@ -182,23 +183,44 @@ export class AvatarSession extends voice.AvatarSession {
       throw new LiveAvatarException('failed to get local participant identity');
     }
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
-    at.attributes = { [ATTRIBUTE_PUBLISH_ON_BEHALF]: this.localParticipantIdentity };
-    at.addGrant({
-      roomJoin: true,
-      room: room.name,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
-      canUpdateOwnMetadata: true,
-      canSubscribeMetrics: true,
-    } as VideoGrant);
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: {
+          roomJoin: true,
+          room: room.name,
+          canPublish: true,
+          canSubscribe: true,
+          canPublishData: true,
+          canUpdateOwnMetadata: true,
+          canSubscribeMetrics: true,
+        },
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: this.localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
+      at.attributes = { [ATTRIBUTE_PUBLISH_ON_BEHALF]: this.localParticipantIdentity };
+      at.addGrant({
+        roomJoin: true,
+        room: room.name,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+        canUpdateOwnMetadata: true,
+        canSubscribeMetrics: true,
+      } as VideoGrant);
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     if (!this.avatarId) {
       throw new LiveAvatarException('avatar_id must be set');
@@ -244,7 +266,7 @@ export class AvatarSession extends voice.AvatarSession {
     // protocol failure does not surface as an unhandled rejection. The main task
     // itself handles its own cleanup in finally.
     this.mainTaskPromise = this.mainTask().catch((e) => {
-      this.#logger.warn({ error: String(e) }, 'LiveAvatar main task failed');
+      this.#logger.warn({ error: e }, 'LiveAvatar connection failed; avatar output ended');
     });
   }
 
@@ -462,7 +484,7 @@ export class AvatarSession extends voice.AvatarSession {
               wsRef.send(JSON.stringify(value));
               resetKeepAlive();
             } catch (e) {
-              this.#logger.warn({ error: String(e) }, 'failed to send LiveAvatar event');
+              this.#logger.warn({ error: e }, 'failed to send LiveAvatar event');
               break;
             }
           }
@@ -515,7 +537,10 @@ export class AvatarSession extends voice.AvatarSession {
           if (msg === null) {
             if (this.closing) return;
             if (this.isSandbox) {
-              this.#logger.warn('The LiveAvatar Sandbox connection surpassed the 1 minute limit');
+              this.#logger.info(
+                { durationMs: 60_000 },
+                'LiveAvatar sandbox reached its session time limit',
+              );
               return;
             }
             throw new APIConnectionError({
@@ -547,7 +572,7 @@ export class AvatarSession extends voice.AvatarSession {
               this.handleAgentSpeakStarted();
               break;
             default:
-              this.#logger.debug({ type: parsed.type }, 'Unhandled LiveAvatar event');
+              this.#logger.debug({ type: parsed.type }, 'unhandled LiveAvatar event');
           }
         }
       };
@@ -573,7 +598,7 @@ export class AvatarSession extends voice.AvatarSession {
 
       await Promise.race([forwardAudio(), sendTask(), recvTask(), keepAliveTask()]);
     } catch (e) {
-      this.#logger.warn({ error: String(e) }, 'LiveAvatar main task error');
+      this.#logger.warn({ error: e }, 'LiveAvatar session failed');
     } finally {
       this.closing = true;
       closingResolver.resolve();
@@ -587,7 +612,7 @@ export class AvatarSession extends voice.AvatarSession {
           }
         }
       } catch (e) {
-        this.#logger.warn({ error: String(e) }, 'Failed to stop LiveAvatar session');
+        this.#logger.warn({ error: e }, 'failed to stop LiveAvatar session');
       }
 
       if (this.audioBuffer) {

@@ -6,9 +6,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # LiveKit Agents Google Plugin
 
-This plugin provides Google Gemini LLM support for LiveKit Node Agents using the new unified `@google/genai` SDK.
+This plugin provides Google Gemini LLM and decisions support for LiveKit Node Agents using the new unified `@google/genai` SDK.
 
 ## Installation
+
+The Google plugin requires Node.js 22 or later.
 
 ```bash
 npm install @livekit/agents-plugin-google
@@ -70,6 +72,7 @@ References:
 
 ### Supported Models
 
+- `gemini-4-live` - Gemini Live model with in-session instruction and tool updates
 - `gemini-1.5-pro` - Most capable model
 - `gemini-1.5-flash` - Fast and efficient
 - `gemini-1.5-flash-8b` - Ultra-fast lightweight model

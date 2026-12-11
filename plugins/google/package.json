@@ -1,7 +1,10 @@
 {
   "name": "@livekit/agents-plugin-google",
-  "version": "1.10.1",
+  "version": "1.12.0",
   "description": "Google Gemini plugin for LiveKit Node Agents",
+  "engines": {
+    "node": ">=22"
+  },
   "main": "dist/index.js",
   "require": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -44,7 +47,7 @@
     "zod": "^3.25.76 || ^4.1.8"
   },
   "dependencies": {
-    "@google/genai": "^2.29.1",
+    "@google/genai": "^3.2.0",
     "google-auth-library": "^10.6.2",
     "@livekit/mutex": "^1.1.1",
     "@types/json-schema": "^7.0.15",

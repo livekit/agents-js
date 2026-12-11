@@ -231,7 +231,10 @@ export abstract class EOUModel {
     }
 
     if (langData === undefined) {
-      this.#logger.warn(`Language ${language} not supported by EOU model`);
+      this.#logger.warn(
+        { language },
+        'EOU model does not support the detected language; skipping prediction',
+      );
       return undefined;
     }
 

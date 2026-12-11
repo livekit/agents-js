@@ -3,7 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as realtime from '../realtime/index.js';
 
-export { STT as GeminiSTT, type STTOptions as GeminiSTTOptions } from './gemini_stt.js';
+export {
+  STT as GeminiSTT,
+  type GeminiSTTModels,
+  type STTOptions as GeminiSTTOptions,
+  type TranscriptionMode,
+} from './gemini_stt.js';
+export {
+  GeminiTranslationModel,
+  GeminiTranslationSession,
+  type GeminiTranslationModels,
+  type GeminiTranslationOptions,
+} from './gemini_translation.js';
 export {
   TTS,
   type CustomPronunciationParams,

@@ -100,10 +100,10 @@ export class STT extends stt.STT {
     if (resolvedOpts.enableDiarization && !resolvedOpts.model.includes('sortformer')) {
       log().warn(
         { model: resolvedOpts.model },
-        'Speaker diarization is enabled but the model may not support it; diarization requires a Sortformer-based model',
+        'speaker diarization is enabled but the model may not support it; diarization requires a Sortformer-based model',
       );
     }
-    log().debug({ model: this.#opts.model, server: this.#opts.server }, 'Initializing NVIDIA STT');
+    log().debug({ model: this.#opts.model, server: this.#opts.server }, 'initializing NVIDIA STT');
   }
 
   async _recognize(_buffer: AudioBuffer): Promise<stt.SpeechEvent> {

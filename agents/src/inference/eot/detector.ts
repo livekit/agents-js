@@ -12,7 +12,7 @@ import { log } from '../../log.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import { isDevMode, isHosted, resolveEnvVar } from '../../utils.js';
 import { _getLocalInferenceModule } from '../_warmup.js';
-import { getDefaultInferenceUrl } from '../utils.js';
+import { getDefaultInferenceUrl, inferenceTokenMode } from '../utils.js';
 import {
   BaseStreamingTurnDetector,
   type BaseStreamingTurnDetectorOptions,
@@ -93,10 +93,12 @@ export class TurnDetector extends BaseStreamingTurnDetector {
         'LIVEKIT_INFERENCE_API_SECRET',
         'LIVEKIT_API_SECRET',
       ]);
+      // token mode: no key or secret, createAccessToken uses the job's token
+      const tokenMode = inferenceTokenMode(opts.apiKey, opts.apiSecret);
       const missing: string[] = [];
       if (!baseUrl) missing.push('LIVEKIT_INFERENCE_URL');
-      if (!apiKey) missing.push('LIVEKIT_API_KEY');
-      if (!apiSecret) missing.push('LIVEKIT_API_SECRET');
+      if (!apiKey && !tokenMode) missing.push('LIVEKIT_API_KEY');
+      if (!apiSecret && !tokenMode) missing.push('LIVEKIT_API_SECRET');
       if (missing.length > 0) {
         if (auto) {
           log().warn(
@@ -207,17 +209,21 @@ export class TurnDetector extends BaseStreamingTurnDetector {
     const overrides = this._opts.thresholds.overrides;
     if (overrides !== undefined) {
       log().warn(
-        { unlikelyThreshold: overrides },
-        'a non-default turn detection threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          unlikelyThreshold: overrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default turn detection threshold may be suboptimal',
       );
     }
     const bcOverrides = this._opts.thresholds.backchannelOverrides;
     if (bcOverrides !== undefined) {
       log().warn(
-        { backchannelThreshold: bcOverrides },
-        'a non-default backchannel threshold was provided; the server provides calibrated ' +
-          'defaults and overriding them may be suboptimal',
+        {
+          backchannelThreshold: bcOverrides,
+          hint: 'omit the override to use the calibrated server threshold',
+        },
+        'non-default backchannel threshold may be suboptimal',
       );
     }
   }
@@ -340,7 +346,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
     }
     if (!this._warnedCloudFailure) {
       this._detLogger.warn(
-        { reason: reason.message },
+        { error: reason },
         'cloud turn detector failed; falling back to local mini model',
       );
       this._warnedCloudFailure = true;
@@ -371,7 +377,7 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
   _onLocalFailure(reason: Error): void {
     if (!this._warnedLocalFailure) {
       this._detLogger.warn(
-        { reason: reason.message },
+        { error: reason },
         'local audio turn detector failed; defaulting to 1.0 and retrying on next turn',
       );
       this._warnedLocalFailure = true;
@@ -419,9 +425,8 @@ export class TurnDetectorStreamImpl extends BaseStreamingTurnDetectorStream {
         if (this._model === 'turn-detector-v1') {
           if (this._fallBackToLocal(e)) continue;
           this._detLogger.warn(
-            { reason: e.message },
-            'cloud turn detector failed; local fallback is disabled, so turn detection is off ' +
-              'for the rest of this stream and turns commit on the endpointing delay',
+            { error: e },
+            'cloud turn detector failed; local fallback is disabled, so turns commit on the endpointing delay',
           );
           await this._disableDetection();
           return;

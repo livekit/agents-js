@@ -6,6 +6,7 @@ import {
   APIConnectionError,
   APIStatusError,
   DEFAULT_API_CONNECT_OPTIONS,
+  getJobContext,
   intervalForRetry,
   voice,
 } from '@livekit/agents';
@@ -125,7 +126,9 @@ export class AvatarSession extends voice.AvatarSession {
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
 
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new RunwayException(
         'livekitUrl, livekitApiKey, and livekitApiSecret must be set ' +
           'by arguments or environment variables',
@@ -139,15 +142,28 @@ export class AvatarSession extends voice.AvatarSession {
     }
     const localParticipantIdentity = room.localParticipant.identity;
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarParticipantIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
-    at.addGrant({ roomJoin: true, room: room.name } as VideoGrant);
-    at.attributes = { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity };
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: { roomJoin: true, room: room.name },
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
+      at.addGrant({ roomJoin: true, room: room.name } as VideoGrant);
+      at.attributes = { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity };
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     this.#logger.debug('starting Runway avatar session');
     await this.createSession(livekitUrl, livekitToken, room.name || '', localParticipantIdentity);
@@ -211,7 +227,6 @@ export class AvatarSession extends voice.AvatarSession {
           this.realtimeSessionId = payload.id;
         } else {
           this.#logger.warn(
-            { payload: JSON.stringify(payload) },
             'Runway API response missing session id; API cancellation fallback will be unavailable',
           );
         }
@@ -220,9 +235,17 @@ export class AvatarSession extends voice.AvatarSession {
         if (e instanceof APIStatusError && !e.retryable) throw e;
 
         if (e instanceof APIConnectionError) {
-          this.#logger.warn({ error: String(e) }, 'failed to call Runway API');
+          this.#logger.warn({ error: e }, 'failed to call Runway API');
         } else {
-          this.#logger.error({ error: e }, 'failed to call Runway API');
+          this.#logger.error(
+            {
+              error: e,
+              ...(e instanceof APIStatusError
+                ? { statusCode: e.statusCode, retryable: e.retryable }
+                : {}),
+            },
+            'failed to call Runway API',
+          );
         }
 
         if (i < maxAttempts - 1) {
@@ -269,7 +292,7 @@ export class AvatarSession extends voice.AvatarSession {
         return;
       } catch (error) {
         this.#logger.warn(
-          { error: String(error) },
+          { error: error },
           'error ending Runway realtime session via data channel',
         );
       }
@@ -303,15 +326,12 @@ export class AvatarSession extends voice.AvatarSession {
         this.#logger.debug({ sessionId }, 'cancelled Runway realtime session');
       } else {
         this.#logger.warn(
-          { sessionId, status: response.status, body: await response.text() },
+          { sessionId, statusCode: response.status, 'lk.pii.body': await response.text() },
           'could not cancel Runway realtime session',
         );
       }
     } catch (error) {
-      this.#logger.warn(
-        { sessionId, error: String(error) },
-        'error cancelling Runway realtime session',
-      );
+      this.#logger.warn({ sessionId, error: error }, 'error cancelling Runway realtime session');
     }
   }
 

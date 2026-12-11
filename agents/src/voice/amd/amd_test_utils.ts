@@ -495,6 +495,7 @@ export interface AMDInternals {
           pushAudio(frame: AudioFrame): void;
           pushTranscript(transcript: string, opts?: { replace?: boolean }): void;
           amdSttActive: boolean;
+          fail(error: unknown): void;
         };
       }
     | undefined;

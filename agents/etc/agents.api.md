@@ -58,6 +58,7 @@ import type { SpanProcessor } from '@opentelemetry/sdk-trace-base';
 import type { TextStreamInfo } from '@livekit/rtc-node';
 import { Throws } from '@livekit/throws-transformer/throws';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TokenProvider } from 'livekit-server-sdk';
 import { Tracer } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/api';
 import { TrackKind } from '@livekit/rtc-node';
@@ -67,6 +68,7 @@ import { TranscriptionSegment } from '@livekit/protocol';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoGrant } from 'livekit-server-sdk';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
@@ -448,6 +450,8 @@ export class AgentServer {
     run(): Promise<void>;
     // (undocumented)
     simulateJob(roomName: string, participantIdentity?: string): Promise<void>;
+    // @internal
+    _updateWorkerToken(token: string): void;
 }
 
 // Warning: (ae-forgotten-export) The symbol "UnknownUserData" needs to be exported by the entry point index.d.ts
@@ -925,6 +929,7 @@ export interface AMDMenuObservedEvent {
 
 // @public (undocumented)
 export interface AMDOptions {
+    gateReplies?: boolean;
     humanInstructions?: string | null;
     idleTimeout?: number;
     inferenceTimeout?: number;
@@ -1021,6 +1026,7 @@ export class APIStatusError extends APIError {
     });
     // (undocumented)
     readonly requestId: string | null;
+    readonly retryAfterMs?: number;
     // (undocumented)
     readonly statusCode: number;
     // (undocumented)
@@ -1051,7 +1057,7 @@ export function asError(maybeError: unknown): Error;
 export function asLanguageCode(language: string): LanguageCode;
 
 // @public (undocumented)
-type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1' | 'assemblyai/assemblyai-tts-1-1';
 
 // @public (undocumented)
 type AssemblyaiModels = 'assemblyai/universal-streaming' | 'assemblyai/universal-streaming-multilingual' | 'assemblyai/u3-rt-pro' | 'assemblyai/universal-3-5-pro' | 'assemblyai/universal-3-6-pro' | 'assemblyai/assemblyai-stt-3-7-realtime-agent';
@@ -1066,7 +1072,8 @@ interface AssemblyAIOptions {
     language_detection?: boolean;
     max_turn_silence?: number;
     min_end_of_turn_silence_when_confident?: number;
-    mode?: 'min_latency' | 'balanced' | 'max_accuracy';
+    min_turn_silence?: number;
+    mode?: 'min_latency' | 'balanced' | 'max_accuracy' | 'manual';
     previous_context_n_turns?: number;
     prompt?: string;
     speaker_labels?: boolean;
@@ -1539,6 +1546,12 @@ const ATTR_KEYTERMS_REMOVED = "lk.keyterms.removed";
 const ATTR_LANGFUSE_COMPLETION_START_TIME = "langfuse.observation.completion_start_time";
 
 // @public (undocumented)
+const ATTR_LK_ERROR = "lk.pii.error";
+
+// @public (undocumented)
+const ATTR_LK_ERRORS = "lk.pii.errors";
+
+// @public (undocumented)
 const ATTR_LLM_METRICS = "lk.llm_metrics";
 
 // @public (undocumented)
@@ -1875,6 +1888,7 @@ export interface AudioOutputOptions {
     queueSizeMs?: number;
     // (undocumented)
     sampleRate: number;
+    trackName?: string;
     // (undocumented)
     trackPublishOptions: TrackPublishOptions;
 }
@@ -2081,6 +2095,9 @@ declare namespace beta {
         WarmTransferTaskOptions,
         InstructionParts,
         Instructions,
+        translation,
+        TranslationModel,
+        TranslationSession,
         END_CALL_DESCRIPTION,
         createEndCallTool,
         sendDtmfEvents,
@@ -3013,6 +3030,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected abstract _evaluateImpl(input: {
@@ -3020,6 +3038,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     label(): string;
@@ -3038,6 +3057,7 @@ class DecisionModel_2 extends DecisionModel {
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     get model(): string;
@@ -3063,6 +3083,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected _evaluateImpl(): Promise<DecisionResponse>;
@@ -3215,6 +3236,9 @@ export const DEFAULT_EXPRESSIVE_OPTIONS: ExpressiveOptions;
 
 // @public
 const DEFAULT_MOOD: AgentMood;
+
+// @public
+const DEFAULT_OUTPUT_SEGMENT_TIMEOUT = 500;
 
 // @public (undocumented)
 export const DEFAULT_PARTICIPANT_KINDS: ParticipantKind[];
@@ -3375,6 +3399,7 @@ interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
     maxSessionDuration?: number | null;
     model: TModel;
     modelOptions?: DuplexOptions<TModel>;
+    // @deprecated (undocumented)
     provider?: string;
     voice?: string;
 }
@@ -4098,7 +4123,7 @@ function finishReasonFor(params: {
 }): string;
 
 // @public (undocumented)
-type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro';
+type FishAudioModels = 'fishaudio' | 'fishaudio/s2.1-pro' | 'fishaudio/s2.1-pro-free' | 'fishaudio/s2-pro' | 'fishaudio/s3-pro';
 
 // @public
 interface FishAudioOptions {
@@ -4471,12 +4496,20 @@ type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'goog
 type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
 
 // @public (undocumented)
-type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+type GoogleSTTModels = 'google/gemini-transcribe-live-1' | 'google/gemini-3.5-transcribe-live';
 
 // @public (undocumented)
 interface GoogleSTTOptions {
     custom_vocabulary?: string[];
     language_codes?: string[];
+}
+
+// @public (undocumented)
+type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+// @public
+interface GoogleTTSOptions {
+    style?: string;
 }
 
 // @public (undocumented)
@@ -4595,6 +4628,8 @@ declare namespace inference {
         parseTTSModelString,
         TTS_2 as TTS,
         FallbackActivatedEvent,
+        GoogleTTSModels,
+        GoogleTTSOptions,
         TTSFallbackModel,
         TTSFallbackModelType,
         TTSModels,
@@ -4633,7 +4668,7 @@ interface InferenceLLMOptions {
     model: LLMModels;
     // (undocumented)
     modelOptions: ChatCompletionOptions;
-    // (undocumented)
+    // @deprecated (undocumented)
     provider?: string;
     // (undocumented)
     strictToolSchema?: boolean;
@@ -4676,6 +4711,8 @@ interface InferenceSTTOptions<TModel extends STTModels> {
     connOptions?: APIConnectOptions;
     // (undocumented)
     encoding: STTEncoding;
+    // (undocumented)
+    externalEndpointing: boolean;
     // (undocumented)
     fallback?: STTFallbackModel[];
     // (undocumented)
@@ -4799,13 +4836,29 @@ export interface InputDetails {
     modality: 'audio' | 'text';
 }
 
+// @public
+class InputSpeechStarted {
+}
+
 // @public (undocumented)
 export type InputSpeechStartedEvent = object;
+
+// @public
+class InputSpeechStopped {
+}
 
 // @public (undocumented)
 export interface InputSpeechStoppedEvent {
     // (undocumented)
     userTranscriptionEnabled: boolean;
+}
+
+// @public
+interface InputTranscript {
+    isFinal: boolean;
+    language?: string;
+    speakerId?: string;
+    text: string;
 }
 
 // @public (undocumented)
@@ -5047,6 +5100,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     _connectCalledMonoUs: number;
     // @internal
     _connectedMonoUs: number;
+    createParticipantToken(options: ParticipantTokenOptions): Promise<string>;
     deleteRoom(roomName?: string): Promise<void>;
     // @internal
     _hostedOutput?: {
@@ -5069,12 +5123,19 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     //
     // (undocumented)
     initRecording(options: ResolvedRecordingOptions): Promise<void>;
+    // @internal (undocumented)
+    _initRecording(options: ResolvedRecordingOptions, exportJobLogFile?: boolean): Promise<void>;
     // (undocumented)
     get isFakeJob(): boolean;
     // (undocumented)
     get job(): proto.Job;
     // @internal
     _jobSpanContext?: Context;
+    // Warning: (ae-forgotten-export) The symbol "JobTokenClient" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    _jobTokens?: JobTokenClient;
+    get localParticipantIdentity(): string;
     // (undocumented)
     makeSessionReport(session?: AgentSession): SessionReport;
     // @internal
@@ -5091,6 +5152,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     _prepareTelemetry(): Promise<void>;
     // @internal (undocumented)
     _primaryAgentSession?: AgentSession;
+    get primarySession(): AgentSession;
     // (undocumented)
     get proc(): JobProcess<ProcessUserData>;
     // @internal
@@ -5116,6 +5178,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     simulationContext(): SimulationContext | undefined;
     // @internal
     _simulationEndFnc?: (ctx: SimulationContext) => unknown;
+    get tagger(): Tagger;
     // (undocumented)
     waitForParticipant(identity?: string): Promise<RemoteParticipant>;
     // (undocumented)
@@ -5213,6 +5276,12 @@ interface LemonSliceOptions {
     idle_timeout?: number;
     image_url?: string;
     prompt?: string;
+}
+
+// @public
+interface LinkedTranslationTrack {
+    participant: RemoteParticipant;
+    publication: RemoteTrackPublication;
 }
 
 // Warning: (ae-forgotten-export) The symbol "LLM_base" needs to be exported by the entry point index.d.ts
@@ -5414,6 +5483,8 @@ class LLM_2 extends llm_2.LLM {
     // (undocumented)
     get model(): string;
     // (undocumented)
+    prewarm(): void;
+    // (undocumented)
     protected _prewarmImpl(signal: AbortSignal): Promise<void>;
     // (undocumented)
     get provider(): string;
@@ -5432,6 +5503,7 @@ declare namespace llm_3 {
         DeepSeekModels,
         ZAIModels,
         XAIModels,
+        MetaModels,
         ChatCompletionOptions,
         LLMModels,
         InferenceLLMOptions,
@@ -5482,7 +5554,7 @@ export type LLMMetrics = {
 };
 
 // @public (undocumented)
-type LLMModels = OpenAIModels | GoogleModels | MoonshotModels | DeepSeekModels | ZAIModels | XAIModels | AnyString;
+type LLMModels = OpenAIModels | GoogleModels | MoonshotModels | DeepSeekModels | ZAIModels | XAIModels | MetaModels | AnyString;
 
 // @public (undocumented)
 export type LLMModelUsage = {
@@ -5940,6 +6012,19 @@ class MetadataLogProcessor implements LogRecordProcessor {
     shutdown(): Promise<void>;
 }
 
+// @public (undocumented)
+type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+
+// @public (undocumented)
+type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
+// @public
+interface MetaSTTOptions {
+    diarize?: boolean;
+    keywords?: string[];
+    language_bias?: string[];
+}
+
 // @public
 const METRIC_GEN_AI_INVOKE_AGENT_DURATION = "gen_ai.invoke_agent.duration";
 
@@ -6005,6 +6090,9 @@ export interface MetricsReport {
     // (undocumented)
     ttsNodeTtfb?: number;
 }
+
+// @public (undocumented)
+type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 // @public
 export class MissingCredentialsError extends Error {
@@ -6158,6 +6246,17 @@ type OriginateHumanAgent = (options: {
     signal: AbortSignal;
 }) => Promise<void>;
 
+// @public
+class OutputSpeechStopped {
+}
+
+// @public
+interface OutputTranscript {
+    isFinal: boolean;
+    language?: string;
+    text: string;
+}
+
 // Warning: (ae-forgotten-export) The symbol "TextOutput" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -6165,6 +6264,7 @@ export class ParalellTextOutput extends TextOutput {
     constructor(sinks: TextOutput[], nextInChain?: TextOutput);
     // (undocumented)
     captureText(text: string | TimedString): Promise<void>;
+    close(): Promise<void>;
     // (undocumented)
     flush(): void;
     // @internal (undocumented)
@@ -6207,6 +6307,7 @@ export class ParticipantAudioOutput extends AudioOutput {
     pause(): void;
     // (undocumented)
     resume(): void;
+    setTrackName(trackName: string): Promise<void>;
     // (undocumented)
     start(signal: AbortSignal, traceContext?: Context): Promise<void>;
     // (undocumented)
@@ -6217,14 +6318,38 @@ export class ParticipantAudioOutput extends AudioOutput {
 //
 // @public (undocumented)
 export class ParticipantLegacyTranscriptionOutput extends BaseParticipantTranscriptionOutput {
+    // @internal (undocumented)
+    protected acceptsTrackParticipant(participant: RemoteParticipant): boolean;
+    close(): Promise<void>;
     // (undocumented)
     protected handleCaptureText(text: string): Promise<void>;
     // (undocumented)
     protected handleFlush(): void;
+    // @internal (undocumented)
+    protected onParticipantSelected(participantIdentity: string | null): void;
+    // @internal (undocumented)
+    protected onTrackSelected(participant: RemoteParticipant): void;
     // (undocumented)
     publishTranscription(id: string, text: string, final: boolean, signal?: AbortSignal): Promise<void>;
     // (undocumented)
     protected resetState(): void;
+    // (undocumented)
+    setParticipant(participant: Participant | string | null): void;
+}
+
+// @public
+export interface ParticipantTokenOptions {
+    apiKey?: string;
+    apiSecret?: string;
+    // (undocumented)
+    attributes?: Record<string, string>;
+    grant?: VideoGrant;
+    // (undocumented)
+    identity: string;
+    kind?: string;
+    // (undocumented)
+    name?: string;
+    ttl?: number | string;
 }
 
 // @public (undocumented)
@@ -6232,6 +6357,7 @@ export class ParticipantTranscriptionOutput extends BaseParticipantTranscription
     constructor(room: Room, isDeltaStream: boolean, participant: Participant | string | null, options?: ParticipantTranscriptionOutputOptions);
     // (undocumented)
     captureText(text: string | TimedString): Promise<void>;
+    close(): Promise<void>;
     // (undocumented)
     protected handleCaptureText(_text: string): Promise<void>;
     // (undocumented)
@@ -6618,6 +6744,7 @@ interface RealtimeModelOptions {
     modalities?: api_proto.Modality[];
     // (undocumented)
     model: RealtimeModels | AnyString;
+    // @deprecated (undocumented)
     provider?: string;
     // (undocumented)
     reasoning?: api_proto.Reasoning;
@@ -7299,6 +7426,7 @@ export class ServerOptions {
         wsURL?: string;
         apiKey?: string;
         apiSecret?: string;
+        token?: string;
         workerToken?: string;
         host?: string;
         port?: number;
@@ -7353,6 +7481,7 @@ export class ServerOptions {
     shutdownProcessTimeout: number;
     // (undocumented)
     simulation: boolean;
+    token?: string;
     // (undocumented)
     workerToken?: string;
     // (undocumented)
@@ -7910,6 +8039,7 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected input: AsyncIterableQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
     // (undocumented)
     abstract label: string;
+    get manualFlush(): boolean;
     protected markProviderProgress(): void;
     // (undocumented)
     protected monitorMetrics(): Promise<void>;
@@ -7946,9 +8076,17 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
 class SpeechStream_2<TModel extends STTModels> extends SpeechStream {
     constructor(sttImpl: STT_2<TModel>, opts: InferenceSTTOptions<TModel>, connOptions: APIConnectOptions, extraHeaders?: Record<string, string>);
     // (undocumented)
+    endInput(): void;
+    // (undocumented)
+    flush(): void;
+    // (undocumented)
     get label(): string;
+    // (undocumented)
+    get manualFlush(): boolean;
     // @internal (undocumented)
     _pendingExtra?: Record<string, unknown>;
+    // (undocumented)
+    pushFrame(frame: AudioFrame): void;
     // (undocumented)
     protected run(): Promise<void>;
     // @internal (undocumented)
@@ -8206,6 +8344,7 @@ class STT_2<TModel extends STTModels> extends STT {
         fallback?: STTFallbackModelType | STTFallbackModelType[];
         connOptions?: APIConnectOptions;
         vad?: VAD;
+        externalEndpointing?: boolean;
     });
     // (undocumented)
     connectWs(timeout: number, opts?: InferenceSTTOptions<TModel>, sessionKeyterms?: string[], handoffProbeId?: string, extraHeaders?: Record<string, string>): Promise<WebSocket_2>;
@@ -8249,6 +8388,8 @@ declare namespace stt_2 {
         SpeechmaticsModels,
         InworldSTTModels,
         GoogleSTTModels,
+        MetaSTTModels,
+        MicrosoftSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -8257,6 +8398,7 @@ declare namespace stt_2 {
         SpeechmaticsOptions,
         InworldSTTOptions,
         GoogleSTTOptions,
+        MetaSTTOptions,
         STTLanguages,
         STTModels,
         ModelWithLanguage,
@@ -8334,7 +8476,7 @@ export type STTModelUsage = {
 };
 
 // @public (undocumented)
-type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : Record<string, unknown>;
+type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : Record<string, unknown>;
 
 // @public
 function supportedNonverbals(provider: string): Partial<Record<NonverbalField, string[]>>;
@@ -8344,6 +8486,8 @@ interface SynthesizedAudio {
     deltaText?: string;
     final: boolean;
     frame: AudioFrame;
+    // @internal
+    providerRequestId?: string;
     requestId: string;
     segmentId: string;
     timedTranscripts?: TimedString[];
@@ -8361,6 +8505,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     close(): void;
     // (undocumented)
     protected closed: boolean;
+    protected closeInput(): void;
     // (undocumented)
     protected connOptions: APIConnectOptions;
     protected emitMetrics: boolean;
@@ -8377,6 +8522,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     //
     // (undocumented)
     protected input: AsyncIterableQueue<string | typeof SynthesizeStream.FLUSH_SENTINEL>;
+    protected readonly inputRetryMode: 'replay' | 'stream' | 'resume';
     // (undocumented)
     abstract label: string;
     // Warning: (ae-forgotten-export) The symbol "SynthesizeStreamStartedTime" needs to be exported by the entry point index.d.ts
@@ -8416,6 +8562,7 @@ abstract class SynthesizeStream implements AsyncIterableIterator<SynthesizedAudi
     protected get ttsRequestSpan(): Span | undefined;
     // (undocumented)
     updateInputStream(text: ReadableStream_2<string>): void;
+    protected writeInput(item: string | typeof SynthesizeStream.FLUSH_SENTINEL): void;
 }
 
 // @public (undocumented)
@@ -8427,6 +8574,16 @@ class SynthesizeStream_2<TModel extends TTSModels> extends SynthesizeStream {
     protected run(): Promise<void>;
     // (undocumented)
     updateOptions(opts: Partial<Pick<InferenceTTSOptions<TModel>, 'model' | 'voice' | 'language' | 'modelOptions'>>): void;
+}
+
+// @public
+export class Tagger {
+    add(tag: string): void;
+    fail(reason?: string): void;
+    get outcomeReason(): string | undefined;
+    remove(tag: string): void;
+    success(reason?: string): void;
+    get tags(): Set<string>;
 }
 
 // @public
@@ -9179,6 +9336,8 @@ declare namespace traceTypes {
         ATTR_GEN_AI_PROMPT_VARIABLE,
         ATTR_GEN_AI_WORKFLOW_NAME,
         ATTR_ERROR_TYPE,
+        ATTR_LK_ERROR,
+        ATTR_LK_ERRORS,
         GenAIOperationName,
         GenAIOutputType,
         GenAIFinishReason,
@@ -9215,7 +9374,9 @@ class TracingRpcInterceptor implements RpcInterceptor {
 
 // @public (undocumented)
 export interface TranscriptionOutputOptions {
+    attributes?: Record<string, string>;
     expressiveEnabled?: () => boolean;
+    trackSid?: string | null;
 }
 
 // @public
@@ -9224,6 +9385,240 @@ class TranscriptMarkupStripper {
     flush(): string;
     push(text: string): string;
     get tags(): ExpressiveTag[];
+}
+
+// @public
+interface TranslatedAudioFrame {
+    frame: AudioFrame;
+    language?: string;
+}
+
+declare namespace translation {
+    export {
+        TranslationAudioInputOptions,
+        TranslationAudioOutputOptions,
+        TranslationTextOutputOptions,
+        TranslationRoomOptions,
+        LinkedTranslationTrack,
+        TranslationRoomIO,
+        TranslationCapabilities,
+        TranslatedAudioFrame,
+        InputTranscript,
+        OutputTranscript,
+        InputSpeechStarted,
+        InputSpeechStopped,
+        OutputSpeechStopped,
+        TranslationModelError,
+        TranslationEventTypes,
+        TranslationModelSessionCallbacks,
+        TranslationModelSessionEventMap,
+        TranslationModel,
+        TranslationModelSession,
+        DEFAULT_OUTPUT_SEGMENT_TIMEOUT,
+        TranslationTranscribedEvent,
+        TranslationErrorEvent,
+        TranslationSessionCallbacks,
+        TranslationSessionEventMap,
+        TranslationSessionOptions,
+        TranslationSessionStartOptions,
+        TranslationSession
+    }
+}
+
+// @public
+interface TranslationAudioInputOptions {
+    frameSizeMs?: number;
+    noiseCancellation?: NoiseCancellationOptions | FrameProcessor<AudioFrame>;
+    numChannels?: number;
+    sampleRate?: number;
+}
+
+// @public
+interface TranslationAudioOutputOptions {
+    numChannels?: number;
+    queueSizeMs?: number;
+    sampleRate?: number;
+    trackName?: string;
+    trackPublishOptions?: TrackPublishOptions;
+}
+
+// @public
+class TranslationCapabilities {
+    constructor(options?: Partial<TranslationCapabilities>);
+    inputTranscription: boolean;
+    outputSegmentation: boolean;
+    outputTranscription: boolean;
+    retargetable: boolean;
+    turnReporting: boolean;
+}
+
+// @public
+interface TranslationErrorEvent {
+    createdAt: number;
+    error: TranslationModelError;
+    source: TranslationModel;
+    type: 'error';
+}
+
+// @public
+type TranslationEventTypes = 'input_speech_started' | 'input_speech_stopped' | 'input_transcript' | 'output_transcript' | 'error';
+
+// @public
+abstract class TranslationModel {
+    constructor(options: {
+        capabilities: TranslationCapabilities;
+        targetLanguage: string;
+        sourceLanguage?: string;
+    });
+    readonly capabilities: TranslationCapabilities;
+    abstract close(): Promise<void>;
+    get label(): string;
+    get model(): string;
+    get provider(): string;
+    abstract session(): TranslationModelSession;
+    readonly sourceLanguage?: string;
+    get targetLanguage(): string;
+    protected _targetLanguage: string;
+    updateOptions(options: {
+        targetLanguage: string;
+    }): void;
+}
+
+// @public
+interface TranslationModelError {
+    error: Error;
+    label: string;
+    recoverable: boolean;
+    timestamp: number;
+    type: 'translation_model_error';
+}
+
+// @public
+abstract class TranslationModelSession<Events extends EventMap = Record<never, never>> extends EventEmitter_2<TranslationModelSessionEventMap<Events>> {
+    constructor(
+    translationModel: TranslationModel);
+    abstract get audioStream(): ReadableStream_2<TranslatedAudioFrame | OutputSpeechStopped>;
+    get capabilities(): TranslationCapabilities;
+    clearAudio(): void;
+    abstract close(): Promise<void>;
+    abstract pushAudio(frame: AudioFrame): void;
+    readonly translationModel: TranslationModel;
+    updateOptions(_options: {
+        targetLanguage: string;
+    }): void;
+}
+
+// @public
+type TranslationModelSessionCallbacks = {
+    input_speech_started: (event: InputSpeechStarted) => void;
+    input_speech_stopped: (event: InputSpeechStopped) => void;
+    input_transcript: (event: InputTranscript) => void;
+    output_transcript: (event: OutputTranscript) => void;
+    error: (event: TranslationModelError) => void;
+};
+
+// @public
+type TranslationModelSessionEventMap<Events extends EventMap = Record<never, never>> = {
+    [K in keyof (Omit<Events, keyof TranslationModelSessionCallbacks> & TranslationModelSessionCallbacks)]: (Omit<Events, keyof TranslationModelSessionCallbacks> & TranslationModelSessionCallbacks)[K] extends (...args: infer Args) => unknown ? Args : never;
+};
+
+// @public
+class TranslationRoomIO {
+    constructor(session: TranslationSession,
+    room: Room, options?: TranslationRoomOptions);
+    // @internal
+    _abort(): void;
+    // @internal
+    _applyLink(linked: LinkedTranslationTrack): void;
+    get audioInput(): AudioInput | null;
+    get audioOutput(): AudioOutput | null;
+    close(): Promise<void>;
+    get linkedParticipant(): RemoteParticipant | null;
+    get linkedTrack(): LinkedTranslationTrack | null;
+    // @internal
+    _onOutputLanguageChanged(language: string): void;
+    // @internal
+    _onTrackPublished(publication: RemoteTrackPublication, participant: RemoteParticipant): void;
+    readonly room: Room;
+    setTrack(trackSid: string | null): void;
+    start(): Promise<void>;
+    get subscribed(): boolean | null;
+    get transcriptionOutput(): TextOutput | null;
+    unsetTrack(): void;
+    waitForReady(): Promise<void>;
+}
+
+// @public
+interface TranslationRoomOptions {
+    audioInput?: TranslationAudioInputOptions | boolean;
+    audioOutput?: TranslationAudioOutputOptions | boolean;
+    closeOnDisconnect?: boolean;
+    participantIdentity?: string;
+    participantKinds?: ParticipantKind[];
+    textOutput?: TranslationTextOutputOptions | boolean;
+    track?: string;
+}
+
+// @public
+class TranslationSession<UserData = unknown> extends EventEmitter_2<TranslationSessionEventMap> {
+    constructor(options: TranslationSessionOptions<UserData>);
+    close(): Promise<void>;
+    // @internal
+    _closeSoon(reason: CloseReason): void;
+    readonly input: AgentInput;
+    readonly model: TranslationModel;
+    readonly output: AgentOutput;
+    get roomIO(): TranslationRoomIO | null;
+    setTargetLanguage(language: string): void;
+    shutdown(): void;
+    start(options?: TranslationSessionStartOptions): Promise<void>;
+    get userData(): UserData;
+    set userData(value: UserData);
+    get userState(): UserState;
+}
+
+// @public
+type TranslationSessionCallbacks = {
+    user_state_changed: (event: UserStateChangedEvent) => void;
+    user_input_transcribed: (event: UserInputTranscribedEvent) => void;
+    translation_transcribed: (event: TranslationTranscribedEvent) => void;
+    error: (event: TranslationErrorEvent) => void;
+    close: (event: CloseEvent_2) => void;
+};
+
+// @public
+type TranslationSessionEventMap = {
+    [K in keyof TranslationSessionCallbacks]: Parameters<TranslationSessionCallbacks[K]>;
+};
+
+// @public
+interface TranslationSessionOptions<UserData> {
+    model: TranslationModel;
+    outputSegmentTimeout?: number;
+    userData?: UserData;
+}
+
+// @public
+interface TranslationSessionStartOptions {
+    room?: Room;
+    roomOptions?: TranslationRoomOptions;
+}
+
+// @public
+interface TranslationTextOutputOptions {
+    jsonFormat?: boolean;
+    nextInChain?: TextOutput;
+    syncTranscription?: boolean;
+    transcriptionSpeedFactor?: number;
+}
+
+// @public
+interface TranslationTranscribedEvent {
+    createdAt: number;
+    isFinal: boolean;
+    language: string | null;
+    transcript: string;
+    type: 'translation_transcribed';
 }
 
 // Warning: (ae-forgotten-export) The symbol "TTS_base" needs to be exported by the entry point index.d.ts
@@ -9363,6 +9758,7 @@ declare namespace tts_2 {
         XaiTTSModels,
         FishAudioModels,
         AssemblyAIModels,
+        GoogleTTSModels,
         CartesiaOptions_2 as CartesiaOptions,
         DeepgramTTSOptions,
         RimeOptions,
@@ -9370,6 +9766,7 @@ declare namespace tts_2 {
         XaiTTSOptions,
         FishAudioOptions,
         AssemblyAIOptions_2 as AssemblyAIOptions,
+        GoogleTTSOptions,
         TTSModels,
         ModelWithVoice,
         TTSOptions,
@@ -9447,7 +9844,7 @@ export type TTSMetrics = {
 };
 
 // @public (undocumented)
-type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | AnyString;
+type TTSModels = CartesiaModels_2 | DeepgramTTSModels | RimeModels | InworldModels | XaiTTSModels | FishAudioModels | AssemblyAIModels | GoogleTTSModels | AnyString;
 
 // @public (undocumented)
 export type TTSModelUsage = {
@@ -9461,7 +9858,7 @@ export type TTSModelUsage = {
 };
 
 // @public (undocumented)
-type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : Record<string, unknown>;
+type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : TModel extends GoogleTTSModels ? GoogleTTSOptions : Record<string, unknown>;
 
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
@@ -9592,6 +9989,7 @@ export class UnexpectedModelBehavior extends Error {
 function uploadSessionReport(options: ObservabilityEndpoint & {
     agentName: string;
     report: SessionReport;
+    tagger?: Tagger;
     metadata?: Attributes;
 }): Promise<void>;
 
@@ -10255,9 +10653,9 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 
 // Warnings were encountered during analysis:
 //
-// src/_exceptions.ts:90:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
-// src/_exceptions.ts:128:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:348:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:152:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:425:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
@@ -10265,13 +10663,13 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:413:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1090:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1857:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1857:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1857:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:428:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1110:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1881:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1881:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1881:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
-// src/voice/room_io/_output.ts:183:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
+// src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 
 ```

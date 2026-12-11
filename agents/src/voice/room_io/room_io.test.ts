@@ -131,7 +131,7 @@ describe('RoomIO agent state attributes', () => {
         newState: 'speaking',
       });
       await vi.waitFor(() => {
-        expect(errorSpy).toHaveBeenCalledWith(error, 'Failed to update agent state attributes');
+        expect(errorSpy).toHaveBeenCalledWith({ error }, 'failed to update agent state attributes');
       });
 
       session.emit(AgentSessionEventTypes.AgentStateChanged, {

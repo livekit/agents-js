@@ -40,9 +40,12 @@ import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import FormData from 'form-data';
 import { AccessToken } from 'livekit-server-sdk';
 import fs from 'node:fs/promises';
+import { getWorkerToken, observabilityToken } from '../job_token.js';
 import type { ChatItem } from '../llm/index.js';
 import { enableOtelLogging, log } from '../log.js';
+import { tryLog } from '../log_core.js';
 import { filterZeroValues } from '../metrics/model_usage.js';
+import type { Tagger } from '../observability.js';
 import { encodeChatItem } from '../proto.js';
 import {
   ATTRIBUTE_REDACTION_ENABLED,
@@ -397,7 +400,7 @@ function setupCloudMetrics(
 
   const exporter = new UploadGateMetricExporter({
     url: `${observabilityUrl}/observability/metrics/otlp/v0`,
-    headers,
+    headers: cloudExporterHeaders(headers),
     compression: CompressionAlgorithm.GZIP,
     temporalityPreference: AggregationTemporality.DELTA,
   });
@@ -427,7 +430,9 @@ function setupCloudMetrics(
       cloudMeterProvider = undefined;
       // the pending export keeps the loop alive, so the shutdown completes before exit
       void ownedProvider?.shutdown({ timeoutMillis: 10_000 }).catch((error: unknown) => {
-        console.error('Failed to shut down cloud metrics:', error);
+        const logger = tryLog();
+        if (logger) logger.error({ error }, 'failed to shut down cloud metrics');
+        else console.error('failed to shut down cloud metrics');
       });
     });
   }
@@ -453,9 +458,7 @@ function installPIIRedaction(
     // fallback: OpenTelemetry 2.x removed it, and attaching to an integrator's provider
     // without being handed a registrar is not ours to do
     console.warn(
-      'Unable to install LiveKit PII redaction on the custom tracer provider, so its ' +
-        'exporters may receive conversational content. Pass registerSpanProcessor to ' +
-        'setTracerProvider, or set OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false.',
+      'unable to install LiveKit PII redaction on the custom tracer provider, so its exporters may receive conversational content. Pass registerSpanProcessor to setTracerProvider, or set OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false',
     );
     return;
   }
@@ -543,17 +546,14 @@ export function setTracerProvider(
       registerSpanProcessor(new MetadataSpanProcessor(options.metadata));
     } else {
       console.warn(
-        'Unable to register LiveKit span metadata on the custom tracer provider. ' +
-          'Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x.',
+        'unable to register LiveKit span metadata on the custom tracer provider. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
       );
     }
   }
 
   if (options?.createCloudSpanProcessor && !registerSpanProcessor) {
     console.warn(
-      'Ignoring createCloudSpanProcessor because the custom tracer provider has no way to ' +
-        'register span processors. Pass registerSpanProcessor to setTracerProvider when using ' +
-        'OpenTelemetry 2.x.',
+      'ignoring createCloudSpanProcessor because the custom tracer provider has no way to register span processors. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
     );
   }
 
@@ -582,7 +582,20 @@ interface PreparedCloudPipeline {
 
 let preparedCloud: PreparedCloudPipeline | undefined;
 
+/**
+ * The headers option of a cloud exporter. In token mode the job renews its token while it runs,
+ * so the exporter gets the current one for each request.
+ */
+function cloudExporterHeaders(
+  headers: Record<string, string>,
+): Record<string, string> | (() => Promise<Record<string, string>>) {
+  return getWorkerToken() ? cloudAuthHeaders : headers;
+}
+
 async function cloudAuthHeaders(): Promise<Record<string, string>> {
+  // token mode: the job's current token
+  if (getWorkerToken()) return { Authorization: `Bearer ${observabilityToken()}` };
+
   const apiKey = process.env.LIVEKIT_API_KEY;
   const apiSecret = process.env.LIVEKIT_API_SECRET;
   if (!apiKey || !apiSecret) {
@@ -650,11 +663,12 @@ export async function prepareCloudTracer(
   }
   if (!(current instanceof ProxyTracerProvider)) return; // the user's provider records
 
-  const headers = await cloudAuthHeaders();
+  // token mode: the exporter asks for the job's current token on each request
+  const headers = getWorkerToken() ? {} : await cloudAuthHeaders();
   const gate = new JobSpanGateExporter(
     new UploadGateTraceExporter({
       url: `${observabilityUrl}/observability/traces/otlp/v0`,
-      headers,
+      headers: cloudExporterHeaders(headers),
       compression: CompressionAlgorithm.GZIP,
     }),
   );
@@ -746,7 +760,8 @@ export async function setupCloudTracer(
   const observabilityUrl = resolveObservabilityUrl(options);
 
   try {
-    const headers = await cloudAuthHeaders();
+    // token mode: the exporters ask for the job's current token on each request
+    const headers = getWorkerToken() ? {} : await cloudAuthHeaders();
     const baseMetadata = cloudBaseMetadata(roomId, jobId, agentName);
     const cloudAgentId = baseMetadata[ATTR_CLOUD_AGENT_ID] as string | undefined;
     const deploymentId = baseMetadata[ATTR_DEPLOYMENT_ID] as string | undefined;
@@ -787,7 +802,7 @@ export async function setupCloudTracer(
       const createCloudExporter = () =>
         new UploadGateTraceExporter({
           url,
-          headers,
+          headers: cloudExporterHeaders(headers),
           compression: CompressionAlgorithm.GZIP,
         });
 
@@ -823,9 +838,7 @@ export async function setupCloudTracer(
 
         if (!config) {
           console.warn(
-            'LiveKit Cloud tracing is disabled because the custom tracer provider cannot register ' +
-              'additional span processors. Pass registerSpanProcessor to setTracerProvider when ' +
-              'using OpenTelemetry 2.x.',
+            'LiveKit Cloud tracing is disabled because the custom tracer provider cannot register additional span processors. Pass registerSpanProcessor to setTracerProvider when using OpenTelemetry 2.x',
           );
         } else {
           const cloudExporterOptions: CloudSpanProcessorOptions = {
@@ -861,7 +874,9 @@ export async function setupCloudTracer(
       enableOtelLogging();
     }
   } catch (error) {
-    console.error('Failed to setup cloud tracer:', error);
+    const logger = tryLog();
+    if (logger) logger.error({ error }, 'failed to set up cloud tracing');
+    else console.error('failed to set up cloud tracing');
     throw error;
   }
 }
@@ -1034,6 +1049,19 @@ export function serializeSessionOptions(
   return serializeOptionValue(options) as Record<string, unknown>;
 }
 
+function compareUnicodeCodePoints(left: string, right: string): number {
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const leftCodePoint = left.codePointAt(index)!;
+    const rightCodePoint = right.codePointAt(index)!;
+    if (leftCodePoint !== rightCodePoint) {
+      return leftCodePoint - rightCodePoint;
+    }
+    index += leftCodePoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+
 /**
  * Upload session report to LiveKit Cloud observability.
  * @param options - Configuration with agentName, observabilityUrl, and report
@@ -1042,10 +1070,11 @@ export async function uploadSessionReport(
   options: ObservabilityEndpoint & {
     agentName: string;
     report: SessionReport;
+    tagger?: Tagger;
     metadata?: Attributes;
   },
 ): Promise<void> {
-  const { agentName, report } = options;
+  const { agentName, report, tagger } = options;
   const observabilityUrl = resolveObservabilityUrl(options);
   const metadata = options.metadata ?? {};
 
@@ -1084,6 +1113,9 @@ export async function uploadSessionReport(
   };
 
   const usage = report.modelUsage?.map(filterZeroValues) || null;
+  // Match Python's Unicode code point order.
+  const tags = tagger ? [...tagger.tags].sort(compareUnicodeCodePoints) : [];
+  const reason = tagger?.outcomeReason;
 
   logRecords.push({
     body: 'session report',
@@ -1092,6 +1124,7 @@ export async function uploadSessionReport(
       ...commonAttrs,
       'session.options': serializeSessionOptions(report.options),
       'session.report_timestamp': report.timestamp,
+      ...(tags.length > 0 ? { 'session.tags': tags } : {}),
       agent_name: agentName,
       sdk_version: version,
       usage,
@@ -1141,6 +1174,52 @@ export async function uploadSessionReport(
     return;
   }
 
+  const outcome = tags.includes('lk.success')
+    ? 'success'
+    : tags.includes('lk.fail')
+      ? 'fail'
+      : undefined;
+  if (outcome) {
+    const evaluationExporter = new SimpleOTLPHttpLogExporter({
+      observabilityUrl,
+      resourceAttributes: {
+        room_id: report.roomId,
+        job_id: report.jobId,
+      },
+      scopeName: 'evaluations',
+      scopeAttributes: {
+        room_id: report.roomId,
+        job_id: report.jobId,
+        room: report.room,
+        ...metadata,
+      },
+    });
+    const isFail = outcome === 'fail';
+    try {
+      await evaluationExporter.export([
+        {
+          body: 'outcome',
+          timestampMs: report.timestamp,
+          attributes: {
+            outcome: reason ? { outcome, reason } : { outcome },
+            room_id: report.roomId,
+            job_id: report.jobId,
+            'logger.name': 'evaluations',
+            ...metadata,
+          },
+          severityNumber: isFail ? SeverityNumber.ERROR : SeverityNumber.UNSPECIFIED,
+          severityText: isFail ? 'error' : 'unspecified',
+        },
+      ]);
+    } catch (error) {
+      // the outcome is optional; the recording upload below does not depend on it
+      log().error({ error }, 'failed to upload the session outcome');
+    }
+    if (uploadGate.disabled) {
+      return;
+    }
+  }
+
   const hasAudio = Boolean(
     report.options.recordingOptions.audio &&
       report.audioRecordingPath &&
@@ -1152,16 +1231,20 @@ export async function uploadSessionReport(
     return;
   }
 
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  // token mode: the job's current token
+  let jwt = getWorkerToken() ? observabilityToken() : undefined;
+  if (!jwt) {
+    const apiKey = process.env.LIVEKIT_API_KEY;
+    const apiSecret = process.env.LIVEKIT_API_SECRET;
 
-  if (!apiKey || !apiSecret) {
-    throw new Error('LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be set for session upload');
+    if (!apiKey || !apiSecret) {
+      throw new Error('LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be set for session upload');
+    }
+
+    const token = new AccessToken(apiKey, apiSecret, { ttl: '6h' });
+    token.addObservabilityGrant({ write: true });
+    jwt = await token.toJwt();
   }
-
-  const token = new AccessToken(apiKey, apiSecret, { ttl: '6h' });
-  token.addObservabilityGrant({ write: true });
-  const jwt = await token.toJwt();
 
   const audioStartTime = report.audioRecordingStartedAt ?? 0;
   const headerMsg = new MetricsRecordingHeader({
@@ -1198,10 +1281,8 @@ export async function uploadSessionReport(
     try {
       audioBytes = await fs.readFile(report.audioRecordingPath);
     } catch (error) {
-      log().warn(
-        { error, path: report.audioRecordingPath },
-        'failed to read audio recording for session report upload, uploading without the audio part',
-      );
+      log().warn('failed to read audio recording; uploading the session report without audio');
+      log().debug({ error, path: report.audioRecordingPath }, 'failed to read audio recording');
     }
   }
 

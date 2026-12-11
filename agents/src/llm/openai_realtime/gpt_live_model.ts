@@ -10,6 +10,7 @@ import { APIConnectionError, APIError, APITimeoutError } from '../../_exceptions
 import { AudioByteStream } from '../../audio.js';
 import { log } from '../../log.js';
 import type * as metrics from '../../metrics/index.js';
+import { ATTR_LK_ERROR } from '../../telemetry/trace_types.js';
 import {
   type APIConnectOptions,
   DEFAULT_API_CONNECT_OPTIONS,
@@ -297,7 +298,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
     this.mainTask = Promise.resolve()
       .then(() => this.main())
       .catch((error) => {
-        this.logger.error({ 'lk.pii.error': error }, 'GPT-Live session failed');
+        this.logger.error({ [ATTR_LK_ERROR]: error }, 'GPT-Live session failed');
       });
   }
 
@@ -606,7 +607,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
         }
       } catch (error) {
         if (error instanceof APIError && !error.retryable) done.resolve(error);
-        else this.logger.error({ 'lk.pii.error': error }, 'Failed to handle GPT-Live event');
+        else this.logger.error({ [ATTR_LK_ERROR]: error }, 'failed to handle GPT-Live event');
       }
     });
     try {
@@ -692,7 +693,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
       case 'error': {
         const error = event.error ?? {};
         const recoverable = !this.isFatalError(error);
-        this.logger.error({ 'lk.pii.error': error }, 'GPT-Live returned an error');
+        this.logger.error({ [ATTR_LK_ERROR]: error }, 'GPT-Live returned an error');
         const apiError = new APIError('GPT-Live returned an error', {
           retryable: recoverable,
         });
@@ -819,7 +820,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
           {
             type: event.type,
             'lk.pii.delegation_id': delegationId,
-            'lk.pii.error': event.response?.error,
+            [ATTR_LK_ERROR]: event.response?.error,
             'lk.pii.incomplete_details': event.response?.incomplete_details,
           },
           'GPT-Live backend response did not complete',

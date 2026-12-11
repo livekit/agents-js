@@ -15,6 +15,7 @@ import { AudioByteStream } from '../../audio.js';
 import { log } from '../../log.js';
 import type * as metrics from '../../metrics/index.js';
 import * as stream from '../../stream/index.js';
+import { ATTR_ERROR_TYPE, ATTR_LK_ERROR, ATTR_LK_ERRORS } from '../../telemetry/trace_types.js';
 import type { APIConnectOptions } from '../../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import {
@@ -143,9 +144,12 @@ const AZURE_DEFAULT_TURN_DETECTION: api_proto.TurnDetectionType = {
 };
 
 const DEFAULT_MAX_SESSION_DURATION = 20 * 60 * 1000; // 20 minutes
+const DEFAULT_MODEL = 'gpt-realtime-2.1';
+// Azure selects the model by deployment, so preserve its existing session label.
+const AZURE_DEFAULT_MODEL = 'gpt-realtime';
 
 const DEFAULT_REALTIME_MODEL_OPTIONS = {
-  model: 'gpt-realtime',
+  model: DEFAULT_MODEL,
   voice: 'marin',
   inputAudioTranscription: DEFAULT_INPUT_AUDIO_TRANSCRIPTION,
   inputAudioNoiseReduction: undefined as api_proto.NoiseReduction | undefined,
@@ -185,7 +189,9 @@ export class RealtimeModel extends llm.RealtimeModel {
 
   constructor(
     options: {
+      /** Realtime model name. Defaults to "gpt-realtime-2.1" for OpenAI; Azure keeps "gpt-realtime" because the deployment selects the model. */
       model?: string;
+      /** Reasoning configuration for reasoning-capable models such as "gpt-realtime-2.1". */
       reasoning?: api_proto.Reasoning;
       voice?: string;
       /** @deprecated Unused in GA API (v1). Temperature is no longer supported. */
@@ -256,7 +262,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       baseURL: options.baseURL || process.env.OPENAI_BASE_URL || BASE_URL,
       apiKey,
       isAzure,
-      model: options.model || DEFAULT_REALTIME_MODEL_OPTIONS.model,
+      model: options.model ?? (isAzure ? AZURE_DEFAULT_MODEL : DEFAULT_MODEL),
       modalities,
     };
   }
@@ -321,8 +327,11 @@ export class RealtimeModel extends llm.RealtimeModel {
     apiVersion = apiVersion || process.env.OPENAI_API_VERSION;
     if (apiVersion) {
       log().warn(
-        'The `apiVersion` parameter for Azure OpenAI Realtime is deprecated and will be removed on April 30, 2026. ' +
-          'Please use the newer Azure OpenAI Realtime API without specifying an API version.',
+        {
+          removalDate: '2026-04-30',
+          hint: 'use the newer Azure OpenAI Realtime API without specifying an API version',
+        },
+        'apiVersion for Azure OpenAI Realtime is deprecated',
       );
     }
 
@@ -538,7 +547,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       // A later updateChatCtx with the same context waits for this one and then finds nothing new.
       // It sends items again only if this call times out or the server rejects an item.
       void this.updateChatCtx(options.chatCtx).catch((error) => {
-        this.#logger.error(error, 'failed to apply the initial chat context');
+        this.#logger.error({ error }, 'failed to apply the initial chat context');
       });
     }
   }
@@ -635,7 +644,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (blockingErrors.length > 0) {
         this.#logger.error(
           { issues: validation.issues, blockingErrors },
-          'Invalid chat context supplied to updateChatCtx',
+          'invalid chat context supplied to updateChatCtx',
         );
         throw new Error(
           `Invalid chat context: ${validation.errors} errors, ${validation.warnings} warnings`,
@@ -644,7 +653,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (timestampOrderIssue) {
         this.#logger.warn(
           { timestampOrderIssue },
-          'Proceeding with non-monotonic createdAt ordering in realtime chat context',
+          'proceeding with non-monotonic createdAt ordering in realtime chat context',
         );
       }
       if (lkOaiDebug > 0 && validation.warnings > 0) {
@@ -653,7 +662,7 @@ export class RealtimeSession extends llm.RealtimeSession {
             warnings: validation.warnings,
             issues: validation.issues,
           },
-          'Chat context warnings detected before realtime update',
+          'chat context warnings detected before realtime update',
         );
       }
 
@@ -730,8 +739,11 @@ export class RealtimeSession extends llm.RealtimeSession {
         const rejected = results.filter((result) => result.status === 'rejected');
         if (rejected.length > 0) {
           this.#logger.warn(
-            { errors: rejected.map((result) => String(result.reason)) },
-            `${this.oaiRealtimeModel.label()} rejected part of a chat context update`,
+            {
+              modelLabel: this.oaiRealtimeModel.label(),
+              [ATTR_LK_ERRORS]: rejected.map((result) => String(result.reason)),
+            },
+            'realtime provider rejected part of a chat context update',
           );
         }
       } finally {
@@ -741,9 +753,6 @@ export class RealtimeSession extends llm.RealtimeSession {
           timeoutController.abort();
         }
       }
-    } catch (e) {
-      this.#logger.error((e as Error).message);
-      throw e;
     } finally {
       unlock();
     }
@@ -1125,7 +1134,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     if (!this.currentGeneration._doneFut.done) {
       this.currentGeneration._doneFut.resolve();
     }
-    this.#logger.warn(`In-progress generation discarded due to ${reason}`);
+    this.#logger.warn({ reason }, 'discarded in-progress generation');
     this.currentGeneration = undefined;
   }
 
@@ -1173,7 +1182,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     });
 
     if (lkOaiDebug) {
-      this.#logger.debug(`Connecting to OpenAI Realtime API at ${url}`);
+      this.#logger.debug({ url }, 'connecting to OpenAI Realtime API');
     }
 
     return new Promise((resolve, reject) => {
@@ -1235,7 +1244,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         {
           maxSessionDuration: this._options.maxSessionDuration,
         },
-        'Reconnecting to OpenAI Realtime API',
+        'reconnecting to OpenAI Realtime API',
       );
 
       this.rejectResponseCreatedFutures('Session reconnected');
@@ -1329,7 +1338,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         });
       }
 
-      this.#logger.debug('Reconnected to OpenAI Realtime API');
+      this.#logger.debug('reconnected to OpenAI Realtime API');
 
       this.emit('session_reconnected', {} as llm.RealtimeSessionReconnectedEvent);
     };
@@ -1338,7 +1347,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     try {
       while (!this.#closed && !signal.aborted) {
         try {
-          this.#logger.debug('Creating WebSocket connection to OpenAI Realtime API');
+          this.#logger.debug('creating WebSocket connection to OpenAI Realtime API');
           wsConn = await this.createWsConn();
           if (signal.aborted) break;
 
@@ -1380,12 +1389,8 @@ export class RealtimeSession extends llm.RealtimeSession {
               ? DEFAULT_FIRST_RETRY_INTERVAL_MS
               : this._options.connOptions.retryIntervalMs;
           this.#logger.warn(
-            {
-              attempt: numRetries,
-              maxRetries,
-              error,
-            },
-            `OpenAI Realtime API connection failed, retrying in ${retryInterval / 1000}s`,
+            { attempt: numRetries, maxRetries, error, retryIntervalMs: retryInterval },
+            'OpenAI Realtime API connection failed; retrying',
           );
 
           await delay(retryInterval, { signal });
@@ -1554,7 +1559,7 @@ export class RealtimeSession extends llm.RealtimeSession {
             break;
           default:
             if (lkOaiDebug) {
-              this.#logger.debug(`unhandled event: ${event.type}`);
+              this.#logger.debug({ eventType: event.type }, 'ignored an unhandled realtime event');
             }
             break;
         }
@@ -1569,7 +1574,7 @@ export class RealtimeSession extends llm.RealtimeSession {
             error,
             'lk.pii.event': event,
           },
-          'Failed to handle OpenAI Realtime API event',
+          'failed to handle OpenAI Realtime API event',
         );
       }
     };
@@ -1809,7 +1814,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       // the server can anchor to an item it is no longer tracking; append at the tail instead
       this.#logger.warn(
         { itemId: event.item.id, previousItemId },
-        'Realtime API placed a chat history item after an unknown item; appended it instead',
+        'realtime API placed a chat history item after an unknown item; appended it instead',
       );
       previousItemId = this.remoteChatCtx.toChatCtx().items.at(-1)?.id;
     }
@@ -1923,7 +1928,11 @@ export class RealtimeSession extends llm.RealtimeSession {
     event: api_proto.ConversationItemInputAudioTranscriptionFailedEvent,
   ): void {
     this.#logger.error(
-      { error: event.error },
+      {
+        errorCode: event.error.code,
+        [ATTR_ERROR_TYPE]: event.error.type,
+        [ATTR_LK_ERROR]: event.error.message,
+      },
       'OpenAI Realtime API failed to transcribe input audio',
     );
     this.finalizePartialOnTranscriptionFailure(event.item_id, event.content_index ?? 0);
@@ -1952,13 +1961,16 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     const itemGeneration = this.currentGeneration.messages.get(itemId);
     if (!itemGeneration) {
-      this.#logger.warn(`itemGeneration not found for itemId=${itemId}`);
+      this.#logger.warn(
+        { itemId },
+        'skipping text response for an unknown realtime conversation item',
+      );
       return;
     }
 
     const isTextType = itemType === 'text' || itemType === 'output_text';
     if (isTextType && this.oaiRealtimeModel.capabilities.audioOutput) {
-      this.#logger.warn('Text response received from OpenAI Realtime API in audio modality.');
+      this.#logger.warn('text response received from OpenAI Realtime API in audio modality');
     }
 
     if (!itemGeneration.modalities.done) {
@@ -2170,7 +2182,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       {
         messageCount: this.currentGeneration.messages.size,
       },
-      'Closing generation channels in handleResponseDone',
+      'closing generation channels in handleResponseDone',
     );
 
     for (const generation of this.currentGeneration.messages.values()) {
@@ -2279,10 +2291,10 @@ export class RealtimeSession extends llm.RealtimeSession {
           eventResponseStatusType: statusType,
           eventResponseStatusReason: statusReason,
         },
-        `OpenAI Realtime API response done but not complete with status: ${event.response.status} (type=${statusType}, reason=${statusReason})`,
+        'OpenAI Realtime API response ended before completion',
       );
     } else {
-      this.#logger.debug({ eventResponseStatus: event.response.status }, 'Unknown response status');
+      this.#logger.debug({ eventResponseStatus: event.response.status }, 'unknown response status');
     }
   }
 
@@ -2305,7 +2317,14 @@ export class RealtimeSession extends llm.RealtimeSession {
     if (event.error.message.startsWith('Cancellation failed')) {
       return;
     }
-    this.#logger.error({ error: event.error }, 'OpenAI Realtime API returned an error');
+    this.#logger.error(
+      {
+        errorCode: event.error.code,
+        [ATTR_ERROR_TYPE]: event.error.type,
+        [ATTR_LK_ERROR]: event.error.message,
+      },
+      'OpenAI Realtime API returned an error',
+    );
 
     if (eventId) {
       const handle = this.responseCreatedFutures[eventId];
@@ -2466,11 +2485,11 @@ export async function livekitItemToOpenAIItem(item: llm.ChatItem): Promise<api_p
 
           const serialized = await llm.serializeImage(c);
           if (serialized.externalUrl) {
-            log().warn('External URL is not supported for input_image in realtime API');
+            log().warn('external URL is not supported for input_image in realtime API');
             continue;
           }
           if (!serialized.base64Data) {
-            log().warn('Serialized image has no data bytes');
+            log().warn('serialized image has no data bytes');
             continue;
           }
           contentList.push({
