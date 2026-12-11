@@ -1609,12 +1609,30 @@ export class RealtimeSession extends llm.RealtimeSession {
         ...(recycleTask ? [recycleTask.result] : []),
       ]);
 
-      const currentGeneration = this.currentGeneration;
-      if (waitReconnectTask?.done && currentGeneration) {
+      if (waitReconnectTask?.done) {
+        let currentGeneration = this.currentGeneration;
         if (currentGeneration instanceof DiscardedGeneration) {
           this.currentGeneration = undefined;
-        } else {
-          await waitUntilAborted(currentGeneration._doneFut.await, sessionSignal);
+          currentGeneration = undefined;
+        }
+
+        // A response created during the wait replaces the awaited one, and a connection that
+        // ends never finishes it, so watch the socket too.
+        while (
+          currentGeneration &&
+          !(currentGeneration instanceof DiscardedGeneration) &&
+          !currentGeneration._doneFut.done
+        ) {
+          const endedTask = await Promise.race([
+            currentGeneration._doneFut.await.then(() => undefined),
+            wsTask.result.then((taskResult) => {
+              if (taskResult instanceof Error) throw taskResult;
+              return wsTask;
+            }),
+            sendTask.result.then(() => sendTask),
+          ]);
+          if (endedTask) break;
+          currentGeneration = this.currentGeneration;
         }
       }
 
