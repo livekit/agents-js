@@ -357,14 +357,11 @@ export class SpeechStream extends stt.SpeechStream {
       try {
         while (!this.closed) {
           const result = await this.input.next({ signal: attemptSignal });
-
-          if (result.done) break;
-
-          const data = result.value;
+          if (attemptSignal.aborted) break;
           const frames =
-            data === SpeechStream.FLUSH_SENTINEL
+            result.done || result.value === SpeechStream.FLUSH_SENTINEL
               ? stream.flush()
-              : stream.write(data.data.buffer as ArrayBuffer);
+              : stream.write(result.value.data.buffer as ArrayBuffer);
 
           for await (const frame of frames) {
             const frameDuration = frame.samplesPerChannel / frame.sampleRate;
@@ -378,6 +375,8 @@ export class SpeechStream extends stt.SpeechStream {
             ).toString('base64');
             ws.send(JSON.stringify({ audioChunk: { content: b64 } }));
           }
+
+          if (result.done) break;
         }
       } catch (error) {
         if (!attemptSignal.aborted) throw error;
