@@ -90,14 +90,15 @@ function mockClient() {
       },
     }),
   );
-  return {
-    client: {
-      baseURL: 'https://gateway.vlm.run/openai',
-      chat: { completions: { create } },
-      models: { list: vi.fn() },
-    } as unknown as OpenAI,
-    create,
+  const client = {
+    baseURL: 'https://gateway.vlm.run/openai',
+    chat: { completions: { create } },
+    models: { list: vi.fn() },
+    withOptions() {
+      return { ...this };
+    },
   };
+  return { client: client as unknown as OpenAI, create };
 }
 
 async function runWithOptions(
@@ -241,6 +242,57 @@ describe('VLM Run LLM', () => {
     const messages = await messagesSent(chatCtx);
     expect(messages.map((message) => message.role)).toEqual(['system', 'user']);
   });
+
+  it.each([false, true])(
+    'keeps managed instructions in the preamble unless preceded by conversation=%s',
+    async (withConversation) => {
+      const agent = new voice.Agent({ instructions: 'Confirm the date before booking.' });
+      const model = new LLM();
+      const session = new voice.AgentSession({ llm: model, turnHandling: { turnDetection: null } });
+      await session.start({ agent });
+      try {
+        const chatCtx = agent.chatCtx.copy();
+        const preamble = new llm.ChatMessage({
+          role: 'system',
+          content: ['The office closes at six.', llm.createImageContent({ image: PIXEL })],
+        });
+        const leadingItems = [preamble];
+        if (withConversation) {
+          leadingItems.push(new llm.ChatMessage({ role: 'user', content: 'Book a meeting.' }));
+        }
+        chatCtx.items.unshift(...leadingItems);
+        await agent.updateChatCtx(chatCtx);
+
+        const messages = await messagesSent(agent.chatCtx.copy());
+        const text = withConversation
+          ? 'The office closes at six.'
+          : 'The office closes at six.\nConfirm the date before booking.';
+        expect(messages[0]).toEqual({
+          role: 'system',
+          content: [
+            { type: 'image_url', image_url: expect.objectContaining({ url: PIXEL }) },
+            { type: 'text', text },
+          ],
+        });
+        expect(messages.slice(1)).toEqual(
+          withConversation
+            ? [
+                { role: 'user', content: 'Book a meeting.' },
+                {
+                  role: 'user',
+                  content:
+                    'New instructions received. Apply them carefully: Confirm the date before booking.',
+                },
+              ]
+            : [{ role: 'user', content: '(empty)' }],
+        );
+        expect(preamble.content).toHaveLength(2);
+      } finally {
+        await session.close();
+        await model.aclose();
+      }
+    },
+  );
 
   it('keeps later instructions in their conversation position', async () => {
     const chatCtx = new llm.ChatContext();
@@ -414,6 +466,34 @@ describe('VLM Run LLM', () => {
           error: expect.objectContaining({ statusCode: 429, retryAfterMs: seconds * 1000 }),
         }),
       );
+    } finally {
+      await model.aclose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets the SDK retry a timeout before response headers', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockImplementationOnce(
+      async (_input, init) =>
+        new Promise((_, reject) => {
+          const signal = init!.signal!;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    const model = new LLM({ maxRetries: 1 });
+    const onError = vi.fn();
+    model.on('error', onError);
+    try {
+      const request = runWithOptions(model, { timeoutMs: 25, maxRetry: 0, retryIntervalMs: 0 });
+      await vi.advanceTimersByTimeAsync(24);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);
+      await request;
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(requests).toHaveLength(1);
+      expect(onError).not.toHaveBeenCalled();
     } finally {
       await model.aclose();
       vi.useRealTimers();

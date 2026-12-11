@@ -450,8 +450,8 @@ export class LLMStream extends llm.LLMStream {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
     let retryable = true;
-    const readController =
-      this.streamReadTimeoutMs === undefined ? undefined : new AbortController();
+    let readTimer: NodeJS.Timeout | undefined;
+    let readError: APITimeoutError | undefined;
     this.toolCallId = this.fncName = this.fncRawArguments = this.toolIndex = undefined;
     this.toolExtra = undefined;
 
@@ -538,71 +538,76 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
-      // The SDK request timeout stops at the headers, even before a non-2xx body is read.
-      const readTimer = readController
-        ? setTimeout(() => readController.abort(), this.streamReadTimeoutMs)
-        : undefined;
-      try {
-        const stream = await this.client.chat.completions.create(requestBody, {
-          headers: extraHeaders,
-          query: extraQuery,
-          timeout: this.connOptions.timeoutMs,
-          signal: readController
-            ? AbortSignal.any([this.abortController.signal, readController.signal])
-            : this.abortController.signal,
-        });
+      let client = this.client;
+      const readTimeoutMs = this.streamReadTimeoutMs;
+      if (readTimeoutMs !== undefined) {
+        client = client.withOptions({});
+        // The SDK owns the timeout until headers arrive. Use its per-attempt
+        // controller for the body, which the SDK may read before create() returns.
+        client.fetchWithTimeout = async (url, init, timeout, controller) => {
+          clearTimeout(readTimer);
+          readError = undefined;
+          const response = await this.client.fetchWithTimeout(url, init, timeout, controller);
+          readTimer = setTimeout(() => {
+            readError = new APITimeoutError({ options: { retryable } });
+            controller.abort();
+          }, readTimeoutMs);
+          return response;
+        };
+      }
 
-        if (this.abortController.signal.aborted) {
-          return;
+      const stream = await client.chat.completions.create(requestBody, {
+        headers: extraHeaders,
+        query: extraQuery,
+        timeout: this.connOptions.timeoutMs,
+        signal: this.abortController.signal,
+      });
+
+      if (this.abortController.signal.aborted) {
+        return;
+      }
+
+      const thinkingFilter = new ThinkingTokenFilter(
+        ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
+      );
+
+      readTimer?.refresh();
+      for await (const chunk of stream) {
+        if (this.abortController.signal.aborted || readError) {
+          break;
         }
-
-        const thinkingFilter = new ThinkingTokenFilter(
-          ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
-        );
-
         readTimer?.refresh();
-        for await (const chunk of stream) {
-          if (this.abortController.signal.aborted || readController?.signal.aborted) {
-            break;
-          }
-          readTimer?.refresh();
 
-          for (const choice of chunk.choices) {
-            const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
-            if (chatChunk) {
-              if (llm.hasResponse(chatChunk)) {
-                retryable = false;
-              }
-              this.queue.put(chatChunk);
+        for (const choice of chunk.choices) {
+          const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
+          if (chatChunk) {
+            if (llm.hasResponse(chatChunk)) {
+              retryable = false;
             }
-          }
-
-          if (chunk.usage) {
-            const usage = chunk.usage;
-            this.queue.put({
-              id: chunk.id,
-              usage: {
-                completionTokens: usage.completion_tokens || 0,
-                promptTokens: usage.prompt_tokens || 0,
-                promptCachedTokens: usage.prompt_tokens_details?.cached_tokens || 0,
-                reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
-                totalTokens: usage.total_tokens || 0,
-              },
-            });
+            this.queue.put(chatChunk);
           }
         }
-      } catch (error) {
-        if (!readController?.signal.aborted) throw error;
-      } finally {
-        clearTimeout(readTimer);
+
+        if (chunk.usage) {
+          const usage = chunk.usage;
+          this.queue.put({
+            id: chunk.id,
+            usage: {
+              completionTokens: usage.completion_tokens || 0,
+              promptTokens: usage.prompt_tokens || 0,
+              promptCachedTokens: usage.prompt_tokens_details?.cached_tokens || 0,
+              reasoningTokens: usage.completion_tokens_details?.reasoning_tokens || 0,
+              totalTokens: usage.total_tokens || 0,
+            },
+          });
+        }
       }
-      if (readController?.signal.aborted) {
-        throw new OpenAI.APIConnectionTimeoutError();
-      }
+      if (readError) throw readError;
     } catch (error) {
       if (this.abortController.signal.aborted) {
         return;
       }
+      if (readError) throw readError;
 
       // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
       const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
@@ -630,6 +635,8 @@ export class LLMStream extends llm.LLMStream {
           options: { retryable },
         });
       }
+    } finally {
+      clearTimeout(readTimer);
     }
   }
 

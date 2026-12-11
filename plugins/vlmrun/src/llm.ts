@@ -111,16 +111,28 @@ function checkSampling(model: string, options: Pick<LLMOptions, 'temperature' | 
 }
 
 function gatewayChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
-  let preambleAllowed = true;
   let preambleIndex = -1;
+  let lastWireIndex = -1;
   const items: llm.ChatItem[] = [];
 
   for (const item of chatCtx.items) {
     if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) {
-      if (preambleAllowed) {
-        preambleAllowed = false;
+      const preamble = items[preambleIndex];
+      if (lastWireIndex === -1) {
         preambleIndex = items.length;
+        lastWireIndex = preambleIndex;
         items.push(item);
+      } else if (
+        lastWireIndex === preambleIndex &&
+        preamble?.type === 'message' &&
+        item.role === 'system' &&
+        item.id === 'lk.agent_task.instructions'
+      ) {
+        // Agent.updateChatCtx refreshes the managed instruction in place.
+        items[preambleIndex] = llm.ChatMessage.create({
+          ...preamble,
+          content: [...preamble.content, ...item.content],
+        });
       } else {
         const content: llm.ChatContent[] = item.content.filter(
           (part) => typeof part !== 'string' && 'type' in part && part.type === 'image_content',
@@ -131,6 +143,7 @@ function gatewayChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
           );
         }
         if (content.length > 0) {
+          lastWireIndex = items.length;
           items.push(
             llm.ChatMessage.create({
               role: 'user',
@@ -145,7 +158,7 @@ function gatewayChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
     }
 
     if (['message', 'function_call', 'function_call_output'].includes(item.type)) {
-      preambleAllowed = false;
+      lastWireIndex = items.length;
     }
     items.push(item);
   }
