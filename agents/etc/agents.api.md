@@ -502,6 +502,7 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     _conversationItemAdded(item: ChatMessage | AgentHandoffItem): void;
     // (undocumented)
     get currentAgent(): Agent;
+    get currentSpeech(): SpeechHandle | undefined;
     // Warning: (ae-forgotten-export) The symbol "AgentSessionCallbacks" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -1833,9 +1834,11 @@ export abstract class AudioInput {
 
 // @public (undocumented)
 export abstract class AudioOutput extends EventEmitter_2 {
-    constructor(sampleRate?: number | undefined, nextInChain?: AudioOutput | undefined, capabilities?: AudioOutputCapabilities);
+    constructor(sampleRate?: number | undefined, nextInChain?: AudioOutput, capabilities?: AudioOutputCapabilities);
     // @internal
     abandonOpenSegment(): void;
+    // (undocumented)
+    protected attachNextListeners(next: AudioOutput | undefined): void;
     get canPause(): boolean;
     // (undocumented)
     protected readonly capabilities: AudioOutputCapabilities;
@@ -1843,6 +1846,8 @@ export abstract class AudioOutput extends EventEmitter_2 {
     get capturedPlayoutSegments(): number;
     captureFrame(_frame: AudioFrame): Promise<void>;
     abstract clearBuffer(): void;
+    // (undocumented)
+    protected detachNextListeners(next: AudioOutput | undefined): void;
     // (undocumented)
     static readonly EVENT_PLAYBACK_FINISHED = "playbackFinished";
     // (undocumented)
@@ -1852,11 +1857,19 @@ export abstract class AudioOutput extends EventEmitter_2 {
     // (undocumented)
     flush(): void;
     // (undocumented)
+    protected forwardNextPlaybackFinished(ev: PlaybackFinishedEvent): void;
+    // (undocumented)
+    protected forwardNextPlaybackProgressed(ev: PlaybackProgressedEvent): void;
+    // (undocumented)
+    protected forwardNextPlaybackStarted(ev: PlaybackStartedEvent): void;
+    // (undocumented)
     protected logger: Logger;
     // @internal (undocumented)
     _markInputTruncated(): void;
     // (undocumented)
-    protected readonly nextInChain?: AudioOutput | undefined;
+    get nextInChain(): AudioOutput | undefined;
+    // (undocumented)
+    protected _nextInChain?: AudioOutput;
     // (undocumented)
     onAttached(): void;
     // (undocumented)
@@ -1869,6 +1882,8 @@ export abstract class AudioOutput extends EventEmitter_2 {
     get pendingPlayoutSegments(): number;
     // @internal
     get _playbackStartIsEstimated(): boolean;
+    // @internal
+    _replaceAudioTail(sink: AudioOutput): boolean;
     resume(): void;
     // (undocumented)
     sampleRate?: number | undefined;
@@ -4473,6 +4488,9 @@ export function getBaseLanguage(language: string): string;
 
 // @public (undocumented)
 export function getBuiltinAudioPath(clip: BuiltinAudioClip): string;
+
+// @public
+export function getCurrentSpeechHandle(): SpeechHandle | undefined;
 
 // @public (undocumented)
 export function getIsoLanguage(language: string): string;
@@ -10250,6 +10268,7 @@ declare namespace voice {
         AgentTaskContext,
         AgentTaskCreateOptions,
         AgentUpdateOptions,
+        getCurrentSpeechHandle,
         ModelSettings,
         AgentSession,
         AgentSessionOptions,
@@ -10680,10 +10699,10 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:430:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1115:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1120:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1891:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1891:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1891:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts

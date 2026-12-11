@@ -69,6 +69,11 @@ export const functionCallStorage = new AsyncLocalStorage<{
   speechHandle?: SpeechHandle;
 }>();
 export const speechHandleStorage = new AsyncLocalStorage<SpeechHandle>();
+
+/** Return the speech handle that owns the current async execution context, if any. @public */
+export function getCurrentSpeechHandle(): SpeechHandle | undefined {
+  return speechHandleStorage.getStore();
+}
 const activityTaskInfoStorage = new WeakMap<Task<any>, _ActivityTaskInfo>();
 
 type _ActivityTaskInfo = {
