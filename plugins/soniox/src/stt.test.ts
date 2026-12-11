@@ -267,6 +267,29 @@ describe('processMessage', () => {
     ]);
   });
 
+  it('keeps one final transcript per endpoint in translation mode', () => {
+    const events = runProcess(
+      [
+        {
+          tokens: [
+            { ...finalToken('Me duele. ', 'es', 'original'), speaker: '1' },
+            { ...finalToken('It hurts. ', 'en', 'translation'), speaker: '1' },
+            { ...finalToken('¿Desde cuándo?', 'es', 'original'), speaker: '2' },
+            { ...finalToken('Since when?', 'en', 'translation'), speaker: '2' },
+            END_TOKEN_FINAL,
+          ],
+        },
+      ],
+      { isTranslationMode: true },
+    );
+
+    const finals = events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT);
+
+    expect(finals).toHaveLength(1);
+    expect(finals[0]!.alternatives![0]!.sourceTexts).toEqual(['Me duele. ¿Desde cuándo?']);
+    expect(finals[0]!.alternatives![0]!.targetTexts).toEqual(['It hurts. Since when?']);
+  });
+
   it('two-way translation, code-switched input produces per-run source and target lists', () => {
     const events = runProcess(
       [
