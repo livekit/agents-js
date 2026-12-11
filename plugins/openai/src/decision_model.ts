@@ -36,7 +36,7 @@ export class DecisionModel extends llm.DecisionModel {
   readonly #safetyIdentifier?: string;
 
   constructor({
-    model = 'gpt-6-luna-decisions',
+    model = 'gpt-6-luna',
     apiKey,
     baseURL,
     client,
@@ -83,12 +83,17 @@ export class DecisionModel extends llm.DecisionModel {
     extraHeaders: Readonly<Record<string, string>>;
   }): Promise<llm.DecisionResponse> {
     const names = Object.keys(decisions);
-    let raw: unknown;
+    let text: string;
     let requestId = '';
+    const headers = new Headers(extraHeaders);
+    headers.delete('authorization');
+    headers.delete('api-key');
+    headers.delete('content-type');
     try {
-      const response = await this.#client.decisions
-        .create(
-          {
+      // Use the SDK's raw endpoint so Decisions does not change the existing client SDK.
+      const response = await this.#client
+        .post('/decisions', {
+          body: {
             model: this.#model,
             input,
             questions: names.map((name) => encodeQuestion(name, decisions[name]!)),
@@ -96,18 +101,25 @@ export class DecisionModel extends llm.DecisionModel {
               ? {}
               : { safety_identifier: this.#safetyIdentifier }),
           },
-          {
-            signal: abortSignal,
-            timeout: connOptions.timeoutMs,
-            headers: extraHeaders,
-          },
-        )
-        .withResponse();
-      raw = response.data;
-      requestId = response.request_id ?? '';
+          signal: abortSignal,
+          timeout: connOptions.timeoutMs,
+          headers,
+        })
+        .asResponse();
+      text = await response.text();
+      requestId = response.headers.get('x-request-id') ?? '';
     } catch (error) {
       if (abortSignal.aborted) throw abortSignal.reason;
       throw toAPIError(error);
+    }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (cause) {
+      const error = invalidResponse();
+      error.cause = cause;
+      throw error;
     }
 
     const decision = record(raw);
@@ -136,13 +148,7 @@ export class DecisionModel extends llm.DecisionModel {
   }
 }
 
-function encodeQuestion(
-  name: string,
-  definition: llm.Decision,
-):
-  | OpenAI.DecisionCreateParams.QuestionParamPredicate
-  | OpenAI.DecisionCreateParams.QuestionParamChoice
-  | OpenAI.DecisionCreateParams.QuestionParamScore {
+function encodeQuestion(name: string, definition: llm.Decision) {
   if (definition.kind === 'probability') {
     return { type: 'predicate', name, instructions: definition.prompt };
   }
@@ -170,14 +176,10 @@ function decodeAnswers(
   names: string[],
 ): { results: Record<string, llm.DecisionResult>; errors: Record<string, string> } {
   const parsed = answers.map((answer) => record(answer));
-  if (parsed.some((answer) => !answer)) throw invalidResponse();
   if (
-    parsed.some((answer) => answer!.name === null || answer!.name === undefined) &&
+    parsed.some((answer) => answer?.name == null) &&
     (parsed.length !== names.length ||
-      parsed.some(
-        (answer, index) =>
-          answer!.name !== null && answer!.name !== undefined && answer!.name !== names[index],
-      ))
+      parsed.some((answer, index) => answer?.name != null && answer.name !== names[index]))
   ) {
     throw new APIError('unnamed decision answers do not line up with the batch', {
       retryable: false,
@@ -187,15 +189,19 @@ function decodeAnswers(
   const results: Record<string, llm.DecisionResult> = Object.create(null);
   const errors: Record<string, string> = Object.create(null);
   parsed.forEach((answer, index) => {
-    const name = answer!.name ?? names[index];
+    const name = answer?.name ?? names[index];
     if (typeof name !== 'string' || !name) {
       throw new APIError('decision answer does not name a decision', { retryable: false });
     }
     if (Object.hasOwn(results, name) || Object.hasOwn(errors, name)) {
       throw new APIError('decision response answers a decision twice', { retryable: false });
     }
+    if (!answer) {
+      errors[name] = 'invalid OpenAI decision answer';
+      return;
+    }
     try {
-      results[name] = decodeAnswer(answer!);
+      results[name] = decodeAnswer(answer);
     } catch (error) {
       errors[name] = isAPIError(error) ? error.message : 'invalid OpenAI decision answer';
     }
@@ -267,27 +273,24 @@ function decodeAnswer(answer: Record<string, unknown>): llm.DecisionResult {
 }
 
 function toAPIError(error: unknown): Error {
-  if (error instanceof OpenAI.APIConnectionTimeoutError) {
+  if (error instanceof Error && error.constructor.name === 'APIConnectionTimeoutError') {
     return new APITimeoutError({ message: 'OpenAI decision request timed out' });
   }
-  if (error instanceof OpenAI.APIError) {
-    if (error.status !== undefined) {
-      const statusError = new APIStatusError({
-        message: error.message,
-        options: {
-          statusCode: error.status,
-          requestId: error.requestID,
-          body: record(error.error) ?? null,
-        },
-      });
-      statusError.cause = error;
-      return statusError;
-    }
-    const connectionError = new APIConnectionError({
-      message: 'OpenAI decision request failed',
+  if (error instanceof Error && 'status' in error && typeof error.status === 'number') {
+    const sdkError = error as InstanceType<typeof OpenAI.APIError>;
+    const retryAfterMs = sdkError.headers?.get('retry-after-ms');
+    const statusError = new APIStatusError({
+      message: sdkError.message,
+      options: {
+        statusCode: sdkError.status,
+        requestId: sdkError.requestID,
+        body: record(sdkError.error) ?? null,
+        retryAfter: sdkError.headers?.get('retry-after'),
+        retryAfterMs: retryAfterMs?.trim() ? Number(retryAfterMs) : undefined,
+      },
     });
-    connectionError.cause = error;
-    return connectionError;
+    statusError.cause = error;
+    return statusError;
   }
   const connectionError = new APIConnectionError({ message: 'OpenAI decision request failed' });
   connectionError.cause = error;

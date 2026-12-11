@@ -80,7 +80,7 @@ export type EmbeddingModels =
 export type AssistantTools = 'code_interpreter' | 'file_search' | 'function';
 
 /** OpenAI model identifiers supported by the Decisions API. @public */
-export type DecisionModels = 'gpt-6-luna-decisions';
+export type DecisionModels = 'gpt-6-luna';
 
 export type VertexModels =
   | 'google/gemini-2.0-flash-exp'

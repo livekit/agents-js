@@ -415,7 +415,7 @@ export interface DecisionModelOptions {
 }
 
 // @public
-export type DecisionModels = 'gpt-6-luna-decisions';
+export type DecisionModels = 'gpt-6-luna';
 
 // @public
 interface DecisionsConfig {

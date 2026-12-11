@@ -11,7 +11,7 @@ import {
   Score,
 } from '@livekit/agents';
 import OpenAI from 'openai';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DecisionModel, type DecisionModelOptions } from './decision_model.js';
 
 type ResponseBody = Record<string, unknown>;
@@ -24,7 +24,7 @@ const questions = {
 
 function responseBody(): ResponseBody {
   return {
-    model: 'gpt-6-luna-decisions-2026-10-01',
+    model: 'gpt-6-luna',
     answers: [
       { type: 'predicate', name: 'human', probability: 0.9 },
       {
@@ -60,24 +60,33 @@ function responseBody(): ResponseBody {
 }
 
 function modelFor(
-  body: ResponseBody,
+  body: ResponseBody | string,
   status = 200,
   options: Partial<DecisionModelOptions> = {},
-): { model: DecisionModel; requests: ResponseBody[] } {
+  responseHeaders?: Record<string, string>,
+) {
   const requests: ResponseBody[] = [];
+  const requestHeaders: Headers[] = [];
+  const paths: string[] = [];
   const client = new OpenAI({
     apiKey: 'test-key',
     maxRetries: 0,
     fetch: async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
       requests.push(JSON.parse(await request.text()) as ResponseBody);
-      return new Response(JSON.stringify(body), {
+      requestHeaders.push(request.headers);
+      paths.push(new URL(request.url).pathname);
+      return new Response(typeof body === 'string' ? body : JSON.stringify(body), {
         status,
-        headers: { 'content-type': 'application/json', 'x-request-id': 'request-1' },
+        headers: {
+          'content-type': 'application/json',
+          'x-request-id': 'request-1',
+          ...responseHeaders,
+        },
       });
     },
   });
-  return { model: new DecisionModel({ client, ...options }), requests };
+  return { model: new DecisionModel({ client, ...options }), requests, requestHeaders, paths };
 }
 
 function answers(body: ResponseBody): ResponseBody[] {
@@ -86,14 +95,14 @@ function answers(body: ResponseBody): ResponseBody[] {
 
 describe('DecisionModel', () => {
   it('sends a batch as named questions in order', async () => {
-    const { model, requests } = modelFor(responseBody());
+    const { model, requests, paths } = modelFor(responseBody());
     const context = ChatContext.empty();
     context.addMessage({ role: 'user', content: 'Please book a table.' });
 
     await model.evaluate({ input: context, decisions: questions });
 
     expect(requests[0]).toEqual({
-      model: 'gpt-6-luna-decisions',
+      model: 'gpt-6-luna',
       input: 'user: Please book a table.',
       questions: [
         { type: 'predicate', name: 'human', instructions: 'The caller wants a human.' },
@@ -114,6 +123,18 @@ describe('DecisionModel', () => {
         },
       ],
     });
+    expect(paths).toEqual(['/v1/decisions']);
+  });
+
+  it('keeps SDK authentication and forwards other caller headers', async () => {
+    const { model, requestHeaders } = modelFor(responseBody());
+    await model.evaluate({
+      input: '',
+      decisions: questions,
+      extraHeaders: { AuThOrIzAtIoN: 'Bearer override', 'X-Correlation-ID': 'caller-1' },
+    });
+    expect(requestHeaders[0]?.get('authorization')).toBe('Bearer test-key');
+    expect(requestHeaders[0]?.get('x-correlation-id')).toBe('caller-1');
   });
 
   it('forwards a safety identifier when given', async () => {
@@ -144,10 +165,7 @@ describe('DecisionModel', () => {
     expect([score.value, score.probabilities]).toEqual([1.4, { 0: 0.1, 1: 0.4, 2: 0.5 }]);
     expect(score.levels).toEqual(['Calm', 'Annoyed', 'Angry']);
     expect(response.errors).toEqual({});
-    expect([response.model, response.provider]).toEqual([
-      'gpt-6-luna-decisions-2026-10-01',
-      'openai',
-    ]);
+    expect([response.model, response.provider]).toEqual(['gpt-6-luna', 'openai']);
     expect(response.requestId).toBe('request-1');
     expect([response.inputTokens, response.outputTokens]).toEqual([50, 5]);
     expect(metrics[0]!.inputTokens).toBe(50);
@@ -202,6 +220,27 @@ describe('DecisionModel', () => {
 
     expect(Object.keys(response.results).sort()).toEqual(['frustration', 'intent']);
     expect(response.errors.human).toBe('the model declined this decision');
+  });
+
+  it('returns valid answers alongside an identifiable malformed slot', async () => {
+    const body = responseBody();
+    body.answers = [null, ...answers(body).slice(1)];
+    const { model } = modelFor(body);
+
+    const response = await model.evaluate({ input: '', decisions: questions });
+
+    expect(response.errors.human).toBe('invalid OpenAI decision answer');
+    expect(Object.keys(response.results).sort()).toEqual(['frustration', 'intent']);
+  });
+
+  it('rejects a malformed slot when a missing answer makes the position ambiguous', async () => {
+    const body = responseBody();
+    body.answers = [null, answers(body)[2]];
+    const { model } = modelFor(body);
+
+    await expect(model.evaluate({ input: '', decisions: questions })).rejects.toThrow(
+      'do not line up',
+    );
   });
 
   it.each([
@@ -312,6 +351,58 @@ describe('DecisionModel', () => {
       }),
     ).rejects.toBeInstanceOf(APIStatusError);
     expect(requests).toHaveLength(2);
+  });
+
+  it.each([
+    [{ 'retry-after': '90' }, 90_000],
+    [{ 'retry-after': '90', 'retry-after-ms': '91000' }, 91_000],
+    [{ 'retry-after': '90', 'retry-after-ms': '-1' }, 90_000],
+  ])('surfaces a long rate limit delay without retrying', async (headers, retryAfterMs) => {
+    const { model, requests } = modelFor({ error: { message: 'slow down' } }, 429, {}, headers);
+
+    await expect(model.evaluate({ input: '', decisions: questions })).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfterMs,
+    });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('waits for the provider before retrying a short rate limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const { model, requests } = modelFor(
+        { error: { message: 'slow down' } },
+        429,
+        {},
+        { 'retry-after-ms': '250' },
+      );
+      const request = model.evaluate({
+        input: '',
+        decisions: questions,
+        connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      });
+      const rejected = expect(request).rejects.toMatchObject({
+        statusCode: 429,
+        retryAfterMs: 250,
+      });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(requests).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry malformed JSON', async () => {
+    const { model, requests } = modelFor('{"answers":');
+    await expect(model.evaluate({ input: '', decisions: questions })).rejects.toMatchObject({
+      message: 'invalid OpenAI decision response',
+      retryable: false,
+      cause: expect.any(SyntaxError),
+    });
+    expect(requests).toHaveLength(1);
   });
 
   it('fails at construction for an empty API key', () => {

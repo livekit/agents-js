@@ -47,7 +47,7 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "openai": "^7.34.0",
+    "openai": "^6.8.1",
     "ws": "catalog:"
   },
   "peerDependencies": {
