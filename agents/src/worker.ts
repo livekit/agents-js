@@ -350,8 +350,8 @@ export class ServerOptions {
     }
     this.requestFunc = requestFunc;
     this.loadFunc = loadFunc;
-    this.loadThreshold = simulation ? Infinity : loadThreshold || Default.loadThreshold(production);
-    this.numIdleProcesses = numIdleProcesses || Default.numIdleProcesses(production);
+    this.loadThreshold = simulation ? Infinity : loadThreshold ?? Default.loadThreshold(production);
+    this.numIdleProcesses = numIdleProcesses ?? Default.numIdleProcesses(production);
     this.drainTimeout = drainTimeout;
     this.shutdownProcessTimeout = shutdownProcessTimeout;
     this.sessionEndTimeout = validateSessionEndTimeout(sessionEndTimeout);
@@ -382,7 +382,7 @@ export class ServerOptions {
     this.token = token;
     this.workerToken = workerToken;
     this.host = host;
-    this.port = port || Default.port(production);
+    this.port = port ?? Default.port(production);
     this.logLevel = logLevel;
     this.production = production;
     this.simulation = simulation;

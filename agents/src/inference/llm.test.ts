@@ -516,6 +516,7 @@ describeLiveKitInference('LiveKit Inference LLM integration', agents, async (har
       await harness.llm(
         withLiveConnOptions(new LLM({ model })),
         model === 'google/gemini-2.5-flash',
+        model === 'openai/gpt-oss-120b',
       );
     });
   }
