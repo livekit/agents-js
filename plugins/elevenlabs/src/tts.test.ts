@@ -547,8 +547,13 @@ describe('ElevenLabs text-to-dialogue', () => {
       enableSsmlParsing: true,
     });
 
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('voiceSettings.style'));
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('enableSsmlParsing'));
+    expect(warnSpy).toHaveBeenCalledWith(
+      {
+        ignoredOptions: ['enableSsmlParsing', 'voiceSettings.style'],
+        model: 'eleven_v3_conversational',
+      },
+      'ElevenLabs text-to-dialogue does not support these options; ignoring them',
+    );
   });
 
   it('uses dialogue websocket framing, settings, dictionaries, and immediate close', async () => {
@@ -684,7 +689,10 @@ describe('ElevenLabs text-to-dialogue', () => {
         },
       );
 
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('voiceSettings.clone_strength'));
+      expect(warnSpy).toHaveBeenCalledWith(
+        { model: expect.any(String) },
+        'voiceSettings.clone_strength is not supported by this model; ignoring',
+      );
       expect(messages[0]?.voice_settings).not.toHaveProperty('clone_strength');
     },
   );
@@ -701,7 +709,10 @@ describe('ElevenLabs text-to-dialogue', () => {
       voiceSettings: { stability: 0.5, similarity_boost: 0.75, clone_strength: 0.3 },
     });
 
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('voiceSettings.clone_strength'));
+    expect(warnSpy).toHaveBeenCalledWith(
+      { model: expect.any(String) },
+      'voiceSettings.clone_strength is not supported by this model; ignoring',
+    );
   });
 
   it('sends clone strength again after switching back to eleven_v4', async () => {
@@ -773,8 +784,8 @@ describe('ElevenLabs text-to-dialogue', () => {
     );
 
     expect(errorSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ error: 'something went wrong' }),
-      'elevenlabs text-to-dialogue returned error',
+      expect.objectContaining({ 'lk.pii.error': 'something went wrong', api: 'text-to-dialogue' }),
+      'ElevenLabs returned a TTS error',
     );
   });
 

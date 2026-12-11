@@ -1057,7 +1057,7 @@ export function asError(maybeError: unknown): Error;
 export function asLanguageCode(language: string): LanguageCode;
 
 // @public (undocumented)
-type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1' | 'assemblyai/assemblyai-tts-1-1';
 
 // @public (undocumented)
 type AssemblyaiModels = 'assemblyai/universal-streaming' | 'assemblyai/universal-streaming-multilingual' | 'assemblyai/u3-rt-pro' | 'assemblyai/universal-3-5-pro' | 'assemblyai/universal-3-6-pro' | 'assemblyai/assemblyai-stt-3-7-realtime-agent';
@@ -1544,6 +1544,12 @@ const ATTR_KEYTERMS_REMOVED = "lk.keyterms.removed";
 
 // @public (undocumented)
 const ATTR_LANGFUSE_COMPLETION_START_TIME = "langfuse.observation.completion_start_time";
+
+// @public (undocumented)
+const ATTR_LK_ERROR = "lk.pii.error";
+
+// @public (undocumented)
+const ATTR_LK_ERRORS = "lk.pii.errors";
 
 // @public (undocumented)
 const ATTR_LLM_METRICS = "lk.llm_metrics";
@@ -3024,6 +3030,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected abstract _evaluateImpl(input: {
@@ -3031,6 +3038,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     label(): string;
@@ -3049,6 +3057,7 @@ class DecisionModel_2 extends DecisionModel {
         decisions: Readonly<Record<string, Decision>>;
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     get model(): string;
@@ -3074,6 +3083,7 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
         decisions: Readonly<Record<string, Decision>>;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
     }): Promise<DecisionResponse>;
     // (undocumented)
     protected _evaluateImpl(): Promise<DecisionResponse>;
@@ -4486,7 +4496,7 @@ type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'goog
 type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
 
 // @public (undocumented)
-type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+type GoogleSTTModels = 'google/gemini-transcribe-live-1' | 'google/gemini-3.5-transcribe-live';
 
 // @public (undocumented)
 interface GoogleSTTOptions {
@@ -4740,6 +4750,9 @@ interface InferenceTTSOptions<TModel extends TTSModels> {
     // (undocumented)
     voice?: string;
 }
+
+// @internal
+export const _inheritedAPITimeout: unique symbol;
 
 // Warning: (ae-internal-missing-underscore) The name "initializeLogger" should be prefixed with an underscore because the declaration is marked as @internal
 //
@@ -5289,6 +5302,10 @@ export abstract class LLM extends LLM_base {
         toolChoice?: ToolChoice;
         extraKwargs?: Record<string, unknown>;
     }): LLMStream;
+    // @internal (undocumented)
+    get _defaultTimeoutMs(): number | undefined;
+    // @internal (undocumented)
+    get _honorRetryAfter(): boolean;
     // (undocumented)
     abstract label(): string;
     get model(): string;
@@ -5628,6 +5645,7 @@ class LLMStream_2 extends llm_2.LLMStream {
         providerFmt?: llm_2.ProviderFormat;
         strictToolSchema: boolean;
         inferenceClass?: InferenceClass;
+        streamReadTimeoutMs?: number;
     });
     // (undocumented)
     protected run(): Promise<void>;
@@ -5766,6 +5784,9 @@ const MAX_LOGS_PER_MINUTE = 5;
 
 // @public
 const MAX_PAYLOAD_ATTR_LEN = 1024;
+
+// @internal
+export const _MAX_RETRY_AFTER_MS = 60000;
 
 // @public (undocumented)
 const MAX_SPANS_PER_MINUTE = 6;
@@ -6080,6 +6101,9 @@ export interface MetricsReport {
     // (undocumented)
     ttsNodeTtfb?: number;
 }
+
+// @public (undocumented)
+type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 // @public
 export class MissingCredentialsError extends Error {
@@ -7502,6 +7526,11 @@ export class SessionHost {
     _waitForSimulationFinalized(): Promise<void>;
 }
 
+// @internal (undocumented)
+export type _SessionLLMConnectOptions = APIConnectOptions & {
+    [_inheritedAPITimeout]?: boolean;
+};
+
 // @public (undocumented)
 export interface SessionReport {
     agentName?: string;
@@ -8376,6 +8405,7 @@ declare namespace stt_2 {
         InworldSTTModels,
         GoogleSTTModels,
         MetaSTTModels,
+        MicrosoftSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -9322,6 +9352,8 @@ declare namespace traceTypes {
         ATTR_GEN_AI_PROMPT_VARIABLE,
         ATTR_GEN_AI_WORKFLOW_NAME,
         ATTR_ERROR_TYPE,
+        ATTR_LK_ERROR,
+        ATTR_LK_ERRORS,
         GenAIOperationName,
         GenAIOutputType,
         GenAIFinishReason,
@@ -10638,8 +10670,8 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // Warnings were encountered during analysis:
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
-// src/_exceptions.ts:152:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:425:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
@@ -10647,11 +10679,11 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:428:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1105:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1876:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:430:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1115:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts

@@ -13,7 +13,7 @@ import {
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { version } from '../version.js';
-import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
+import { isPIIAttribute, redactSerializedException } from './redaction.js';
 
 export const HOSTED_LOGS_ENV = 'LIVEKIT_HOSTED_LOGS';
 export const HOSTED_LOGS_ENABLED = 'true';
@@ -85,23 +85,12 @@ function decision(logs: boolean): LogsDecision {
   return logs ? LogsDecision.EXPORT : LogsDecision.PRIVATE;
 }
 
-function redactException(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return value;
-  }
-  const exception = value as Record<string, unknown>;
-  if (typeof exception.type !== 'string' || typeof exception.message !== 'string') {
-    return value;
-  }
-  return { type: exception.type, message: REDACTED_EXCEPTION_MESSAGE };
-}
-
 /** The record without PII fields or exception details, marked as redacted. */
 export function redactRecord(record: Record<string, unknown>): Record<string, unknown> {
   const redacted: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (isPIIAttribute(key)) continue;
-    redacted[key] = key === 'err' || key === 'error' ? redactException(value) : value;
+    redacted[key] = key === 'err' || key === 'error' ? redactSerializedException(value) : value;
   }
   redacted[REDACTION_ATTRIBUTE] = true;
   return redacted;

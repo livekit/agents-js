@@ -4,6 +4,7 @@
 import { Plugin } from '@livekit/agents';
 
 export { LLM, LLMStream, type LLMOptions } from './llm.js';
+export { DecisionModel, type DecisionModelOptions } from './decision_model.js';
 export * from './models.js';
 export * from './tools.js';
 export * as realtime from './realtime/index.js';

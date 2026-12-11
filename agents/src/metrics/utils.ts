@@ -73,7 +73,7 @@ export const logMetrics = (metrics: AgentMetrics) => {
         numBackchannels: metrics.numBackchannels,
         numRequests: metrics.numRequests,
       })
-      .info('Interruption metrics');
+      .info('interruption metrics');
   } else if (metrics.type === 'avatar_metrics') {
     const extra: Record<string, number | string> = {};
     if (metrics.metadata?.modelProvider) extra.modelProvider = metrics.metadata.modelProvider;
@@ -86,6 +86,6 @@ export const logMetrics = (metrics: AgentMetrics) => {
     if (metrics.playbackLatencyMs !== undefined) {
       extra.playbackLatencyMs = roundTwoDecimals(metrics.playbackLatencyMs);
     }
-    logger.child(extra).info('Avatar metrics');
+    logger.child(extra).info('avatar metrics');
   }
 };

@@ -3,7 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
-import { APIError, APIStatusError, APITimeoutError, isAPIError } from '../_exceptions.js';
+import {
+  APIError,
+  APIStatusError,
+  APITimeoutError,
+  _MAX_RETRY_AFTER_MS,
+  isAPIError,
+} from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { stripExprMarkup } from '../tts/provider_format.js';
@@ -362,9 +368,6 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
-/** The largest provider retry hint an automatic decision retry will honor. */
-const MAX_RETRY_AFTER_MS = 60_000;
-
 /** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
 export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
 
@@ -423,18 +426,23 @@ export abstract class DecisionModel<
    *   decision's class and fields; JavaScript private (`#`) fields are not copied.
    * @param connOptions - Retry and per-attempt timeout settings.
    * @param abortSignal - Cancels the in-flight request and any pending retry.
+   * @param extraHeaders - Additional headers sent with every attempt. Provider-required headers
+   *   take precedence.
    */
   async evaluate({
     input,
     decisions,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
+    extraHeaders,
   }: {
     input: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
+    const headers = extraHeaders ? Object.fromEntries(new Headers(extraHeaders)) : {};
     return tracer.startActiveSpan(
       async (span) => {
         try {
@@ -472,6 +480,7 @@ export abstract class DecisionModel<
                 decisions: definitions,
                 connOptions,
                 abortSignal: signal,
+                extraHeaders: headers,
               });
               const outcome = await waitUntilTimeout(
                 waitUntilAborted(request, signal),
@@ -501,7 +510,7 @@ export abstract class DecisionModel<
               }
               const retryAfterMs = error instanceof APIStatusError ? error.retryAfterMs : undefined;
               // Surface long rate limits so callers can decide when to try again.
-              if (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_MS) throw error;
+              if (retryAfterMs !== undefined && retryAfterMs > _MAX_RETRY_AFTER_MS) throw error;
               const retryDelayMs = Math.max(
                 intervalForRetry(connOptions, attempt),
                 retryAfterMs ?? 0,
@@ -550,11 +559,13 @@ export abstract class DecisionModel<
     decisions,
     connOptions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse>;
 
   /** Release resources owned by this model, if any. */

@@ -16,6 +16,7 @@ import {
   normalizeLanguage,
   shortuuid,
   stream,
+  telemetry,
   tokenize,
   tts,
 } from '@livekit/agents';
@@ -28,6 +29,8 @@ import {
   isDialogueModel,
   supportsCloneStrength,
 } from './models.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const DEFAULT_VOICE_ID = 'bIHbv24MWmeRgasZH58o';
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
@@ -591,7 +594,10 @@ class Connection {
         if (dialogue) await this.#sendDueKeepAlives();
       }
     } catch (e) {
-      this.#logger.warn({ error: e }, dialogue ? 'dialogue send loop error' : 'send loop error');
+      this.#logger.warn(
+        { api: dialogue ? 'text-to-dialogue' : 'TTS', error: e },
+        'ElevenLabs send loop failed',
+      );
     } finally {
       if (!this.#closed) {
         await this.close('send');
@@ -652,10 +658,12 @@ class Connection {
 
         if (data.error) {
           this.#logger.error(
-            { context_id: contextId, error: data.error, 'lk.pii.data': data },
-            dialogue
-              ? 'elevenlabs text-to-dialogue returned error'
-              : 'elevenlabs tts returned error',
+            {
+              contextId,
+              api: dialogue ? 'text-to-dialogue' : 'TTS',
+              [ATTR_LK_ERROR]: data.error,
+            },
+            'ElevenLabs returned a TTS error',
           );
           if (contextId) {
             if (ctx) {
@@ -680,21 +688,22 @@ class Connection {
 
           if (contextId) {
             this.#logger.debug(
-              { context_id: contextId, 'lk.pii.data': data },
-              dialogue
-                ? 'ignoring elevenlabs text-to-dialogue message for inactive context'
-                : 'ignoring elevenlabs message for inactive context',
+              {
+                context_id: contextId,
+                'lk.pii.data': data,
+                contextId,
+                api: dialogue ? 'text-to-dialogue' : 'TTS',
+              },
+              'ignoring ElevenLabs message for inactive context',
             );
             if (data[dialogue ? 'is_final' : 'isFinal']) {
               this.#cleanupContext(contextId);
               if (!this.#isCurrent && this.#activeContexts.size === 0) break;
             }
           } else {
-            this.#logger.warn(
-              { 'lk.pii.data': data },
-              dialogue
-                ? 'unexpected message received from elevenlabs text-to-dialogue'
-                : 'unexpected message received from elevenlabs tts',
+            this.#logger.debug(
+              { 'lk.pii.data': data, api: dialogue ? 'text-to-dialogue' : 'TTS' },
+              'received unexpected ElevenLabs message',
             );
           }
           continue;
@@ -810,7 +819,10 @@ class Connection {
         }
       }
     } catch (e) {
-      this.#logger.warn({ error: e }, dialogue ? 'dialogue recv loop error' : 'recv loop error');
+      this.#logger.warn(
+        { api: dialogue ? 'text-to-dialogue' : 'TTS', error: e },
+        'ElevenLabs receive loop failed',
+      );
       for (const ctx of this.#contextData.values()) {
         if (ctx.timeoutTimer) clearTimeout(ctx.timeoutTimer);
         ctx.terminate();
@@ -922,8 +934,8 @@ export class TTS extends tts.TTS {
         : new tokenize.basic.WordTokenizer(false);
     } else if (autoMode && !(wordTokenizer instanceof tokenize.SentenceTokenizer)) {
       this.#logger.warn(
-        'autoMode is enabled, it expects full sentences or phrases, ' +
-          'please provide a SentenceTokenizer instead of a WordTokenizer.',
+        { hint: 'use SentenceTokenizer instead of WordTokenizer' },
+        'autoMode expects complete sentences or phrases',
       );
     }
 
@@ -965,7 +977,8 @@ export class TTS extends tts.TTS {
       !supportsCloneStrength(this.#opts.model)
     ) {
       this.#logger.warn(
-        `voiceSettings.clone_strength is only supported by eleven_v4 models and is ignored for '${this.#opts.model}'`,
+        { model: this.#opts.model },
+        'voiceSettings.clone_strength is not supported by this model; ignoring',
       );
     }
 
@@ -986,7 +999,8 @@ export class TTS extends tts.TTS {
     }
     if (ignored.length > 0) {
       this.#logger.warn(
-        `model '${this.#opts.model}' is synthesized via ElevenLabs' text-to-dialogue API, which does not support these options; they will be ignored: ${ignored.join(', ')}`,
+        { model: this.#opts.model, ignoredOptions: ignored },
+        'ElevenLabs text-to-dialogue does not support these options; ignoring them',
       );
     }
   }

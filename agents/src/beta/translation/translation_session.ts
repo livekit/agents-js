@@ -534,7 +534,7 @@ export class TranslationSession<
     this.emit('error', { type: 'error', error, source: this.model, createdAt: Date.now() });
     if (!error.recoverable) {
       this.logger.error(
-        { label: error.label, error: error.error.message },
+        { label: error.label, error: error.error },
         'translation model error, closing the session',
       );
       this.closeSoon(CloseReason.ERROR);

@@ -75,9 +75,13 @@ export type SpeechmaticsModels =
 
 export type InworldSTTModels = 'inworld/inworld-stt-1';
 
-export type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+export type GoogleSTTModels =
+  | 'google/gemini-transcribe-live-1'
+  | 'google/gemini-3.5-transcribe-live';
 
 export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
+export type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 export interface CartesiaOptions {
   /** Minimum volume threshold. Ink Whisper only. Default: not specified. */
@@ -364,7 +368,13 @@ function keytermsExtraForModel(
     const dropped = [...new Set(sessionKeyterms)].filter((term) => !keywords.includes(term));
     if (opts?.warn && dropped.length > 0) {
       log().warn(
-        `dropped ${dropped.length} of ${sessionKeyterms.length} session keyterms: Muse accepts at most ${META_MAX_KEYWORDS} keywords of up to ${META_MAX_KEYWORD_CHARS} characters each, and configured keywords come first`,
+        {
+          dropped: dropped.length,
+          total: sessionKeyterms.length,
+          maxKeywords: META_MAX_KEYWORDS,
+          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+        },
+        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
       );
     }
     return { [key]: keywords };
@@ -420,7 +430,8 @@ type _STTModels =
   | SpeechmaticsModels
   | InworldSTTModels
   | GoogleSTTModels
-  | MetaSTTModels;
+  | MetaSTTModels
+  | MicrosoftSTTModels;
 
 export type STTModels = _STTModels | 'auto' | AnyString;
 
@@ -487,6 +498,14 @@ function isSpeechmaticsRTModel(model: string | undefined): boolean {
   return (model?.startsWith('speechmatics/') && model !== 'speechmatics/linden-1') ?? false;
 }
 
+function isMicrosoftModel(model: string | undefined): boolean {
+  return model === 'microsoft' || model?.startsWith('microsoft/') === true;
+}
+
+function needsClientEndpointing(model: string | undefined): boolean {
+  return isSpeechmaticsRTModel(model) || isMicrosoftModel(model);
+}
+
 function isAssemblyAIModel(model: string | undefined): boolean {
   return model?.startsWith('assemblyai/') ?? false;
 }
@@ -497,14 +516,13 @@ function resolveVADForModel(
   externalEndpointing = false,
 ): VAD | undefined {
   if (externalEndpointing && isAssemblyAIModel(model)) return vad;
-  const speechmaticsRT = isSpeechmaticsRTModel(model);
-  if (vad && !speechmaticsRT) {
+  const clientEndpointing = needsClientEndpointing(model);
+  if (vad && !clientEndpointing) {
     log().warn({ model }, '`vad` will be ignored: model handles endpointing server-side');
     return undefined;
   }
-  if (speechmaticsRT && vad === undefined) {
-    // Speechmatics RT doesn't endpoint server-side, so fall back to the in-tree
-    // local inference VAD rather than the deprecated silero plugin.
+  if (clientEndpointing && vad === undefined) {
+    // These models don't endpoint server-side, so fall back to the in-tree local inference VAD.
     return new InferenceVAD();
   }
   return vad;
@@ -619,6 +637,10 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     modelOptions?: STTOptions<TModel>;
     fallback?: STTFallbackModelType | STTFallbackModelType[];
     connOptions?: APIConnectOptions;
+    /**
+     * External VAD that sends `session.finalize` at end of speech. Speechmatics RT and Microsoft
+     * MAI-Transcribe use the default inference VAD when one is not supplied.
+     */
     vad?: VAD;
     /**
      * Let AgentSession turn handling or a direct stream flush finalize AssemblyAI turns. A
@@ -875,7 +897,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     this.#languageHintWarned = true;
     const sessionLanguage = language?.trim() ? language : 'unset';
     this.#logger.warn(
-      `Ignoring \`language_hint\` for ${model}: it only applies with language "multi" (session language "${sessionLanguage}")`,
+      { model, language: sessionLanguage, expectedLanguage: 'multi' },
+      'ignoring language_hint because the session language is not multi',
     );
   }
 
@@ -1284,13 +1307,13 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         vadReader.abort();
         closeReplacement();
         void eventChannel.close().catch((error) => {
-          this.#logger.debug({ error }, 'Failed to close STT event channel');
+          this.#logger.debug({ error }, 'failed to close STT event channel');
         });
         if (ws) {
           try {
             sendSessionClose(ws);
           } catch (error) {
-            this.#logger.debug({ error }, 'Failed to send session.close');
+            this.#logger.debug({ error }, 'failed to send session.close');
           }
           ws.close();
         }
@@ -1358,7 +1381,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 scheduleFinalizationTimeout();
               }
               void eventChannel.write(json).catch((error) => {
-                this.#logger.debug({ error }, 'Failed to queue STT server event');
+                this.#logger.debug({ error }, 'failed to queue STT server event');
               });
             });
 
@@ -1753,15 +1776,12 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               continue;
             }
 
-            // Parse broadly first; warn only on genuinely malformed messages.
+            // Parse broadly first; log only genuinely malformed messages.
             const parseResult = await sttServerEventSchema.safeParseAsync(result.value);
             if (!parseResult.success) {
-              this.#logger.warn(
-                {
-                  error: parseResult.error,
-                  'lk.pii.raw_data': result.value,
-                },
-                'Failed to parse STT server event',
+              this.#logger.debug(
+                { error: parseResult.error },
+                'failed to parse STT server event; skipping it',
               );
               continue;
             }
@@ -1802,7 +1822,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 this.processTranscript(event, SpeechEventType.PREFLIGHT_TRANSCRIPT);
                 break;
               case 'error':
-                this.#logger.error({ 'lk.pii.event': event }, 'Received error from LiveKit STT');
+                this.#logger.error({ 'lk.pii.event': event }, 'received error from LiveKit STT');
                 resourceCleanup();
                 if (event.code === INACTIVITY_TIMEOUT_ERROR_CODE) {
                   throw new APIStatusError({
@@ -1828,7 +1848,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           try {
             await serverEventStream.cancel();
           } catch (e) {
-            this.#logger.debug('Error cancelling serverEventStream (may already be cancelled):', e);
+            this.#logger.debug({ error: e }, 'failed to cancel inference response stream');
           }
         }
       };
@@ -2005,13 +2025,9 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       }
     } catch (e) {
       if (e instanceof Error && e.message.includes('Queue is closed')) {
-        // Expected behavior on disconnect, log as warning
-        this.#logger.warn(
-          { err: e },
-          'Queue closed during transcript processing (expected during disconnect)',
-        );
+        this.#logger.debug({ error: e }, 'discarded transcript during disconnect');
       } else {
-        this.#logger.error({ err: e }, 'Error putting transcript to queue');
+        this.#logger.error({ err: e }, 'error putting transcript to queue');
       }
     }
   }

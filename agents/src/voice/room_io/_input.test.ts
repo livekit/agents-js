@@ -268,7 +268,9 @@ describe('ParticipantAudioInputStream', () => {
       input.setParticipant(participant.identity);
 
       expect(
-        warn.mock.calls.some((args) => String(args[1]).includes('enhanced noise cancellation')),
+        warn.mock.calls.some((args) =>
+          String(args[1]).includes('noise cancellation is already enabled'),
+        ),
       ).toBe(warns);
       await input.close();
     },

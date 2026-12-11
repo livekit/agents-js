@@ -88,12 +88,12 @@ export class CLIClient {
 
       // Best-effort: log and move on if the CLI isn't listening.
       socket.on('error', (err) => {
-        logger.debug(`dev channel unavailable: ${err.message}`);
+        logger.debug({ error: err }, 'dev channel unavailable');
       });
 
       this.#socket = socket;
     } catch (err) {
-      logger.debug(`dev channel unavailable: ${(err as Error).message}`);
+      logger.debug({ error: err }, 'dev channel unavailable');
     }
   }
 
@@ -108,7 +108,7 @@ export class CLIClient {
     try {
       msg = AgentDev.AgentDevMessage.fromBinary(payload);
     } catch (err) {
-      log().debug(`invalid dev channel message: ${(err as Error).message}`);
+      log().debug({ error: err }, 'invalid dev channel message');
       return;
     }
     // Other messages (the job capture / restore requests) are Python-only.

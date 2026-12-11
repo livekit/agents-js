@@ -376,7 +376,7 @@ export class BackgroundAudioPlayer {
     );
 
     this.publication = publication;
-    this.#logger.debug(`Background audio track published: ${this.publication.sid}`);
+    this.#logger.debug({ trackId: this.publication.sid }, 'published background audio track');
   }
 
   private async runMixerTask(): Promise<void> {
