@@ -1,0 +1,19 @@
+.changeset/add-vlmrun-plugin.md
+  s_1d86683bb9e15c::t_a5b0edf636f606 4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d5466b83f96102dd542afede2f7ddbf5079c8b30",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
