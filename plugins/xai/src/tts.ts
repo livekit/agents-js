@@ -10,6 +10,8 @@ import {
   ConnectionPool,
   DEFAULT_API_CONNECT_OPTIONS,
   Future,
+  type TimedString,
+  createTimedString,
   log,
   shortuuid,
   tokenize,
@@ -92,6 +94,8 @@ export interface TTSOptions {
   optimizeStreamingLatency?: number;
   speed?: number;
   textNormalization?: boolean;
+  /** Request per-character timings from xAI for aligned transcripts. Adds synthesis latency. */
+  wordTimestamps?: boolean;
   tokenizer?: tokenize.WordTokenizer;
 }
 
@@ -102,7 +106,37 @@ interface ResolvedTTSOptions {
   optimizeStreamingLatency?: number;
   speed?: number;
   textNormalization?: boolean;
+  wordTimestamps: boolean;
   tokenizer: tokenize.WordTokenizer;
+}
+
+function timedChars(data: Record<string, unknown>): TimedString[] {
+  const timestamps = data.audio_timestamps;
+  if (typeof timestamps !== 'object' || timestamps === null) return [];
+
+  const { graph_chars: chars, graph_times: times } = timestamps as Record<string, unknown>;
+  if (!Array.isArray(chars) || !Array.isArray(times) || chars.length !== times.length) return [];
+
+  const timed: TimedString[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    const time = times[i];
+    if (
+      typeof char !== 'string' ||
+      !Array.isArray(time) ||
+      time.length !== 2 ||
+      (typeof time[0] !== 'number' && typeof time[0] !== 'string') ||
+      (typeof time[1] !== 'number' && typeof time[1] !== 'string')
+    ) {
+      return [];
+    }
+
+    const startTime = Number(time[0]);
+    const endTime = Number(time[1]);
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) return [];
+    timed.push(createTimedString({ text: char, startTime, endTime }));
+  }
+  return timed;
 }
 
 type WebSocketEvent =
@@ -124,7 +158,10 @@ export class TTS extends tts.TTS {
       );
     }
 
-    super(SAMPLE_RATE, NUM_CHANNELS, { streaming: true });
+    super(SAMPLE_RATE, NUM_CHANNELS, {
+      streaming: true,
+      alignedTranscript: opts.wordTimestamps ?? false,
+    });
 
     this.#opts = {
       apiKey,
@@ -133,6 +170,7 @@ export class TTS extends tts.TTS {
       optimizeStreamingLatency: opts.optimizeStreamingLatency,
       speed: opts.speed,
       textNormalization: opts.textNormalization,
+      wordTimestamps: opts.wordTimestamps ?? false,
       tokenizer: opts.tokenizer ?? new tokenize.basic.WordTokenizer(false),
     };
 
@@ -155,7 +193,7 @@ export class TTS extends tts.TTS {
     return 'xAI';
   }
 
-  updateOptions(opts: Omit<Partial<TTSOptions>, 'apiKey' | 'tokenizer'>): void {
+  updateOptions(opts: Omit<Partial<TTSOptions>, 'apiKey' | 'tokenizer' | 'wordTimestamps'>): void {
     const before = [
       this.#opts.voice,
       this.#opts.language,
@@ -237,6 +275,9 @@ export class TTS extends tts.TTS {
         'text_normalization',
         String(this.#opts.textNormalization).toLowerCase(),
       );
+    }
+    if (this.#opts.wordTimestamps) {
+      url.searchParams.set('with_timestamps', 'true');
     }
 
     const ws = new WebSocket(url, {
@@ -372,12 +413,21 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const segmentId = shortuuid();
     const bstream = new AudioByteStream(SAMPLE_RATE, NUM_CHANNELS);
     let lastFrame: AudioFrame | undefined;
+    let lastFrameTimedTranscripts: TimedString[] | undefined;
+    let pendingTimedTranscripts: TimedString[] = [];
     let inputEnded = false;
 
     const sendLastFrame = (final: boolean) => {
       if (lastFrame) {
-        this.queue.put({ requestId, segmentId, frame: lastFrame, final });
+        this.queue.put({
+          requestId,
+          segmentId,
+          frame: lastFrame,
+          final,
+          timedTranscripts: lastFrameTimedTranscripts,
+        });
         lastFrame = undefined;
+        lastFrameTimedTranscripts = undefined;
       }
     };
 
@@ -409,7 +459,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           for await (const word of inputStream) {
             if (this.abortSignal.aborted) return;
             this.markStarted();
-            ws.send(JSON.stringify({ type: 'text.delta', delta: word.token }));
+            // xAI joins deltas verbatim, so each word carries its own space.
+            ws.send(JSON.stringify({ type: 'text.delta', delta: `${word.token} ` }));
           }
           ws.send(JSON.stringify({ type: 'text.done' }));
           inputEnded = true;
@@ -448,9 +499,16 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             switch (data.type) {
               case 'audio.delta':
                 if (typeof data.delta !== 'string') break;
+                if (this.#opts.wordTimestamps) {
+                  pendingTimedTranscripts.push(...timedChars(data));
+                }
                 for (const frame of bstream.write(Buffer.from(data.delta, 'base64'))) {
                   sendLastFrame(false);
                   lastFrame = frame;
+                  if (pendingTimedTranscripts.length > 0) {
+                    lastFrameTimedTranscripts = pendingTimedTranscripts;
+                    pendingTimedTranscripts = [];
+                  }
                 }
                 break;
               case 'audio.done':
@@ -458,6 +516,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                   for (const frame of bstream.flush()) {
                     sendLastFrame(false);
                     lastFrame = frame;
+                    if (pendingTimedTranscripts.length > 0) {
+                      lastFrameTimedTranscripts = pendingTimedTranscripts;
+                      pendingTimedTranscripts = [];
+                    }
                   }
                   sendLastFrame(true);
                   settleDone();
