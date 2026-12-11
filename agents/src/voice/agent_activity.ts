@@ -643,6 +643,7 @@ export class AgentActivity implements RecognitionHooks {
   private autoToolReplyTurn = new AutoToolReplyTurnHold();
   private lock = new Mutex();
   private inlineTaskLock = new Mutex();
+  private realtimeChatCtxLock?: Mutex;
   private audioStream = new MultiInputStream<AudioFrame>();
   private audioStreamId?: string;
   private readonly inputDeltaTracker = new inputDelta.InputDeltaTracker();
@@ -1400,19 +1401,23 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
-    chatCtx = chatCtx.copy({ toolCtx: this.toolCtx });
+    const unlock = await (this.realtimeChatCtxLock ??= new Mutex()).lock();
+    try {
+      chatCtx = chatCtx.copy({ toolCtx: this.toolCtx });
+      this.agent._chatCtx = chatCtx;
 
-    this.agent._chatCtx = chatCtx;
-
-    if (this.realtimeSession) {
-      removeInstructions(chatCtx);
-      await this.realtimeSession.updateChatCtx(chatCtx);
-    } else {
-      updateInstructions({
-        chatCtx,
-        instructions: this.agent.instructions,
-        addIfMissing: true,
-      });
+      if (this.realtimeSession) {
+        removeInstructions(chatCtx);
+        await this.realtimeSession.updateChatCtx(chatCtx);
+      } else {
+        updateInstructions({
+          chatCtx,
+          instructions: this.agent.instructions,
+          addIfMissing: true,
+        });
+      }
+    } finally {
+      unlock();
     }
   }
 
@@ -5325,6 +5330,7 @@ export class AgentActivity implements RecognitionHooks {
 
       const anySkipped = messageOutputs.some((output) => output.played === 'skipped');
       if (anySkipped && realtimeModel.capabilities.midSessionChatCtxUpdate) {
+        const unlock = await (this.realtimeChatCtxLock ??= new Mutex()).lock();
         try {
           await realtimeSession.updateChatCtx(this.agent._chatCtx);
         } catch (error) {
@@ -5332,6 +5338,8 @@ export class AgentActivity implements RecognitionHooks {
             { error },
             'failed to sync chat context to remove never-played messages',
           );
+        } finally {
+          unlock();
         }
       }
 
@@ -5343,15 +5351,18 @@ export class AgentActivity implements RecognitionHooks {
 
       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
       if (interruptedOutputs.length > 0) {
-        const chatCtx = realtimeSession.chatCtx.copy();
-        chatCtx.items.push(...interruptedOutputs);
+        const unlock = await (this.realtimeChatCtxLock ??= new Mutex()).lock();
         try {
+          const chatCtx = realtimeSession.chatCtx.copy();
+          chatCtx.items.push(...interruptedOutputs);
           await realtimeSession.updateChatCtx(chatCtx);
         } catch (error) {
           this.logger.warn(
             { error },
             'failed to sync the tool results of an interrupted generation',
           );
+        } finally {
+          unlock();
         }
       }
 
@@ -5431,23 +5442,21 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (functionToolsExecutedEvent.functionCallOutputs.length > 0) {
-      // wait all speeches played before updating the tool output and generating the response
-      // most realtime models dont support generating multiple responses at the same time
-      while (this.currentSpeech || this.speechQueue.size() > 0) {
+      // most realtime models run one response at a time, so a reply waits for the floor;
+      // an interrupted speech asks for none and sends its outputs at once, as the pipeline
+      while (!speechHandle.interrupted && (this.currentSpeech || this.speechQueue.size() > 0)) {
         if (
           this.currentSpeech &&
           !this.currentSpeech.done() &&
           this.currentSpeech !== speechHandle
         ) {
-          await this.currentSpeech.waitForPlayout();
+          // an interrupt during the wait also ends it
+          await speechHandle.waitIfNotInterrupted([this.currentSpeech.waitForPlayout()]);
         } else {
           // Don't block the event loop
           await new ThrowsPromise<void, never>((resolve) => setImmediate(resolve));
         }
       }
-      const chatCtx = realtimeSession.chatCtx.copy();
-      chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
-
       // Also commit the outputs to the agent's own chat context. The FunctionCall items were
       // added by onToolExecutionStarted, so without this the agent ctx keeps dangling calls with
       // no results — breaking history summarization (which distills tool results) and agent
@@ -5496,7 +5505,10 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
+      const unlock = await (this.realtimeChatCtxLock ??= new Mutex()).lock();
       try {
+        const chatCtx = realtimeSession.chatCtx.copy();
+        chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
         await realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         this.logger.warn(
@@ -5509,10 +5521,16 @@ export class AgentActivity implements RecognitionHooks {
           }
           fut.resolve();
         }
+      } finally {
+        unlock();
       }
     }
 
-    if (!functionToolsExecutedEvent.hasToolReply) {
+    // a model that replies to tool output itself does so even for an interrupted speech
+    const autoReply = realtimeModel.capabilities.autoToolReplyGeneration;
+    const toolReplyExpected =
+      functionToolsExecutedEvent.hasToolReply && (autoReply || !speechHandle.interrupted);
+    if (!toolReplyExpected) {
       // no reply follows, so nothing else clears the "thinking" the tool asserted
       const noPendingSpeech =
         !this.speechQueue.peek() && (!this._currentSpeech || this._currentSpeech.done());
@@ -5523,7 +5541,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     // the model generates the reply itself: its next generation continues this turn
-    if (realtimeModel.capabilities.autoToolReplyGeneration) {
+    if (autoReply) {
       this.autoToolReplyTurn.hold(speechHandle);
       return;
     }
@@ -5730,12 +5748,14 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (userInput) {
-      const chatCtx = this.realtimeSession.chatCtx.copy();
-      const message = chatCtx.addMessage({
-        role: 'user',
-        content: userInput,
-      });
+      const unlock = await (this.realtimeChatCtxLock ??= new Mutex()).lock();
+      let message!: ChatMessage;
       try {
+        const chatCtx = this.realtimeSession.chatCtx.copy();
+        message = chatCtx.addMessage({
+          role: 'user',
+          content: userInput,
+        });
         await this.realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         if (error instanceof RealtimeError) {
@@ -5751,6 +5771,8 @@ export class AgentActivity implements RecognitionHooks {
           speechHandle._markDone(error);
           return;
         }
+      } finally {
+        unlock();
       }
       this.agent._chatCtx.insert(message);
       this.agentSession._conversationItemAdded(message);
