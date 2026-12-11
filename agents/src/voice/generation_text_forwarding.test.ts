@@ -4,7 +4,7 @@
 import { ReadableStream } from 'node:stream/web';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { initializeLogger } from '../log.js';
-import { Future } from '../utils.js';
+import { Future, waitForAbort } from '../utils.js';
 import { performTextForwarding } from './generation.js';
 import { TextOutput, type TimedString, createTimedString } from './io.js';
 
@@ -17,6 +17,20 @@ class Output extends TextOutput {
     this.captured.push(text);
   }
   override flush = vi.fn();
+}
+
+class GatedOutput extends Output {
+  readonly open = new Future<void>();
+
+  override async captureText(text: string | TimedString, signal?: AbortSignal) {
+    if (signal) {
+      await Promise.race([this.open.await, waitForAbort(signal)]).catch(() => undefined);
+      if (signal.aborted) return;
+    } else {
+      await this.open.await;
+    }
+    await super.captureText(text);
+  }
 }
 
 it('joins asynchronous source cancellation before completing the text task', async () => {
@@ -95,6 +109,45 @@ it('preserves normal text and timed transcription chunks', async () => {
   expect(text.firstTextFut.done).toBe(true);
   expect(output.flush).toHaveBeenCalledOnce();
   expect(source.locked).toBe(false);
+});
+
+it('waits for the output to accept non-empty text before resolving firstTextFut', async () => {
+  const source = new ReadableStream<string>({
+    start(c) {
+      c.enqueue('');
+      c.enqueue('hello');
+      c.close();
+    },
+  });
+  const output = new GatedOutput();
+  const [task, text] = performTextForwarding(source, new AbortController(), output);
+
+  await tick();
+  expect(text.firstTextFut.done).toBe(false);
+
+  output.open.resolve();
+  await task.result;
+  expect(text.firstTextFut.done).toBe(true);
+  expect(text.text).toBe('hello');
+  expect(output.captured).toEqual(['hello']);
+});
+
+it('does not count text the output never accepted', async () => {
+  const source = new ReadableStream<string>({
+    start(c) {
+      c.enqueue('hello');
+    },
+  });
+  const controller = new AbortController();
+  const output = new GatedOutput();
+  const [task, text] = performTextForwarding(source, controller, output);
+
+  await tick();
+  controller.abort();
+  await task.result;
+
+  expect(text.text).toBe('');
+  expect(text.firstTextFut.done).toBe(false);
 });
 
 it.each(['read', 'capture', 'flush'] as const)(

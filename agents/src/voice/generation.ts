@@ -1160,11 +1160,19 @@ async function forwardText(
       const deltaIsTimedString = isTimedString(delta);
       const textDelta = deltaIsTimedString ? delta.text : delta;
 
-      out.text += textDelta;
+      if (!textDelta) continue;
       if (textOutput !== null) {
         // Pass TimedString to textOutput for synchronized transcription
-        await textOutput.captureText(delta);
+        await (
+          textOutput as TextOutput & {
+            captureText(text: string | TimedString, signal?: AbortSignal): Promise<void>;
+          }
+        ).captureText(delta, signal);
       }
+      if (signal.aborted) break;
+
+      // Only count text after the output accepts it, as audio only counts what has played.
+      out.text += textDelta;
       if (!out.firstTextFut.done) {
         out.firstTextFut.resolve();
       }
