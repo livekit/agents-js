@@ -650,6 +650,8 @@ export class AgentActivity implements RecognitionHooks {
   // default to null as None, which maps to the default provider tool choice value
   private toolChoice: ToolChoice | null = null;
   private _preemptiveGeneration?: PreemptiveGeneration;
+  // The latest attempt refused while a speech was not done; only it is retried.
+  private refusedPreemptiveInfo?: PreemptiveGenerationInfo;
   private _preemptiveGenerationCount = 0;
   private _toolsetsSetup = false;
   // True only during the initial, awaited `setupToolsets()` window. While set, a toolset that
@@ -1926,6 +1928,8 @@ export class AgentActivity implements RecognitionHooks {
       throwIfNotReady?: boolean;
     } = {},
   ) {
+    // The commit owns the reply to this turn from here on.
+    this.refusedPreemptiveInfo = undefined;
     const { audioDetached = false, throwIfNotReady = true } = options;
     if (!this.audioRecognition) {
       if (throwIfNotReady) {
@@ -2513,15 +2517,57 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   onPreemptiveGeneration(info: PreemptiveGenerationInfo): void {
+    // A newer attempt supersedes a refused one.
+    this.refusedPreemptiveInfo = undefined;
     const preemptiveOpts = this.agentSession.sessionOptions.turnHandling.preemptiveGeneration;
     if (
       !preemptiveOpts.enabled ||
       this.schedulingPaused ||
       this.newTurnsBlocked ||
-      (this._currentSpeech !== undefined && !this._currentSpeech.interrupted) ||
       !(this.llm instanceof LLM)
     ) {
       return;
+    }
+
+    const currentSpeech = this._currentSpeech;
+    if (currentSpeech !== undefined) {
+      if (!currentSpeech.done()) {
+        // A reply started now would miss the interrupted reply and tool results that the speech
+        // writes to the chat context before it is done. Done callbacks run in the context the
+        // handle was created in (for example onEnter, which hides IGNORE_ON_ENTER tools), so keep
+        // this hook's context for the retry.
+        const runInHookContext = AsyncLocalStorage.snapshot();
+        const retryAfterInterruptedSpeech = (handle: SpeechHandle): void => {
+          // A handle keeps its done callbacks; drop this one with its captured context.
+          handle.removeDoneCallback(retryAfterInterruptedSpeech);
+          if (this.refusedPreemptiveInfo !== info) return;
+          this.refusedPreemptiveInfo = undefined;
+
+          const preemptive = this._preemptiveGeneration;
+          if (
+            handle.interrupted &&
+            // The interruption timeout marks the handle done before its tasks finish.
+            handle._tasks.every((task) => task.done) &&
+            // An attempt the turn commit can still adopt is left to it.
+            (preemptive === undefined ||
+              !transcriptsEquivalent(preemptive.info.newTranscript, info.newTranscript) ||
+              !preemptive.chatCtx.isEquivalent(this.agent.chatCtx) ||
+              !preemptive.tools.equals(this.tools) ||
+              !isSameToolChoice(preemptive.toolChoice, this.toolChoice)) &&
+            // The turn is not committed or cleared, and the user added no words.
+            this.audioRecognition !== undefined &&
+            transcriptsEquivalent(info.newTranscript, this.audioRecognition.currentTranscript)
+          ) {
+            runInHookContext(() => this.onPreemptiveGeneration(info));
+          }
+        };
+
+        this.refusedPreemptiveInfo = info;
+        currentSpeech.addDoneCallback(retryAfterInterruptedSpeech);
+        return;
+      }
+
+      if (!currentSpeech.interrupted) return;
     }
 
     // a newer attempt supersedes the current one; if one is created below it continues the
@@ -2660,6 +2706,7 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   private cancelPreemptiveGeneration(source?: InterruptionSource): void {
+    this.refusedPreemptiveInfo = undefined;
     if (this._preemptiveGeneration !== undefined) {
       this._preemptiveGeneration.speechHandle._cancel(source);
       this._preemptiveGeneration = undefined;
@@ -2830,6 +2877,8 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   async onEndOfTurn(info: EndOfTurnInfo): Promise<boolean> {
+    // The turn is decided: its reply comes from the commit, or not at all.
+    this.refusedPreemptiveInfo = undefined;
     if (this.schedulingPaused || this.newTurnsBlocked) {
       this.cancelPreemptiveGeneration();
       this.logger.warn(
