@@ -2,7 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, expect, it, vi } from 'vitest';
-import { endpointIdentity, getSampleRate, resolveOptions, validateEndpoint } from './options.js';
+import {
+  endpointIdentity,
+  fetchPayload,
+  getSampleRate,
+  resolveOptions,
+  validateEndpoint,
+} from './options.js';
 import { TTS } from './tts.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -191,4 +197,43 @@ it.each(['status', 'fetch', 'body'])('sanitizes HTTP %s failures', async (mode) 
   expect(String(errors[0])).not.toContain(secret);
   expect(errors[0]!.cause).toBeUndefined();
   await value.close();
+});
+
+it('copies Coda HTTP lexicons and rejects unsupported transports', () => {
+  const lexicon = [{ spelling: 'Rime', pronunciation: '" r\\ aI m' }];
+  const options = resolveOptions({ apiKey: 'test', customLexicon: lexicon });
+  lexicon[0]!.pronunciation = 'changed';
+  expect(options.customLexicon).toEqual([{ spelling: 'Rime', pronunciation: '" r\\ aI m' }]);
+  expect(fetchPayload(options, 'hi').customLexicon).toEqual([
+    { spelling: 'Rime', pronunciation: '" r\\ aI m' },
+  ]);
+  expect(() =>
+    resolveOptions({ apiKey: 'test', modelId: 'mistv3', customLexicon: lexicon }),
+  ).toThrow('coda');
+  expect(() =>
+    resolveOptions({ apiKey: 'test', useWebsocket: true, customLexicon: lexicon }),
+  ).toThrow('HTTP or WebSocket v1');
+});
+
+it('keeps a saved Coda lexicon across model changes and sends it only for Coda', () => {
+  const lexicon = [{ spelling: 'Rime', pronunciation: '" r\\ aI m' }];
+  const withLexicon = resolveOptions({ apiKey: 'test', customLexicon: lexicon });
+  const mist = resolveOptions({ modelId: 'mistv3' }, withLexicon);
+  expect(mist.modelId).toBe('mistv3');
+  expect(fetchPayload(mist, 'hi')).not.toHaveProperty('customLexicon');
+  // Switching back to Coda sends the saved lexicon again.
+  const coda = resolveOptions({ modelId: 'coda' }, mist);
+  expect(fetchPayload(coda, 'hi').customLexicon).toEqual(lexicon);
+  // A new nonempty lexicon still requires Coda.
+  expect(() => resolveOptions({ customLexicon: lexicon }, mist)).toThrow('coda');
+  const cleared = resolveOptions({ customLexicon: [] }, withLexicon);
+  expect(cleared.customLexicon).toBeUndefined();
+  expect(fetchPayload(cleared, 'hi')).not.toHaveProperty('customLexicon');
+  expect(resolveOptions({ customLexicon: [] }, mist).customLexicon).toBeUndefined();
+  expect(
+    resolveOptions({ apiKey: 'test', useWebsocket: true, customLexicon: [] }).customLexicon,
+  ).toBeUndefined();
+  expect(() =>
+    resolveOptions({ apiKey: 'test', customLexicon: 'bad' as unknown as typeof lexicon }),
+  ).toThrow('spelling and pronunciation');
 });
