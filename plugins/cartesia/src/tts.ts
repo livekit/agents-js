@@ -170,6 +170,10 @@ export class TTS extends tts.TTS {
     return 'Cartesia';
   }
 
+  override get sampleRate(): number {
+    return this.#opts.sampleRate || defaultTTSOptions.sampleRate;
+  }
+
   constructor(opts: Partial<TTSOptions> = {}) {
     const resolvedOpts = {
       ...defaultTTSOptions,
