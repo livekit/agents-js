@@ -14,13 +14,20 @@ import {
   waitForAbort,
 } from '@livekit/agents';
 import { WebSocket } from 'ws';
-import { type SonioxMessage, newProcessMessageState, processMessage } from './_internal.js';
+import {
+  type SonioxMessage,
+  newProcessMessageState,
+  processMessage,
+  splitUtf8,
+} from './_internal.js';
 
 const BASE_URL = 'wss://stt-rt.soniox.com/transcribe-websocket';
 const KEEPALIVE_MESSAGE = '{"type":"keepalive"}';
-// An empty frame tells Soniox to end the session: it flushes remaining tokens,
-// emits a `finished` response, then closes the connection.
-const END_OF_AUDIO_MESSAGE = Buffer.alloc(0);
+// An empty text frame tells Soniox to end the session: it flushes remaining tokens,
+// emits a `finished` response, then closes the connection. An empty binary frame is ignored.
+const END_OF_AUDIO_MESSAGE = '';
+// Soniox rejects an agent_text message whose text is longer than this, ending the session.
+const AGENT_TEXT_MAX_BYTES = 1000;
 
 /** @public */
 export interface ContextGeneralItem {
@@ -95,7 +102,7 @@ export interface STTOptions {
 const defaultSTTOptions: STTOptions = {
   apiKey: process.env.SONIOX_API_KEY,
   baseUrl: BASE_URL,
-  model: 'stt-rt-v4',
+  model: 'stt-rt-v6',
   languageHintsStrict: false,
   numChannels: 1,
   sampleRate: 16000,
@@ -207,13 +214,21 @@ export class SpeechStream extends stt.SpeechStream {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    ws.send(
-      JSON.stringify(
-        options.endOfSegment
-          ? { type: 'agent_text', text, end_of_segment: true }
-          : { type: 'agent_text', text },
-      ),
-    );
+    const pieces = splitUtf8(text, AGENT_TEXT_MAX_BYTES);
+    if (pieces.length > 1) {
+      this.#logger.warn(
+        `Soniox agent text is over ${AGENT_TEXT_MAX_BYTES} bytes; sending it as ${pieces.length} messages`,
+      );
+    }
+    pieces.forEach((piece, i) => {
+      ws.send(
+        JSON.stringify(
+          options.endOfSegment && i === pieces.length - 1
+            ? { type: 'agent_text', text: piece, end_of_segment: true }
+            : { type: 'agent_text', text: piece },
+        ),
+      );
+    });
   }
 
   async #connectWS(): Promise<WebSocket> {
