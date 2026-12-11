@@ -33,7 +33,7 @@ import {
 import { Mutex } from '@livekit/mutex';
 import { AudioFrame, AudioResampler, type VideoFrame } from '@livekit/rtc-node';
 import { type LLMTools } from '../tools.js';
-import { toToolsConfig } from '../utils.js';
+import { toToolsConfig, withDefaultApiVersion } from '../utils.js';
 import type * as api_proto from './api_proto.js';
 import type { LiveAPIModels, Voice } from './api_proto.js';
 
@@ -57,6 +57,9 @@ const GO_AWAY_RESTART_MARGIN_MS = 10_000;
 const GO_AWAY_RESTART_WINDOW_MS = 30_000;
 const GO_AWAY_IDLE_POLL_MS = 250;
 
+// Gemini Live models are served on v1beta (and v1alpha), not on v1.
+const DEFAULT_GEMINI_API_VERSION = 'v1beta';
+
 /** `goAway.timeLeft` is a protobuf Duration string such as "300s". */
 export function goAwayTimeLeftMs(timeLeft: string | undefined): number {
   const seconds = Number.parseFloat((timeLeft ?? '').replace(/s$/, ''));
@@ -68,6 +71,7 @@ const KNOWN_VERTEXAI_MODELS = new Set(['gemini-3.8-live', 'gemini-live-2.5-flash
 const KNOWN_GEMINI_API_MODELS = new Set([
   'gemini-3.8-live',
   'gemini-3.8-live-extended-thinking',
+  'gemini-4-live',
   'gemini-3.1-flash-live-preview',
   'gemini-2.5-flash-native-audio-preview-12-2025',
 ]);
@@ -75,10 +79,27 @@ const KNOWN_GEMINI_API_MODELS = new Set([
 // generateReply() appends a "." user turn so Gemini sees a completed turn. These models
 // answer that placeholder with an empty turn instead, so they must not get it, and take
 // reply instructions as a user turn instead.
-const MODELS_WITHOUT_REPLY_PLACEHOLDER = ['3.1', '3.8'];
+const MODELS_WITHOUT_REPLY_PLACEHOLDER = ['3.1', '3.8', 'gemini-4-live'];
+
+const MODELS_DEFAULT_NON_BLOCKING = ['3.8', 'gemini-4-live'];
+
+const MODELS_WITH_CONTEXT_UPDATE = ['gemini-4-live'];
 
 function needsReplyPlaceholder(model: string): boolean {
   return !MODELS_WITHOUT_REPLY_PLACEHOLDER.some((tag) => model.includes(tag));
+}
+
+function supportsContextUpdate(model: string, vertexai: boolean): boolean {
+  return (
+    MODELS_WITH_CONTEXT_UPDATE.some((tag) => model.includes(tag)) ||
+    (vertexai && model.includes('3.8'))
+  );
+}
+
+function defaultToolBehavior(model: string): types.Behavior | undefined {
+  return MODELS_DEFAULT_NON_BLOCKING.some((tag) => model.includes(tag))
+    ? types.Behavior.NON_BLOCKING
+    : undefined;
 }
 
 /** The turns generateReply() sends to request a reply, with optional instructions. */
@@ -125,9 +146,8 @@ function warnModelAPIMismatch(model: string, vertexai: boolean): void {
   );
   if (vertexai && KNOWN_GEMINI_API_MODELS.has(modelName) && !KNOWN_VERTEXAI_MODELS.has(modelName)) {
     log().warn(
-      `Model '${model}' may not be available on VertexAI (vertexai=true). ` +
-        `If the connection fails, use a VertexAI model ` +
-        `(e.g., 'gemini-live-2.5-flash-native-audio') or set vertexai=false.`,
+      { model },
+      'model may not be available on Vertex AI; check the model name or set vertexai=false',
     );
   }
 
@@ -137,16 +157,15 @@ function warnModelAPIMismatch(model: string, vertexai: boolean): void {
     !KNOWN_GEMINI_API_MODELS.has(modelName)
   ) {
     log().warn(
-      `Model '${model}' may not be available on the Gemini API (vertexai=false). ` +
-        `If the connection fails, use a Gemini API model ` +
-        `(e.g., 'gemini-2.5-flash-native-audio-preview-12-2025') or set vertexai=true.`,
+      { model },
+      'model may not be available on the Gemini API; check the model name or set vertexai=true',
     );
   }
 }
 
 function warnVertexSchedulingUnsupported(): void {
   log().warn(
-    'toolResponseScheduling is not supported by Vertex AI and will be ignored; tool responses use the default scheduling there.',
+    'toolResponseScheduling is not supported by Vertex AI and will be ignored; tool responses use the default scheduling there',
   );
 }
 
@@ -414,7 +433,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       thinkingConfig?: types.ThinkingConfig;
 
       /**
-       * The behavior for tool calls. Default behavior is `BLOCKING` in Gemini Realtime API.
+       * The behavior for tool calls. Defaults to `NON_BLOCKING` on Gemini 3.8 Live and
+       * Gemini 4 Live, and to the server default (`BLOCKING`) elsewhere.
        * Note: Not supported in Vertex AI.
        */
       toolBehavior?: types.Behavior;
@@ -475,7 +495,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       manualFunctionCalls: false,
       midSessionChatCtxUpdate: true,
       midSessionInstructionsUpdate: true,
-      midSessionToolsUpdate: false,
+      midSessionToolsUpdate: supportsContextUpdate(model, vertexai),
       perResponseToolChoice: false,
     });
 
@@ -509,7 +529,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       apiVersion: options.apiVersion,
       geminiTools: options.geminiTools,
       thinkingConfig: options.thinkingConfig,
-      toolBehavior: options.toolBehavior,
+      toolBehavior: options.toolBehavior ?? defaultToolBehavior(model),
       toolResponseScheduling: options.toolResponseScheduling,
     };
   }
@@ -591,11 +611,15 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   // Google-specific properties
   private activeSession?: Session;
+  private _sessionId?: string;
   private sessionShouldClose = new Event();
   private responseCreatedFutures: { [id: string]: Future<llm.GenerationCreatedEvent> } = {};
   private pendingGenerationFut?: Future<llm.GenerationCreatedEvent>;
 
   private sessionResumptionHandle?: string;
+  private resumptionChatCtx?: llm.ChatContext;
+  private contextUpdated = false;
+  private freshSessionNeeded = false;
   private inUserActivity = false;
   private sessionLock = new Mutex();
   private numRetries = 0;
@@ -610,7 +634,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private toolResponseCallIds = new WeakMap<types.FunctionResponse, string>();
   private generationPendingTurnComplete?: ResponseGeneration;
 
-  #client: GoogleGenAI;
+  private client: GoogleGenAI;
   #task: Promise<void>;
   #logger = log();
   #closed = false;
@@ -644,16 +668,22 @@ export class RealtimeSession extends llm.RealtimeSession {
     const { apiKey, project, location, vertexai, enableAffectiveDialog, proactivity } =
       this.options;
 
-    const apiVersion =
-      !this.options.apiVersion && (enableAffectiveDialog || proactivity)
-        ? 'v1alpha'
-        : this.options.apiVersion;
-
     const httpOptions = {
       ...this.options.httpOptions,
-      apiVersion,
-      timeout: this.options.connOptions.timeoutMs,
+      timeout: this.options.httpOptions?.timeout ?? this.options.connOptions.timeoutMs,
     };
+    const apiVersion = this.options.apiVersion
+      ? this.options.apiVersion
+      : enableAffectiveDialog || proactivity
+        ? 'v1alpha'
+        : httpOptions.apiVersion;
+    if (apiVersion) {
+      httpOptions.apiVersion = apiVersion;
+    } else if (!vertexai) {
+      const envVersion = process.env.GOOGLE_GENAI_API_VERSION;
+      httpOptions.apiVersion = envVersion === 'beta' ? DEFAULT_GEMINI_API_VERSION : envVersion;
+      if (!httpOptions.apiVersion) httpOptions.apiVersion = DEFAULT_GEMINI_API_VERSION;
+    }
 
     const clientOptions: types.GoogleGenAIOptions = vertexai
       ? {
@@ -667,10 +697,16 @@ export class RealtimeSession extends llm.RealtimeSession {
           httpOptions,
         };
 
-    this.#client = new GoogleGenAI(clientOptions);
+    // Keep the pre-upgrade Vertex backend version independently of the SDK environment setting.
+    this.client = new GoogleGenAI(vertexai ? withDefaultApiVersion(clientOptions) : clientOptions);
 
     // A session whose connection loop ended can no longer apply option updates.
     this.#task = this.#mainTask().finally(() => realtimeModel._removeSession(this));
+  }
+
+  /** The ID of the current Gemini Live connection. */
+  get sessionId(): string | undefined {
+    return this._sessionId;
   }
 
   private async closeActiveSession(): Promise<void> {
@@ -680,7 +716,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       try {
         await this.activeSession.close();
       } catch (error) {
-        this.#logger.warn({ error }, 'Error closing Gemini session');
+        this.#logger.warn({ error }, 'error closing Gemini session');
       } finally {
         this.activeSession = undefined;
       }
@@ -702,11 +738,12 @@ export class RealtimeSession extends llm.RealtimeSession {
     unlock();
   }
 
-  private markRestartNeeded(): void {
+  private markRestartNeeded(onError = false): void {
     if (!this.sessionShouldClose.isSet) {
       this.sessionShouldClose.set();
       this.messageChannel = new Queue();
     }
+    if (!onError) this.freshSessionNeeded = true;
   }
 
   private isNonBlockingToolBehavior(): boolean {
@@ -792,7 +829,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
 
     if (options.toolChoice !== undefined) {
-      this.#logger.warn('toolChoice is not supported by the Google Realtime API.');
+      this.#logger.warn('toolChoice is not supported by the Google Realtime API');
     }
 
     if (shouldRestart) {
@@ -821,7 +858,17 @@ export class RealtimeSession extends llm.RealtimeSession {
       return;
     }
 
-    this.#logger.debug('Updating instructions mid-session');
+    if (supportsContextUpdate(this.options.model, this.options.vertexai)) {
+      this.#logger.debug('updating instructions mid-session via context_update');
+      this.contextUpdated = true;
+      this.sendClientEvent({
+        type: 'context_update',
+        value: { systemInstruction: { parts: [{ text: instructions }] } },
+      });
+      return;
+    }
+
+    this.#logger.debug('updating instructions mid-session');
     this.sendClientEvent({
       type: 'content',
       value: {
@@ -875,7 +922,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (!supportsSilentScheduling && silenced.length > 0) {
         this.#logger.warn(
           { functions: silenced },
-          'a tool result wants no reply, but Gemini will answer it anyway; declare the tools NON_BLOCKING on the Gemini API to keep it silent. Sending it regardless, since an unanswered call blocks the session.',
+          'a tool result wants no reply, but Gemini will answer it anyway; declare the tools NON_BLOCKING on the Gemini API to keep it silent. Sending it regardless, since an unanswered call blocks the session',
         );
       }
 
@@ -938,8 +985,49 @@ export class RealtimeSession extends llm.RealtimeSession {
       return;
     }
 
+    const [previousTools] = toToolsConfig({
+      toolCtx: this._tools,
+      geminiTools: this.options.geminiTools,
+      toolBehavior: this.options.toolBehavior,
+      useParametersJsonSchema: false,
+    });
     this._tools = tools;
-    this.markRestartNeeded();
+
+    if (!this.realtimeModel.capabilities.midSessionToolsUpdate) {
+      this.markRestartNeeded();
+      return;
+    }
+
+    const [updatedTools] = toToolsConfig({
+      toolCtx: this._tools,
+      geminiTools: this.options.geminiTools,
+      toolBehavior: this.options.toolBehavior,
+      useParametersJsonSchema: false,
+    });
+    if (
+      previousTools?.some((tool) => tool.retrieval !== undefined) ||
+      updatedTools?.some((tool) => tool.retrieval !== undefined)
+    ) {
+      this.markRestartNeeded();
+      return;
+    }
+
+    const unlock = await this.sessionLock.lock();
+    try {
+      if (!this.activeSession) {
+        this.markRestartNeeded();
+        return;
+      }
+    } finally {
+      unlock();
+    }
+
+    this.#logger.debug('updating tools mid-session via context_update');
+    this.contextUpdated = true;
+    this.sendClientEvent({
+      type: 'context_update',
+      value: { tools: { tools: updatedTools ?? [] } },
+    });
   }
 
   get chatCtx(): llm.ChatContext {
@@ -1001,7 +1089,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     if (this.pendingGenerationFut && !this.pendingGenerationFut.done) {
       this.#logger.warn(
-        'generateReply called while another generation is pending, cancelling previous.',
+        'generateReply called while another generation is pending, cancelling previous',
       );
       const oldFut = this.pendingGenerationFut;
       this.pendingGenerationFut = undefined;
@@ -1111,7 +1199,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   async truncate(_options: { messageId: string; audioEndMs: number; audioTranscript?: string }) {
-    this.#logger.warn('truncate is not supported by the Google Realtime API.');
+    this.#logger.warn('truncate is not supported by the Google Realtime API');
   }
 
   async close(): Promise<void> {
@@ -1152,6 +1240,12 @@ export class RealtimeSession extends llm.RealtimeSession {
 
       this.sessionShouldClose.clear();
       this.#sessionError = undefined;
+      if (this.freshSessionNeeded) {
+        this.freshSessionNeeded = false;
+        this.contextUpdated = false;
+        this.sessionResumptionHandle = undefined;
+        this.resumptionChatCtx = undefined;
+      }
       // The SDK forwards the queued setupComplete message before connect()
       // returns, so onmessage can fire before we hold the session. Ignoring
       // those changes nothing: onReceiveMessage already dropped anything
@@ -1162,13 +1256,13 @@ export class RealtimeSession extends llm.RealtimeSession {
 
       try {
         config = this.buildConnectConfig();
-        this.#logger.debug('Connecting to Gemini Realtime API...');
+        this.#logger.debug('connecting to Gemini Realtime API');
 
         const sessionOpened = new Event();
         // The SDK's connect() never settles when the server closes the socket
         // before setupComplete, so a close during setup rejects it here.
         const setupClosed = new Future<never>();
-        const connecting = this.#client.live.connect({
+        const connecting = this.client.live.connect({
           model: this.options.model,
           callbacks: {
             onopen: () => sessionOpened.set(),
@@ -1180,12 +1274,12 @@ export class RealtimeSession extends llm.RealtimeSession {
             // onerror is called for network-level errors (connection refused, DNS failure, TLS errors).
             // Application-level errors (e.g., invalid model name) come through onclose with error codes.
             onerror: (error: ErrorEvent) => {
-              this.#logger.error('Gemini Live session error:', error);
+              this.#logger.error({ error: error }, 'Gemini Live session failed');
               if (!connected.stale && !this.#closed && !this.sessionShouldClose.isSet) {
                 this.#sessionError = new APIConnectionError({
                   message: error.message || 'Gemini Live connection error',
                 });
-                this.markRestartNeeded();
+                this.markRestartNeeded(true);
               }
             },
             onclose: (event: CloseEvent) => {
@@ -1198,7 +1292,14 @@ export class RealtimeSession extends llm.RealtimeSession {
                   ? ' (message may be truncated - check model name and API permissions)'
                   : '';
                 const errorMsg = event.reason || `WebSocket closed with code ${event.code}`;
-                this.#logger.error(`Gemini Live session error: ${errorMsg}${truncationNote}`);
+                this.#logger.error(
+                  {
+                    code: event.code,
+                    'lk.pii.reason': event.reason,
+                    reasonTruncated: event.reason.length >= 120,
+                  },
+                  'Gemini Live connection closed unexpectedly',
+                );
 
                 const error = new APIStatusError({
                   message: `${errorMsg}${truncationNote}`,
@@ -1216,10 +1317,13 @@ export class RealtimeSession extends llm.RealtimeSession {
                   // The main loop reconnects and replays the chat context, the
                   // way the Python plugin recovers from a dropped session.
                   this.#sessionError = error;
-                  this.markRestartNeeded();
+                  this.markRestartNeeded(true);
                 }
               } else {
-                this.#logger.debug('Gemini Live session closed:', event.code, event.reason);
+                this.#logger.debug(
+                  { code: event.code, 'lk.pii.reason': event.reason },
+                  'Gemini Live session closed',
+                );
                 if (!connected.session) {
                   setupClosed.reject(
                     new APIConnectionError({
@@ -1247,14 +1351,48 @@ export class RealtimeSession extends llm.RealtimeSession {
         const session = await Promise.race([connecting, setupClosed.await]);
         connected.session = session;
 
+        this._sessionId = session.setupComplete?.sessionId;
+        this.#logger.info({ sessionId: this._sessionId }, 'connected to Gemini Realtime API');
+
         await sessionOpened.wait();
 
         const unlock = await this.sessionLock.lock();
         try {
           this.activeSession = session;
 
-          // Send existing chat context
-          const [turns] = await this._chatCtx
+          if (this.sessionResumptionHandle && this.contextUpdated) {
+            const [tools] = toToolsConfig({
+              toolCtx: this._tools,
+              geminiTools: this.options.geminiTools,
+              toolBehavior: this.options.toolBehavior,
+              useParametersJsonSchema: false,
+            });
+            const resumableTools = tools?.some((tool) => tool.retrieval !== undefined)
+              ? undefined
+              : tools ?? [];
+            if (this.options.instructions !== undefined || resumableTools !== undefined) {
+              await session.sendContextUpdate({
+                systemInstruction:
+                  this.options.instructions !== undefined
+                    ? { parts: [{ text: this.options.instructions }] }
+                    : undefined,
+                tools: resumableTools !== undefined ? { tools: resumableTools } : undefined,
+              });
+            }
+          }
+
+          let replayCtx = this._chatCtx;
+          if (this.sessionResumptionHandle && this.resumptionChatCtx) {
+            replayCtx = llm.ChatContext.empty();
+            const diffOps = llm.computeChatCtxDiff(this.resumptionChatCtx, this._chatCtx);
+            for (const [, itemId] of diffOps.toCreate) {
+              const item = this._chatCtx.getById(itemId);
+              if (item) replayCtx.items.push(item);
+            }
+          }
+
+          // A resumption handle restores its known history; send only newer items.
+          const [turns] = await replayCtx
             .copy({
               excludeFunctionCall: true,
             })
@@ -1288,20 +1426,20 @@ export class RealtimeSession extends llm.RealtimeSession {
           throw sessionError;
         }
       } catch (error) {
-        this.#logger.error(`Gemini Realtime API error: ${error}`);
+        this.#logger.error({ error: error }, 'Gemini Realtime API error');
 
         if (this.#closed) break;
 
         // Nothing awaits this task, so the final error is emitted rather than
         // thrown: a throw here would surface as an unhandled rejection.
         if (maxRetries === 0) {
-          this.#logger.error('Failed to connect to Gemini Live');
+          this.#logger.error('failed to connect to Gemini Live');
           this.emitError(error as Error, false);
           return;
         }
 
         if (this.numRetries >= maxRetries) {
-          this.#logger.error(`Failed to connect to Gemini Live after ${maxRetries} attempts`);
+          this.#logger.error({ maxRetries }, 'failed to connect to Gemini Live');
           this.emitError(error as Error, false);
           return;
         }
@@ -1326,11 +1464,8 @@ export class RealtimeSession extends llm.RealtimeSession {
           this.numRetries === 100 ? 0 : this.options.connOptions.retryIntervalMs;
 
         this.#logger.warn(
-          {
-            attempt: this.numRetries,
-            maxRetries,
-          },
-          `Gemini Realtime API connection failed, retrying in ${retryInterval}ms`,
+          { attempt: this.numRetries, maxRetries, retryIntervalMs: retryInterval },
+          'Gemini Realtime API connection failed; retrying',
         );
 
         await delay(retryInterval);
@@ -1369,6 +1504,18 @@ export class RealtimeSession extends llm.RealtimeSession {
               );
             }
             await session.sendClientContent(toClientContentParams(msg.value));
+            break;
+          case 'context_update':
+            if (LK_GOOGLE_DEBUG) {
+              this.#logger.debug(
+                {
+                  eventType: msg.type,
+                  'lk.pii.event': this.loggableClientEvent(msg),
+                },
+                'sent Gemini Live client event',
+              );
+            }
+            await session.sendContextUpdate(msg.value);
             break;
           case 'tool_response':
             const { functionResponses } = msg.value;
@@ -1418,15 +1565,15 @@ export class RealtimeSession extends llm.RealtimeSession {
             if (activityEnd) await session.sendRealtimeInput({ activityEnd });
             break;
           default:
-            this.#logger.warn(`Warning: Received unhandled message type: ${msg.type}`);
+            this.#logger.warn({ messageType: msg.type }, 'received unhandled Gemini message type');
             break;
         }
       }
     } catch (e) {
       if (!this.sessionShouldClose.isSet) {
-        this.#logger.error(`Error in send task: ${e}`);
+        this.#logger.error({ error: e }, 'failed to send Gemini realtime data');
         this.#sessionError = e instanceof Error ? e : new Error(String(e), { cause: e });
-        this.markRestartNeeded();
+        this.markRestartNeeded(true);
       }
     } finally {
       this.#logger.debug(
@@ -1435,7 +1582,7 @@ export class RealtimeSession extends llm.RealtimeSession {
           sessionShouldClose: this.sessionShouldClose.isSet,
           aborted: controller.signal.aborted,
         },
-        'send task finished.',
+        'send task finished',
       );
     }
   }
@@ -1463,7 +1610,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     try {
       if (this.sessionShouldClose.isSet || this.activeSession !== session) {
-        this.#logger.debug('onReceiveMessage: Session changed or closed, stopping receive.');
+        this.#logger.debug('session changed or closed; stopped receiving events');
         return;
       }
     } finally {
@@ -1505,7 +1652,10 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (this.isNewGeneration(response)) {
         this.startNewGeneration();
         if (LK_GOOGLE_DEBUG) {
-          this.#logger.debug(`new generation started: ${this.currentGeneration?.responseId}`);
+          this.#logger.debug(
+            { responseId: this.currentGeneration?.responseId },
+            'new Gemini generation started',
+          );
         }
       }
     }
@@ -1515,6 +1665,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         response.sessionResumptionUpdate.newHandle
       ) {
         this.sessionResumptionHandle = response.sessionResumptionUpdate.newHandle;
+        this.resumptionChatCtx = this._chatCtx.copy();
       }
     }
 
@@ -1547,9 +1698,9 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     } catch (e) {
       if (!this.sessionShouldClose.isSet) {
-        this.#logger.error(`Error in onReceiveMessage: ${e}`);
+        this.#logger.error({ error: e }, 'failed to receive Gemini realtime data');
         this.#sessionError = e instanceof Error ? e : new Error(String(e), { cause: e });
-        this.markRestartNeeded();
+        this.markRestartNeeded(true);
       }
     }
   }
@@ -1769,7 +1920,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (previousHadOpenFunctionChannel) {
         this.generationPendingTurnComplete = previousGen;
       } else {
-        this.#logger.warn('Starting new generation while another is active. Finalizing previous.');
+        this.#logger.warn('starting new generation while another is active. Finalizing previous');
         this.markCurrentGenerationDone();
       }
     }
@@ -1837,7 +1988,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   private handleServerContent(serverContent: types.LiveServerContent): void {
     if (!this.currentGeneration) {
-      this.#logger.warn('received server content but no active generation.');
+      this.#logger.warn('received server content but no active generation');
       return;
     }
 
@@ -1894,7 +2045,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
             gen.audioChannel.write(audioFrame);
           } catch (error) {
-            this.#logger.error('Error processing audio data:', error);
+            this.#logger.debug({ error }, 'failed to process Gemini audio frame');
           }
         }
       }
@@ -1954,14 +2105,14 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   private handleToolCall(toolCall: types.LiveServerToolCall): void {
     if (!this.currentGeneration) {
-      this.#logger.warn('received tool call but no active generation.');
+      this.#logger.warn('received tool call but no active generation');
       return;
     }
 
     const gen = this.currentGeneration;
 
     if (gen.functionChannel.closed) {
-      this.#logger.warn('received tool call but functionChannel is already closed.');
+      this.#logger.warn('received tool call but functionChannel is already closed');
       return;
     }
 
@@ -2049,7 +2200,7 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   private handleUsageMetadata(usage: types.UsageMetadata): void {
     if (!this.currentGeneration) {
-      this.#logger.debug('Received usage metadata but no active generation');
+      this.#logger.debug('received usage metadata but no active generation');
       return;
     }
 
@@ -2124,7 +2275,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private handleGoAway(goAway: types.LiveServerGoAway): void {
-    this.#logger.warn({ timeLeft: goAway.timeLeft }, 'Gemini server indicates disconnection soon.');
+    this.#logger.warn({ timeLeft: goAway.timeLeft }, 'Gemini server indicates disconnection soon');
     // Most sessions end before the connection does, so a goAway only arms a
     // restart for the last 30 s of the time the server grants. Inside that
     // window the restart waits for a gap between turns: restarting

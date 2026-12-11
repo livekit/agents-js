@@ -47,7 +47,10 @@ describe('JobProcExecutor', () => {
     [null, JobStatus.FAILED],
   ])('ends a job whose process exited with code %s as %s', async (exitCode, status) => {
     const exec = executor();
-    exec.proc = { exitCode, send: vi.fn() } as unknown as ChildProcess;
+    exec.proc = {
+      exitCode,
+      send: vi.fn((_message, callback) => callback()),
+    } as unknown as ChildProcess;
     (exec as unknown as { init: Future }).init.resolve();
     await exec.launchJob({
       acceptArguments: { name: 'n', identity: 'i', metadata: '' },
@@ -60,5 +63,26 @@ describe('JobProcExecutor', () => {
 
     await exec.join();
     expect(exec.status).toBe(status);
+  });
+
+  it('clears the running job when sending the launch fails', async () => {
+    const exec = executor();
+    exec.proc = {
+      send: vi.fn((_message, callback) => callback(new Error('IPC send failed'))),
+    } as unknown as ChildProcess;
+    (exec as unknown as { init: Future }).init.resolve();
+
+    await expect(
+      exec.launchJob({
+        acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+        job: new Job({ id: 'AJ_1' }),
+        url: 'wss://example.com',
+        token: 'token',
+        workerId: 'W_1',
+      } as RunningJobInfo),
+    ).rejects.toThrow('IPC send failed');
+
+    expect(exec.runningJob).toBeUndefined();
+    expect(() => exec.status).toThrow('job status not available');
   });
 });

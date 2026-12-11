@@ -118,6 +118,7 @@ describe('inference.DecisionModel', () => {
     const result = await model({ baseURL: `${BASE_URL}/`, fetch }).evaluate({
       input,
       decisions: QUESTIONS,
+      extraHeaders: { authorization: 'caller-value', 'x-trace-id': 'trace' },
     });
     const [url, request] = fetch.mock.calls[0]!;
     expect(url).toBe(`${BASE_URL}/decisions`);
@@ -125,6 +126,8 @@ describe('inference.DecisionModel', () => {
     const headers = new Headers(request?.headers);
     expect(headers.get('user-agent')).toMatch(/^livekit-agents-js\//);
     expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('x-trace-id')).toBe('trace');
+    expect(headers.get('authorization')).not.toContain('caller-value');
     const [scheme, token] = headers.get('authorization')!.split(' ');
     expect(scheme).toBe('Bearer');
     await expect(
@@ -204,6 +207,10 @@ describe('inference.DecisionModel', () => {
 
   it.each([
     ['+01.00', ' 0_1 ', true],
+    ['1.0', '1', true],
+    ['', '1', false],
+    [' ', '1', false],
+    ['1', '1.5', false],
     ['0x1', '1', false],
     ['1', '1e0', false],
   ] as const)(

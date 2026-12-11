@@ -231,6 +231,21 @@ export function resolveRecordingOptions(
   return { ...RECORDING_ALL_ON, ...record };
 }
 
+/**
+ * Whether the job's hosted log file is exported: yes, unless the code turned logs off.
+ *
+ * The server's recording setting does not decide this. LiveKit Cloud decides for the project
+ * when it receives the logs, so that it can change without a new SDK.
+ *
+ * @internal
+ */
+export function jobLogFileIsExported(
+  recordIsGiven: boolean,
+  options: ResolvedRecordingOptions,
+): boolean {
+  return !(recordIsGiven && !options.logs);
+}
+
 export interface InternalSessionOptions<UserData> extends AgentSessionOptions<UserData> {
   turnHandling: InternalTurnHandlingOptions;
   useTtsAlignedTranscript: boolean;
@@ -940,7 +955,7 @@ export class AgentSession<
     if (consoleInst.enabled && !consoleInst.ioAcquired) {
       if (this.input.audio || this.output.audio) {
         this.logger.warn(
-          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding...',
+          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding',
         );
       }
 
@@ -999,7 +1014,7 @@ export class AgentSession<
 
     if (ctx) {
       if (room && ctx.room === room && !room.isConnected) {
-        this.logger.debug('Auto-connecting to room via job context');
+        this.logger.debug('auto-connecting to room via job context');
         tasks.push(ctx.connect());
       }
 
@@ -1051,7 +1066,11 @@ export class AgentSession<
 
     // Log used IO configuration
     this.logger.debug(
-      `using audio io: ${this.input.audio ? '`' + this.input.audio.constructor.name + '`' : '(none)'} -> \`AgentSession\` -> ${this.output.audio ? '`' + this.output.audio.constructor.name + '`' : '(none)'}`,
+      {
+        audioInput: this.input.audio?.constructor.name,
+        audioOutput: this.output.audio?.constructor.name,
+      },
+      'configured session audio I/O',
     );
 
     if (
@@ -1068,7 +1087,8 @@ export class AgentSession<
     }
 
     this.logger.debug(
-      `using transcript io: \`AgentSession\` -> ${this.output.transcription ? '`' + this.output.transcription.constructor.name + '`' : '(none)'}`,
+      { transcriptionOutput: this.output.transcription?.constructor.name },
+      'configured session transcription output',
     );
 
     this.started = true;
@@ -1112,6 +1132,10 @@ export class AgentSession<
       }
 
       this.sessionOptions.recordingOptions = resolveRecordingOptions(record);
+      const exportJobLogFile = jobLogFileIsExported(
+        recordIsGiven,
+        this.sessionOptions.recordingOptions,
+      );
       if (this._textOnly) {
         this.sessionOptions.recordingOptions.audio = false;
       }
@@ -1134,7 +1158,7 @@ export class AgentSession<
       ctx._redactionEnabled = Boolean(
         ctx._redactionEnabled || this.sessionOptions.recordingOptions.redaction,
       );
-      await ctx.initRecording(this.sessionOptions.recordingOptions);
+      await ctx._initRecording(this.sessionOptions.recordingOptions, exportJobLogFile);
     }
 
     this._redactionEnabled = Boolean(
@@ -1181,7 +1205,7 @@ export class AgentSession<
   }
 
   updateAgent(agent: Agent): void {
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       throw new Error('agent handoffs are not supported while AMD is running');
     }
     this.agent = agent;
@@ -1199,7 +1223,7 @@ export class AgentSession<
         try {
           await oldTask.result;
         } catch (error) {
-          this.logger.error(error, 'previous updateAgent transition failed');
+          this.logger.error({ error }, 'previous updateAgent transition failed');
         }
       }
 
@@ -1255,7 +1279,7 @@ export class AgentSession<
     if (!this.activity) {
       throw new Error('AgentSession is not running');
     }
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       // AMD would hold the speech and play it after detection
       throw new Error('say() is not supported while AMD is running');
     }
@@ -1460,7 +1484,7 @@ export class AgentSession<
     if (!this.activity) {
       throw new Error('AgentSession is not running');
     }
-    if (this._amd) {
+    if (this._turnHooks?.gatesReplies) {
       // AMD would hold the reply and play it after detection
       throw new Error('generateReply() is not supported while AMD is running');
     }
@@ -1605,11 +1629,11 @@ export class AgentSession<
       let handoffCtx: Context | undefined;
 
       try {
-        if (this._amd) {
+        if (this._turnHooks?.gatesReplies) {
           throw new Error('agent handoffs are not supported while AMD is running');
         }
         if (this.closing && newActivity === 'start') {
-          this.logger.warn({ agentId: agent.id }, 'Session is closing, skipping start of activity');
+          this.logger.warn({ agentId: agent.id }, 'session is closing, skipping start of activity');
           return;
         }
 
@@ -1671,7 +1695,7 @@ export class AgentSession<
         if (this.closing && newActivity === 'start') {
           this.logger.warn(
             { agentId: this.nextActivity?.agent.id },
-            'Session is closing, skipping start of next activity',
+            'session is closing, skipping start of next activity',
           );
           if (reusableResources) {
             await cleanupReusableResources(reusableResources, this.logger);
@@ -1702,7 +1726,7 @@ export class AgentSession<
         this._conversationItemAdded(handoffItem);
         this.logger.debug(
           { previousAgentId: prevActivityObj?.agent.id, newAgentId: agent.id },
-          'Agent handoff inserted into chat context',
+          'agent handoff inserted into chat context',
         );
 
         const activity = this.activity!;
@@ -1906,7 +1930,16 @@ export class AgentSession<
       }
     }
 
-    this.logger.error(error, 'AgentSession is closing due to an unrecoverable error');
+    this.logger.error(
+      {
+        type: error.type,
+        label: error.label,
+        timestamp: error.timestamp,
+        recoverable: error.recoverable,
+        error: error.error,
+      },
+      'AgentSession is closing due to an unrecoverable error',
+    );
 
     this.closingTask = (async () => {
       this.closing = true;
@@ -2089,7 +2122,7 @@ export class AgentSession<
     }
 
     this.userAwayTimer = setTimeout(() => {
-      this.logger.debug('User away timeout triggered');
+      this.logger.debug('user away timeout triggered');
       this._updateUserState('away');
     }, this.sessionOptions.userAwayTimeout * 1000);
   }
@@ -2216,7 +2249,7 @@ export class AgentSession<
     if (this.closing) return;
     if (ev.isFinal && this._userState !== 'speaking') {
       if (this._userState === 'away') {
-        this.logger.debug('User returned from away state due to speech input');
+        this.logger.debug('user returned from away state due to speech input');
         this._updateUserState('listening');
       } else if (this._userState === 'listening' && this._agentState === 'listening') {
         this._setUserAwayTimer();
@@ -2285,7 +2318,7 @@ export class AgentSession<
         try {
           await activity.interrupt({ force: true }).await;
         } catch (error) {
-          this.logger.warn({ error }, 'Error interrupting activity');
+          this.logger.warn({ error }, 'error interrupting activity');
         }
       }
 

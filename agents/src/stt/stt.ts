@@ -435,8 +435,13 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
             // Don't emit error event for recoverable errors during retry loop
             // to avoid ERR_UNHANDLED_ERROR or premature session termination
             this.logger.warn(
-              { stt: this.#stt.label, attempt: this._numRetries + 1, error },
-              `failed to recognize speech, retrying in ${retryInterval}ms`,
+              {
+                stt: this.#stt.label,
+                attempt: this._numRetries + 1,
+                error,
+                retryIntervalMs: retryInterval,
+              },
+              'failed to recognize speech; retrying',
             );
           }
 
@@ -479,7 +484,7 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
         }
       }
     } catch (error) {
-      this.logger.error('Error in STTStream mainTask:', error);
+      this.logger.error({ error: error }, 'failed to process STT stream');
     } finally {
       reader.releaseLock();
     }
@@ -493,10 +498,7 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
           this.output.put(event);
         } catch (e) {
           if (e instanceof Error && e.message.includes('Queue is closed')) {
-            this.logger.warn(
-              { err: e },
-              'Queue closed during transcript processing (expected during disconnect)',
-            );
+            this.logger.debug({ error: e }, 'discarded transcript during disconnect');
           }
         }
       }
@@ -545,6 +547,11 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
 
   get startTimeOffset(): number {
     return this._startTimeOffset;
+  }
+
+  /** Whether this stream finalizes a segment only when flushed. */
+  get manualFlush(): boolean {
+    return this.#stt.capabilities.manualFlush === true;
   }
 
   set startTimeOffset(value: number) {

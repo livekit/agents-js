@@ -86,8 +86,8 @@ const XAI_DEFAULT_TURN_DETECTION: apiProto.TurnDetectionType = {
 export interface RealtimeModelOptions {
   model: RealtimeModels | AnyString;
   /**
-   * Host that must serve the model, e.g. `'azure'` or `'openai'` for OpenAI models. The
-   * session is refused if no host in the region matches.
+   * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+   * Omit this option to let LiveKit route requests and use fallback providers.
    */
   provider?: string;
   baseURL?: string;
@@ -135,7 +135,10 @@ export class RealtimeModel extends OpenAIRealtimeModel {
     }
     const replacement = DEPRECATED_REALTIME_MODELS.get(options.model);
     if (replacement) {
-      log().warn(`${options.model} is deprecated, use ${replacement} instead`);
+      log().warn(
+        { model: options.model, replacementModel: replacement, hint: 'use the replacement model' },
+        'realtime model is deprecated',
+      );
     }
 
     const credentials = resolveCredentials(options.apiKey, options.apiSecret);

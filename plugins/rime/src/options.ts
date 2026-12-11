@@ -221,7 +221,7 @@ const defaultTTSOptions: TTSOptions = {
 
 export function warnIfArcana(modelId: TTSOptions['modelId'] | undefined): void {
   if (modelId === 'arcana') {
-    log().warn("Rime Arcana is no longer supported. Use modelId: 'coda' instead.");
+    log().warn("Rime Arcana is no longer supported. Use modelId: 'coda' instead");
   }
 }
 

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { GoogleGenAI } from '@google/genai';
 import { tts as agentsTts, tokenize } from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
 import { tts } from '@livekit/agents-plugins-test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TTS } from './gemini_tts.js';
 
 const { generateContentStream } = vi.hoisted(() => ({
@@ -28,6 +29,17 @@ describe('Google Gemini TTS integration', () => {
 });
 
 describe('Google Gemini TTS', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('keeps the Gemini Developer API client on v1beta', () => {
+    vi.stubEnv('GOOGLE_GENAI_API_VERSION', undefined);
+    new TTS({ apiKey: 'test-api-key' });
+    expect(vi.mocked(GoogleGenAI)).toHaveBeenLastCalledWith({
+      apiKey: 'test-api-key',
+      httpOptions: { apiVersion: 'v1beta' },
+    });
+  });
+
   it('synthesizes audio from a streamed Gemini response', async () => {
     const audioChunk = Buffer.alloc(4800);
 

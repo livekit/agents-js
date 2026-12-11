@@ -409,8 +409,14 @@ describe('inference.LLM X-LiveKit-Inference-Priority header', () => {
       room: { isConnected: false },
       inferenceHeaders: { 'X-LiveKit-Inference-Priority': 'low' },
     } as unknown as JobContext;
-    const headers = await captureHeaders({ ctor: 'standard', perCall: 'priority', jobCtx });
-    expect(headers['X-LiveKit-Inference-Priority']).toBe('low');
+    vi.stubEnv('LIVEKIT_WORKER_TOKEN', 'worker-test-token');
+    try {
+      const headers = await captureHeaders({ ctor: 'standard', perCall: 'priority', jobCtx });
+      expect(headers['X-LiveKit-Inference-Priority']).toBe('low');
+      expect(headers['X-LiveKit-Worker-Token']).toBe('worker-test-token');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -506,7 +512,7 @@ describeLiveKitInference('LiveKit Inference LLM integration', agents, async (har
     'google/gemini-2.5-flash',
     'openai/gpt-oss-120b',
   ] as const) {
-    describe(model, async () => {
+    describe(model, { retry: model === 'openai/gpt-oss-120b' ? 2 : 0 }, async () => {
       await harness.llm(
         withLiveConnOptions(new LLM({ model })),
         model === 'google/gemini-2.5-flash',

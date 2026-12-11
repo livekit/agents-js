@@ -25,19 +25,12 @@ type CliArgs = {
   cliAddr?: string;
 };
 
-const formatErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const runServer = async (args: CliArgs) => {
   initializeLogger({ pretty: !args.production, level: args.opts.logLevel });
   const logger = log();
 
   if (!args.production && !args.room && !args.cliAddr) {
-    logger.warn(
-      'dev mode is deprecated and will be removed in a future release; ' +
-        'use `lk agent dev` instead ' +
-        '(https://docs.livekit.io/reference/developer-tools/livekit-cli/#setup)',
-    );
+    logger.warn({ hint: 'use lk agent dev instead' }, 'dev mode is deprecated');
   }
 
   // though `production` is defined in ServerOptions, it will always be overridden by CLI.
@@ -46,15 +39,18 @@ const runServer = async (args: CliArgs) => {
   const server = new AgentServer(serverOptions);
 
   // When launched by `lk agent dev`, report ServerInfo over the CLI's dev channel
-  // so it can surface e.g. a Cloud console link. Best-effort; never fatal.
+  // so it can surface e.g. a Cloud console link, and take the refreshed worker
+  // tokens it sends in token mode. Best-effort; never fatal.
   const cliClient = args.cliAddr
-    ? new CLIClient(args.cliAddr, serverOptions.agentName, serverOptions.wsURL)
+    ? new CLIClient(args.cliAddr, serverOptions.agentName, serverOptions.wsURL, (token) =>
+        server._updateWorkerToken(token),
+      )
     : undefined;
   cliClient?.start();
 
   if (args.room) {
     server.event.once('worker_registered', () => {
-      logger.info(`connecting to room ${args.room}`);
+      logger.info({ roomName: args.room }, 'connecting to room');
       server.simulateJob(args.room!, args.participantIdentity);
     });
   }
@@ -63,45 +59,45 @@ const runServer = async (args: CliArgs) => {
     logger.debug('SIGINT received in CLI');
     // allow C-c C-c for force interrupt
     process.once('SIGINT', () => {
-      console.log('Force exit (Ctrl+C pressed twice)');
+      console.log('force exit (Ctrl+C pressed twice)');
       process.exit(130); // SIGINT exit code
     });
     if (args.production) {
       try {
         await server.drain();
       } catch (e) {
-        logger.error(e);
+        logger.error({ error: e }, 'failed to drain worker after SIGINT');
       }
     }
     cliClient?.close();
     await server.close();
-    logger.debug('worker closed due to SIGINT.');
+    logger.debug('worker closed due to SIGINT');
     process.exit(130); // SIGINT exit code
   };
   process.once('SIGINT', () => {
     onSigint().catch((error) => {
-      logger.error(error, 'failed to close worker after SIGINT');
+      logger.error({ error }, 'failed to close worker after SIGINT');
       process.exit(1);
     });
   });
 
   const onSigterm = async () => {
-    logger.debug('SIGTERM received in CLI.');
+    logger.debug('SIGTERM received in CLI');
     if (args.production) {
       try {
         await server.drain();
       } catch (e) {
-        logger.error(e);
+        logger.error({ error: e }, 'failed to drain worker after SIGTERM');
       }
     }
     cliClient?.close();
     await server.close();
-    logger.debug('worker closed due to SIGTERM.');
+    logger.debug('worker closed due to SIGTERM');
     process.exit(143); // SIGTERM exit code
   };
   process.once('SIGTERM', () => {
     onSigterm().catch((error) => {
-      logger.error(error, 'failed to close worker after SIGTERM');
+      logger.error({ error }, 'failed to close worker after SIGTERM');
       process.exit(1);
     });
   });
@@ -109,7 +105,7 @@ const runServer = async (args: CliArgs) => {
   try {
     await server.run();
   } catch {
-    logger.fatal('closing worker due to error.');
+    logger.fatal('closing worker due to error');
     process.exit(1);
   } finally {
     cliClient?.close();
@@ -154,6 +150,12 @@ export const runApp = (opts: ServerOptions) => {
       ),
     )
     .addOption(
+      new Option(
+        '--token <string>',
+        'Pre-minted worker token, used in place of an API key and secret',
+      ).env('LIVEKIT_TOKEN'),
+    )
+    .addOption(
       new Option('--worker-token <string>', 'Internal use only')
         .env('LIVEKIT_WORKER_TOKEN')
         .hideHelp(),
@@ -185,6 +187,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       opts.simulation = commandOptions.simulation || opts.simulation;
@@ -214,6 +217,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       process.env.LIVEKIT_DEV_MODE = '1';
@@ -237,6 +241,7 @@ export const runApp = (opts: ServerOptions) => {
       opts.wsURL = globalOptions.url || opts.wsURL;
       opts.apiKey = globalOptions.apiKey || opts.apiKey;
       opts.apiSecret = globalOptions.apiSecret || opts.apiSecret;
+      opts.token = globalOptions.token || opts.token;
       opts.logLevel = commandOptions.logLevel;
       opts.workerToken = globalOptions.workerToken || opts.workerToken;
       process.env.LIVEKIT_DEV_MODE = '1';
@@ -273,7 +278,7 @@ export const runApp = (opts: ServerOptions) => {
           await dispose();
         }
       })().catch((error) => {
-        log().fatal(`console mode failed: ${formatErrorMessage(error)}`);
+        log().fatal({ error: error }, 'console mode failed');
         process.exit(1);
       });
     });
@@ -288,24 +293,21 @@ export const runApp = (opts: ServerOptions) => {
       const logger = log();
 
       logger.warn(
-        'Invoking the download-files command via cli.runApp() is deprecated as of 1.4.4. ' +
-          'Use the livekit-agents command included with the @livekit/agents package instead, e.g. ' +
-          '`npx livekit-agents download-files`.',
+        { hint: 'run npx livekit-agents download-files instead' },
+        'download-files via cli.runApp() is deprecated',
       );
 
       const downloadFiles = async () => {
         const failures: PluginDownloadFailure[] = [];
 
         for (const plugin of Plugin.registeredPlugins) {
-          logger.info(`Downloading files for ${plugin.title}`);
+          logger.info({ pluginName: plugin.title }, 'downloading plugin files');
           try {
             await plugin.downloadFiles();
-            logger.info(`Finished downloading files for ${plugin.title}`);
+            logger.info({ pluginName: plugin.title }, 'downloaded plugin files');
           } catch (error) {
             failures.push({ plugin, error });
-            logger.error(
-              `Failed to download files for ${plugin.title}: ${formatErrorMessage(error)}`,
-            );
+            logger.error({ error, pluginName: plugin.title }, 'failed to download plugin files');
           }
         }
 
@@ -319,7 +321,7 @@ export const runApp = (opts: ServerOptions) => {
           process.exit(0);
         })
         .catch((error) => {
-          logger.fatal(`Error during file downloads: ${error}`);
+          logger.fatal({ error }, 'failed to download plugin files');
           process.exit(1);
         });
     });

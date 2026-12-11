@@ -34,6 +34,7 @@ import {
   connectWs,
   createAccessToken,
   getDefaultInferenceUrl,
+  resolveCredentials,
 } from './utils.js';
 import { VAD as InferenceVAD } from './vad.js';
 
@@ -74,7 +75,13 @@ export type SpeechmaticsModels =
 
 export type InworldSTTModels = 'inworld/inworld-stt-1';
 
-export type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+export type GoogleSTTModels =
+  | 'google/gemini-transcribe-live-1'
+  | 'google/gemini-3.5-transcribe-live';
+
+export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
+export type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 export interface CartesiaOptions {
   /** Minimum volume threshold. Ink Whisper only. Default: not specified. */
@@ -149,6 +156,8 @@ export interface AssemblyAIOptions {
   end_of_turn_confidence_threshold?: number;
   /** Minimum silence duration in milliseconds when confident about end of turn. Default: 0. */
   min_end_of_turn_silence_when_confident?: number;
+  /** Current name for `min_end_of_turn_silence_when_confident`. */
+  min_turn_silence?: number;
   /** Maximum turn silence in milliseconds. Default: not specified. */
   max_turn_silence?: number;
   /** Key terms prompt for recognition. Default: not specified. */
@@ -172,8 +181,8 @@ export interface AssemblyAIOptions {
   voice_focus?: 'near-field' | 'far-field';
   /** Background suppression strength. Only supported with u3-rt-pro. */
   voice_focus_threshold?: number;
-  /** Accuracy/latency preset. Only supported with u3-rt-pro. */
-  mode?: 'min_latency' | 'balanced' | 'max_accuracy';
+  /** Accuracy/latency preset. `manual` requires U3.7 Realtime Agent. */
+  mode?: 'min_latency' | 'balanced' | 'max_accuracy' | 'manual';
 }
 
 export interface XaiOptions {
@@ -254,6 +263,16 @@ export interface GoogleSTTOptions {
   custom_vocabulary?: string[];
 }
 
+/** Options for `meta/muse-voice-transcribe-1.0`. The service rejects unlisted keys. */
+export interface MetaSTTOptions {
+  /** Terms that bias recognition. Up to 1000 terms, each up to 200 characters. */
+  keywords?: string[];
+  /** Expected language codes or names. Up to 25 languages. */
+  language_bias?: string[];
+  /** Label each final transcript with a speaker. A speaker change ends the turn. */
+  diarize?: boolean;
+}
+
 export type STTLanguages =
   | 'multi'
   | 'en'
@@ -296,13 +315,15 @@ function supportsChatContext(model: string | undefined): boolean {
  * merged with the framework `sessionKeyterms`.
  *
  * `undefined` if the model has no keyterm prompting, so
- * `keytermsExtraForModel(model) !== undefined` is also the capability check.
+ * `keytermsExtraForModel(model) !== undefined` is also the capability check. `warn` logs session
+ * keyterms that do not fit.
  */
 function keytermsExtraForModel(
   model: string | undefined,
   opts?: {
     extraKwargs?: Record<string, unknown>;
     sessionKeyterms?: string[];
+    warn?: boolean;
   },
 ): Record<string, unknown> | undefined {
   if (typeof model !== 'string' || !model) {
@@ -326,6 +347,8 @@ function keytermsExtraForModel(
     key = 'keyterm';
   } else if (model.startsWith('assemblyai/')) {
     key = 'keyterms_prompt';
+  } else if (model.startsWith('meta/')) {
+    key = 'keywords';
   }
 
   if (key === undefined) {
@@ -334,8 +357,34 @@ function keytermsExtraForModel(
   // deepgram's keyterm may be a bare string; wrap it so it isn't splat char-by-char
   const rawUser = extraKwargs[key] ?? [];
   const existing = typeof rawUser === 'string' ? [rawUser] : Array.isArray(rawUser) ? rawUser : [];
+  if (model.startsWith('meta/')) {
+    const keywords = [...new Set(existing)] as unknown[];
+    for (const term of sessionKeyterms) {
+      if (keywords.length >= META_MAX_KEYWORDS) break;
+      if (!keywords.includes(term) && Array.from(term).length <= META_MAX_KEYWORD_CHARS) {
+        keywords.push(term);
+      }
+    }
+    const dropped = [...new Set(sessionKeyterms)].filter((term) => !keywords.includes(term));
+    if (opts?.warn && dropped.length > 0) {
+      log().warn(
+        {
+          dropped: dropped.length,
+          total: sessionKeyterms.length,
+          maxKeywords: META_MAX_KEYWORDS,
+          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+        },
+        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
+      );
+    }
+    return { [key]: keywords };
+  }
   return { [key]: [...new Set([...existing, ...sessionKeyterms])] };
 }
+
+// The gateway refuses a Muse session whose keywords break either limit.
+const META_MAX_KEYWORDS = 1000;
+const META_MAX_KEYWORD_CHARS = 200;
 
 // Models verified to carry word timings. Unknown models stay disabled until verified.
 const WORD_ALIGNED_MODELS = new Set([
@@ -380,7 +429,9 @@ type _STTModels =
   | XaiSTTModels
   | SpeechmaticsModels
   | InworldSTTModels
-  | GoogleSTTModels;
+  | GoogleSTTModels
+  | MetaSTTModels
+  | MicrosoftSTTModels;
 
 export type STTModels = _STTModels | 'auto' | AnyString;
 
@@ -402,7 +453,9 @@ export type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxMo
               ? InworldSTTOptions
               : TModel extends GoogleSTTModels
                 ? GoogleSTTOptions
-                : Record<string, unknown>;
+                : TModel extends MetaSTTModels
+                  ? MetaSTTOptions
+                  : Record<string, unknown>;
 
 /** Inference Fallback Adapter: configuration for a fallback STT model that runs server-side in LiveKit Inference, providing automatic fallback between providers. Extra fields are passed through to the provider. */
 export interface STTFallbackModel {
@@ -445,15 +498,31 @@ function isSpeechmaticsRTModel(model: string | undefined): boolean {
   return (model?.startsWith('speechmatics/') && model !== 'speechmatics/linden-1') ?? false;
 }
 
-function resolveVADForModel(model: string | undefined, vad: VAD | undefined): VAD | undefined {
-  const speechmaticsRT = isSpeechmaticsRTModel(model);
-  if (vad && !speechmaticsRT) {
+function isMicrosoftModel(model: string | undefined): boolean {
+  return model === 'microsoft' || model?.startsWith('microsoft/') === true;
+}
+
+function needsClientEndpointing(model: string | undefined): boolean {
+  return isSpeechmaticsRTModel(model) || isMicrosoftModel(model);
+}
+
+function isAssemblyAIModel(model: string | undefined): boolean {
+  return model?.startsWith('assemblyai/') ?? false;
+}
+
+function resolveVADForModel(
+  model: string | undefined,
+  vad: VAD | undefined,
+  externalEndpointing = false,
+): VAD | undefined {
+  if (externalEndpointing && isAssemblyAIModel(model)) return vad;
+  const clientEndpointing = needsClientEndpointing(model);
+  if (vad && !clientEndpointing) {
     log().warn({ model }, '`vad` will be ignored: model handles endpointing server-side');
     return undefined;
   }
-  if (speechmaticsRT && vad === undefined) {
-    // Speechmatics RT doesn't endpoint server-side, so fall back to the in-tree
-    // local inference VAD rather than the deprecated silero plugin.
+  if (clientEndpointing && vad === undefined) {
+    // These models don't endpoint server-side, so fall back to the in-tree local inference VAD.
     return new InferenceVAD();
   }
   return vad;
@@ -510,6 +579,7 @@ export interface InferenceSTTOptions<TModel extends STTModels> {
   modelOptions: STTOptions<TModel>;
   fallback?: STTFallbackModel[];
   connOptions?: APIConnectOptions;
+  externalEndpointing: boolean;
 }
 
 type STTOptionUpdate<TModel extends STTModels> = Partial<
@@ -537,6 +607,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
   private opts: InferenceSTTOptions<TModel>;
   private streams: Set<SpeechStream<TModel>> = new Set();
   private vad?: VAD;
+  private configuredVad?: VAD;
   private _vadPromise?: Promise<VAD | undefined>;
   /** framework-managed; merged into modelOptions @internal */
   _sessionKeyterms: string[] = [];
@@ -566,7 +637,17 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     modelOptions?: STTOptions<TModel>;
     fallback?: STTFallbackModelType | STTFallbackModelType[];
     connOptions?: APIConnectOptions;
+    /**
+     * External VAD that sends `session.finalize` at end of speech. Speechmatics RT and Microsoft
+     * MAI-Transcribe use the default inference VAD when one is not supplied.
+     */
     vad?: VAD;
+    /**
+     * Let AgentSession turn handling or a direct stream flush finalize AssemblyAI turns. A
+     * supplied VAD drives finalization instead. Configure provider turn detection separately in
+     * `modelOptions`, for example `{ mode: 'manual' }` for U3.7 Realtime Agent.
+     */
+    externalEndpointing?: boolean;
   }) {
     const modelOptions = (opts?.modelOptions ?? {}) as STTOptions<TModel>;
     const initialModel =
@@ -577,6 +658,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       ...(normalizedFallback?.map(({ model }) => model) ?? []),
     ];
     const alignedTranscript = alignmentModels.every(alignedTranscriptForModel) ? 'word' : false;
+    const externalEndpointing = opts?.externalEndpointing ?? false;
+    const resolvedVad = resolveVADForModel(initialModel, opts?.vad, externalEndpointing);
     super({
       streaming: true,
       interimResults: true,
@@ -584,6 +667,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       diarization: diarizationEnabled(modelOptions as Record<string, unknown>),
       keyterms: keytermsExtraForModel(initialModel) !== undefined,
       chatContext: supportsChatContext(initialModel),
+      manualFlush:
+        externalEndpointing && isAssemblyAIModel(initialModel) && resolvedVad === undefined,
     });
 
     const {
@@ -599,16 +684,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     } = opts || {};
 
     const lkBaseURL = baseURL || getDefaultInferenceUrl();
-    const lkApiKey = apiKey || process.env.LIVEKIT_INFERENCE_API_KEY || process.env.LIVEKIT_API_KEY;
-    if (!lkApiKey) {
-      throw new Error('apiKey is required: pass apiKey or set LIVEKIT_API_KEY');
-    }
-
-    const lkApiSecret =
-      apiSecret || process.env.LIVEKIT_INFERENCE_API_SECRET || process.env.LIVEKIT_API_SECRET;
-    if (!lkApiSecret) {
-      throw new Error('apiSecret is required: pass apiSecret or set LIVEKIT_API_SECRET');
-    }
+    const { apiKey: lkApiKey, apiSecret: lkApiSecret } = resolveCredentials(apiKey, apiSecret);
 
     // Parse language from model string if provided: "provider/model:language"
     let nextModel = model;
@@ -627,7 +703,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
         nextModel = parsedModel as TModel;
       }
     }
-    this.vad = resolveVADForModel(nextModel, vad);
+    this.configuredVad = vad;
+    this.vad = resolvedVad;
 
     this.opts = {
       model: nextModel as TModel,
@@ -640,6 +717,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       modelOptions,
       fallback: normalizedFallback,
       connOptions: connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
+      externalEndpointing,
     };
   }
 
@@ -689,7 +767,11 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     };
 
     if (nextOpts.model !== undefined) {
-      this.vad = resolveVADForModel(nextOpts.model, this.vad);
+      this.vad = resolveVADForModel(
+        nextOpts.model,
+        this.opts.externalEndpointing ? this.configuredVad : this.vad,
+        this.opts.externalEndpointing,
+      );
       this._vadPromise = undefined;
       const alignmentModels = [
         this.opts.model,
@@ -698,6 +780,10 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       this.updateCapabilities({
         keyterms: keytermsExtraForModel(this.opts.model) !== undefined,
         chatContext: supportsChatContext(this.opts.model),
+        manualFlush:
+          this.opts.externalEndpointing &&
+          isAssemblyAIModel(this.opts.model) &&
+          this.vad === undefined,
         alignedTranscript: alignmentModels.every(alignedTranscriptForModel) ? 'word' : false,
       });
     }
@@ -737,6 +823,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     const keytermExtra = keytermsExtraForModel(this.opts.model, {
       extraKwargs: this.opts.modelOptions as Record<string, unknown>,
       sessionKeyterms: keyterms,
+      warn: true,
     });
     if (keytermExtra === undefined) {
       super._updateSessionKeyterms(keyterms); // warn-and-skip for unsupported models
@@ -810,7 +897,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     this.#languageHintWarned = true;
     const sessionLanguage = language?.trim() ? language : 'unset';
     this.#logger.warn(
-      `Ignoring \`language_hint\` for ${model}: it only applies with language "multi" (session language "${sessionLanguage}")`,
+      { model, language: sessionLanguage, expectedLanguage: 'multi' },
+      'ignoring language_hint because the session language is not multi',
     );
   }
 
@@ -914,7 +1002,17 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
   private updateUncertain = false;
   private handoffAudioOffsetInS = 0;
   private connectionAudioDurationInS = 0;
+  private connectionProviderDurationInS = 0;
+  private connectionPadding: Array<[startInS: number, durationInS: number]> = [];
+  private readonly _manualFlush: boolean;
+  private queuedFlushes = 0;
+  private processedFlushes = 0;
+  private lastInputWasFlush = false;
+  private finalFlush?: number;
   private retryHandoffOpts?: InferenceSTTOptions<TModel>;
+  // Feeds written AssemblyAI audio to the external VAD of the current attempt. Audio buffered
+  // during a handoff can replay on a retry, so its callback looks this up when the write lands.
+  private feedExternalVAD?: (frame: AudioFrame) => void;
 
   // Queued updates must follow the audio ahead of them after reconnecting.
   private consumedOptions(): InferenceSTTOptions<TModel> | undefined {
@@ -983,6 +1081,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
     this.vad = sttImpl.vadPromise;
     this.connOptions = connOptions;
     this.extraHeaders = { ...extraHeaders };
+    this._manualFlush = sttImpl.capabilities.manualFlush === true;
     const keyterms = keytermsExtraForModel(opts.model, {
       extraKwargs: opts.modelOptions as Record<string, unknown>,
       sessionKeyterms: sttImpl._sessionKeyterms,
@@ -992,6 +1091,26 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
 
   get label(): string {
     return 'inference.SpeechStream';
+  }
+
+  override get manualFlush(): boolean {
+    return this._manualFlush;
+  }
+
+  override pushFrame(frame: AudioFrame): void {
+    this.lastInputWasFlush = false;
+    super.pushFrame(frame);
+  }
+
+  override flush(): void {
+    super.flush();
+    this.lastInputWasFlush = true;
+    this.queuedFlushes += 1;
+  }
+
+  override endInput(): void {
+    if (this.lastInputWasFlush) this.finalFlush = this.queuedFlushes;
+    super.endInput();
   }
 
   /** @internal */
@@ -1067,7 +1186,10 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
   protected async run(): Promise<void> {
     this.handoffAudioOffsetInS = 0;
     this.connectionAudioDurationInS = 0;
+    this.connectionProviderDurationInS = 0;
+    this.connectionPadding = [];
     const vad = await this.vad;
+    const assemblyAIExternal = this.opts.externalEndpointing && isAssemblyAIModel(this.opts.model);
     while (true) {
       // Create fresh resources for each connection attempt
       let ws: WebSocket | null = null;
@@ -1079,6 +1201,11 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       let sessionCloseSent = false;
       let finalizationTimeout: ReturnType<typeof setTimeout> | undefined;
       let vadStream: VADStream | null = null;
+      // Open until the final finalize is sent: audio buffered during a handoff reaches the
+      // detector only when it replays.
+      let vadInputOpen = false;
+      // A detector may keep its output open after input EOF, so the reader stops on its own signal.
+      const vadReader = new AbortController();
       let replacementWs: WebSocket | undefined;
       let replacementPreparation: AbortController | undefined;
       let replacementMessageMonitor: (() => void) | undefined;
@@ -1116,6 +1243,46 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         candidate?.close();
       };
 
+      const pushVADFrame = (frame: AudioFrame) => {
+        if (vadInputOpen) vadStream?.pushFrame(frame);
+      };
+
+      // Once input has ended no turn can be finalized, so the detector has nothing left to do.
+      const endVAD = () => {
+        vadReader.abort();
+        if (!vadInputOpen) return;
+        vadInputOpen = false;
+        vadStream?.endInput();
+      };
+
+      const prepareAudioFrame = (frame: AudioFrame) => {
+        const durationInS = frame.samplesPerChannel / frame.sampleRate;
+        const minimumBytes = Math.floor(this.opts.sampleRate / 20) * 2;
+        let audio = Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength);
+        const paddingInS =
+          assemblyAIExternal && audio.byteLength < minimumBytes
+            ? (minimumBytes - audio.byteLength) / (2 * this.opts.sampleRate)
+            : 0;
+        if (paddingInS > 0) {
+          const padded = Buffer.alloc(minimumBytes);
+          audio.copy(padded);
+          audio = padded;
+        }
+        return {
+          message: { type: 'input_audio', audio: audio.toString('base64') },
+          onSent: () => {
+            this.speechDuration += durationInS;
+            this.connectionAudioDurationInS += durationInS;
+            this.connectionProviderDurationInS += durationInS;
+            if (paddingInS > 0) {
+              this.connectionPadding.push([this.connectionProviderDurationInS, paddingInS]);
+              this.connectionProviderDurationInS += paddingInS;
+            }
+            if (assemblyAIExternal) this.feedExternalVAD?.(frame);
+          },
+        };
+      };
+
       const resourceCleanup = () => {
         if (cleanedUp) return;
         cleanedUp = true;
@@ -1123,13 +1290,10 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           this.retryHandoffOpts ??= this.consumedOptions();
           if (audioStream && this.retryHandoffOpts !== undefined) {
             for (const frame of audioStream.flush()) {
-              const audio = Buffer.from(frame.data.buffer).toString('base64');
+              const { message, onSent } = prepareAudioFrame(frame);
               this.handoffWrites.push({
-                encoded: JSON.stringify({ type: 'input_audio', audio }),
-                onSent: () => {
-                  this.speechDuration += frame.samplesPerChannel / frame.sampleRate;
-                  this.connectionAudioDurationInS += frame.samplesPerChannel / frame.sampleRate;
-                },
+                encoded: JSON.stringify(message),
+                onSent,
               });
             }
           }
@@ -1140,15 +1304,16 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         }
         if (finalizationTimeout) clearTimeout(finalizationTimeout);
         if (handoffTimer) clearTimeout(handoffTimer);
+        vadReader.abort();
         closeReplacement();
         void eventChannel.close().catch((error) => {
-          this.#logger.debug({ error }, 'Failed to close STT event channel');
+          this.#logger.debug({ error }, 'failed to close STT event channel');
         });
         if (ws) {
           try {
             sendSessionClose(ws);
           } catch (error) {
-            this.#logger.debug({ error }, 'Failed to send session.close');
+            this.#logger.debug({ error }, 'failed to send session.close');
           }
           ws.close();
         }
@@ -1216,7 +1381,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 scheduleFinalizationTimeout();
               }
               void eventChannel.write(json).catch((error) => {
-                this.#logger.debug({ error }, 'Failed to queue STT server event');
+                this.#logger.debug({ error }, 'failed to queue STT server event');
               });
             });
 
@@ -1250,11 +1415,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       };
 
       const sendAudioFrame = (frame: AudioFrame) => {
-        const base64 = Buffer.from(frame.data.buffer).toString('base64');
-        this.sendOrBuffer({ type: 'input_audio', audio: base64 }, () => {
-          this.speechDuration += frame.samplesPerChannel / frame.sampleRate;
-          this.connectionAudioDurationInS += frame.samplesPerChannel / frame.sampleRate;
-        });
+        const { message, onSent } = prepareAudioFrame(frame);
+        this.sendOrBuffer(message, onSent);
       };
 
       const send = async (signal: AbortSignal) => {
@@ -1287,7 +1449,9 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               for (const frame of audioStream.flush()) sendAudioFrame(frame);
               control.send();
             } else if (control.kind === 'finalize') {
-              for (const frame of audioStream.flush()) sendAudioFrame(frame);
+              if (!(assemblyAIExternal && vadStream)) {
+                for (const frame of audioStream.flush()) sendAudioFrame(frame);
+              }
               sendSessionFinalize();
             } else if (
               control.kind === 'handoff' &&
@@ -1306,23 +1470,34 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
 
           let frames: AudioFrame[];
           if (ev === SpeechStream.FLUSH_SENTINEL) {
+            this.processedFlushes += 1;
             frames = audioStream.flush();
           } else {
             const frame = ev as AudioFrame;
-            vadStream?.pushFrame(frame);
+            if (!assemblyAIExternal) pushVADFrame(frame);
             frames = audioStream.write(new Int16Array(frame.data).buffer);
           }
 
           for (const frame of frames) {
             sendAudioFrame(frame);
           }
+          if (
+            ev === SpeechStream.FLUSH_SENTINEL &&
+            assemblyAIExternal &&
+            !vadStream &&
+            this.processedFlushes !== this.finalFlush
+          ) {
+            sendSessionFinalize();
+          }
         }
 
-        vadStream?.endInput();
+        for (const frame of audioStream.flush()) sendAudioFrame(frame);
         // A close in response to the final write is normal once it reaches the active socket.
         if (this.handoffId === undefined) inputEnded = true;
         sendSessionFinalize(() => {
           inputEnded = true;
+          // Runs after every audio callback ahead of it, including a handoff replay.
+          endVAD();
           scheduleFinalizationTimeout();
         });
       };
@@ -1586,6 +1761,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               attachSocket?.(this.activeWs);
               this.handoffAudioOffsetInS += this.connectionAudioDurationInS;
               this.connectionAudioDurationInS = 0;
+              this.connectionProviderDurationInS = 0;
+              this.connectionPadding = [];
               if (handoffTimer) clearTimeout(handoffTimer);
               this.abortHandoff = undefined;
               this.requestedHandoffId = undefined;
@@ -1599,15 +1776,12 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
               continue;
             }
 
-            // Parse broadly first; warn only on genuinely malformed messages.
+            // Parse broadly first; log only genuinely malformed messages.
             const parseResult = await sttServerEventSchema.safeParseAsync(result.value);
             if (!parseResult.success) {
-              this.#logger.warn(
-                {
-                  error: parseResult.error,
-                  'lk.pii.raw_data': result.value,
-                },
-                'Failed to parse STT server event',
+              this.#logger.debug(
+                { error: parseResult.error },
+                'failed to parse STT server event; skipping it',
               );
               continue;
             }
@@ -1648,7 +1822,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
                 this.processTranscript(event, SpeechEventType.PREFLIGHT_TRANSCRIPT);
                 break;
               case 'error':
-                this.#logger.error({ 'lk.pii.event': event }, 'Received error from LiveKit STT');
+                this.#logger.error({ 'lk.pii.event': event }, 'received error from LiveKit STT');
                 resourceCleanup();
                 if (event.code === INACTIVITY_TIMEOUT_ERROR_CODE) {
                   throw new APIStatusError({
@@ -1674,7 +1848,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           try {
             await serverEventStream.cancel();
           } catch (e) {
-            this.#logger.debug('Error cancelling serverEventStream (may already be cancelled):', e);
+            this.#logger.debug({ error: e }, 'failed to cancel inference response stream');
           }
         }
       };
@@ -1702,16 +1876,19 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         if (this._pendingExtra === pendingExtra) this._pendingExtra = undefined;
         this.pendingUpdates = [];
         this.updateUncertain = false;
+        vadStream = vad?.stream() ?? null;
+        vadInputOpen = vadStream !== null;
+        this.feedExternalVAD = pushVADFrame;
         if (this.retryHandoffOpts) {
           this.releaseHandoffWrites(ws);
           this.retryHandoffOpts = undefined;
         }
-        vadStream = vad?.stream() ?? null;
 
         // Use a per-connection controller so reconnect loops don't inherit a permanently-aborted signal.
         const connController = new AbortController();
         const onStreamAbort = () => connController.abort();
         this.abortController.signal.addEventListener('abort', onStreamAbort);
+        connController.signal.addEventListener('abort', () => vadReader.abort(), { once: true });
 
         const sendTask = Task.from(({ signal }) => send(signal), connController);
         const wsListenerTask = Task.from(
@@ -1721,7 +1898,7 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
         const recvTask = Task.from(({ signal }) => recv(signal), connController);
         const activeVADStream = vadStream;
         const vadTask = activeVADStream
-          ? Task.from(({ signal }) => processVAD(activeVADStream, signal), connController)
+          ? Task.from(({ signal }) => processVAD(activeVADStream, signal), vadReader)
           : undefined;
 
         try {
@@ -1734,6 +1911,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           connController.abort();
           this.abortController.signal.removeEventListener('abort', onStreamAbort);
           this.activeWs = undefined;
+          // Audio retained for a retry replays into the next attempt's detector, not this one.
+          vadInputOpen = false;
           vadStream?.close();
           const tasks = [sendTask, wsListenerTask, recvTask];
           if (vadTask) tasks.push(vadTask);
@@ -1762,6 +1941,15 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
     this.queue.put({ type: SpeechEventType.START_OF_SPEECH });
   }
 
+  private sessionTime(providerTimeInS: number): number {
+    let paddingInS = 0;
+    for (const [startInS, durationInS] of this.connectionPadding) {
+      if (providerTimeInS <= startInS) break;
+      paddingInS += Math.min(durationInS, providerTimeInS - startInS);
+    }
+    return this.startTimeOffset + this.handoffAudioOffsetInS + providerTimeInS - paddingInS;
+  }
+
   private processTranscript(data: SttTranscriptEvent, eventType: SpeechEventType) {
     // Check if queue is closed to avoid race condition during disconnect
     if (this.queue.closed) return;
@@ -1788,8 +1976,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
 
       const speechData: SpeechData = {
         language,
-        startTime: this.startTimeOffset + this.handoffAudioOffsetInS + data.start,
-        endTime: this.startTimeOffset + this.handoffAudioOffsetInS + data.start + data.duration,
+        startTime: this.sessionTime(data.start),
+        endTime: this.sessionTime(data.start + data.duration),
         confidence: data.confidence,
         text,
         speakerId: data.speaker_id ?? undefined,
@@ -1797,8 +1985,8 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
           (word): TimedString =>
             createTimedString({
               text: word.word,
-              startTime: word.start + this.startTimeOffset + this.handoffAudioOffsetInS,
-              endTime: word.end + this.startTimeOffset + this.handoffAudioOffsetInS,
+              startTime: this.sessionTime(word.start),
+              endTime: this.sessionTime(word.end),
               startTimeOffset: this.startTimeOffset + this.handoffAudioOffsetInS,
               confidence: word.confidence,
               speakerId: word.speaker_id ?? undefined,
@@ -1837,13 +2025,9 @@ export class SpeechStream<TModel extends STTModels> extends BaseSpeechStream {
       }
     } catch (e) {
       if (e instanceof Error && e.message.includes('Queue is closed')) {
-        // Expected behavior on disconnect, log as warning
-        this.#logger.warn(
-          { err: e },
-          'Queue closed during transcript processing (expected during disconnect)',
-        );
+        this.#logger.debug({ error: e }, 'discarded transcript during disconnect');
       } else {
-        this.#logger.error({ err: e }, 'Error putting transcript to queue');
+        this.#logger.error({ err: e }, 'error putting transcript to queue');
       }
     }
   }

@@ -5,6 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { log } from '../log.js';
 import {
   AgentHandoffItem,
   ChatContext,
@@ -1074,10 +1075,10 @@ describe('validateChatContextStructure', () => {
 });
 
 describe('serializeImage', () => {
-  let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warnSpy = vi.spyOn(log(), 'warn').mockImplementation(() => {});
     vi.clearAllMocks();
   });
 
@@ -1149,8 +1150,9 @@ describe('serializeImage', () => {
 
       const result = await serializeImage(imageContent);
 
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        "Provided mimeType 'image/png' does not match data URL mime type 'image/jpeg'. Using provided mimeType.",
+      expect(warnSpy).toHaveBeenCalledWith(
+        { expectedMimeType: 'image/png', 'lk.pii.actual_mime_type': 'image/jpeg' },
+        'image data URL MIME type differs from mimeType; using mimeType',
       );
       expect(result).toEqual({
         base64Data: '/9j/4AAQSkZJRg==',
