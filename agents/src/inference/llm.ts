@@ -490,7 +490,7 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      // Dynamically set the access token for the LiveKit Agent Gateway API
+      // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
           this.gatewayOptions.apiKey,
