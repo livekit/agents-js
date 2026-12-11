@@ -1,0 +1,65 @@
+plugins/hume/README.md
+  s_1d86683bb9e15c::t_4471c205f70435 1-43
+plugins/hume/src/decision_model.ts
+  s_1d86683bb9e15c::t_9cb9a9cacde13d 118-119
+  s_1d86683bb9e15c::t_450ab30aab117e 14,21-22,71,78,82-83,85,88-90,92,114-117,122,143,145,202-211,213-217,245,263,265
+  s_1d86683bb9e15c::t_4471c205f70435 1-13,15-20,23-70,72-77,79-81,84,86-87,91,93-113,120-121,123-142,146-201,212,218-244,246-262,264,266-267
+  s_1d86683bb9e15c::t_29f6d41a321074 144
+agents/src/llm/decision_fallback_adapter.ts
+  s_1d86683bb9e15c::t_4471c205f70435 4,82-86,129,134,136,147-148
+.changeset/hume-audio-decisions.md
+  s_1d86683bb9e15c::t_c9bdf48338b953 2-3
+  s_1d86683bb9e15c::t_4471c205f70435 1,4-6
+agents/src/llm/decisions.ts
+  s_1d86683bb9e15c::t_e0a7fa90b95a45 4,12,53,480-481
+  s_1d86683bb9e15c::t_15f404a369bbfe 388,431
+  s_1d86683bb9e15c::t_4471c205f70435 54,401-404,427,430,440,445,447,456-466,475-479,482-491,518,598,605
+agents/src/voice/amd/detector.ts
+  s_1d86683bb9e15c::t_4471c205f70435 621-627
+agents/src/voice/amd/models.test.ts
+  s_1d86683bb9e15c::t_4471c205f70435 74-78,481,490-496
+  s_1d86683bb9e15c::t_9c44b008887e40 497-503
+agents/src/utils.ts
+  s_1d86683bb9e15c::t_e0a7fa90b95a45 122,133,137-141
+  s_1d86683bb9e15c::t_e500a65452ac81 142-143
+AGENTS.md
+  s_1d86683bb9e15c::t_e0a7fa90b95a45 127-128
+plugins/hume/src/decision_model.test.ts
+  s_1d86683bb9e15c::t_4471c205f70435 1-4,6-96,102-106,111-164,203-206,215-216,219,223-225,227-250,284-312,314-315,320-321,340
+  s_1d86683bb9e15c::t_9cb9a9cacde13d 97-101,108,110
+  s_1d86683bb9e15c::t_15f404a369bbfe 5,107,165-202,207-214,217-218,220-222,226,251-258,260-278,280-283,313,316-319,322-339
+  s_1d86683bb9e15c::t_544194a1b91dd7 109,259,279
+plugins/hume/src/index.ts
+  s_1d86683bb9e15c::t_4471c205f70435 6
+plugins/hume/package.json
+  s_1d86683bb9e15c::t_4471c205f70435 7
+  s_1d86683bb9e15c::t_c9bdf48338b953 50
+agents/src/llm/decisions.test.ts
+  s_1d86683bb9e15c::t_e0a7fa90b95a45 28,211,229-232,239
+  s_1d86683bb9e15c::t_b4ae8a69ff8570 214-216
+  s_1d86683bb9e15c::t_15f404a369bbfe 202-206,217,251-257
+  s_1d86683bb9e15c::t_4471c205f70435 4,133,142,158-201,207-210,212-213,218-228,233-238,240-250,258-265,1252-1260
+plugins/hume/etc/agents-plugin-hume.api.md
+  s_1d86683bb9e15c::t_4471c205f70435 7-8,10-30,32-34,36-37,40-52,59,61-62,64-65,68
+  s_1d86683bb9e15c::t_0b601983f6f144 70-71
+README.md
+  s_1d86683bb9e15c::t_4471c205f70435 90
+agents/etc/agents.api.md
+  s_1d86683bb9e15c::t_f54b8f1b631264 2991,3030,3032,3044,3085,3087,10669
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a54955b9b591145c8ae3d0d408486466840ed20",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
