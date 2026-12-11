@@ -385,6 +385,38 @@ interface DecisionEventEnvelope {
     type: 'decision.event';
 }
 
+// Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
+//
+// @public
+export class DecisionModel extends llm.DecisionModel {
+    constructor(input?: DecisionModelOptions);
+    // (undocumented)
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, llm.Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
+    }): Promise<llm.DecisionResponse>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public
+export interface DecisionModelOptions {
+    apiKey?: string;
+    baseURL?: string;
+    client?: OpenAI;
+    maxRetries?: number;
+    model?: DecisionModels | string;
+    safetyIdentifier?: string;
+}
+
+// @public
+export type DecisionModels = 'gpt-6-luna';
+
 // @public
 interface DecisionsConfig {
     // (undocumented)
@@ -584,8 +616,6 @@ interface GPTLiveDelegation {
 //
 // @public
 class GPTLiveModel_2 extends GPTLiveModel {
-    // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
-    //
     // @internal (undocumented)
     _providerToolConfig(tool: llm.ProviderTool): OpenAI.Responses.Tool | undefined;
 }
