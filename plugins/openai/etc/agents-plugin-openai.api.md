@@ -1535,9 +1535,10 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     updateChatCtx(_chatCtx: llm_2.ChatContext): Promise<void>;
     // (undocumented)
     updateInstructions(_instructions: string): Promise<void>;
-    // (undocumented)
-    updateOptions(input: {
+    updateOptions(options: {
         toolChoice?: llm_2.ToolChoice;
+        speed?: number;
+        turnDetection?: api_proto.TurnDetectionType;
     }): void;
     // (undocumented)
     updateTools(_tools: llm_2.ToolContext): Promise<void>;
