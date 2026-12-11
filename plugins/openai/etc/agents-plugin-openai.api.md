@@ -875,6 +875,8 @@ export class LLM extends llm.LLM {
     protected _prewarmImpl(signal: AbortSignal): Promise<void>;
     // (undocumented)
     get provider(): string;
+    // @internal (undocumented)
+    protected get _streamReadTimeoutEnabled(): boolean;
     static withAzure(opts?: {
         model: string | ChatModels;
         azureEndpoint?: string;

@@ -81,6 +81,8 @@ import {
   DEFAULT_SESSION_CONNECT_OPTIONS,
   type ResolvedSessionConnectOptions,
   type SessionConnectOptions,
+  type _SessionLLMConnectOptions,
+  _inheritedAPITimeout,
   recordingEnabled,
 } from '../types.js';
 import { Event, Task, asError, waitUntilAborted } from '../utils.js';
@@ -761,7 +763,10 @@ export class AgentSession<
     // Merge user-provided connOptions with defaults
     this._connOptions = {
       sttConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.sttConnOptions },
-      llmConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.llmConnOptions },
+      llmConnOptions: resolveLLMConnectOptions(connOptions?.llmConnOptions, () => {
+        const model = this.activity?.llm ?? this.llm;
+        return model instanceof BaseLLM ? model._defaultTimeoutMs : undefined;
+      }),
       ttsConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.ttsConnOptions },
       maxUnrecoverableErrors:
         connOptions?.maxUnrecoverableErrors ??
@@ -2475,4 +2480,28 @@ export class AgentSession<
 
     this.logger.info({ reason, error }, 'AgentSession closed');
   }
+}
+
+function resolveLLMConnectOptions(
+  connOptions: SessionConnectOptions['llmConnOptions'],
+  providerTimeout: () => number | undefined,
+) {
+  const resolved: _SessionLLMConnectOptions = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
+  if (connOptions?.timeoutMs === undefined) {
+    // Copies receive the active provider's timeout as an ordinary number.
+    const defaultTimeoutMs = resolved.timeoutMs;
+    let explicitTimeoutMs: number | undefined;
+    Object.defineProperties(resolved, {
+      timeoutMs: {
+        configurable: true,
+        enumerable: true,
+        get: () => explicitTimeoutMs ?? providerTimeout() ?? defaultTimeoutMs,
+        set: (value: number) => {
+          explicitTimeoutMs = value;
+        },
+      },
+      [_inheritedAPITimeout]: { get: () => explicitTimeoutMs === undefined },
+    });
+  }
+  return resolved;
 }
