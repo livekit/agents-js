@@ -1,16 +1,26 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { REASONING_EFFORT_LOW_MODELS, REASONING_EFFORT_NONE_MODELS } from './model_policy.js';
 
 export type { RealtimeModels } from '@livekit/agents/llm/openai_realtime/api_proto';
 
 export type ChatModels =
+  | 'gpt-6.2-astra'
+  | 'gpt-6.2-sol'
+  | 'gpt-6.1-sol'
+  | 'gpt-6.1-terra'
+  | 'gpt-6-astra'
+  | 'gpt-6-luna'
+  | 'gpt-6-sol'
+  | 'gpt-5.6'
   | 'gpt-5.6-luna'
   | 'gpt-5.6-sol'
   | 'gpt-5.6-terra'
   | 'gpt-5.5'
   | 'gpt-5.4'
   | 'gpt-5.4-mini'
+  | 'gpt-5.4-nano'
   | 'gpt-5.3-chat-latest'
   | 'gpt-5.2'
   | 'gpt-5.2-chat-latest'
@@ -220,12 +230,21 @@ export type Reasoning = { effort?: ReasoningEffort | null; [key: string]: unknow
 
 export function supportsReasoningEffort(model: ChatModels | string): boolean {
   return [
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.1-sol',
+    'gpt-6.1-terra',
+    'gpt-6-astra',
+    'gpt-6-luna',
+    'gpt-6-sol',
+    'gpt-5.6',
     'gpt-5.6-luna',
     'gpt-5.6-sol',
     'gpt-5.6-terra',
     'gpt-5.5',
     'gpt-5.4',
     'gpt-5.4-mini',
+    'gpt-5.4-nano',
     'gpt-5.2',
     'gpt-5.1',
     'gpt-5',
@@ -239,19 +258,12 @@ export function defaultReasoningEffort(model: ChatModels | string): ReasoningEff
     return undefined;
   }
 
-  if (
-    [
-      'gpt-5.1',
-      'gpt-5.2',
-      'gpt-5.4',
-      'gpt-5.4-mini',
-      'gpt-5.5',
-      'gpt-5.6-luna',
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
-    ].includes(model)
-  ) {
+  if (REASONING_EFFORT_NONE_MODELS.has(model)) {
     return 'none';
+  }
+
+  if (REASONING_EFFORT_LOW_MODELS.has(model)) {
+    return 'low';
   }
 
   return 'minimal';
