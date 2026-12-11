@@ -35,6 +35,8 @@ export class ChunkedStream extends tts.ChunkedStream {
 export class SpeechStream extends stt.SpeechStream {
     constructor(instance: STT, opts: STTOptions, connOptions?: APIConnectOptions);
     // (undocumented)
+    protected get canResetRetriesAfterLongAttempt(): boolean;
+    // (undocumented)
     label: string;
     // (undocumented)
     protected run(): Promise<void>;
@@ -74,6 +76,7 @@ export interface STTOptions {
     functionId: string;
     languageCode: string;
     maxSpeakerCount: number;
+    metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
     model: string;
     punctuate: boolean;
     sampleRate: number;
@@ -126,6 +129,7 @@ export interface TTSOptions {
     apiKey?: string;
     functionId: string;
     languageCode: string;
+    metadataCallback?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>>>;
     sampleRate: number;
     server: string;
     useSsl: boolean;

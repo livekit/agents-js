@@ -22,10 +22,11 @@ let stream: stt.SpeechStream | undefined;
 async function startServer(
   streamingRecognize: (call: RecognizeCall) => void,
   options: Partial<STTOptions> = {},
+  handlers: grpc.UntypedServiceImplementation = {},
 ): Promise<STT> {
   server = new grpc.Server();
   const { service } = RivaSpeechRecognition as unknown as grpc.ServiceClientConstructor;
-  server.addService(service, { StreamingRecognize: streamingRecognize });
+  server.addService(service, { StreamingRecognize: streamingRecognize, ...handlers });
   const port = await new Promise<number>((resolve, reject) =>
     server!.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, port) =>
       error ? reject(error) : resolve(port),
@@ -209,6 +210,182 @@ describe('NVIDIA STT', () => {
     expect(speech[2]!.alternatives![0]!.startTime).toBeGreaterThan(0.1);
     const usage = events.filter((e) => e.type === stt.SpeechEventType.RECOGNITION_USAGE);
     expect(usage.map((e) => e.recognitionUsage!.audioDuration)).toEqual([0.1, 0.3]);
+  });
+
+  it('uses updated callback metadata when recognition reconnects', async () => {
+    let token = 'token-1';
+    const received: grpc.Metadata[] = [];
+
+    const metadataCallback = vi.fn(async (_signal: AbortSignal) => ({
+      authorization: `Bearer ${token}`,
+      'deployment-id': 'test-deployment',
+      'ai-resource-group': 'default',
+    }));
+
+    const provider = await startServer(
+      (call) => {
+        received.push(call.metadata);
+
+        if (received.length === 1) {
+          token = 'token-2';
+          call.emit('error', {
+            code: grpc.status.UNAVAILABLE,
+            details: 'test reconnect',
+          });
+          return;
+        }
+
+        call.on('end', () => {
+          call.write(result('hello', true));
+          call.end();
+        });
+        call.resume();
+      },
+      { metadataCallback },
+    );
+
+    stream = provider.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    stream.pushFrame(frame());
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+
+    stream.pushFrame(frame());
+    stream.endInput();
+    await collect(stream);
+
+    expect(received[0]!.get('authorization')).toEqual(['Bearer token-1']);
+    expect(received[1]!.get('authorization')).toEqual(['Bearer token-2']);
+
+    for (const metadata of received) {
+      expect(metadata.get('deployment-id')).toEqual(['test-deployment']);
+      expect(metadata.get('ai-resource-group')).toEqual(['default']);
+      expect(metadata.get('function-id')).toEqual([]);
+    }
+
+    expect(metadataCallback).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries recognition when the metadata callback misses its deadline', async () => {
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    const metadataCallback = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      // the first wait ignores its signal and never settles
+      if (signals.length === 1) return new Promise<Record<string, string>>(() => {});
+      return Promise.resolve({ authorization: 'Bearer token-2' });
+    });
+    const provider = await startServer(
+      (call) => {
+        calls++;
+        call.on('end', () => {
+          call.write(result('after retry', true));
+          call.end();
+        });
+        call.resume();
+      },
+      { metadataCallback },
+    );
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    stream = provider.stream({ connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 20 } });
+    stream.pushFrame(frame());
+    stream.endInput();
+    const events = await collect(stream);
+
+    expect(metadataCallback).toHaveBeenCalledTimes(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(calls).toBe(1);
+    expect(errors).toEqual([]);
+    expect(events.find((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)).toMatchObject({
+      alternatives: [{ text: 'after retry' }],
+    });
+  });
+
+  it('exhausts the retry budget when every metadata callback times out', async () => {
+    let elapsedMs = 0;
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsedMs);
+    const metadataCallback = vi.fn(() => {
+      // Include time spent preparing the request before the deadline timer fires.
+      elapsedMs += 10;
+      return new Promise<Record<string, string>>(() => {});
+    });
+    const recognize = vi.fn();
+    try {
+      const provider = await startServer(recognize, { metadataCallback });
+      const errors = vi.fn();
+      provider.on('error', errors);
+
+      stream = provider.stream({ connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 10 } });
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledOnce(), { timeout: 500 });
+
+      expect(metadataCallback).toHaveBeenCalledTimes(2);
+      expect(recognize).not.toHaveBeenCalled();
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({ recoverable: false }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes quietly while waiting for a callback that ignores its signal', async () => {
+    let callbackSignal: AbortSignal | undefined;
+    let rejectLate!: (error: Error) => void;
+    let calls = 0;
+    const provider = await startServer(
+      () => {
+        calls++;
+      },
+      {
+        metadataCallback: (signal) => {
+          callbackSignal = signal;
+          return new Promise((_, reject) => (rejectLate = reject));
+        },
+      },
+    );
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    stream = provider.stream({
+      connOptions: { maxRetry: 3, retryIntervalMs: 1, timeoutMs: 60_000 },
+    });
+    const events = collect(stream);
+    await vi.waitFor(() => expect(callbackSignal).toBeDefined());
+    stream.close();
+
+    expect(await events).toEqual([]);
+    expect(callbackSignal!.aborted).toBe(true);
+    rejectLate(new Error('late failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  it('sends callback metadata when listing models', async () => {
+    let received: grpc.Metadata | undefined;
+    const provider = await startServer(
+      () => {},
+      { metadataCallback: async () => ({ authorization: 'Bearer discovery-token' }) },
+      {
+        GetRivaSpeechRecognitionConfig: (
+          call: grpc.ServerUnaryCall<ProtoRecord, ProtoRecord>,
+          callback: grpc.sendUnaryData<ProtoRecord>,
+        ) => {
+          received = call.metadata;
+          callback(null, {
+            modelConfig: [
+              { modelName: 'asr-en', parameters: { type: 'online', language_code: 'en-US' } },
+            ],
+          });
+        },
+      },
+    );
+
+    expect(await provider.listModels()).toEqual({ 'en-US': [{ model: ['asr-en'] }] });
+    expect(received!.get('authorization')).toEqual(['Bearer discovery-token']);
+    expect(received!.get('function-id')).toEqual([]);
   });
 
   it('does not retry authorization failures', async () => {

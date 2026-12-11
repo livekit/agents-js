@@ -8021,6 +8021,7 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected abortController: AbortController;
     // (undocumented)
     protected get abortSignal(): AbortSignal;
+    protected get canResetRetriesAfterLongAttempt(): boolean;
     close(): void;
     // (undocumented)
     protected closed: boolean;
