@@ -4,7 +4,7 @@
     "node": ">=22"
   },
   "version": "1.12.0",
-  "description": "Zoom Decisions plugin for LiveKit Node Agents",
+  "description": "Zoom Voice Agent and Decisions plugin for LiveKit Node Agents",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -38,11 +38,17 @@
   },
   "devDependencies": {
     "@livekit/agents": "workspace:*",
+    "@livekit/rtc-node": "catalog:",
     "@microsoft/api-extractor": "^7.58.12",
+    "@types/ws": "catalog:",
     "tsup": "^8.3.5",
     "typescript": "^5.0.0"
   },
+  "dependencies": {
+    "ws": "catalog:"
+  },
   "peerDependencies": {
-    "@livekit/agents": "workspace:*"
+    "@livekit/agents": "workspace:*",
+    "@livekit/rtc-node": "catalog:"
   }
 }

@@ -108,7 +108,8 @@ export function isFatalError(error: unknown): boolean {
   return typeof errorCode === 'string' && FATAL_ERROR_CODES.has(errorCode);
 }
 
-class CreateResponseHandle {
+/** @internal */
+export class CreateResponseHandle {
   instructions?: string;
   doneFut: Future<llm.GenerationCreatedEvent>;
   timeout?: ReturnType<typeof setTimeout>;
@@ -474,7 +475,8 @@ export function processBaseURL({
 export class RealtimeSession extends llm.RealtimeSession {
   private _tools: llm.ToolContext = llm.ToolContext.empty();
   protected remoteChatCtx: llm.RemoteChatContext = new llm.RemoteChatContext();
-  private messageChannel = new Queue<api_proto.ClientEvent>();
+  /** @internal */
+  protected messageChannel = new Queue<api_proto.ClientEvent>();
   private inputResampler?: AudioResampler;
   private inputRate?: number;
   private instructions?: string;
@@ -484,8 +486,10 @@ export class RealtimeSession extends llm.RealtimeSession {
   // own state instead of the shared model-level state.
   private _options: RealtimeOptions;
   protected currentGeneration?: ResponseGeneration | DiscardedGeneration;
-  private responseCreatedFutures: { [id: string]: CreateResponseHandle } = {};
-  private discardedEventIds = new Set<string>();
+  /** @internal */
+  protected responseCreatedFutures: { [id: string]: CreateResponseHandle } = {};
+  /** @internal */
+  protected discardedEventIds = new Set<string>();
 
   private textModeRecoveryRetries: number = 0;
 
@@ -2298,7 +2302,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleError(event: api_proto.ErrorEvent): void {
+  protected handleError(event: api_proto.ErrorEvent): void {
     const eventId = event.error.event_id;
     if (eventId) {
       const replayItemId = this.replayItemCreateEventItems[eventId];
