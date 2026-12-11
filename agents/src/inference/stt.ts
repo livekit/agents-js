@@ -75,9 +75,13 @@ export type SpeechmaticsModels =
 
 export type InworldSTTModels = 'inworld/inworld-stt-1';
 
-export type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+export type GoogleSTTModels =
+  | 'google/gemini-transcribe-live-1'
+  | 'google/gemini-3.5-transcribe-live';
 
 export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
+
+export type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 export interface CartesiaOptions {
   /** Minimum volume threshold. Ink Whisper only. Default: not specified. */
@@ -426,7 +430,8 @@ type _STTModels =
   | SpeechmaticsModels
   | InworldSTTModels
   | GoogleSTTModels
-  | MetaSTTModels;
+  | MetaSTTModels
+  | MicrosoftSTTModels;
 
 export type STTModels = _STTModels | 'auto' | AnyString;
 
@@ -493,6 +498,14 @@ function isSpeechmaticsRTModel(model: string | undefined): boolean {
   return (model?.startsWith('speechmatics/') && model !== 'speechmatics/linden-1') ?? false;
 }
 
+function isMicrosoftModel(model: string | undefined): boolean {
+  return model === 'microsoft' || model?.startsWith('microsoft/') === true;
+}
+
+function needsClientEndpointing(model: string | undefined): boolean {
+  return isSpeechmaticsRTModel(model) || isMicrosoftModel(model);
+}
+
 function isAssemblyAIModel(model: string | undefined): boolean {
   return model?.startsWith('assemblyai/') ?? false;
 }
@@ -503,14 +516,13 @@ function resolveVADForModel(
   externalEndpointing = false,
 ): VAD | undefined {
   if (externalEndpointing && isAssemblyAIModel(model)) return vad;
-  const speechmaticsRT = isSpeechmaticsRTModel(model);
-  if (vad && !speechmaticsRT) {
+  const clientEndpointing = needsClientEndpointing(model);
+  if (vad && !clientEndpointing) {
     log().warn({ model }, '`vad` will be ignored: model handles endpointing server-side');
     return undefined;
   }
-  if (speechmaticsRT && vad === undefined) {
-    // Speechmatics RT doesn't endpoint server-side, so fall back to the in-tree
-    // local inference VAD rather than the deprecated silero plugin.
+  if (clientEndpointing && vad === undefined) {
+    // These models don't endpoint server-side, so fall back to the in-tree local inference VAD.
     return new InferenceVAD();
   }
   return vad;
@@ -625,6 +637,10 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     modelOptions?: STTOptions<TModel>;
     fallback?: STTFallbackModelType | STTFallbackModelType[];
     connOptions?: APIConnectOptions;
+    /**
+     * External VAD that sends `session.finalize` at end of speech. Speechmatics RT and Microsoft
+     * MAI-Transcribe use the default inference VAD when one is not supplied.
+     */
     vad?: VAD;
     /**
      * Let AgentSession turn handling or a direct stream flush finalize AssemblyAI turns. A

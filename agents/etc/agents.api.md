@@ -1081,7 +1081,7 @@ export function asError(maybeError: unknown): Error;
 export function asLanguageCode(language: string): LanguageCode;
 
 // @public (undocumented)
-type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1' | 'assemblyai/assemblyai-tts-1-1';
 
 // @public (undocumented)
 type AssemblyaiModels = 'assemblyai/universal-streaming' | 'assemblyai/universal-streaming-multilingual' | 'assemblyai/u3-rt-pro' | 'assemblyai/universal-3-5-pro' | 'assemblyai/universal-3-6-pro' | 'assemblyai/assemblyai-stt-3-7-realtime-agent';
@@ -4584,7 +4584,7 @@ type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'goog
 type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
 
 // @public (undocumented)
-type GoogleSTTModels = 'google/gemini-3.5-transcribe-live';
+type GoogleSTTModels = 'google/gemini-transcribe-live-1' | 'google/gemini-3.5-transcribe-live';
 
 // @public (undocumented)
 interface GoogleSTTOptions {
@@ -6220,6 +6220,9 @@ export interface MetricsReport {
     // (undocumented)
     ttsNodeTtfb?: number;
 }
+
+// @public (undocumented)
+type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
 // @public
 export class MissingCredentialsError extends Error {
@@ -8538,6 +8541,7 @@ declare namespace stt_2 {
         InworldSTTModels,
         GoogleSTTModels,
         MetaSTTModels,
+        MicrosoftSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -10815,7 +10819,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:152:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:417:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:425:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
