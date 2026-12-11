@@ -2,9 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initializeLogger } from './log.js';
-import { VAD, VADStream } from './vad.js';
+import type { VADMetrics } from './metrics/base.js';
+import { delay } from './utils.js';
+import { VAD, VADEventType, VADStream } from './vad.js';
 
 beforeAll(() => {
   initializeLogger({ level: 'silent', pretty: false });
@@ -37,6 +39,66 @@ class ProbeVAD extends VAD {
 function makeFrame(samples: number): AudioFrame {
   return new AudioFrame(new Int16Array(samples), 16000, 1, samples);
 }
+
+/** Emits the events a VAD implementation would produce. */
+class EventProbeStream extends VADStream {
+  send(type: VADEventType, inferenceDuration = 0): void {
+    this.sendVADEvent({
+      type,
+      samplesIndex: 0,
+      timestamp: Date.now(),
+      speechDuration: 0,
+      silenceDuration: 0,
+      frames: [],
+      probability: 0,
+      inferenceDuration,
+      speaking: type === VADEventType.START_OF_SPEECH,
+      rawAccumulatedSilence: 0,
+      rawAccumulatedSpeech: 0,
+    });
+  }
+}
+
+// ProbeVAD's updateInterval is 100ms, so a second of audio is 10 inferences
+describe('VADStream metrics', () => {
+  it('reports once per second of inferences, not per speech start', async () => {
+    const vad = new ProbeVAD();
+    const reports: VADMetrics[] = [];
+    vad.on('metrics_collected', (metrics) => reports.push(metrics));
+    const stream = new EventProbeStream(vad);
+
+    for (let i = 0; i < 10; i++) stream.send(VADEventType.START_OF_SPEECH);
+    for (let i = 0; i < 25; i++) stream.send(VADEventType.INFERENCE_DONE, 0.25);
+
+    await vi.waitFor(() => expect(reports).toHaveLength(2));
+    expect(reports).toMatchObject([
+      { inferenceCount: 10, inferenceDurationTotalMs: 2.5 },
+      { inferenceCount: 10, inferenceDurationTotalMs: 2.5 },
+    ]);
+    stream.close();
+  });
+
+  it('measures idle time from the last speech event', async () => {
+    const vad = new ProbeVAD();
+    const reports: VADMetrics[] = [];
+    vad.on('metrics_collected', (metrics) => reports.push(metrics));
+    const started = performance.now();
+    const stream = new EventProbeStream(vad);
+
+    for (let i = 0; i < 10; i++) stream.send(VADEventType.INFERENCE_DONE);
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    // no speech yet, so idle since the stream started
+    expect(reports[0]!.idleTimeMs).toBeLessThanOrEqual(performance.now() - started);
+
+    stream.send(VADEventType.END_OF_SPEECH);
+    await delay(60);
+    for (let i = 0; i < 10; i++) stream.send(VADEventType.INFERENCE_DONE);
+    await vi.waitFor(() => expect(reports).toHaveLength(2));
+    // inferences are not activity
+    expect(reports[1]!.idleTimeMs).toBeGreaterThanOrEqual(50);
+    stream.close();
+  });
+});
 
 describe('VADStream.endInput', () => {
   const rejections: unknown[] = [];
