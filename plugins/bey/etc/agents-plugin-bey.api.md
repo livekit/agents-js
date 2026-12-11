@@ -47,7 +47,7 @@ export class AvatarSession extends voice.AvatarSession {
     get avatarIdentity(): string;
     // (undocumented)
     get provider(): string;
-    start(agentSession: voice.AgentSession, room: Room, options?: StartOptions): Promise<void>;
+    start(agentSession: voice.AgentSession, room: Room, options?: StartOptions): Promise<voice.DataStreamAudioOutput>;
 }
 
 // Warning: (ae-missing-release-tag) "AvatarSessionOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -74,6 +74,7 @@ export class BeyException extends Error {
 //
 // @public
 export interface StartOptions {
+    attachAudioOutput?: boolean;
     livekitApiKey?: string;
     livekitApiSecret?: string;
     livekitUrl?: string;
