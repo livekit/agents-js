@@ -1,0 +1,38 @@
+agents/src/voice/agent_activity.ts
+  s_df4a5d18479775::t_7df74ce20fe6cb 3486-3487,3489,3497-3499,3623-3624
+  s_df4a5d18479775::t_8f47abdd2af58f 3625-3627
+  s_df4a5d18479775::t_f7ab9cbe164f34 3628-3629
+.changeset/stop-response-preemptive-cleanup.md
+  s_df4a5d18479775::t_70226670085e79 1-5
+agents/src/voice/agent_v2.ts
+  s_df4a5d18479775::t_7df74ce20fe6cb 68-69
+  s_df4a5d18479775::t_b2cddbfe0fa792 67
+  s_df4a5d18479775::t_291531144144f9 66
+  s_df4a5d18479775::t_885dbec3dc4d28 70
+agents/src/voice/eou_wait_span.test.ts
+  s_df4a5d18479775::t_7df74ce20fe6cb 646-647,652,686,798-845
+  s_df4a5d18479775::t_edaa87257a1cd6 846-848
+  s_df4a5d18479775::t_94dbe30c9e7d65 38,46,48,849-866
+agents/src/voice/agent.ts
+  s_df4a5d18479775::t_b2cddbfe0fa792 370
+  s_df4a5d18479775::t_7df74ce20fe6cb 372-375
+  s_df4a5d18479775::t_1777f21e02f70a 369
+  s_df4a5d18479775::t_2b08240783b1d0 371
+  s_df4a5d18479775::t_a62156ca1010b1 376
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "506b61300e0665abb2ab11770eac5036ea825b2d",
+  "prompts": {},
+  "sessions": {
+    "s_df4a5d18479775": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264af-285c-7461-a938-500b877c9803",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
