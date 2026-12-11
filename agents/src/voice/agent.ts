@@ -366,6 +366,14 @@ export class Agent<UserData = any> {
     return Agent.default.transcriptionNode(this, text, modelSettings);
   }
 
+  /**
+   * Called after the user's turn ends.
+   *
+   * Throw `voice.StopResponse` to discard a pipeline turn. The session cancels any pending
+   * preemptive generation for that turn and skips the automatic reply. It omits the turn from
+   * conversation history and emits no `ConversationItemAdded` event. `UserInputTranscribed`
+   * events can still fire.
+   */
   async onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void> {}
 
   async onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void> {

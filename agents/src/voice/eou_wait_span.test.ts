@@ -35,7 +35,7 @@ import { REDACTED_EXCEPTION_MESSAGE } from '../telemetry/redaction.js';
 import { assertTraceWellFormed } from '../telemetry/testing/trace_schema.js';
 import { Future, delay } from '../utils.js';
 import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
-import { Agent } from './agent.js';
+import { Agent, StopResponse } from './agent.js';
 import { AgentActivity } from './agent_activity.js';
 import { AgentSession } from './agent_session.js';
 import {
@@ -43,7 +43,9 @@ import {
   type RecognitionHooks,
   type _TurnDetector,
 } from './audio_recognition.js';
+import { AgentSessionEventTypes } from './events.js';
 import { AudioInput, AudioOutput } from './io.js';
+import type { SpeechHandle } from './speech_handle.js';
 import { FakeLLM } from './testing/fake_llm.js';
 
 initializeLogger({ pretty: false, level: 'silent' });
@@ -641,14 +643,13 @@ describe.sequential('eou_wait span', () => {
     }
 
     /**
-     * One user turn end to end: VAD brackets the speech, the fake STT delivers the final a bit
-     * later, the hook runs, and the fake LLM's reply plays out. Returns once the reply's turn
-     * carries its end-to-end latency, then closes the session.
+     * Run a turn with scripted VAD and fake STT. By default, close the session after the
+     * reply's trace records its end-to-end latency.
      */
     async function runOneTurn(
       agent: HookAgent,
       configure?: (session: AgentSession) => void,
-      until: () => boolean = () =>
+      until: (session: AgentSession) => boolean = () =>
         spansNamed(exporter, 'agent_turn').some(
           (span) => traceTypes.ATTR_E2E_LATENCY in span.attributes,
         ),
@@ -682,7 +683,7 @@ describe.sequential('eou_wait span', () => {
         vad.startOfSpeech(0);
         await delay(200);
         vad.endOfSpeech();
-        await waitFor(until, 10_000, 'the turn to complete');
+        await waitFor(() => until(session), 10_000, 'the turn to complete');
       } finally {
         await session.close();
       }
@@ -792,6 +793,75 @@ describe.sequential('eou_wait span', () => {
       for (const turn of spansNamed(exporter, 'agent_turn')) {
         expect(turn.attributes[traceTypes.ATTR_E2E_LATENCY]).toBeUndefined();
       }
+    });
+
+    it('releases preemptive generation and discards a turn stopped by the hook', async () => {
+      const onTranscribed = vi.fn();
+      const onItemAdded = vi.fn();
+      const onSpeechCreated = vi.fn();
+      let speculativeSpeech: SpeechHandle | undefined;
+      const agent = new HookAgent(async () => {
+        speculativeSpeech = agent.session._activity?.['_preemptiveGeneration']?.speechHandle;
+        throw new StopResponse();
+      });
+
+      const session = await runOneTurn(
+        agent,
+        (session) => {
+          session.on(AgentSessionEventTypes.UserInputTranscribed, onTranscribed);
+          session.on(AgentSessionEventTypes.ConversationItemAdded, onItemAdded);
+          session.on(AgentSessionEventTypes.SpeechCreated, onSpeechCreated);
+        },
+        (session) => {
+          if (spansNamed(exporter, 'user_turn').length === 0) return false;
+          expect(speculativeSpeech).toBeDefined();
+          expect(speculativeSpeech?.interrupted).toBe(true);
+          expect(session._activity?.['_preemptiveGeneration']).toBeUndefined();
+          return speculativeSpeech!.done();
+        },
+      );
+
+      expect(onTranscribed).toHaveBeenCalledWith(
+        expect.objectContaining({ transcript: TRANSCRIPT, isFinal: true }),
+      );
+      expect(onItemAdded).not.toHaveBeenCalledWith(
+        expect.objectContaining({ item: expect.objectContaining({ type: 'message' }) }),
+      );
+      expect(onSpeechCreated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ speechHandle: speculativeSpeech }),
+      );
+      expect(session.history.items.some((item) => item.type === 'message')).toBe(false);
+      expect(
+        agent.chatCtx.items.some((item) => item.type === 'message' && item.role === 'user'),
+      ).toBe(false);
+    });
+
+    it('keeps a newer preemptive attempt that starts while the stopping hook awaits', async () => {
+      let originalSpeech: SpeechHandle | undefined;
+      let newerSpeech: SpeechHandle | undefined;
+      const agent = new HookAgent(async () => {
+        const activity = agent.session._activity!;
+        originalSpeech = activity['_preemptiveGeneration']?.speechHandle;
+        // Wait for recognition to commit this turn before starting the next attempt.
+        await waitFor(() => spansNamed(exporter, 'eou_wait').length > 0, 1_000, 'turn commitment');
+        activity.onPreemptiveGeneration({
+          newTranscript: 'The next turn',
+          transcriptConfidence: 1,
+          startedSpeakingAt: Date.now(),
+        });
+        newerSpeech = activity['_preemptiveGeneration']?.speechHandle;
+        throw new StopResponse();
+      });
+
+      await runOneTurn(agent, undefined, (session) => {
+        if (spansNamed(exporter, 'user_turn').length === 0) return false;
+        expect(originalSpeech?.interrupted).toBe(true);
+        expect(newerSpeech).toBeDefined();
+        expect(newerSpeech).not.toBe(originalSpeech);
+        expect(session._activity?.['_preemptiveGeneration']?.speechHandle).toBe(newerSpeech);
+        expect(newerSpeech?.interrupted).toBe(false);
+        return true;
+      });
     });
 
     it('honours session-only redaction for a hook exception', async () => {
