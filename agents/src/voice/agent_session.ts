@@ -760,9 +760,9 @@ export class AgentSession<
     this._expressive = expressive ?? false;
     // Merge user-provided connOptions with defaults
     this._connOptions = {
-      sttConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.sttConnOptions },
-      llmConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.llmConnOptions },
-      ttsConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.ttsConnOptions },
+      sttConnOptions: resolveAPIConnectOptions(connOptions?.sttConnOptions),
+      llmConnOptions: resolveAPIConnectOptions(connOptions?.llmConnOptions),
+      ttsConnOptions: resolveAPIConnectOptions(connOptions?.ttsConnOptions),
       maxUnrecoverableErrors:
         connOptions?.maxUnrecoverableErrors ??
         DEFAULT_SESSION_CONNECT_OPTIONS.maxUnrecoverableErrors,
@@ -2475,4 +2475,14 @@ export class AgentSession<
 
     this.logger.info({ reason, error }, 'AgentSession closed');
   }
+}
+
+const inheritedAPITimeout = Symbol.for('livekit.agents.inheritedAPITimeout');
+
+function resolveAPIConnectOptions(connOptions?: SessionConnectOptions['llmConnOptions']) {
+  const resolved = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
+  if (connOptions?.timeoutMs === undefined) {
+    Object.defineProperty(resolved, inheritedAPITimeout, { value: true });
+  }
+  return resolved;
 }
