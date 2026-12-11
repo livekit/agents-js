@@ -153,6 +153,34 @@ class PausedGateOutput extends AudioOutput {
   }
 }
 
+// Mimics a sink that keeps one open playback segment: a frame captured while the previous
+// segment is still open joins it, so the output's segment count does not grow, yet playback
+// start is still reported for the new frame. `clearBuffer` reports nothing because no segment
+// is pending, leaving the previous segment's `lastPlaybackEvent` as what waitForPlayout returns.
+class OpenSegmentOutput extends AudioOutput {
+  onFirstFrame?: () => void;
+  private started = false;
+  constructor() {
+    super(24000);
+  }
+  // Leaves a segment open, like the end of a previous reply that was never flushed.
+  async openPreviousSegment(f: AudioFrame): Promise<void> {
+    await super.captureFrame(f);
+  }
+  async captureFrame(f: AudioFrame): Promise<void> {
+    await super.captureFrame(f);
+    if (!this.started) {
+      this.started = true;
+      this.onPlaybackStarted(Date.now());
+      this.onFirstFrame?.();
+    }
+  }
+  flush(): void {
+    super.flush();
+  }
+  clearBuffer(): void {}
+}
+
 class BlockingInterruptedOutput extends AudioOutput {
   onFirstFrameCaptured?: () => void;
   clearBufferCalled = new Future<void>();
@@ -607,6 +635,49 @@ describe('AgentActivity interrupted-speech commit', () => {
       const msg = assistantMessages[0]!;
       expect(msg.interrupted).toBe(true);
       expect(msg.content.length).toBeGreaterThan(0);
+      expect('A fairly long spoken reply.'.startsWith(msg.content)).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('does not commit the previous reply transcript when the interrupted reply joined its open segment', async () => {
+    const session = new AgentSession({
+      llm: new FakeLLM([{ input: 'hello', content: 'A fairly long spoken reply.' }]),
+    });
+    const audioOut = new OpenSegmentOutput();
+    session.output.audio = audioOut;
+
+    // The previous reply finished playing but its segment was never flushed, so the next
+    // reply's frames join it and the segment count stays the same. waitForPlayout then returns
+    // the previous reply's event, whose transcript and position are not this reply's.
+    await audioOut.openPreviousSegment(frame());
+    audioOut.onPlaybackFinished({
+      playbackPosition: 0.5,
+      interrupted: false,
+      synchronizedTranscript: 'Previous speech.',
+    });
+    audioOut.onFirstFrame = () => session.interrupt({ force: true });
+
+    const assistantMessages: { content: string; interrupted: boolean }[] = [];
+    session.on(AgentSessionEventTypes.ConversationItemAdded, (ev: ConversationItemAddedEvent) => {
+      if (ev.item.type === 'message' && ev.item.role === 'assistant') {
+        assistantMessages.push({
+          content: ev.item.textContent ?? '',
+          interrupted: !!ev.item.interrupted,
+        });
+      }
+    });
+
+    await session.start({ agent: new FrameAgent() });
+    try {
+      const handle = session.generateReply({ userInput: 'hello' });
+      await handle.waitForPlayout();
+      await vi.waitFor(() => expect(assistantMessages.length).toBeGreaterThan(0));
+
+      const msg = assistantMessages[0]!;
+      expect(msg.interrupted).toBe(true);
+      expect(msg.content).not.toBe('Previous speech.');
       expect('A fairly long spoken reply.'.startsWith(msg.content)).toBe(true);
     } finally {
       await session.close();

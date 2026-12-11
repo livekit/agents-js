@@ -4462,17 +4462,19 @@ export class AgentActivity implements RecognitionHooks {
             // A reported playback position is proof of partial playback even when
             // the playback-started notification hasn't arrived yet (remote avatar
             // outputs deliver it via RPC, which can race with the interruption).
-            // It only counts as evidence when THIS segment bumped the output's
-            // segment count — the same condition under which waitForPlayout waits
-            // for this segment's playback event instead of returning a stale one
-            // from a previous segment (see _AudioOut.capturedSegmentsBefore).
+            // The event only belongs to this segment when THIS segment bumped the
+            // output's segment count — the same condition under which waitForPlayout
+            // waits for this segment's playback event instead of returning a stale one
+            // from a previous segment (see _AudioOut.capturedSegmentsBefore). Without
+            // that, its position and transcript are the previous segment's.
             const playedOwnFrame =
               output.audioOut != null &&
               audioOutput.capturedPlayoutSegments > output.audioOut.capturedSegmentsBefore;
             if (
               interruptedPlaybackEv &&
+              playedOwnFrame &&
               ((output.audioOut?.firstFrameFut.done && !output.audioOut.firstFrameFut.rejected) ||
-                (playedOwnFrame && interruptedPlaybackEv.playbackPosition > 0))
+                interruptedPlaybackEv.playbackPosition > 0)
             ) {
               output.played = 'partial';
               output.playbackPositionInS = interruptedPlaybackEv.playbackPosition;
