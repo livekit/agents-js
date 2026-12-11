@@ -1,0 +1,19 @@
+plugins/openai/etc/agents-plugin-openai.api.md
+  s_1d86683bb9e15c::t_a0fc09dc5a486d 848-849
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8b74edbb953ce5e4741fbe4d6847ba98090cea6e",
+  "prompts": {},
+  "sessions": {
+    "s_1d86683bb9e15c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264b3-ee3d-7753-953e-d816433eb963",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
