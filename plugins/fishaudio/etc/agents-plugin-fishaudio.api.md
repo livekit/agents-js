@@ -4,11 +4,36 @@
 
 ```ts
 
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AgentSession as AgentSession_2 } from '@livekit/protocol';
+import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
-import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
-import type { Span } from '@opentelemetry/api';
+import { Context } from '@opentelemetry/api';
+import { EventEmitter } from 'events';
+import { EventEmitter as EventEmitter_2 } from 'node:events';
+import type { EventMap } from '@livekit/typed-emitter';
+import { FrameProcessor } from '@livekit/rtc-node';
+import { JsonObject } from '@bufbuild/protobuf';
+import type { JSONSchema7 } from 'json-schema';
+import { Logger } from 'pino';
+import { NoiseCancellationOptions } from '@livekit/rtc-node';
+import { Participant } from '@livekit/rtc-node';
+import { ParticipantKind } from '@livekit/rtc-node';
+import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import { realtime as realtime_2 } from '@livekit/agents-plugin-openai';
+import { RemoteParticipant } from '@livekit/rtc-node';
+import { Room } from '@livekit/rtc-node';
+import { Span } from '@opentelemetry/api';
+import type { TextStreamInfo } from '@livekit/rtc-node';
+import { Throws } from '@livekit/throws-transformer/throws';
+import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TrackPublishOptions } from '@livekit/rtc-node';
+import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
+import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { WebSocket as WebSocket_2 } from 'ws';
+import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
+import { z } from 'zod';
 
 // Warning: (ae-forgotten-export) The symbol "tts" needs to be exported by the entry point index.d.ts
 //
@@ -32,6 +57,111 @@ export type MP3Bitrate = 64 | 128 | 192;
 
 // @public
 export type OpusBitrate = -1000 | 24000 | 32000 | 48000 | 64000;
+
+declare namespace realtime {
+    export {
+        RealtimeModelOptions,
+        RealtimeModel,
+        RealtimeSession_2 as RealtimeSession
+    }
+}
+export { realtime }
+
+// @public
+export type RealtimeClock = 'wall' | 'input';
+
+// @public
+class RealtimeModel extends realtime_2.RealtimeModel {
+    constructor(options?: RealtimeModelOptions);
+    // @internal (undocumented)
+    readonly fishClock: RealtimeClock;
+    // @internal (undocumented)
+    readonly fishLanguage?: string;
+    // (undocumented)
+    label(): string;
+    // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    session(options?: llm.RealtimeSessionOptions): RealtimeSession_2;
+}
+
+// @public (undocumented)
+interface RealtimeModelOptions {
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    baseURL?: string;
+    // (undocumented)
+    clock?: RealtimeClock;
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    inputTranscription?: boolean;
+    language?: string;
+    maxSessionDuration?: number | null;
+    // (undocumented)
+    model?: RealtimeModels | string;
+    // (undocumented)
+    turnDetection?: realtime_2.TurnDetectionType | null;
+    // (undocumented)
+    voice?: string;
+}
+
+// @public (undocumented)
+export type RealtimeModels = 'realtime-1-mini';
+
+// @public
+class RealtimeSession_2 extends realtime_2.RealtimeSession {
+    // (undocumented)
+    protected createChatCtxUpdateEvents(chatCtx: llm.ChatContext, addMockAudio?: boolean): Promise<(realtime_2.ConversationItemCreateEvent | realtime_2.ConversationItemDeleteEvent)[]>;
+    // (undocumented)
+    protected createSessionUpdateEvent(): realtime_2.SessionUpdateEvent;
+    // (undocumented)
+    protected createToolsUpdateEvent(tools: llm.ToolContext): realtime_2.SessionUpdateEvent;
+    // (undocumented)
+    protected createWsConn(): Promise<WebSocket_2>;
+    // (undocumented)
+    protected handleConversationItemCreated(event: realtime_2.ConversationItemCreatedEvent): void;
+    // (undocumented)
+    protected handleResponseAudioDelta(event: realtime_2.ResponseAudioDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseAudioDone(event: realtime_2.ResponseAudioDoneEvent): void;
+    // (undocumented)
+    protected handleResponseAudioTranscriptDelta(event: realtime_2.ResponseAudioTranscriptDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartAdded(event: realtime_2.ResponseContentPartAddedEvent): void;
+    // (undocumented)
+    protected handleResponseCreated(event: realtime_2.ResponseCreatedEvent): void;
+    // (undocumented)
+    protected handleResponseDone(event: realtime_2.ResponseDoneEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemAdded(event: realtime_2.ResponseOutputItemAddedEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemDone(event: realtime_2.ResponseOutputItemDoneEvent): void;
+    // (undocumented)
+    protected handleResponseTextDelta(event: realtime_2.ResponseTextDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseTextDone(event: realtime_2.ResponseTextDoneEvent): void;
+    // (undocumented)
+    protected hasInflightResponse(): boolean;
+    // (undocumented)
+    interrupt(): Promise<void>;
+    // (undocumented)
+    protected resetInputTurnState(): void;
+    // (undocumented)
+    sendEvent(event: realtime_2.ClientEvent): void;
+    // (undocumented)
+    truncate(options: {
+        messageId: string;
+        audioEndMs: number;
+        modalities?: realtime_2.Modality[];
+        audioTranscript?: string;
+    }): Promise<void>;
+    // (undocumented)
+    updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
+    // (undocumented)
+    updateInstructions(instructions: string): Promise<void>;
+}
 
 // @public (undocumented)
 export class SynthesizeStream extends tts.SynthesizeStream {
