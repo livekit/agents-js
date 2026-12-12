@@ -1033,10 +1033,16 @@ class SyncedTextOutput extends TextOutput {
       // This segment's text input already ended but its on_playback_finished hasn't arrived
       // yet (interrupt + fast next reply). Remember it so the still-pending playback_finished
       // settles *this* segment, not the new one we're about to rotate in.
-      this.synchronizer._pendingRotatedSegments.push({
-        impl: this.synchronizer._impl,
-        acceptedDownstream: this.synchronizer.audioOutput._rotationCandidateAccepted,
-      });
+      // Only a segment with captured audio owes a playback_finished. One whose text ended
+      // but that was interrupted before its first audio frame owes none: queueing it would
+      // pair it with the next reply's finish and shift every later transcript by one reply.
+      const audioOutput = this.synchronizer.audioOutput;
+      if (audioOutput.pendingPlayoutSegments > this.synchronizer._pendingRotatedSegments.length) {
+        this.synchronizer._pendingRotatedSegments.push({
+          impl: this.synchronizer._impl,
+          acceptedDownstream: audioOutput._rotationCandidateAccepted,
+        });
+      }
       this.synchronizer.rotateSegment();
       await this.synchronizer.barrier();
     }
