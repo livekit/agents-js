@@ -477,7 +477,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private messageChannel = new Queue<api_proto.ClientEvent>();
   private inputResampler?: AudioResampler;
   private inputRate?: number;
-  private instructions?: string;
+  protected instructions?: string;
   private oaiRealtimeModel: RealtimeModel;
   // Ref: python livekit-plugins/livekit-plugins-openai/livekit/plugins/openai/realtime/realtime_model.py - 795-797 lines
   // per-session copy of options so updateOptions can diff against the session's
@@ -552,7 +552,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private hasInflightResponse(): boolean {
+  protected hasInflightResponse(): boolean {
     return (
       this.currentGeneration !== undefined || Object.keys(this.responseCreatedFutures).length > 0
     );
@@ -560,6 +560,26 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   sendEvent(command: api_proto.ClientEvent): void {
     this.messageChannel.put(command);
+  }
+
+  /** @internal */
+  protected get realtimeOptions(): Readonly<RealtimeOptions> {
+    return this._options;
+  }
+
+  /** @internal */
+  protected isResponseCreatePending(eventId: string | undefined): boolean {
+    return eventId !== undefined && this.responseCreatedFutures[eventId] !== undefined;
+  }
+
+  /** @internal */
+  protected rejectPendingResponse(eventId: string | undefined, error: Error): void {
+    if (!eventId) return;
+    const handle = this.responseCreatedFutures[eventId];
+    if (!handle) return;
+    delete this.responseCreatedFutures[eventId];
+    if (handle.timeout) clearTimeout(handle.timeout);
+    if (!handle.doneFut.done) handle.doneFut.reject(error);
   }
 
   protected createSessionUpdateEvent(): api_proto.SessionUpdateEvent {
@@ -1740,7 +1760,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.emit('generation_created', generationEv);
   }
 
-  private handleResponseOutputItemAdded(event: api_proto.ResponseOutputItemAddedEvent): void {
+  protected handleResponseOutputItemAdded(event: api_proto.ResponseOutputItemAddedEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
 
     if (!this.currentGeneration) {
@@ -1840,7 +1860,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     return itemId;
   }
 
-  private handleConversationItemDeleted(event: api_proto.ConversationItemDeletedEvent): void {
+  protected handleConversationItemDeleted(event: api_proto.ConversationItemDeletedEvent): void {
     const itemId = this.resolveDeletedItemId(event.item_id);
     if (!itemId) {
       throw new Error('item_id is not set');
@@ -1949,7 +1969,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     });
   }
 
-  private handleResponseContentPartAdded(event: api_proto.ResponseContentPartAddedEvent): void {
+  protected handleResponseContentPartAdded(event: api_proto.ResponseContentPartAddedEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
 
     if (!this.currentGeneration) {
@@ -2028,7 +2048,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     itemGeneration.audioTranscript += event.delta;
   }
 
-  private handleResponseTextDone(_event: api_proto.ResponseTextDoneEvent): void {
+  protected handleResponseTextDone(_event: api_proto.ResponseTextDoneEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
 
     if (!this.currentGeneration) {
@@ -2036,7 +2056,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseAudioTranscriptDelta(
+  protected handleResponseAudioTranscriptDelta(
     event: api_proto.ResponseAudioTranscriptDeltaEvent,
   ): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
@@ -2109,7 +2129,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseAudioDone(_event: api_proto.ResponseAudioDoneEvent): void {
+  protected handleResponseAudioDone(_event: api_proto.ResponseAudioDoneEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
 
     if (!this.currentGeneration) {
@@ -2117,7 +2137,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseOutputItemDone(event: api_proto.ResponseOutputItemDoneEvent): void {
+  protected handleResponseOutputItemDone(event: api_proto.ResponseOutputItemDoneEvent): void {
     // conversation.item.added carries a function call before its arguments are generated;
     // retain the completed arguments so a reconnection can replay them.
     if (event.item.type === 'function_call') {
@@ -2163,7 +2183,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseDone(_event: api_proto.ResponseDoneEvent): void {
+  protected handleResponseDone(_event: api_proto.ResponseDoneEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) {
       this.currentGeneration = undefined;
       return;
@@ -2365,7 +2385,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     return true;
   }
 
-  private emitError({ error, recoverable }: { error: Error; recoverable: boolean }): void {
+  protected emitError({ error, recoverable }: { error: Error; recoverable: boolean }): void {
     // IMPORTANT: only emit error if there are listeners; otherwise emit will throw an error
     this.emit('error', {
       type: 'realtime_model_error',

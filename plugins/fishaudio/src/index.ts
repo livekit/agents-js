@@ -2,9 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { Plugin } from '@livekit/agents';
+import * as realtime from './realtime/index.js';
 
 export * from './models.js';
 export * from './tts.js';
+export { realtime };
 
 class FishAudioPlugin extends Plugin {
   constructor() {
