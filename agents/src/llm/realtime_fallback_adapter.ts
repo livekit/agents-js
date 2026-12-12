@@ -254,6 +254,8 @@ export class RealtimeFallbackSession extends RealtimeSession {
   private instructions?: string;
   private toolCtx?: ToolContext;
   private toolChoice?: ToolChoice | null;
+  // an explicit `undefined` resets the provider to `auto`, so it is replayed too
+  private hasToolChoice = false;
 
   private readonly forwarders = new Map<string, (...args: unknown[]) => void>();
   private readonly extraForwarders = new Map<string | symbol, (...args: unknown[]) => void>();
@@ -556,7 +558,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
       this.activeIndex = index;
       this.bind(child);
       await child._updateSession(this.instructions, chatCtx, this.toolCtx);
-      if (this.toolChoice !== undefined) child.updateOptions({ toolChoice: this.toolChoice });
+      if (this.hasToolChoice) child.updateOptions({ toolChoice: this.toolChoice });
       const startupFailure = this.startupFailures.get(child);
       if (startupFailure !== undefined) throw startupFailure;
       this.adapter._activeInstance = this.adapter.models[index]!;
@@ -605,7 +607,10 @@ export class RealtimeFallbackSession extends RealtimeSession {
   }
 
   updateOptions(options: { toolChoice?: ToolChoice | null }): void {
-    this.toolChoice = options.toolChoice;
+    if ('toolChoice' in options) {
+      this.toolChoice = options.toolChoice;
+      this.hasToolChoice = true;
+    }
     this.active.updateOptions(options);
   }
 

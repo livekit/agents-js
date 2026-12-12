@@ -530,6 +530,22 @@ describe('RealtimeModelFallbackAdapter', () => {
       expect(child.options).toMatchObject({ instructions: 'speak spanish', tools });
     });
 
+    it('replays an explicit tool choice reset onto the new child', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+      const session = adapter.session() as RealtimeFallbackSession;
+      session.updateOptions({ toolChoice: 'required' });
+      session.updateOptions({ toolChoice: undefined });
+
+      const spy = vi.spyOn(FakeRealtimeSession.prototype, 'updateOptions');
+      await adapter.restartSession({ switchModel: true });
+
+      expect(spy.mock.contexts).toContain(backup.activeSession);
+      expect(spy).toHaveBeenLastCalledWith({ toolChoice: undefined });
+      spy.mockRestore();
+    });
+
     it('replays the child current chat context when no AgentSession is bound', async () => {
       const primary = new FakeRealtimeModel();
       const backup = new FakeRealtimeModel();
