@@ -9,7 +9,7 @@ import {
   stt,
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STT, type STTOptions, _isSessionDurationClose, _smartTurnText } from './gemini_stt.js';
 
 type ServerFrame = Pick<genai.LiveServerMessage, 'serverContent'>;
@@ -151,7 +151,12 @@ async function recognize(
 }
 
 describe('Gemini STT', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   beforeEach(() => {
+    vi.stubEnv('GOOGLE_CLOUD_LOCATION', undefined);
     mocks.messages = [];
     mocks.clientOptions.length = 0;
     mocks.connectArgs.length = 0;
@@ -697,13 +702,25 @@ describe('Gemini STT', () => {
   });
 
   it.each([
-    ['gemini-transcribe-1', undefined, 'us'],
-    ['gemini-transcribe-1', 'eu', 'eu'],
-    ['gemini-3.5-transcribe-live', undefined, 'global'],
-  ])('uses model-specific Vertex location for %s / %s', (model, location, expected) => {
-    new STT({ model, vertexai: true, project: 'p', location });
-    expect(mocks.clientOptions.at(-1)!.location).toBe(expected);
-  });
+    ['gemini-transcribe-1', undefined, undefined, 'us'],
+    ['gemini-transcribe-1', 'eu', undefined, 'eu'],
+    ['gemini-transcribe-live-1', undefined, undefined, 'us'],
+    ['gemini-3.5-transcribe-live', undefined, undefined, 'global'],
+    ['gemini-transcribe-live-1', undefined, 'eu', 'eu'],
+    ['gemini-transcribe-live-1', 'us', 'eu', 'us'],
+    ['gemini-transcribe-1', undefined, 'global', 'us'],
+    ['gemini-transcribe-live-1', undefined, 'global', 'us'],
+    ['gemini-transcribe-1', undefined, 'us-central1', 'us'],
+    ['gemini-transcribe-live-1', undefined, 'us-central1', 'us'],
+    ['gemini-3.5-transcribe-live', undefined, 'us-central1', 'us-central1'],
+  ])(
+    'uses model-specific Vertex location for %s / %s / %s',
+    (model, location, envLocation, expected) => {
+      vi.stubEnv('GOOGLE_CLOUD_LOCATION', envLocation);
+      new STT({ model, vertexai: true, project: 'p', location });
+      expect(mocks.clientOptions.at(-1)!.location).toBe(expected);
+    },
+  );
 
   it('uses the request timeout from httpOptions, else the default', async () => {
     const configured = await recognize(interaction('hi', []), { httpOptions: { timeout: 60000 } });
