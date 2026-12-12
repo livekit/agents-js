@@ -5423,6 +5423,9 @@ declare namespace llm {
         RealtimeModelError,
         RealtimeSessionOptions,
         RealtimeSessionReconnectedEvent,
+        RealtimeModelFallbackAdapter,
+        RealtimeAvailabilityChangedEvent,
+        RealtimeModelFallbackAdapterOptions,
         RemoteChatContext,
         computeChatCtxDiff,
         createToolOptions,
@@ -6641,6 +6644,14 @@ declare namespace realtime {
     }
 }
 
+// @public
+export interface RealtimeAvailabilityChangedEvent {
+    // (undocumented)
+    available: boolean;
+    // (undocumented)
+    realtimeModel: RealtimeModel;
+}
+
 // @public (undocumented)
 export interface RealtimeCapabilities {
     audioOutput: boolean;
@@ -6711,6 +6722,43 @@ export interface RealtimeModelError {
     timestamp: number;
     // (undocumented)
     type: 'realtime_model_error';
+}
+
+// @public
+export class RealtimeModelFallbackAdapter extends RealtimeModel {
+    constructor(options: RealtimeModelFallbackAdapterOptions);
+    // @internal
+    _activeInstance: RealtimeModel;
+    // (undocumented)
+    close(): Promise<void>;
+    readonly cooldown: number;
+    // @internal (undocumented)
+    _emitAvailabilityChanged(realtimeModel: RealtimeModel, available: boolean): void;
+    // (undocumented)
+    label(): string;
+    get model(): string;
+    readonly models: RealtimeModel[];
+    // (undocumented)
+    off(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    // (undocumented)
+    on(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    // (undocumented)
+    once(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    get provider(): string;
+    readonly regenerateOnSwap: boolean;
+    // @internal (undocumented)
+    _removeSession(session: RealtimeSession): void;
+    restartSession(options?: {
+        switchModel?: boolean;
+    }): Promise<void>;
+    session(options?: RealtimeSessionOptions): RealtimeSession;
+}
+
+// @public
+export interface RealtimeModelFallbackAdapterOptions {
+    cooldown?: number;
+    models: RealtimeModel[];
+    regenerateOnSwap?: boolean;
 }
 
 // @public (undocumented)
