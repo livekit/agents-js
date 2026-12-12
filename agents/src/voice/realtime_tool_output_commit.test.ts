@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { Mutex } from '@livekit/mutex';
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatContext, FunctionCall } from '../llm/chat_context.js';
 import {
   type GenerationCreatedEvent,
+  type MessageGeneration,
   type RealtimeCapabilities,
   RealtimeModel,
   RealtimeSession,
@@ -24,6 +26,7 @@ import {
 } from './events.js';
 import { INSTRUCTIONS_MESSAGE_ID } from './generation.js';
 import { AudioOutput, type PlaybackFinishedEvent } from './io.js';
+import type { SpeechHandle } from './speech_handle.js';
 
 initializeLogger({ pretty: false, level: 'silent' });
 
@@ -112,8 +115,21 @@ class FakeRealtimeSession extends RealtimeSession {
     return this._tools;
   }
   async updateInstructions(_instructions: string): Promise<void> {}
+  /** While set, the provider acknowledges no chat context update until it resolves. */
+  ackGate?: Future<void>;
+  readonly sentChatCtxs: ChatContext[] = [];
+  private updateLock = new Mutex();
+  // like OpenAI: one update at a time, and an acknowledged update leaves the provider with
+  // exactly the context it was given, so it deletes what that context lacks
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
-    this._chatCtx = chatCtx.copy();
+    const unlock = await this.updateLock.lock();
+    try {
+      this.sentChatCtxs.push(chatCtx.copy());
+      await this.ackGate?.await;
+      this._chatCtx = chatCtx.copy();
+    } finally {
+      unlock();
+    }
   }
   async updateTools(tools: ToolContext): Promise<void> {
     this._tools = tools.copy();
@@ -544,6 +560,178 @@ describe('Realtime tool output commit', () => {
     expect(synced).toHaveLength(1);
     expect(synced[0]).toMatchObject({ callId: TOOL_CALL_ID, replyRequired: false });
   });
+
+  // #3077: Gemini opens a generation of its own while a tool runs, which interrupts the tool's
+  // speech, and that generation stays silent until it receives the tool result.
+  describe.each([true, false])('with autoToolReplyGeneration: %s', (autoToolReplyGeneration) => {
+    it.each([false, true])(
+      'sends the result of a tool whose speech is interrupted (during the wait: %s)',
+      async (interruptDuringWait) => {
+        const model = new FakeRealtimeModel(autoToolReplyGeneration);
+        const rtSession = model.activeSession;
+        const session = new AgentSession({
+          llm: model,
+          vad: null,
+          turnHandling: { turnDetection: null },
+        });
+        const toolStarted = new Future<void>();
+        const releaseTool = new Future<void>();
+        const agent = new Agent({
+          instructions: 'test',
+          tools: {
+            lookup_order: tool({
+              description: 'x',
+              execute: async () => {
+                toolStarted.resolve();
+                await releaseTool.await;
+                return 'ships tomorrow';
+              },
+            }),
+          },
+        });
+        const created: SpeechHandle[] = [];
+        session.on(AgentSessionEventTypes.SpeechCreated, (ev) => created.push(ev.speechHandle));
+        const toolsExecuted = new Future<void>();
+        session.on(AgentSessionEventTypes.FunctionToolsExecuted, () => toolsExecuted.resolve());
+        const closeStreams: (() => void)[] = [];
+        const openStream = <T>(...items: T[]) =>
+          new ReadableStream<T>({
+            start(controller) {
+              for (const item of items) controller.enqueue(item);
+              closeStreams.push(() => controller.close());
+            },
+          });
+        const syncedOutputs = () =>
+          rtSession.chatCtx.items.filter((item) => item.type === 'function_call_output');
+
+        await session.start({ agent });
+        const activity = session._activity as unknown as {
+          _backgroundSpeeches: Set<SpeechHandle>;
+          autoToolReplyTurn: { held?: { from: SpeechHandle } };
+        };
+        try {
+          const handle = session.generateReply();
+          await toolStarted.await;
+          await vi.waitFor(() => expect(activity._backgroundSpeeches.has(handle)).toBe(true));
+
+          if (!interruptDuringWait) rtSession.emit('input_speech_started', {});
+          rtSession.emit('generation_created', {
+            messageStream: openStream<MessageGeneration>({
+              messageId: 'pending-message',
+              textStream: openStream<string>(),
+              audioStream: openStream<AudioFrame>(),
+              modalities: Promise.resolve(['text']),
+            }),
+            functionStream: openStream<FunctionCall>(),
+            userInitiated: false,
+          } satisfies GenerationCreatedEvent);
+          const pendingSpeech = created[1]!;
+          expect(handle.interrupted).toBe(!interruptDuringWait);
+          const interruptCalls = vi.spyOn(rtSession, 'interrupt');
+
+          releaseTool.resolve();
+          if (interruptDuringWait) {
+            await toolsExecuted.await;
+            handle.interrupt();
+          }
+
+          await vi.waitFor(() => expect(syncedOutputs()).toHaveLength(1));
+          expect(syncedOutputs()[0]).toMatchObject({
+            callId: TOOL_CALL_ID,
+            output: JSON.stringify('ships tomorrow'),
+          });
+          // the result did not wait for the speech that is waiting for it
+          expect(pendingSpeech.done()).toBe(false);
+          await handle.waitForPlayout();
+          // the interrupted speech asks for no reply, so the pending generation is left alone
+          expect(interruptCalls).not.toHaveBeenCalled();
+          expect(rtSession.generatedToolChoices).toHaveLength(1);
+          // a model that replies to tool output itself still does: its reply continues this turn
+          expect(activity.autoToolReplyTurn.held?.from).toBe(
+            autoToolReplyGeneration ? handle : undefined,
+          );
+        } finally {
+          releaseTool.resolve();
+          for (const close of closeStreams) close();
+          await session.close();
+        }
+      },
+    );
+  });
+
+  // A realtime update carries the whole context, so one built while another waits for its
+  // acknowledgement would delete that one's item (livekit/agents#7905).
+  it.each(['typed text', 'tool output'] as const)(
+    'keeps the %s that waits for its acknowledgement',
+    async (heldFirst) => {
+      const model = new FakeRealtimeModel(false);
+      const rtSession = model.activeSession;
+      const session = new AgentSession({
+        llm: model,
+        vad: null,
+        turnHandling: { turnDetection: null },
+      });
+      const toolStarted = new Future<void>();
+      const releaseTool = new Future<void>();
+      const agent = new Agent({
+        instructions: 'test',
+        tools: {
+          lookup_order: tool({
+            description: 'x',
+            execute: async () => {
+              toolStarted.resolve();
+              await releaseTool.await;
+              return 'ships tomorrow';
+            },
+          }),
+        },
+      });
+      const text = 'Ship it to my office instead';
+      const hasText = (ctx: ChatContext) =>
+        ctx.items.some((item) => item.type === 'message' && item.textContent === text);
+      const hasOutput = (ctx: ChatContext) =>
+        ctx.items.some((item) => item.type === 'function_call_output');
+      // the default room text input callback
+      const typeText = () => {
+        session.interrupt();
+        return session.generateReply({ userInput: text });
+      };
+
+      await session.start({ agent });
+      const activity = session._activity as unknown as { _backgroundSpeeches: Set<SpeechHandle> };
+      const ackGate = new Future<void>();
+      try {
+        const handle = session.generateReply();
+        await toolStarted.await;
+        await vi.waitFor(() => expect(activity._backgroundSpeeches.has(handle)).toBe(true));
+        rtSession.includeTool = false;
+        rtSession.ackGate = ackGate;
+
+        let reply: SpeechHandle;
+        if (heldFirst === 'typed text') {
+          reply = typeText();
+          await vi.waitFor(() => expect(rtSession.sentChatCtxs.some(hasText)).toBe(true));
+          releaseTool.resolve();
+        } else {
+          releaseTool.resolve();
+          await vi.waitFor(() => expect(rtSession.sentChatCtxs.some(hasOutput)).toBe(true));
+          reply = typeText();
+        }
+        // time for the other update to be built before the first one is acknowledged
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        ackGate.resolve();
+        await reply.waitForPlayout();
+        await handle.waitForPlayout();
+
+        expect(hasText(rtSession.chatCtx)).toBe(true);
+        expect(hasOutput(rtSession.chatCtx)).toBe(true);
+      } finally {
+        releaseTool.resolve();
+        ackGate.resolve();
+        await session.close();
+      }
+    },
+  );
 
   it('answers an interrupted realtime handoff as a silent error', async () => {
     const model = new FakeRealtimeModel();
