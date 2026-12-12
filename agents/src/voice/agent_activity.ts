@@ -5470,7 +5470,7 @@ export class AgentActivity implements RecognitionHooks {
       // placeholder so the active RunResult waits for that reply.
       let fut: Future<void, never> | undefined;
       if (
-        realtimeModel.capabilities.autoToolReplyGeneration &&
+        realtimeSession.capabilities.autoToolReplyGeneration &&
         functionToolsExecutedEvent.hasToolReply &&
         this.pendingAutoToolReplyFut === undefined
       ) {
@@ -5532,7 +5532,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     // the model generates the reply itself: its next generation continues this turn
-    if (realtimeModel.capabilities.autoToolReplyGeneration) {
+    if (realtimeSession.capabilities.autoToolReplyGeneration) {
       this.autoToolReplyTurn.hold(speechHandle);
       return;
     }

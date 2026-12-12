@@ -287,6 +287,8 @@ export class RealtimeFallbackSession extends RealtimeSession {
   private swapping = false;
   private closed = false;
   private readonly closedChildren = new WeakSet<RealtimeSession>();
+  // fatal errors a child reported while a swap was still bringing it up
+  private readonly startupFailures = new WeakMap<RealtimeSession, Error>();
 
   private active: RealtimeSession;
   private activeIndex = 0;
@@ -329,7 +331,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
   }
 
   /** The active model's capabilities, so per-turn consumers see the model actually in use. */
-  get capabilities(): RealtimeCapabilities {
+  override get capabilities(): RealtimeCapabilities {
     return this.active.realtimeModel.capabilities;
   }
 
@@ -366,9 +368,11 @@ export class RealtimeFallbackSession extends RealtimeSession {
     if (this.closedChildren.has(child)) return;
     this.closedChildren.add(child);
     this.unbind(child);
-    // a child can report usage (session duration) as it closes, so keep metrics attached
+    // a child can report usage and flush a pending user transcript as it closes
     const metricsForwarder = this.forwarders.get('metrics_collected')!;
+    const transcriptForwarder = this.forwarders.get('input_audio_transcription_completed')!;
     child.on('metrics_collected', metricsForwarder);
+    child.on('input_audio_transcription_completed', transcriptForwarder);
     // the child's error listener is gone; swallow late errors instead of crashing on emit
     const ignoreError = () => {};
     child.on('error', ignoreError);
@@ -376,6 +380,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
       await child.close();
     } finally {
       child.off('metrics_collected', metricsForwarder);
+      child.off('input_audio_transcription_completed', transcriptForwarder);
       child.off('error', ignoreError);
     }
   }
@@ -401,15 +406,17 @@ export class RealtimeFallbackSession extends RealtimeSession {
     this.adapter._emitAvailabilityChanged(this.adapter.models[index]!, available);
   }
 
-  /** Re-enables models whose cooldown expired, then returns the first available (primary first). */
-  private nextAvailableIndex(options: { excludeCurrent?: boolean } = {}): number | undefined {
+  /**
+   * Re-enables models whose cooldown expired, then returns the first available one (primary
+   * first) that isn't in `exclude`.
+   */
+  private nextAvailableIndex(exclude: ReadonlySet<number> = new Set()): number | undefined {
     const now = Date.now();
     this.cooldownDeadline.forEach((deadline, i) => {
       if (!this.available[i] && deadline <= now) this.setAvailable(i, true);
     });
     for (let i = 0; i < this.adapter.models.length; i++) {
-      if (options.excludeCurrent && i === this.activeIndex) continue;
-      if (this.available[i]) return i;
+      if (!exclude.has(i) && this.available[i]) return i;
     }
     return undefined;
   }
@@ -426,8 +433,16 @@ export class RealtimeFallbackSession extends RealtimeSession {
       return;
     }
 
-    this.setAvailable(this.activeIndex, false);
-    const target = this.nextAvailableIndex();
+    const failedIndex = this.activeIndex;
+    this.setAvailable(failedIndex, false);
+    if (this.swapping) {
+      // the swap bringing this child up sees the failure and moves on to the next model
+      this.startupFailures.set(this.active, error.error);
+      this.emitError({ ...error, recoverable: true });
+      return;
+    }
+
+    const target = this.nextAvailableIndex(new Set([failedIndex]));
     if (target === undefined || this.closed) {
       this.emitError(error);
       return;
@@ -439,7 +454,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
       // capture the speaking state now; the dead generation may flip it before the swap runs
       const wasSpeaking = this.isAgentSpeaking();
       this._swapTask = Task.from(
-        (controller) => this.swap(target, wasSpeaking, controller.signal),
+        (controller) => this.swap(target, wasSpeaking, new Set([failedIndex]), controller.signal),
         undefined,
         'RealtimeFallbackSession.swap',
       );
@@ -450,17 +465,23 @@ export class RealtimeFallbackSession extends RealtimeSession {
   async restart(options: { switchModel: boolean }): Promise<void> {
     let target = this.activeIndex;
     if (options.switchModel) {
-      target = this.nextAvailableIndex({ excludeCurrent: true }) ?? this.activeIndex;
+      target = this.nextAvailableIndex(new Set([this.activeIndex])) ?? this.activeIndex;
     }
-    await this.swap(target, this.isAgentSpeaking());
+    await this.swap(target, this.isAgentSpeaking(), new Set());
   }
 
   /**
    * Replace the active child with a fresh session on `targetIndex`. If the agent was replying,
    * the reply is interrupted first (committing what the user heard to the agent chat context)
-   * and re-issued on the new session afterwards.
+   * and re-issued on the new session afterwards. Models in `failed` and every model tried in this
+   * swap are skipped, so a zero cooldown can't bring a failed model straight back.
    */
-  private async swap(targetIndex: number, wasSpeaking: boolean, signal?: AbortSignal) {
+  private async swap(
+    targetIndex: number,
+    wasSpeaking: boolean,
+    failed: ReadonlySet<number>,
+    signal?: AbortSignal,
+  ) {
     const unlock = await this.swapLock.lock();
     try {
       if (this.closed || signal?.aborted) return;
@@ -475,15 +496,6 @@ export class RealtimeFallbackSession extends RealtimeSession {
         }
       }
 
-      let chatCtx: ChatContext = this.active.chatCtx;
-      if (agentSession) {
-        try {
-          chatCtx = agentSession.currentAgent.chatCtx;
-        } catch (error) {
-          this.logger.debug({ error }, 'no current agent, replaying the child chat context');
-        }
-      }
-
       let failure: Error | undefined;
       this.swapping = true;
       try {
@@ -494,11 +506,24 @@ export class RealtimeFallbackSession extends RealtimeSession {
         }
         if (signal?.aborted || this.closed) return;
 
+        // snapshot after the close, so a transcript the old child flushed is replayed too
+        let chatCtx: ChatContext = this.active.chatCtx;
+        if (agentSession) {
+          try {
+            chatCtx = agentSession.currentAgent.chatCtx;
+          } catch (error) {
+            this.logger.debug({ error }, 'no current agent, replaying the child chat context');
+          }
+        }
+
         // cascade past models that fail to start
+        const tried = new Set(failed);
+        tried.add(targetIndex);
         failure = await this.bringUp(targetIndex, chatCtx);
         while (failure !== undefined && !signal?.aborted && !this.closed) {
-          const next = this.nextAvailableIndex();
+          const next = this.nextAvailableIndex(tried);
           if (next === undefined) break;
+          tried.add(next);
           failure = await this.bringUp(next, chatCtx);
         }
       } finally {
@@ -554,6 +579,8 @@ export class RealtimeFallbackSession extends RealtimeSession {
       this.bind(child);
       await child._updateSession(this.instructions, chatCtx, this.toolCtx);
       if (this.hasToolChoice) child.updateOptions({ toolChoice: this.toolChoice });
+      const startupFailure = this.startupFailures.get(child);
+      if (startupFailure !== undefined) throw startupFailure;
       this.adapter._activeInstance = this.adapter.models[index]!;
       return undefined;
     } catch (error) {
@@ -569,6 +596,18 @@ export class RealtimeFallbackSession extends RealtimeSession {
       this.setAvailable(index, false);
       return error instanceof Error ? error : new Error(String(error));
     }
+  }
+
+  /** Hands the batch to the active child, so providers that reset on a batch update (Phonic) do. */
+  override async _updateSession(
+    instructions?: string,
+    chatCtx?: ChatContext,
+    tools?: ToolContext,
+  ): Promise<void> {
+    if (instructions !== undefined) this.instructions = instructions;
+    if (tools !== undefined) this.toolCtx = tools;
+    // the swap replays the agent chat context itself
+    await this.active._updateSession(instructions, this.swapping ? undefined : chatCtx, tools);
   }
 
   async updateInstructions(instructions: string): Promise<void> {

@@ -63,6 +63,9 @@ class FakeRealtimeSession extends RealtimeSession {
   pushedAudio: AudioFrame[] = [];
   closed = false;
   closingMetrics?: unknown;
+  closingTranscript?: unknown;
+  failOnStartup = false;
+  batchUpdates: unknown[][] = [];
   blockClose?: Future<void>;
   closeEntered = new Future<void>();
 
@@ -81,7 +84,20 @@ class FakeRealtimeSession extends RealtimeSession {
     this.instructions = instructions;
   }
   async updateChatCtx(chatCtx: ChatContext): Promise<void> {
+    if (this.failOnStartup) {
+      // the provider rejects the connection while history is still being replayed
+      await Promise.resolve();
+      this.emitError(false);
+    }
     this.chatCtxValue = chatCtx;
+  }
+  override async _updateSession(
+    instructions?: string,
+    chatCtx?: ChatContext,
+    tools?: ToolContext,
+  ): Promise<void> {
+    this.batchUpdates.push([instructions, chatCtx, tools]);
+    await super._updateSession(instructions, chatCtx, tools);
   }
   async updateTools(tools: ToolContext): Promise<void> {
     this.toolsValue = tools;
@@ -115,6 +131,9 @@ class FakeRealtimeSession extends RealtimeSession {
     this.closeEntered.resolve();
     if (this.blockClose) await this.blockClose.await;
     if (this.closingMetrics) this.emit('metrics_collected', this.closingMetrics);
+    if (this.closingTranscript) {
+      this.emit('input_audio_transcription_completed', this.closingTranscript);
+    }
     this.closed = true;
     await super.close();
   }
@@ -134,6 +153,7 @@ class FakeRealtimeSession extends RealtimeSession {
 class FakeRealtimeModel extends RealtimeModel {
   readonly createdSessions: FakeRealtimeSession[] = [];
   bringUpError?: Error;
+  failOnStartup = false;
   closed = false;
 
   constructor(
@@ -158,6 +178,7 @@ class FakeRealtimeModel extends RealtimeModel {
   session(options: RealtimeSessionOptions = {}): FakeRealtimeSession {
     if (this.bringUpError) throw this.bringUpError;
     const session = new FakeRealtimeSession(this, options);
+    session.failOnStartup = this.failOnStartup;
     this.createdSessions.push(session);
     return session;
   }
@@ -247,6 +268,20 @@ describe('RealtimeModelFallbackAdapter', () => {
       });
       expect(adapter.capabilities.midSessionChatCtxUpdate).toBe(false);
       expect(adapter.capabilities.messageTruncation).toBe(true);
+    });
+
+    it('reports the active model capabilities on the session', async () => {
+      const primary = new FakeRealtimeModel(fakeCapabilities({ autoToolReplyGeneration: false }));
+      const backup = new FakeRealtimeModel(fakeCapabilities({ autoToolReplyGeneration: true }));
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+      const session = adapter.session() as RealtimeFallbackSession;
+
+      expect(primary.activeSession.capabilities).toBe(primary.capabilities);
+      expect(adapter.capabilities.autoToolReplyGeneration).toBe(false);
+      expect(session.capabilities.autoToolReplyGeneration).toBe(false);
+
+      await adapter.restartSession({ switchModel: true });
+      expect(session.capabilities.autoToolReplyGeneration).toBe(true);
     });
 
     it('treats an omitted optional soft capability as unsupported', () => {
@@ -773,6 +808,100 @@ describe('RealtimeModelFallbackAdapter', () => {
       expect(last.recoverable).toBe(false);
       expect(last.label).toBe('RealtimeModelFallbackAdapter');
       expect(last.error.message).toBe('cannot start');
+    });
+
+    it('moves on when a fallback fails fatally while it is starting', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup1 = new FakeRealtimeModel();
+      const backup2 = new FakeRealtimeModel();
+      const session = new RealtimeModelFallbackAdapter({
+        models: [primary, backup1, backup2],
+      }).session() as RealtimeFallbackSession;
+      const errors = collectErrors(session);
+      let reconnected = 0;
+      session.on('session_reconnected', () => reconnected++);
+
+      backup1.failOnStartup = true;
+      primary.activeSession.emitError(false);
+      await swapDone(session);
+
+      expect(session._active).toBe(backup2.activeSession);
+      expect(backup1.activeSession.closed).toBe(true);
+      expect(errors.every((e) => e.recoverable)).toBe(true);
+      expect(reconnected).toBe(1);
+    });
+
+    it('does not bring a failed model straight back with a zero cooldown', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const session = new RealtimeModelFallbackAdapter({
+        models: [primary, backup],
+        cooldown: 0,
+      }).session() as RealtimeFallbackSession;
+
+      primary.activeSession.emitError(false);
+      await swapDone(session);
+
+      expect(session._activeIndex).toBe(1);
+      expect(primary.createdSessions).toHaveLength(1);
+    });
+
+    it('escalates instead of looping when no model can start with a zero cooldown', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const session = new RealtimeModelFallbackAdapter({
+        models: [primary, backup],
+        cooldown: 0,
+      }).session() as RealtimeFallbackSession;
+      const errors = collectErrors(session);
+
+      primary.bringUpError = new Error('primary down');
+      backup.bringUpError = new Error('backup down');
+      primary.activeSession.emitError(false);
+      await swapDone(session);
+
+      expect(errors[errors.length - 1]!.recoverable).toBe(false);
+    });
+
+    it('replays a user transcript the old child flushes while closing', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+      const session = adapter.session() as RealtimeFallbackSession;
+      const agentChatCtx = ChatContext.empty();
+      session._agentSession = new StubAgentSession('listening', agentChatCtx);
+      // stands in for AgentActivity, which commits final transcripts to the agent chat context
+      session.on('input_audio_transcription_completed', (ev: { transcript: string }) => {
+        agentChatCtx.addMessage({ role: 'user', content: ev.transcript });
+      });
+      primary.activeSession.closingTranscript = {
+        itemId: 'item_1',
+        transcript: 'book me an appointment',
+        isFinal: true,
+      };
+
+      await adapter.restartSession({ switchModel: true });
+
+      const replayed = backup.activeSession.chatCtxValue.items.map((item) =>
+        'textContent' in item ? item.textContent : undefined,
+      );
+      expect(replayed).toContain('book me an appointment');
+    });
+
+    it('hands a batch update to the active child and replays it on swap', async () => {
+      const primary = new FakeRealtimeModel();
+      const backup = new FakeRealtimeModel();
+      const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+      const session = adapter.session() as RealtimeFallbackSession;
+      const chatCtx = ChatContext.empty();
+      const tools = ToolContext.empty();
+
+      await session._updateSession('speak Spanish', chatCtx, tools);
+
+      expect(primary.activeSession.batchUpdates).toEqual([['speak Spanish', chatCtx, tools]]);
+
+      await adapter.restartSession({ switchModel: true });
+      expect(backup.activeSession.instructions).toBe('speak Spanish');
     });
 
     it('drops audio during a swap and does not replay it', async () => {

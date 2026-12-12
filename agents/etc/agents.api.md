@@ -6825,6 +6825,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
+    get capabilities(): RealtimeCapabilities;
     // (undocumented)
     abstract get chatCtx(): ChatContext;
     abstract clearAudio(): Promise<void>;
