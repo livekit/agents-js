@@ -519,6 +519,60 @@ describe('inference RealtimeModel', () => {
     expect(session.currentGeneration).toBeInstanceOf(DiscardedGeneration);
   });
 
+  it('finalizes the held transcript when its response is discarded on hosted xAI', () => {
+    stubTaskRuntime();
+    const model = new RealtimeModel({
+      model: 'xai/grok-voice-3.0',
+      apiKey: 'key',
+      apiSecret: 'secret',
+    });
+    const realtimeSession = model.session();
+    const session = realtimeSession as unknown as {
+      currentGeneration?: ResponseGeneration | DiscardedGeneration;
+      discardedEventIds: Set<string>;
+      handleConversationItemInputAudioTranscriptionCompleted: (
+        event: apiProto.ConversationItemInputAudioTranscriptionCompletedEvent,
+      ) => void;
+      handleResponseCreated: (event: apiProto.ResponseCreatedEvent) => void;
+      remoteChatCtx: llm.RemoteChatContext;
+    };
+    session.remoteChatCtx.insert(
+      undefined,
+      new llm.ChatMessage({ id: 'item_1', role: 'user', content: [''] }),
+    );
+    const emitted: llm.InputTranscriptionCompleted[] = [];
+    realtimeSession.on('input_audio_transcription_completed', (event) => emitted.push(event));
+
+    session.handleConversationItemInputAudioTranscriptionCompleted({
+      type: 'conversation.item.input_audio_transcription.completed',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      transcript: 'Please hold on.',
+      status: 'completed',
+    });
+    session.discardedEventIds.add('stale_reply');
+    session.handleResponseCreated({
+      type: 'response.created',
+      event_id: 'evt',
+      response: {
+        id: 'resp',
+        object: 'realtime.response',
+        status: 'in_progress',
+        status_details: 'in_progress',
+        output: [],
+        metadata: { client_event_id: 'stale_reply' },
+      },
+    } as apiProto.ResponseCreatedEvent);
+
+    expect(session.currentGeneration).toBeInstanceOf(DiscardedGeneration);
+    expect(
+      emitted.filter((event) => event.isFinal).map((event) => [event.itemId, event.transcript]),
+    ).toEqual([['item_1', 'Please hold on.']]);
+    const item = session.remoteChatCtx.get('item_1')?.item as llm.ChatMessage;
+    expect(item.content).toEqual(['Please hold on.']);
+  });
+
   it('appends items anchored to an unknown previous_item_id on non-xAI providers', () => {
     stubTaskRuntime();
     const model = new RealtimeModel({
