@@ -130,6 +130,12 @@ export {
   type RealtimeSessionReconnectedEvent,
 } from './realtime.js';
 
+export {
+  RealtimeModelFallbackAdapter,
+  type RealtimeAvailabilityChangedEvent,
+  type RealtimeModelFallbackAdapterOptions,
+} from './realtime_fallback_adapter.js';
+
 export { RemoteChatContext } from './remote_chat_context.js';
 
 export {
