@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { Mutex } from '@livekit/mutex';
-import type { AudioFrame, VideoFrame } from '@livekit/rtc-node';
+import type { AudioFrame } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { Task } from '../utils.js';
+import type { AgentSession } from '../voice/agent_session.js';
 import type { ChatContext } from './chat_context.js';
 import {
   type GenerationCreatedEvent,
@@ -37,19 +38,6 @@ export interface RealtimeModelFallbackAdapterOptions {
   cooldown?: number;
   /** Re-issue the reply on the new session if one was in progress during a swap. Defaults to true. */
   regenerateOnSwap?: boolean;
-}
-
-/**
- * The subset of `AgentSession` the fallback session uses to coordinate a swap. Bound by
- * `AgentActivity`; a structural type keeps `llm/` free of a runtime import of `voice/`.
- * @internal
- */
-export interface RealtimeFallbackAgentSession {
-  readonly agentState: string;
-  readonly currentAgent: { readonly chatCtx: ChatContext };
-  readonly _turnHooks?: { readonly gatesReplies?: boolean } | undefined;
-  interrupt(options?: { force?: boolean }): { readonly await: Promise<void> };
-  generateReply(): unknown;
 }
 
 type BooleanCapability = {
@@ -162,15 +150,6 @@ export class RealtimeModelFallbackAdapter extends RealtimeModel {
     if (!options.models || options.models.length < 1) {
       throw new Error('at least one RealtimeModel instance must be provided.');
     }
-    for (const model of options.models) {
-      if (!(model instanceof RealtimeModel)) {
-        throw new Error(
-          `RealtimeModelFallbackAdapter only accepts RealtimeModel instances, got ` +
-            `${(model as object)?.constructor?.name ?? typeof model}. Duplex models such as ` +
-            `GPT-Live are not supported.`,
-        );
-      }
-    }
     super(mergeCapabilities(options.models));
     this.models = options.models;
     this.cooldown = options.cooldown ?? 10_000;
@@ -263,7 +242,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
    * generateReply on a swap.
    * @internal
    */
-  _agentSession?: RealtimeFallbackAgentSession;
+  _agentSession?: AgentSession;
 
   /** The in-flight automatic swap started by a child error, if any. @internal */
   _swapTask?: Task<void>;
@@ -275,7 +254,6 @@ export class RealtimeFallbackSession extends RealtimeSession {
   private instructions?: string;
   private toolCtx?: ToolContext;
   private toolChoice?: ToolChoice | null;
-  private hasToolChoice = false;
 
   private readonly forwarders = new Map<string, (...args: unknown[]) => void>();
   private readonly extraForwarders = new Map<string | symbol, (...args: unknown[]) => void>();
@@ -578,7 +556,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
       this.activeIndex = index;
       this.bind(child);
       await child._updateSession(this.instructions, chatCtx, this.toolCtx);
-      if (this.hasToolChoice) child.updateOptions({ toolChoice: this.toolChoice });
+      if (this.toolChoice !== undefined) child.updateOptions({ toolChoice: this.toolChoice });
       const startupFailure = this.startupFailures.get(child);
       if (startupFailure !== undefined) throw startupFailure;
       this.adapter._activeInstance = this.adapter.models[index]!;
@@ -627,10 +605,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
   }
 
   updateOptions(options: { toolChoice?: ToolChoice | null }): void {
-    if ('toolChoice' in options) {
-      this.toolChoice = options.toolChoice;
-      this.hasToolChoice = true;
-    }
+    this.toolChoice = options.toolChoice;
     this.active.updateOptions(options);
   }
 
@@ -638,12 +613,6 @@ export class RealtimeFallbackSession extends RealtimeSession {
     // dropped during a swap; replaying it would lag the model behind realtime
     if (this.swapping) return;
     this.active.pushAudio(frame);
-  }
-
-  /** Forwarded to the active child when it accepts video. */
-  pushVideo(frame: VideoFrame): void {
-    if (this.swapping) return;
-    (this.active as { pushVideo?: (frame: VideoFrame) => void }).pushVideo?.(frame);
   }
 
   generateReply(

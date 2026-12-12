@@ -7,8 +7,8 @@ import { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initializeLogger } from '../log.js';
 import { Future } from '../utils.js';
+import type { AgentSession } from '../voice/agent_session.js';
 import { ChatContext } from './chat_context.js';
-import { DuplexModel, type DuplexSession } from './duplex.js';
 import {
   type GenerationCreatedEvent,
   type RealtimeCapabilities,
@@ -19,7 +19,6 @@ import {
 } from './realtime.js';
 import {
   type RealtimeAvailabilityChangedEvent,
-  type RealtimeFallbackAgentSession,
   RealtimeFallbackSession,
   RealtimeModelFallbackAdapter,
 } from './realtime_fallback_adapter.js';
@@ -189,7 +188,7 @@ class FakeRealtimeModel extends RealtimeModel {
 }
 
 /** Minimal stand-in for AgentSession that records orchestrated interrupt/generateReply. */
-class StubAgentSession implements RealtimeFallbackAgentSession {
+class StubAgentSession {
   interruptCalls = 0;
   generateReplyCalls = 0;
   interruptForce: boolean | undefined;
@@ -238,25 +237,6 @@ describe('RealtimeModelFallbackAdapter', () => {
   describe('construction and capabilities', () => {
     it('requires at least one model', () => {
       expect(() => new RealtimeModelFallbackAdapter({ models: [] })).toThrow();
-    });
-
-    it('rejects a duplex model such as GPT-Live', () => {
-      class FakeDuplexModel extends DuplexModel {
-        session(): DuplexSession {
-          throw new Error('not used');
-        }
-        async close(): Promise<void> {}
-      }
-      const duplex = new FakeDuplexModel({
-        userTranscription: true,
-        autoToolReplyGeneration: true,
-      });
-      expect(
-        () =>
-          new RealtimeModelFallbackAdapter({
-            models: [duplex as unknown as RealtimeModel, new FakeRealtimeModel()],
-          }),
-      ).toThrow(/only accepts RealtimeModel instances, got FakeDuplexModel/);
     });
 
     it('ANDs soft capabilities across models', () => {
@@ -576,7 +556,10 @@ describe('RealtimeModelFallbackAdapter', () => {
       const session = adapter.session() as RealtimeFallbackSession;
       const agentCtx = ChatContext.empty();
       agentCtx.addMessage({ role: 'user', content: 'what the user heard' });
-      session._agentSession = new StubAgentSession('listening', agentCtx);
+      session._agentSession = new StubAgentSession(
+        'listening',
+        agentCtx,
+      ) as unknown as AgentSession;
 
       await adapter.restartSession();
 
@@ -869,7 +852,10 @@ describe('RealtimeModelFallbackAdapter', () => {
       const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
       const session = adapter.session() as RealtimeFallbackSession;
       const agentChatCtx = ChatContext.empty();
-      session._agentSession = new StubAgentSession('listening', agentChatCtx);
+      session._agentSession = new StubAgentSession(
+        'listening',
+        agentChatCtx,
+      ) as unknown as AgentSession;
       // stands in for AgentActivity, which commits final transcripts to the agent chat context
       session.on('input_audio_transcription_completed', (ev: { transcript: string }) => {
         agentChatCtx.addMessage({ role: 'user', content: ev.transcript });
@@ -942,7 +928,7 @@ describe('RealtimeModelFallbackAdapter', () => {
         models: [primary, backup],
       }).session() as RealtimeFallbackSession;
       const agentSession = new StubAgentSession(state);
-      session._agentSession = agentSession;
+      session._agentSession = agentSession as unknown as AgentSession;
 
       primary.activeSession.emitError(false);
       await swapDone(session);
@@ -960,7 +946,7 @@ describe('RealtimeModelFallbackAdapter', () => {
         regenerateOnSwap: false,
       }).session() as RealtimeFallbackSession;
       const agentSession = new StubAgentSession('speaking');
-      session._agentSession = agentSession;
+      session._agentSession = agentSession as unknown as AgentSession;
 
       primary.activeSession.emitError(false);
       await swapDone(session);
@@ -976,7 +962,7 @@ describe('RealtimeModelFallbackAdapter', () => {
       }).session() as RealtimeFallbackSession;
       const agentSession = new StubAgentSession('speaking');
       agentSession._turnHooks = { gatesReplies: true };
-      session._agentSession = agentSession;
+      session._agentSession = agentSession as unknown as AgentSession;
 
       primary.activeSession.emitError(false);
       await swapDone(session);
@@ -991,7 +977,7 @@ describe('RealtimeModelFallbackAdapter', () => {
         models: [primary, new FakeRealtimeModel()],
       }).session() as RealtimeFallbackSession;
       const agentSession = new StubAgentSession('speaking');
-      session._agentSession = agentSession;
+      session._agentSession = agentSession as unknown as AgentSession;
 
       primary.activeSession.emitError(false);
       agentSession.agentState = 'listening';
