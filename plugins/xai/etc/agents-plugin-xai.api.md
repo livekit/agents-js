@@ -9,7 +9,6 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -106,14 +105,20 @@ interface RealtimeModelOptions extends Omit<OpenAIRealtimeModelOptions, 'model'>
 class RealtimeSession_4 extends OpenAIRealtimeSession {
     // (undocumented)
     close(): Promise<void>;
-    // Warning: (ae-forgotten-export) The symbol "realtime_2" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
     protected createChatCtxUpdateEvents(chatCtx: llm_3.ChatContext, addMockAudio?: boolean): Promise<(realtime_2.ConversationItemCreateEvent | realtime_2.ConversationItemDeleteEvent)[]>;
+    // (undocumented)
+    generateReply(instructions?: string, options?: {
+        signal?: AbortSignal;
+        toolChoice?: llm_3.ToolChoice;
+        tools?: llm_3.ToolContext;
+    }): Promise<llm_3.GenerationCreatedEvent>;
     // (undocumented)
     protected handleConversationItemCreated(event: realtime_2.ConversationItemCreatedEvent): void;
     // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: realtime_2.ConversationItemInputAudioTranscriptionCompletedEvent): void;
+    // (undocumented)
+    protected handleError(event: realtime_2.ErrorEvent): void;
     // (undocumented)
     protected handleInputAudioBufferSpeechStarted(event: realtime_2.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
@@ -126,6 +131,10 @@ class RealtimeSession_4 extends OpenAIRealtimeSession {
     interrupt(): Promise<void>;
     // (undocumented)
     protected resetInputTurnState(): void;
+    // Warning: (ae-forgotten-export) The symbol "realtime_2" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    sendEvent(command: realtime_2.ClientEvent): void;
 }
 
 // Warning: (ae-forgotten-export) The symbol "stt_2" needs to be exported by the entry point index.d.ts

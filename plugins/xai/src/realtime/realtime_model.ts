@@ -103,16 +103,116 @@ export class RealtimeModel extends OpenAIRealtimeModel {
 export class RealtimeSession extends OpenAIRealtimeSession {
   private pendingTranscription?: realtime.ConversationItemInputAudioTranscriptionCompletedEvent;
   private responseSpoke = false;
+  // xAI does not echo response.metadata.client_event_id on response.created, so
+  // serialize generateReply calls and track the single in-flight response.create ID.
+  private pendingResponseCreateId?: string;
+  private generateReplyInFlight = false;
+  private generateReplyWaiters: Array<{
+    resolve: () => void;
+    reject: (err: Error) => void;
+  }> = [];
+  private isClosed = false;
 
   protected override resetInputTurnState(): void {
+    this.pendingResponseCreateId = undefined;
     this.flushInputTranscription();
     super.resetInputTurnState();
     this.responseSpoke = false;
   }
 
   override async close(): Promise<void> {
+    this.isClosed = true;
+    this.pendingResponseCreateId = undefined;
+    const waiters = this.generateReplyWaiters.splice(0);
+    for (const waiter of waiters) {
+      waiter.reject(new Error('Session closed'));
+    }
     this.flushInputTranscription();
     await super.close();
+  }
+
+  override sendEvent(command: realtime.ClientEvent): void {
+    if (command.type === 'response.create') {
+      const clientEventId = command.response?.metadata?.client_event_id;
+      if (clientEventId) {
+        this.pendingResponseCreateId = clientEventId;
+      }
+    }
+    super.sendEvent(command);
+  }
+
+  override async generateReply(
+    instructions?: string,
+    options: { signal?: AbortSignal; toolChoice?: llm.ToolChoice; tools?: llm.ToolContext } = {},
+  ): Promise<llm.GenerationCreatedEvent> {
+    if (this.isClosed) {
+      throw new Error('Session closed');
+    }
+    if (options.signal?.aborted) {
+      throw new Error('generateReply aborted');
+    }
+
+    if (this.generateReplyInFlight) {
+      await new Promise<void>((resolve, reject) => {
+        const waiter = {
+          resolve: () => {
+            options.signal?.removeEventListener('abort', onQueueAbort);
+            resolve();
+          },
+          reject: (err: Error) => {
+            options.signal?.removeEventListener('abort', onQueueAbort);
+            reject(err);
+          },
+        };
+        const onQueueAbort = () => {
+          const idx = this.generateReplyWaiters.indexOf(waiter);
+          if (idx !== -1) {
+            this.generateReplyWaiters.splice(idx, 1);
+          }
+          reject(new Error('generateReply aborted'));
+        };
+        options.signal?.addEventListener('abort', onQueueAbort, { once: true });
+        this.generateReplyWaiters.push(waiter);
+      });
+    } else {
+      this.generateReplyInFlight = true;
+    }
+
+    let sentEventId: string | undefined;
+    const onAbort = () => {
+      if (sentEventId && this.pendingResponseCreateId === sentEventId) {
+        this.pendingResponseCreateId = undefined;
+      }
+    };
+
+    try {
+      if (this.isClosed) {
+        throw new Error('Session closed');
+      }
+      if (options.signal?.aborted) {
+        throw new Error('generateReply aborted');
+      }
+
+      const replyPromise = super.generateReply(instructions, options);
+      sentEventId = this.pendingResponseCreateId;
+      if (options.signal?.aborted) {
+        onAbort();
+      } else {
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+      }
+      return await replyPromise;
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      if (sentEventId && this.pendingResponseCreateId === sentEventId) {
+        this.pendingResponseCreateId = undefined;
+      }
+      const next = this.generateReplyWaiters.shift();
+      if (next) {
+        next.resolve();
+      } else {
+        this.generateReplyInFlight = false;
+      }
+    }
   }
 
   protected override async createChatCtxUpdateEvents(
@@ -162,7 +262,36 @@ export class RealtimeSession extends OpenAIRealtimeSession {
     this.discardAbandonedResponse();
     this.closeCurrentGeneration();
     this.responseSpoke = false;
-    super.handleResponseCreated(event);
+
+    const existingClientEventId = event.response.metadata?.client_event_id;
+    let eventToHandle = event;
+    if (existingClientEventId) {
+      if (this.pendingResponseCreateId === existingClientEventId) {
+        this.pendingResponseCreateId = undefined;
+      }
+    } else if (this.pendingResponseCreateId) {
+      const clientEventId = this.pendingResponseCreateId;
+      this.pendingResponseCreateId = undefined;
+      eventToHandle = {
+        ...event,
+        response: {
+          ...event.response,
+          metadata: {
+            ...event.response.metadata,
+            client_event_id: clientEventId,
+          },
+        },
+      };
+    }
+
+    super.handleResponseCreated(eventToHandle);
+  }
+
+  protected override handleError(event: realtime.ErrorEvent): void {
+    if (event.error.event_id && event.error.event_id === this.pendingResponseCreateId) {
+      this.pendingResponseCreateId = undefined;
+    }
+    super.handleError(event);
   }
 
   protected override handleInputAudioBufferSpeechStarted(

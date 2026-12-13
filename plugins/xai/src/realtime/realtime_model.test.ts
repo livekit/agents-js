@@ -8,14 +8,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RealtimeModel } from './realtime_model.js';
 
 type SessionInternals = {
+  close: () => Promise<void>;
   createChatCtxUpdateEvents: (
     chatCtx: llm.ChatContext,
   ) => Promise<(realtime.ConversationItemCreateEvent | realtime.ConversationItemDeleteEvent)[]>;
   currentGeneration?: realtime.ResponseGeneration | realtime.DiscardedGeneration;
+  generateReply: (
+    instructions?: string,
+    options?: { signal?: AbortSignal; toolChoice?: llm.ToolChoice; tools?: llm.ToolContext },
+  ) => Promise<llm.GenerationCreatedEvent>;
   handleConversationItemCreated: (event: realtime.ConversationItemCreatedEvent) => void;
   handleConversationItemInputAudioTranscriptionCompleted: (
     event: realtime.ConversationItemInputAudioTranscriptionCompletedEvent,
   ) => void;
+  handleError: (event: realtime.ErrorEvent) => void;
   handleInputAudioBufferSpeechStarted: (event: realtime.InputAudioBufferSpeechStartedEvent) => void;
   handleResponseAudioDelta: (event: realtime.ResponseAudioDeltaEvent) => void;
   handleResponseCreated: (event: realtime.ResponseCreatedEvent) => void;
@@ -25,6 +31,7 @@ type SessionInternals = {
   remoteChatCtx: llm.RemoteChatContext;
   resetInputTurnState: () => void;
   responseSpoke: boolean;
+  sendEvent: (event: realtime.ClientEvent) => void;
 };
 
 type EmittedTranscript = llm.InputTranscriptionCompleted;
@@ -395,5 +402,227 @@ describe('xAI realtime turn state', () => {
     speechStarted(session, 'item_1');
 
     expect(generation._doneFut.done).toBe(false);
+  });
+});
+
+describe('xAI realtime generateReply correlation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Task, 'from').mockReturnValue({
+      cancel: vi.fn(),
+      done: true,
+      result: Promise.resolve(undefined),
+    } as unknown as Task<void>);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeReplySession() {
+    const realtimeSession = new RealtimeModel({ apiKey: 'test-key' }).session();
+    const session = realtimeSession as unknown as SessionInternals;
+    const sentEvents: realtime.ClientEvent[] = [];
+    const generations: llm.GenerationCreatedEvent[] = [];
+    const origSendEvent = session.sendEvent.bind(session);
+    vi.spyOn(session, 'sendEvent').mockImplementation((event) => {
+      sentEvents.push(event);
+      origSendEvent(event);
+    });
+    realtimeSession.on('generation_created', (event) => generations.push(event));
+    realtimeSession.on('error', () => {});
+    return { session, sentEvents, generations };
+  }
+
+  function sentResponseCreates(sentEvents: realtime.ClientEvent[]): realtime.ResponseCreateEvent[] {
+    return sentEvents.filter(
+      (event): event is realtime.ResponseCreateEvent => event.type === 'response.create',
+    );
+  }
+
+  function emitResponseCreated(
+    session: SessionInternals,
+    id: string,
+    metadata?: Record<string, string>,
+  ): void {
+    session.handleResponseCreated({
+      type: 'response.created',
+      event_id: `evt_${id}`,
+      response: {
+        id,
+        object: 'realtime.response',
+        status: 'in_progress',
+        status_details: 'in_progress',
+        output: [],
+        ...(metadata === undefined ? {} : { metadata }),
+      },
+    });
+  }
+
+  it('resolves generateReply immediately when response.created omits metadata.client_event_id', async () => {
+    const { session, generations } = makeReplySession();
+
+    const replyPromise = session.generateReply('Say hello');
+    emitResponseCreated(session, 'resp_1');
+
+    const generation = await replyPromise;
+    expect(generation.responseId).toBe('resp_1');
+    expect(generation.userInitiated).toBe(true);
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.userInitiated).toBe(true);
+  });
+
+  it('preserves echoed metadata.client_event_id without stealing a later un-tagged response', async () => {
+    const { session, sentEvents, generations } = makeReplySession();
+
+    const replyPromise = session.generateReply('Say hello');
+    const createEvent = sentResponseCreates(sentEvents)[0];
+    const clientEventId = createEvent?.response?.metadata?.client_event_id;
+    expect(clientEventId).toBeDefined();
+
+    emitResponseCreated(session, 'resp_1', { client_event_id: clientEventId! });
+    const generation = await replyPromise;
+    expect(generation.userInitiated).toBe(true);
+
+    emitResponseCreated(session, 'resp_vad');
+    expect(generations).toHaveLength(2);
+    expect(generations[1]?.responseId).toBe('resp_vad');
+    expect(generations[1]?.userInitiated).toBe(false);
+  });
+
+  it('keeps userInitiated false for an un-tagged response when no generateReply is pending', () => {
+    const { session, generations } = makeReplySession();
+
+    emitResponseCreated(session, 'resp_vad');
+
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.responseId).toBe('resp_vad');
+    expect(generations[0]?.userInitiated).toBe(false);
+  });
+
+  it('serializes concurrent generateReply calls so un-tagged responses correlate in order', async () => {
+    const { session, sentEvents } = makeReplySession();
+
+    const firstPromise = session.generateReply('First');
+    const secondPromise = session.generateReply('Second');
+
+    expect(sentResponseCreates(sentEvents)).toHaveLength(1);
+
+    emitResponseCreated(session, 'resp_1');
+    const first = await firstPromise;
+    expect(first.responseId).toBe('resp_1');
+    expect(first.userInitiated).toBe(true);
+
+    // Wait one microtask for the queued generateReply to issue its response.create
+    await Promise.resolve();
+    expect(sentResponseCreates(sentEvents)).toHaveLength(2);
+
+    emitResponseCreated(session, 'resp_2');
+    const second = await secondPromise;
+    expect(second.responseId).toBe('resp_2');
+    expect(second.userInitiated).toBe(true);
+  });
+
+  it('releases the pending slot synchronously on a matching server error event', async () => {
+    const { session, sentEvents, generations } = makeReplySession();
+
+    const replyPromise = session.generateReply('First');
+    const eventId = sentResponseCreates(sentEvents)[0]?.event_id;
+    expect(eventId).toBeDefined();
+
+    session.handleError({
+      type: 'error',
+      event_id: 'err_1',
+      error: {
+        type: 'invalid_request_error',
+        message: 'bad response',
+        param: '',
+        event_id: eventId!,
+      },
+    });
+    // A spontaneous server response arriving immediately after the error must not be tagged
+    emitResponseCreated(session, 'resp_vad');
+
+    await expect(replyPromise).rejects.toThrow('bad response');
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.responseId).toBe('resp_vad');
+    expect(generations[0]?.userInitiated).toBe(false);
+  });
+
+  it('releases the pending slot on timeout so later responses and replies still work', async () => {
+    const { session, generations } = makeReplySession();
+
+    const timedOut = session.generateReply('First');
+    const rejection = expect(timedOut).rejects.toThrow('generateReply timed out.');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rejection;
+
+    emitResponseCreated(session, 'resp_vad');
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.userInitiated).toBe(false);
+
+    const nextReply = session.generateReply('Second');
+    emitResponseCreated(session, 'resp_2');
+    const generation = await nextReply;
+    expect(generation.responseId).toBe('resp_2');
+    expect(generation.userInitiated).toBe(true);
+  });
+
+  it('rejects a queued generateReply when aborted before sending without blocking the active one', async () => {
+    const { session, sentEvents } = makeReplySession();
+    const ac = new AbortController();
+
+    const firstPromise = session.generateReply('First');
+    const secondPromise = session.generateReply('Second', { signal: ac.signal });
+
+    ac.abort();
+    await expect(secondPromise).rejects.toThrow('generateReply aborted');
+    expect(sentResponseCreates(sentEvents)).toHaveLength(1);
+
+    emitResponseCreated(session, 'resp_1');
+    const first = await firstPromise;
+    expect(first.responseId).toBe('resp_1');
+    expect(first.userInitiated).toBe(true);
+    expect(sentResponseCreates(sentEvents)).toHaveLength(1);
+  });
+
+  it('rejects queued generateReply calls cleanly when the session closes', async () => {
+    const { session } = makeReplySession();
+
+    const firstPromise = session.generateReply('First');
+    const secondPromise = session.generateReply('Second');
+    const firstCheck = expect(firstPromise).rejects.toThrow('Session closed');
+    const secondCheck = expect(secondPromise).rejects.toThrow('Session closed');
+
+    await session.close();
+    await firstCheck;
+    await secondCheck;
+  });
+
+  it('clears the pending slot synchronously when an in-flight generateReply is aborted', async () => {
+    const { session, sentEvents, generations } = makeReplySession();
+    const ac = new AbortController();
+
+    const firstPromise = session.generateReply('First', { signal: ac.signal });
+    const secondPromise = session.generateReply('Second');
+
+    ac.abort();
+    // A spontaneous server response arriving immediately after abort must not be tagged
+    emitResponseCreated(session, 'resp_vad');
+
+    await expect(firstPromise).rejects.toThrow('generateReply aborted');
+    expect(generations).toHaveLength(1);
+    expect(generations[0]?.responseId).toBe('resp_vad');
+    expect(generations[0]?.userInitiated).toBe(false);
+
+    // Wait one microtask for the queued second generateReply to send its response.create
+    await Promise.resolve();
+    expect(sentResponseCreates(sentEvents)).toHaveLength(2);
+
+    emitResponseCreated(session, 'resp_2');
+    const second = await secondPromise;
+    expect(second.responseId).toBe('resp_2');
+    expect(second.userInitiated).toBe(true);
   });
 });

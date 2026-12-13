@@ -1496,6 +1496,8 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: api_proto.ConversationItemInputAudioTranscriptionCompletedEvent): void;
     // (undocumented)
+    protected handleError(event: api_proto.ErrorEvent): void;
+    // (undocumented)
     protected handleInputAudioBufferSpeechStarted(_event: api_proto.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
     protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void;

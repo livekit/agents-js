@@ -2298,7 +2298,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleError(event: api_proto.ErrorEvent): void {
+  protected handleError(event: api_proto.ErrorEvent): void {
     const eventId = event.error.event_id;
     if (eventId) {
       const replayItemId = this.replayItemCreateEventItems[eventId];
