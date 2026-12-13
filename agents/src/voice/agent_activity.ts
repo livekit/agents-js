@@ -55,6 +55,7 @@ import {
   toToolContext,
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
+import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
 import { isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
 import { exceptionLogFields } from '../log_core.js';
@@ -989,6 +990,11 @@ export class AgentActivity implements RecognitionHooks {
       this.realtimeSession!.on('metrics_collected', this.onMetricsCollected);
       this.realtimeSession!.on('error', this.onModelError);
 
+      // the fallback session drives interrupt/generateReply through AgentSession on swap
+      if (this.realtimeSession instanceof RealtimeFallbackSession) {
+        this.realtimeSession._agentSession = this.agentSession;
+      }
+
       // skip the update if the session is reused and no mid-session update is supported
       // this means the content is the same as the previous session
       const capabilities = this.llm.capabilities;
@@ -1240,6 +1246,9 @@ export class AgentActivity implements RecognitionHooks {
           );
           this.realtimeSession.off('metrics_collected', this.onMetricsCollected);
           this.realtimeSession.off('error', this.onModelError);
+          if (this.realtimeSession instanceof RealtimeFallbackSession) {
+            this.realtimeSession._agentSession = undefined;
+          }
           resources.rtSession = this.realtimeSession;
           this.realtimeSession = undefined; // prevent _closeSessionResources from closing it
         }
@@ -5461,7 +5470,7 @@ export class AgentActivity implements RecognitionHooks {
       // placeholder so the active RunResult waits for that reply.
       let fut: Future<void, never> | undefined;
       if (
-        realtimeModel.capabilities.autoToolReplyGeneration &&
+        realtimeSession.capabilities.autoToolReplyGeneration &&
         functionToolsExecutedEvent.hasToolReply &&
         this.pendingAutoToolReplyFut === undefined
       ) {
@@ -5523,7 +5532,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     // the model generates the reply itself: its next generation continues this turn
-    if (realtimeModel.capabilities.autoToolReplyGeneration) {
+    if (realtimeSession.capabilities.autoToolReplyGeneration) {
       this.autoToolReplyTurn.hold(speechHandle);
       return;
     }
@@ -6582,6 +6591,9 @@ export class AgentActivity implements RecognitionHooks {
         'input_audio_transcription_completed',
         this.onRealtimeInputAudioTranscriptionCompleted,
       );
+      if (this.realtimeSession instanceof RealtimeFallbackSession) {
+        this.realtimeSession._agentSession = undefined;
+      }
     }
 
     if (this.stt instanceof STT) {
