@@ -15,6 +15,7 @@ const XAI_BASE_URL = 'wss://api.x.ai/v1';
 // Ref: python livekit-plugins/livekit-plugins-xai/livekit/plugins/xai/realtime/realtime_model.py - 32 lines
 const DEFAULT_MODEL: GrokRealtimeModels = 'grok-voice-think-fast-1.0';
 const DEFAULT_VOICE = 'ara';
+const STALE_DISCARDED_RESPONSE_TTL_MS = 10_000;
 
 const XAI_DEFAULT_TURN_DETECTION = {
   type: 'server_vad' as const,
@@ -104,8 +105,14 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   private pendingTranscription?: realtime.ConversationItemInputAudioTranscriptionCompletedEvent;
   private responseSpoke = false;
   // xAI does not echo response.metadata.client_event_id on response.created, so
-  // serialize generateReply calls and track the single in-flight response.create ID.
-  private pendingResponseCreateId?: string;
+  // serialize generateReply calls, arm FIFO correlation once response.create hits
+  // the wire, and keep discarded IDs briefly so late replies are cancelled instead
+  // of satisfying a replacement generateReply.
+  private lastQueuedResponseCreateId?: string;
+  private queuedResponseCreateIds = new Set<string>();
+  private pendingResponseCreateIds: string[] = [];
+  private discardedResponseCreateIds = new Set<string>();
+  private staleDiscardTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private generateReplyInFlight = false;
   private generateReplyWaiters: Array<{
     resolve: () => void;
@@ -113,8 +120,81 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   }> = [];
   private isClosed = false;
 
+  private readonly onClientEventQueued = (event: realtime.ClientEvent): void => {
+    if (this.isClosed || event.type !== 'response.create') {
+      return;
+    }
+    const clientEventId = event.response?.metadata?.client_event_id;
+    if (!clientEventId) {
+      return;
+    }
+    this.queuedResponseCreateIds.delete(clientEventId);
+    if (!this.pendingResponseCreateIds.includes(clientEventId)) {
+      this.pendingResponseCreateIds.push(clientEventId);
+    }
+    if (this.discardedResponseCreateIds.has(clientEventId)) {
+      this.scheduleStaleDiscardedCleanup(clientEventId);
+    }
+  };
+
+  constructor(realtimeModel: RealtimeModel, options?: llm.RealtimeSessionOptions) {
+    super(realtimeModel, options);
+    this.on('openai_client_event_queued', this.onClientEventQueued);
+  }
+
+  private clearPendingResponseCreates(): void {
+    this.lastQueuedResponseCreateId = undefined;
+    this.queuedResponseCreateIds.clear();
+    this.pendingResponseCreateIds.length = 0;
+    this.discardedResponseCreateIds.clear();
+    for (const timer of this.staleDiscardTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.staleDiscardTimers.clear();
+  }
+
+  private removePendingResponseCreateId(clientEventId: string): void {
+    const idx = this.pendingResponseCreateIds.indexOf(clientEventId);
+    if (idx !== -1) {
+      this.pendingResponseCreateIds.splice(idx, 1);
+    }
+  }
+
+  private clearStaleDiscardTimer(clientEventId: string): void {
+    const timer = this.staleDiscardTimers.get(clientEventId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.staleDiscardTimers.delete(clientEventId);
+    }
+  }
+
+  private scheduleStaleDiscardedCleanup(clientEventId: string): void {
+    if (this.staleDiscardTimers.has(clientEventId)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.staleDiscardTimers.delete(clientEventId);
+      this.removePendingResponseCreateId(clientEventId);
+      this.discardedResponseCreateIds.delete(clientEventId);
+    }, STALE_DISCARDED_RESPONSE_TTL_MS);
+    timer.unref?.();
+    this.staleDiscardTimers.set(clientEventId, timer);
+  }
+
+  private markResponseCreateDiscarded(clientEventId: string): void {
+    const inQueued = this.queuedResponseCreateIds.has(clientEventId);
+    const inPending = this.pendingResponseCreateIds.includes(clientEventId);
+    if (!inQueued && !inPending) {
+      return;
+    }
+    this.discardedResponseCreateIds.add(clientEventId);
+    if (inPending) {
+      this.scheduleStaleDiscardedCleanup(clientEventId);
+    }
+  }
+
   protected override resetInputTurnState(): void {
-    this.pendingResponseCreateId = undefined;
+    this.clearPendingResponseCreates();
     this.flushInputTranscription();
     super.resetInputTurnState();
     this.responseSpoke = false;
@@ -122,7 +202,8 @@ export class RealtimeSession extends OpenAIRealtimeSession {
 
   override async close(): Promise<void> {
     this.isClosed = true;
-    this.pendingResponseCreateId = undefined;
+    this.off('openai_client_event_queued', this.onClientEventQueued);
+    this.clearPendingResponseCreates();
     const waiters = this.generateReplyWaiters.splice(0);
     for (const waiter of waiters) {
       waiter.reject(new Error('Session closed'));
@@ -135,7 +216,8 @@ export class RealtimeSession extends OpenAIRealtimeSession {
     if (command.type === 'response.create') {
       const clientEventId = command.response?.metadata?.client_event_id;
       if (clientEventId) {
-        this.pendingResponseCreateId = clientEventId;
+        this.lastQueuedResponseCreateId = clientEventId;
+        this.queuedResponseCreateIds.add(clientEventId);
       }
     }
     super.sendEvent(command);
@@ -180,8 +262,8 @@ export class RealtimeSession extends OpenAIRealtimeSession {
 
     let sentEventId: string | undefined;
     const onAbort = () => {
-      if (sentEventId && this.pendingResponseCreateId === sentEventId) {
-        this.pendingResponseCreateId = undefined;
+      if (sentEventId) {
+        this.markResponseCreateDiscarded(sentEventId);
       }
     };
 
@@ -193,19 +275,23 @@ export class RealtimeSession extends OpenAIRealtimeSession {
         throw new Error('generateReply aborted');
       }
 
+      this.lastQueuedResponseCreateId = undefined;
       const replyPromise = super.generateReply(instructions, options);
-      sentEventId = this.pendingResponseCreateId;
+      sentEventId = this.lastQueuedResponseCreateId;
+      this.lastQueuedResponseCreateId = undefined;
       if (options.signal?.aborted) {
         onAbort();
       } else {
         options.signal?.addEventListener('abort', onAbort, { once: true });
       }
       return await replyPromise;
+    } catch (err) {
+      if (sentEventId) {
+        this.markResponseCreateDiscarded(sentEventId);
+      }
+      throw err;
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
-      if (sentEventId && this.pendingResponseCreateId === sentEventId) {
-        this.pendingResponseCreateId = undefined;
-      }
       const next = this.generateReplyWaiters.shift();
       if (next) {
         next.resolve();
@@ -259,19 +345,19 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   }
 
   protected override handleResponseCreated(event: realtime.ResponseCreatedEvent): void {
-    this.discardAbandonedResponse();
-    this.closeCurrentGeneration();
-    this.responseSpoke = false;
-
     const existingClientEventId = event.response.metadata?.client_event_id;
     let eventToHandle = event;
+    let matchedClientEventId: string | undefined;
+
     if (existingClientEventId) {
-      if (this.pendingResponseCreateId === existingClientEventId) {
-        this.pendingResponseCreateId = undefined;
-      }
-    } else if (this.pendingResponseCreateId) {
-      const clientEventId = this.pendingResponseCreateId;
-      this.pendingResponseCreateId = undefined;
+      matchedClientEventId = existingClientEventId;
+      this.queuedResponseCreateIds.delete(existingClientEventId);
+      this.removePendingResponseCreateId(existingClientEventId);
+      this.clearStaleDiscardTimer(existingClientEventId);
+    } else if (this.pendingResponseCreateIds.length > 0) {
+      const clientEventId = this.pendingResponseCreateIds.shift()!;
+      matchedClientEventId = clientEventId;
+      this.clearStaleDiscardTimer(clientEventId);
       eventToHandle = {
         ...event,
         response: {
@@ -284,12 +370,26 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       };
     }
 
+    const isDiscarded =
+      matchedClientEventId !== undefined &&
+      this.discardedResponseCreateIds.delete(matchedClientEventId);
+
+    if (!isDiscarded) {
+      this.discardAbandonedResponse();
+      this.closeCurrentGeneration();
+      this.responseSpoke = false;
+    }
+
     super.handleResponseCreated(eventToHandle);
   }
 
   protected override handleError(event: realtime.ErrorEvent): void {
-    if (event.error.event_id && event.error.event_id === this.pendingResponseCreateId) {
-      this.pendingResponseCreateId = undefined;
+    const eventId = event.error.event_id;
+    if (eventId) {
+      this.queuedResponseCreateIds.delete(eventId);
+      this.removePendingResponseCreateId(eventId);
+      this.discardedResponseCreateIds.delete(eventId);
+      this.clearStaleDiscardTimer(eventId);
     }
     super.handleError(event);
   }

@@ -103,6 +103,7 @@ interface RealtimeModelOptions extends Omit<OpenAIRealtimeModelOptions, 'model'>
 //
 // @public (undocumented)
 class RealtimeSession_4 extends OpenAIRealtimeSession {
+    constructor(realtimeModel: RealtimeModel_4, options?: llm_3.RealtimeSessionOptions);
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
