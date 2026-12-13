@@ -34,7 +34,10 @@ export interface SessionReport {
   audioRecordingPath?: string;
   /** Timestamp when the audio recording started (milliseconds) */
   audioRecordingStartedAt?: number;
-  /** Duration of the session in milliseconds */
+  /**
+   * Elapsed time in milliseconds from audio recording start, or session start if audio recording
+   * timing is unavailable.
+   */
   duration?: number;
   /** Usage summaries for the session, one per model/provider combination */
   modelUsage?: ModelUsage[];
@@ -181,9 +184,12 @@ function eventToJSON(event: AgentEvent): Record<string, unknown> {
       delete e.speechInput;
       break;
     case 'function_tools_executed':
-      // Derived from the outputs' replyRequired, so Python's model_dump() omits them.
+      // Derived or private state, so Python's model_dump() omits them.
       delete e.hasToolReply;
       delete e.cancelToolReply;
+      delete e.hasAgentHandoff;
+      delete e.cancelAgentHandoff;
+      delete e._handoffRequired;
       break;
     case 'error':
       e.source = serializeEventSource(e.source);
@@ -378,9 +384,7 @@ export function sessionReportToJSON(
     usage: report.modelUsage ? report.modelUsage.map(modelUsageToJSON) : null,
     sdk_version: version,
     agent_name: report.agentName ?? null,
-    // Session length. Not `duration`, which is the recording's length when audio is recorded, and
-    // recording starts during session setup, before `startedAt`.
-    duration_ms: Math.round(report.timestamp - report.startedAt),
+    duration_ms: report.duration === undefined ? null : Math.round(report.duration),
     user_turns: userTurns,
     // Error and close events are counted even when `events` is omitted, so summaries keep them.
     errors: countErrors(report.events),

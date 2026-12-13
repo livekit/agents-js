@@ -24,9 +24,19 @@ import {
   validateSessionEndTimeout,
   waitForEntrypointShutdown,
 } from '../job_lifecycle.js';
+import {
+  INFERENCE_CLAIMS,
+  JOB_TOKEN_IPC_TIMEOUT,
+  type JobToken,
+  JobTokenClient,
+  OBSERVABILITY_CLAIMS,
+  getWorkerToken,
+  setTokenClient,
+} from '../job_token.js';
 import { initializeLogger, log } from '../log.js';
 import { loggerOptions, setLoggerState } from '../log_core.js';
 import type { SimulationContext } from '../simulation.js';
+import { redirectJobOutput } from '../telemetry/hosted_logs.js';
 import { recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { getMonitor, startMonitoring, stopMonitoring } from '../telemetry/loop_monitor.js';
 import { Future, shortuuid } from '../utils.js';
@@ -34,7 +44,7 @@ import { defaultInitializeProcessFunc } from '../worker.js';
 import { preload } from './_preload.js';
 import type { InferenceExecutor } from './inference_executor.js';
 import { joinTiming, monotonicUs, startJobSpan } from './job_trace.js';
-import type { IPCMessage } from './message.js';
+import type { IPCMessage, InferenceResponse } from './message.js';
 
 const ORPHANED_TIMEOUT = 15 * 1000;
 const EXIT_REASON = {
@@ -69,12 +79,10 @@ type JobTask = {
 };
 
 class PendingInference {
-  promise = new ThrowsPromise<{ requestId: string; data: unknown; error?: Error }, never>(
-    (resolve) => {
-      this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-    },
-  );
-  resolve(arg: { requestId: string; data: unknown; error?: Error }) {
+  promise = new ThrowsPromise<InferenceResponse, never>((resolve) => {
+    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
+  });
+  resolve(arg: InferenceResponse) {
     arg; // useless call to counteract TypeScript E6133
   }
 }
@@ -113,11 +121,57 @@ class InfClient implements InferenceExecutor {
 
     this.#requests[requestId] = new PendingInference();
     const resp = await this.#requests[requestId]!.promise;
-    if (resp.error) {
-      throw new Error(`inference of ${method} failed: ${resp.error.message}`);
+    if (resp.error !== undefined) {
+      throw new Error(resp.error);
     }
     return resp.data;
   }
+}
+
+/** Asks the worker for the job's tokens over IPC (token mode). */
+class JobTokenIPC {
+  #requests = new Map<
+    string,
+    (res: { token?: string; expiresAt?: number; error?: string }) => void
+  >();
+
+  constructor() {
+    process.on('message', (msg: IPCMessage) => {
+      if (msg.case !== 'createJobTokenResponse') return;
+      const resolve = this.#requests.get(msg.value.requestId);
+      this.#requests.delete(msg.value.requestId);
+      resolve?.(msg.value);
+    });
+  }
+
+  createJobToken = async (claims: string): Promise<JobToken> => {
+    const requestId = shortuuid('job_token_');
+    const response = new Promise<{ token?: string; expiresAt?: number; error?: string }>(
+      (resolve) => this.#requests.set(requestId, resolve),
+    );
+    if (!safeSend({ case: 'createJobTokenRequest', value: { requestId, claims } })) {
+      this.#requests.delete(requestId);
+      throw new Error('CreateJobToken aborted: IPC channel closed');
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        this.#requests.delete(requestId);
+        reject(
+          new Error(
+            `the worker did not answer the job token request in ${JOB_TOKEN_IPC_TIMEOUT}ms`,
+          ),
+        );
+      }, JOB_TOKEN_IPC_TIMEOUT);
+    });
+    const { token, expiresAt, error } = await Promise.race([response, timeout]).finally(() =>
+      clearTimeout(timer),
+    );
+    if (error !== undefined || token === undefined || expiresAt === undefined) {
+      throw new Error(error ?? 'CreateJobToken failed');
+    }
+    return { token, expiresAt };
+  };
 }
 
 const startJob = (
@@ -131,6 +185,19 @@ const startJob = (
   onSessionEnd?: (ctx: JobContext) => unknown,
   onSimulationEnd?: (ctx: SimulationContext) => unknown,
 ): JobTask => {
+  // Project redaction is the safe choice until the job context applies the simulation rule.
+  const hostedOutput = redirectJobOutput(info.job.id, {
+    logs: true,
+    redaction: Boolean(info.job.enableRedaction),
+  });
+  if (hostedOutput) {
+    // Node prints an uncaught error to fd 2, which the job file does not see. Record it in the
+    // job file instead, and keep the default exit when nothing else handles the error.
+    process.on('uncaughtException', (error) => {
+      hostedOutput.writeUncaughtError(error);
+      if (process.listenerCount('uncaughtException') === 1) process.exit(1);
+    });
+  }
   let connect = false;
   let shutdown = false;
   // a shutdown the agent asked for (ctx.shutdown()), as opposed to the room dropping or the
@@ -164,6 +231,15 @@ const startJob = (
 
   const ctx = new JobContext(proc, info, room, onConnect, onShutdown, new InfClient());
   ctx._simulationEndFnc = onSimulationEnd;
+  ctx._hostedOutput = hostedOutput;
+  if (hostedOutput) {
+    hostedOutput.undecidedChoice = { logs: true, redaction: ctx._redactionEnabled };
+  }
+  // token mode: the job holds no API key or secret, and gets its tokens from the server
+  if (!info.apiKey && !info.apiSecret && getWorkerToken()) {
+    ctx._jobTokens = new JobTokenClient(new JobTokenIPC().createJobToken);
+    setTokenClient(ctx._jobTokens);
+  }
 
   const task = (async () => {
     let closeReason = '';
@@ -181,7 +257,12 @@ const startJob = (
     });
 
     let span: Span | undefined;
+    let stopJobTokens: (() => void) | undefined;
     try {
+      // token mode: inference and telemetry read the job's tokens from the cache, so get them
+      // before the entrypoint runs, and keep them current for as long as the job runs
+      stopJobTokens = await ctx._jobTokens?.keepCurrent([INFERENCE_CLAIMS, OBSERVABILITY_CLAIMS]);
+
       // before the first span: without a provider the job's root would not record
       await ctx._prepareTelemetry();
 
@@ -294,6 +375,7 @@ const startJob = (
         await flushJobTraces(logger);
         await flushJobLogs(logger);
       } finally {
+        stopJobTokens?.();
         safeSend({ case: 'done', value: undefined });
         joinFuture.resolve();
       }
@@ -353,7 +435,7 @@ const startJob = (
     let logger = log().child({ pid: proc.pid });
 
     process.on('unhandledRejection', (reason) => {
-      logger.debug({ error: reason }, 'Unhandled promise rejection in job process');
+      logger.debug({ error: reason }, 'unhandled promise rejection in job process');
     });
 
     logger.debug('initializing job runner');
@@ -371,7 +453,7 @@ const startJob = (
     // skip the graceful shutdown when the worker is gone: a job that leaves its room is taken as
     // done by the server, while a dropped connection lets the server dispatch the job again
     const exitOrphaned = (reason: string) => {
-      logger.warn(`${reason}, exiting without leaving the room`);
+      logger.warn({ reason }, 'exiting without leaving the room');
       process.kill(process.pid, 'SIGKILL');
     };
 
@@ -398,6 +480,7 @@ const startJob = (
 
           logger = logger.child({
             jobID: msg.value.runningJob.job.id,
+            job_id: msg.value.runningJob.job.id,
             room_id: msg.value.runningJob.job.room?.sid,
             ...(msg.value.runningJob.job.agentName
               ? { agent_name: msg.value.runningJob.job.agentName }
@@ -452,7 +535,7 @@ const startJob = (
       logger.warn({ error }, 'failed to dispose native resources');
     }
 
-    logger.debug('Job process shutdown');
+    logger.debug('job process shutdown');
     process.exit(Number((job as JobTask | undefined)?.failed ?? false));
   }
 })();

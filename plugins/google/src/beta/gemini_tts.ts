@@ -14,6 +14,7 @@ import {
 } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import type { GeminiTTSModels } from '../models.js';
+import { withDefaultApiVersion } from '../utils.js';
 
 export type { GeminiTTSModels } from '../models.js';
 
@@ -210,7 +211,7 @@ export class TTS extends tts.TTS {
           apiKey: finalApiKey,
         };
 
-    this.#client = new GoogleGenAI(clientOptions);
+    this.#client = new GoogleGenAI(withDefaultApiVersion(clientOptions));
   }
 
   // only a model that can carry a style out of band declares the dialect; on the others a

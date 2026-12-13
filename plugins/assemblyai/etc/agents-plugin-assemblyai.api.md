@@ -80,7 +80,7 @@ export type STTEncoding = 'pcm_s16le' | 'pcm_mulaw';
 // Warning: (ae-missing-release-tag) "STTModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type STTModels = 'universal-streaming-english' | 'universal-streaming-multilingual' | 'u3-rt-pro' | 'u3-rt-pro-beta-1' | 'universal-3-5-pro' | 'universal-3-6-pro' | 'u3-pro';
+export type STTModels = 'universal-streaming-english' | 'universal-streaming-multilingual' | 'u3-rt-pro' | 'u3-rt-pro-beta-1' | 'universal-3-5-pro' | 'universal-3-6-pro' | 'assemblyai-stt-3-7-realtime-agent' | 'u3-pro';
 
 // Warning: (ae-missing-release-tag) "STTOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -154,6 +154,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     // (undocumented)
     protected onStreamDone(): void;
     // (undocumented)
+    protected get responseModel(): string;
+    // (undocumented)
     protected run(): Promise<void>;
 }
 
@@ -201,12 +203,12 @@ export interface TTSOptions {
     apiKey?: string;
     baseUrl?: string;
     language?: string | null;
-    model?: string;
+    model?: string | null;
     sampleRate?: number;
     textPacing?: boolean;
     // Warning: (ae-forgotten-export) The symbol "tokenize" needs to be exported by the entry point index.d.ts
     tokenizer?: tokenize.SentenceTokenizer;
-    voice?: string;
+    voice?: string | null;
     wordTimestamps?: boolean;
 }
 

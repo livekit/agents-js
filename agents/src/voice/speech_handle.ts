@@ -162,6 +162,9 @@ export class SpeechHandle {
   /** @internal */
   _tasks: Task<void>[] = [];
 
+  /** @internal Set for a speech that AMD starts itself, which plays while AMD holds other replies. */
+  _bypassAuthorizationPause = false;
+
   /** @internal */
   _numSteps = 1;
   /**
@@ -510,8 +513,8 @@ export class SpeechHandle {
     this.interruptTimeout = setTimeout(() => {
       this.interruptTimeout = undefined;
       this.logger.error(
-        { speech_id: this._id, timeout: INTERRUPTION_TIMEOUT },
-        'speech not done in time after interruption, cancelling the speech arbitrarily.',
+        { speechId: this._id, timeoutMs: INTERRUPTION_TIMEOUT },
+        'speech did not stop in time after interruption; cancelling its tasks',
       );
       for (const task of this._tasks) {
         task.cancel();

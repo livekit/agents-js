@@ -17,7 +17,7 @@ LiveKit Agents for Node.js — a TypeScript framework for building realtime, mul
 - **`examples/`** — Example agents (private, not published). Run with `pnpm build && node ./examples/src/<file>.ts dev`.
 - **`tests/e2e/`** — End-to-end tests via Docker (separate from unit tests co-located in each package).
 
-**Tooling:** pnpm 11 workspaces, Turborepo for builds, tsup for bundling (CJS + ESM), TypeScript 5.4+, Vitest for tests, Changesets for versioning.
+**Tooling:** pnpm 11 workspaces, Turborepo for builds, tsup for bundling (CJS + ESM), TypeScript 5.4+, Vitest for tests, [verwalter](https://github.com/livekit/verwalter) for releases (changeset files in `.changeset/`).
 
 ## Common Commands
 
@@ -153,7 +153,7 @@ The framework uses Node.js `AsyncLocalStorage` for implicit context passing:
 - **ESLint**: `@typescript-eslint` with strict rules. Prefix unused vars with `_`. Use `type` imports (`consistent-type-imports`).
 - **TypeScript**: strict mode, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`, target ES2022, module node16.
 - **Time units**: Use milliseconds for all time-based values by default. Only use seconds when the name explicitly ends with `InS`.
-- **Changesets**: All packages in `agents/` and `plugins/` release together (fixed versioning). Run `pnpm changeset` to add a changeset before PRing. The examples package is ignored.
+- **Changesets**: All packages in `agents/` and `plugins/` release together (fixed versioning in `verwalter.toml`). Add a changeset before PRing with `verwalter changeset`, or write `.changeset/<name>.md` by hand. The examples package is private and never released. See [RELEASING.md](RELEASING.md).
 - **API Extractor**: Public API surface is tracked. Run `pnpm api:check` after changing exports and `pnpm api:update` to update declarations.
 
 ## Testing

@@ -5,6 +5,7 @@ export const ATTRIBUTE_TRANSCRIPTION_TRACK_ID = 'lk.transcribed_track_id';
 export const ATTRIBUTE_TRANSCRIPTION_FINAL = 'lk.transcription_final';
 export const TOPIC_TRANSCRIPTION = 'lk.transcription';
 export const ATTRIBUTE_TRANSCRIPTION_SEGMENT_ID = 'lk.segment_id';
+export const ATTRIBUTE_TRANSCRIPTION_LANGUAGE = 'lk.transcription_language';
 /**
  * The expression (delivery/emotion) the agent used for a transcription segment, surfaced
  * so the frontend can react to it, when expressive markup is stripped from the transcript.

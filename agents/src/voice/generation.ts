@@ -25,11 +25,13 @@ import {
   isAgentHandoff,
   isFunctionTool,
   isToolError,
+  isToolResult,
   sortedToolNames,
 } from '../llm/tool_context.js';
 import { parseFunctionArguments } from '../llm/utils.js';
 import { isZodSchema, parseZodSchema } from '../llm/zod-utils.js';
 import { log } from '../log.js';
+import { exceptionLogFields } from '../log_core.js';
 import { IdentityTransform } from '../stream/identity_transform.js';
 import { genAI, inputDelta, traceTypes, tracer } from '../telemetry/index.js';
 import { stripAllMarkup } from '../tts/provider_format.js';
@@ -223,6 +225,11 @@ function isValidToolOutput(toolOutput: unknown): boolean {
     return true;
   }
 
+  // only the top-level output, or a handoff's `returns`, can be a ToolResult
+  if (isToolResult(toolOutput)) {
+    return false;
+  }
+
   if (Array.isArray(toolOutput)) {
     return toolOutput.every(isValidToolOutput);
   }
@@ -340,13 +347,16 @@ export class _JsOutput {
       toolOutput = this.output.returns;
     }
 
+    let replyRequired = toolOutput !== undefined;
+    if (isToolResult(toolOutput)) {
+      replyRequired = toolOutput.replyRequired;
+      toolOutput = toolOutput.output;
+    }
+
     if (!isValidToolOutput(toolOutput)) {
       this.#logger.error(
-        {
-          callId: this.toolCall.callId,
-          function: this.toolCall.name,
-        },
-        `AI function ${this.toolCall.name} returned an invalid output`,
+        { callId: this.toolCall.callId, function: this.toolCall.name },
+        'tool returned an invalid output',
       );
       return _SanitizedOutput.create({
         toolCall: FunctionCall.create({ ...this.toolCall }),
@@ -366,7 +376,7 @@ export class _JsOutput {
         callId: this.toolCall.callId,
         output: toolOutput !== undefined ? JSON.stringify(toolOutput) : '', // take the string representation of the output
         isError: false,
-        replyRequired: toolOutput !== undefined,
+        replyRequired,
       }),
       agentTask,
     });
@@ -438,8 +448,8 @@ export function createToolOutput(params: {
     const handoffs = finalOutput.filter(isAgentHandoff);
     if (handoffs.length > 1) {
       logger.error(
-        { callId: toolCall.callId, 'lk.pii.output': finalOutput },
-        `AI function ${toolCall.name} returned more than one agent`,
+        { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
+        'tool returned more than one agent',
       );
       return ToolExecutionOutput.create({
         toolCall: FunctionCall.create({ ...toolCall }),
@@ -470,13 +480,17 @@ export function createToolOutput(params: {
     toolOutput = finalOutput.returns;
   }
 
+  // a tool with nothing to say, such as a bare handoff, expects no reply
+  let replyRequired = toolOutput !== undefined;
+  if (isToolResult(toolOutput)) {
+    replyRequired = toolOutput.replyRequired;
+    toolOutput = toolOutput.output;
+  }
+
   if (!isValidToolOutput(toolOutput)) {
     logger.error(
-      {
-        callId: toolCall.callId,
-        'lk.pii.output': finalOutput,
-      },
-      `AI function ${toolCall.name} returned an invalid output`,
+      { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
+      'tool returned an invalid output',
     );
     return ToolExecutionOutput.create({
       toolCall: FunctionCall.create({ ...toolCall }),
@@ -498,7 +512,7 @@ export function createToolOutput(params: {
       callId: toolCall.callId,
       output: toolOutput !== undefined ? JSON.stringify(toolOutput) : '', // take the string representation of the output
       isError: false,
-      replyRequired: toolOutput !== undefined,
+      replyRequired,
     }),
     agentTask,
     rawOutput: finalOutput,
@@ -708,15 +722,19 @@ export function performLLMInference(
     span: Span,
     inference: genAI.InferenceMarker,
   ) => {
-    const delta = inputDelta.compute(inputDelta.LLM_NODE, chatCtx, span);
-    span.setAttribute(
-      traceTypes.ATTR_CHAT_CTX,
-      // snake_case wire shape, matching Python's `chat_ctx.to_dict()` for this span attribute
-      // (toJSON() emits camelCase). Defaults exclude image/audio/timestamps like the Python side.
-      JSON.stringify(toSnakeCaseDeep(delta.chatCtx.toJSON())),
-    );
-    inputDelta.setAttributes(span, delta);
-    span.setAttribute(traceTypes.ATTR_FUNCTION_TOOLS, JSON.stringify(sortedToolNames(toolCtx)));
+    const delta = span.isRecording()
+      ? inputDelta.compute(inputDelta.LLM_NODE, chatCtx, span)
+      : undefined;
+    if (delta) {
+      span.setAttribute(
+        traceTypes.ATTR_CHAT_CTX,
+        // snake_case wire shape, matching Python's `chat_ctx.to_dict()` for this span attribute
+        // (toJSON() emits camelCase). Defaults exclude image/audio/timestamps like the Python side.
+        JSON.stringify(toSnakeCaseDeep(delta.chatCtx.toJSON())),
+      );
+      inputDelta.setAttributes(span, delta);
+      span.setAttribute(traceTypes.ATTR_FUNCTION_TOOLS, JSON.stringify(sortedToolNames(toolCtx)));
+    }
 
     let nodeError: Error | string | undefined;
 
@@ -821,18 +839,20 @@ export function performLLMInference(
       logger.error({ error }, 'error in llm node');
       throw error;
     } finally {
-      span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, data.generatedText);
-      span.setAttribute(
-        traceTypes.ATTR_RESPONSE_FUNCTION_CALLS,
-        JSON.stringify(
-          data.generatedToolCalls.map(({ id, callId, name, args }) => ({
-            id,
-            call_id: callId,
-            name,
-            arguments: args,
-          })),
-        ),
-      );
+      if (span.isRecording()) {
+        span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, data.generatedText);
+        span.setAttribute(
+          traceTypes.ATTR_RESPONSE_FUNCTION_CALLS,
+          JSON.stringify(
+            data.generatedToolCalls.map(({ id, callId, name, args }) => ({
+              id,
+              call_id: callId,
+              name,
+              arguments: args,
+            })),
+          ),
+        );
+      }
       if (data.ttft !== undefined) {
         span.setAttribute(traceTypes.ATTR_RESPONSE_TTFT, data.ttft);
       }
@@ -855,16 +875,18 @@ export function performLLMInference(
           finishReasons: [finishReason],
           timeToFirstChunk: data.ttft,
         });
-        genAI.setContentAttributes(span, {
-          systemInstructions: delta.systemInstructions(),
-          inputMessages: delta.inputMessages(),
-          toolDefinitions: genAI.toToolDefinitions(toolCtx.functionTools),
-          outputMessages: genAI.toOutputMessages({
-            text: data.generatedText,
-            functionCalls: data.generatedToolCalls,
-            finishReason,
-          }),
-        });
+        if (delta && genAI.captureContentEnabled() && span.isRecording()) {
+          genAI.setContentAttributes(span, {
+            systemInstructions: delta.systemInstructions(),
+            inputMessages: delta.inputMessages(),
+            toolDefinitions: genAI.toToolDefinitions(toolCtx.functionTools),
+            outputMessages: genAI.toOutputMessages({
+              text: data.generatedText,
+              functionCalls: data.generatedToolCalls,
+              finishReason,
+            }),
+          });
+        }
       }
       llmStreamReader?.releaseLock();
       await llmStream?.cancel();
@@ -923,8 +945,10 @@ export function performTTSInference(
   };
   let startTime: number | undefined;
   const textReader = text.getReader();
+  let textReaderReleased = false;
   let inputCancellation: Promise<void> | undefined;
   const cancelInput = () => {
+    if (textReaderReleased) return;
     inputCancellation ??= textReader.cancel().catch((error) => {
       logger.debug({ error }, 'failed to cancel TTS text reader');
     });
@@ -967,6 +991,7 @@ export function performTTSInference(
     } finally {
       await inputCancellation;
       textReader.releaseLock();
+      textReaderReleased = true;
     }
   })();
   void inputTask.catch((error) => logger.debug({ error }, 'TTS text forwarding failed'));
@@ -1464,11 +1489,8 @@ export function performToolExecutions({
         const availableTools = sortedToolNames(toolCtx).join(', ');
         const message = `Unknown function: ${toolCall.name} - available tools: ${availableTools}`;
         logger.warn(
-          {
-            function: toolCall.name,
-            speech_id: speechHandle.id,
-          },
-          `unknown AI function ${toolCall.name}`,
+          { function: toolCall.name, speech_id: speechHandle.id },
+          'ignoring call to an unknown tool',
         );
         try {
           toolCall.args = JSON.stringify(parseFunctionArguments(toolCall.args || '{}'));
@@ -1487,11 +1509,8 @@ export function performToolExecutions({
 
       if (!isFunctionTool(tool)) {
         logger.error(
-          {
-            function: toolCall.name,
-            speech_id: speechHandle.id,
-          },
-          `unknown tool type: ${typeof tool}`,
+          { function: toolCall.name, speech_id: speechHandle.id, toolType: typeof tool },
+          'received an unsupported tool type',
         );
         continue;
       }
@@ -1526,9 +1545,9 @@ export function performToolExecutions({
             function: toolCall.name,
             'lk.pii.arguments': toolCall.args,
             speech_id: speechHandle.id,
-            'lk.pii.error': error.message,
+            ...exceptionLogFields(error),
           },
-          `tried to call AI function ${toolCall.name} with invalid arguments`,
+          'invalid tool arguments',
         );
         if (!argumentsParsed) {
           toolCall.args = '{}';
@@ -1557,7 +1576,7 @@ export function performToolExecutions({
           'lk.pii.arguments': parsedArgs,
           speech_id: speechHandle.id,
         },
-        'Executing LLM tool call',
+        'executing LLM tool call',
       );
 
       const _tracableToolExecutionImpl = async (
@@ -1598,7 +1617,7 @@ export function performToolExecutions({
             {
               function: toolCall.name,
               speech_id: speechHandle.id,
-              error: toError(rawError).message,
+              error: toError(rawError),
             },
             'exception occurred while executing tool',
           );

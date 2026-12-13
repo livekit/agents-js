@@ -5,7 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import type { JSONSchema7 } from 'json-schema';
 import { jsonrepair } from 'jsonrepair';
 import sharp from 'sharp';
-import { log } from '../log.js';
+import { log, tryLog } from '../log_core.js';
 import type { UnknownUserData } from '../voice/run_context.js';
 import type { ChatContext } from './chat_context.js';
 import {
@@ -19,6 +19,7 @@ import {
   type ToolContext,
   type ToolInputSchema,
   type ToolOptions,
+  isToolResult,
   sortedToolNames,
 } from './tool_context.js';
 import {
@@ -198,8 +199,9 @@ export async function serializeImage(image: ImageContent): Promise<SerializedIma
 
       let mimeType: string;
       if (image.mimeType && image.mimeType !== headerMime) {
-        console.warn(
-          `Provided mimeType '${image.mimeType}' does not match data URL mime type '${headerMime}'. Using provided mimeType.`,
+        tryLog()?.warn(
+          { expectedMimeType: image.mimeType, 'lk.pii.actual_mime_type': headerMime },
+          'image data URL MIME type differs from mimeType; using mimeType',
         );
         mimeType = image.mimeType;
       } else {
@@ -613,10 +615,14 @@ export async function executeToolCall(
 
   try {
     const result = await tool.execute(params, createToolOptions(toolCall.callId));
+    const { output, replyRequired } = isToolResult(result)
+      ? result
+      : { output: result, replyRequired: true };
     return FunctionCallOutput.create({
       callId: toolCall.callId,
-      output: JSON.stringify(result),
+      output: output !== undefined ? JSON.stringify(output) : '',
       isError: false,
+      replyRequired,
     });
   } catch (error) {
     return FunctionCallOutput.create({

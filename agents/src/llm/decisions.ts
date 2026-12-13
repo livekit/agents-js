@@ -3,12 +3,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
-import { APIError, APITimeoutError, isAPIError } from '../_exceptions.js';
+import {
+  APIError,
+  APIStatusError,
+  APITimeoutError,
+  _MAX_RETRY_AFTER_MS,
+  isAPIError,
+} from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
+import { stripExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
 import { delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
-import type { ChatContext } from './chat_context.js';
+import type { ChatContext, ChatMessage } from './chat_context.js';
 
 export type DecisionKind = 'probability' | 'choice' | 'score';
 
@@ -172,6 +179,14 @@ export class DecisionResponse {
   }
 }
 
+function transcriptText(message: ChatMessage): string | undefined {
+  // Instructions are model-facing prompts, not conversation, so only plain strings count.
+  const parts = message.content.filter((c): c is string => typeof c === 'string');
+  if (parts.length === 0) return undefined;
+  const text = parts.join('\n');
+  return message.role === 'assistant' ? stripExprMarkup(text) : text;
+}
+
 /** @internal */
 export function formatTranscript(
   chatCtx: ChatContext,
@@ -180,9 +195,11 @@ export function formatTranscript(
   const lines: string[] = [];
   for (const item of chatCtx.items) {
     if (item.type === 'message') {
-      if (!['user', 'assistant'].includes(item.role) || !item.textContent) continue;
+      if (!['user', 'assistant'].includes(item.role)) continue;
+      const text = transcriptText(item);
+      if (!text) continue;
       const interrupted = includeContextEvents && item.interrupted ? ' [interrupted]' : '';
-      lines.push(`${item.role}: ${item.textContent}${interrupted}`);
+      lines.push(`${item.role}: ${text}${interrupted}`);
     } else if (!includeContextEvents) {
       continue;
     } else if (item.type === 'function_call') {
@@ -217,13 +234,17 @@ function copyDecision(name: string, decision: Decision): Decision {
   return Object.create(Object.getPrototypeOf(decision), descriptors);
 }
 
-function copyDecisions(decisions: Readonly<Record<string, Decision>>): Record<string, Decision> {
+/** @internal */
+export function copyDecisions(
+  decisions: Readonly<Record<string, Decision>>,
+): Record<string, Decision> {
   return Object.fromEntries(
     Object.entries(decisions).map(([name, decision]) => [name, copyDecision(name, decision)]),
   );
 }
 
-function validateDecisions(
+/** @internal */
+export function validateDecisions(
   decisions: Readonly<Record<string, Decision>>,
   capabilities?: DecisionCapabilities,
 ): void {
@@ -347,9 +368,21 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
+/** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
+export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
+
+/** @internal */
+export type DecisionConnectOptions = APIConnectOptions & {
+  [beforeDecisionAttempt]?: () => void;
+};
+
 export type DecisionModelCallbacks = {
   ['metrics_collected']: (metrics: DecisionMetrics) => void;
 };
+
+const DecisionModelEventEmitter = EventEmitter as new <
+  Callbacks extends DecisionModelCallbacks,
+>() => TypedEmitter<Callbacks>;
 
 /**
  * Provider-neutral batched decisions over a text input or conversation.
@@ -357,7 +390,9 @@ export type DecisionModelCallbacks = {
  * A ChatContext is converted to a `role: text` transcript, so every provider receives
  * the same text. In `onUserTurnCompleted`, add the new message to the context first.
  */
-export abstract class DecisionModel extends (EventEmitter as new () => TypedEmitter<DecisionModelCallbacks>) {
+export abstract class DecisionModel<
+  Callbacks extends DecisionModelCallbacks = DecisionModelCallbacks,
+> extends DecisionModelEventEmitter<Callbacks> {
   readonly capabilities: DecisionCapabilities;
   readonly #label: string;
 
@@ -391,18 +426,23 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
    *   decision's class and fields; JavaScript private (`#`) fields are not copied.
    * @param connOptions - Retry and per-attempt timeout settings.
    * @param abortSignal - Cancels the in-flight request and any pending retry.
+   * @param extraHeaders - Additional headers sent with every attempt. Provider-required headers
+   *   take precedence.
    */
   async evaluate({
     input,
     decisions,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
+    extraHeaders,
   }: {
     input: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
+    const headers = extraHeaders ? Object.fromEntries(new Headers(extraHeaders)) : {};
     return tracer.startActiveSpan(
       async (span) => {
         try {
@@ -424,9 +464,11 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
           }
 
           const started = performance.now();
+          const beforeAttempt = (connOptions as DecisionConnectOptions)[beforeDecisionAttempt];
           let response: DecisionResponse | undefined;
           for (let attempt = 0; attempt <= connOptions.maxRetry; attempt++) {
             abortSignal?.throwIfAborted();
+            beforeAttempt?.();
             const abortController = new AbortController();
             const signal = abortSignal
               ? AbortSignal.any([abortSignal, abortController.signal])
@@ -438,6 +480,7 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
                 decisions: definitions,
                 connOptions,
                 abortSignal: signal,
+                extraHeaders: headers,
               });
               const outcome = await waitUntilTimeout(
                 waitUntilAborted(request, signal),
@@ -465,7 +508,14 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
                 }
                 throw error;
               }
-              await delay(intervalForRetry(connOptions, attempt), { signal: abortSignal });
+              const retryAfterMs = error instanceof APIStatusError ? error.retryAfterMs : undefined;
+              // Surface long rate limits so callers can decide when to try again.
+              if (retryAfterMs !== undefined && retryAfterMs > _MAX_RETRY_AFTER_MS) throw error;
+              const retryDelayMs = Math.max(
+                intervalForRetry(connOptions, attempt),
+                retryAfterMs ?? 0,
+              );
+              await delay(retryDelayMs, { signal: abortSignal });
             }
           }
           if (!response) throw new Error('unreachable');
@@ -482,7 +532,7 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
           if (response.outputTokens !== undefined) {
             span.setAttribute(traceTypes.ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, response.outputTokens);
           }
-          this.emit('metrics_collected', {
+          (this as unknown as TypedEmitter<DecisionModelCallbacks>).emit('metrics_collected', {
             type: 'decision_metrics',
             label: this.label(),
             requestId: response.requestId,
@@ -509,11 +559,13 @@ export abstract class DecisionModel extends (EventEmitter as new () => TypedEmit
     decisions,
     connOptions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse>;
 
   /** Release resources owned by this model, if any. */
