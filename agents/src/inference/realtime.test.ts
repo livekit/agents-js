@@ -867,7 +867,35 @@ describe('inference RealtimeModel', () => {
       expect(emptyAck.finals).toEqual([]);
     });
 
-    it('does not discard newer partial deltas on transcription failure or emit outside dispatcher try/catch', async () => {
+    it('retains an early finalized transcript until the realtime item arrives without re-emitting', () => {
+      const early = makeSession('xai/grok-voice-3.0');
+      early.commit('I need help', 'item_a');
+      early.requestResponse('req_a');
+      early.responseCreated('req_a', 'resp_a');
+      expect(early.finals).toEqual([['item_a', 'I need help']]);
+      expect(early.session.remoteChatCtx.get('item_a')).toBeNull();
+
+      // A later manual commit for B must not be stolen when item_a is announced.
+      early.commitAudio();
+      early.userAudioItemCreated('item_a');
+      expect(early.finals).toEqual([['item_a', 'I need help']]);
+      expect((early.session.remoteChatCtx.get('item_a')?.item as llm.ChatMessage).content).toEqual([
+        'I need help',
+      ]);
+
+      // Clearing on delete/reset drops retained transcripts so a later announcement stays empty.
+      const cleared = makeSession('xai/grok-voice-3.0');
+      cleared.commit('stale', 'item_del');
+      cleared.requestResponse('req_del');
+      cleared.responseCreated('req_del', 'resp_del');
+      cleared.serverEvent({ type: 'conversation.item.deleted', item_id: 'item_del' });
+      cleared.userAudioItemCreated('item_del');
+      expect(
+        (cleared.session.remoteChatCtx.get('item_del')?.item as llm.ChatMessage).content,
+      ).toEqual([]);
+    });
+
+    it('does not discard newer partial deltas on transcription failure, updates realtime history, and stays inside dispatcher try/catch', async () => {
       const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
       await once(server, 'listening');
       const address = server.address();
@@ -897,7 +925,19 @@ describe('inference RealtimeModel', () => {
       try {
         await vi.waitFor(() => expect(socket).toBeDefined());
 
-        // Completed A -> resumed speech -> newer delta -> failure must publish the newer delta, not stale A.
+        // Announce the audio item, then completed A -> resumed speech -> newer delta -> failure.
+        // Failure must publish the newer delta AND store it on the realtime item for reconnect replay.
+        send({
+          type: 'conversation.item.created',
+          previous_item_id: '',
+          item: {
+            id: 'item_1',
+            object: 'realtime.item',
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_audio', audio: '' }],
+          },
+        });
         send({
           type: 'conversation.item.input_audio_transcription.completed',
           item_id: 'item_1',
@@ -925,6 +965,9 @@ describe('inference RealtimeModel', () => {
         });
 
         await vi.waitFor(() => expect(finals).toEqual([['item_1', 'hello world']]));
+        expect(
+          (rtSession.chatCtx.getById('item_1') as llm.ChatMessage | undefined)?.content,
+        ).toEqual(['hello world']);
       } finally {
         await rtSession.close();
         for (const client of server.clients) client.terminate();

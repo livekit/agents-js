@@ -374,6 +374,51 @@ describe('xAI realtime turn state', () => {
     expect(finals(emitted)).toEqual([['item_1', 'hello']]);
   });
 
+  it('retains an early finalized transcript until the realtime item arrives and updates remote history on partial failure', () => {
+    const early = makeSession();
+    commit(early.session, 'item_a', 'I need help');
+    requestResponse(early.realtimeSession, 'req_a');
+    responseCreated(early.session, 'req_a', 'resp_a');
+    expect(finals(early.emitted)).toEqual([['item_a', 'I need help']]);
+    expect(early.session.remoteChatCtx.get('item_a')).toBeNull();
+
+    userAudioItemCreated(early.session, 'item_a');
+    expect(finals(early.emitted)).toEqual([['item_a', 'I need help']]);
+    expect(remoteMessage(early.session, 'item_a').content).toEqual(['I need help']);
+
+    // Failed revision after a fresh delta updates remoteChatCtx with replacement semantics.
+    const partial = makeSession();
+    userAudioItemCreated(partial.session, 'item_1');
+    commit(partial.session, 'item_1', 'hello');
+    speechStarted(partial.session, 'item_1');
+    (
+      partial.session as unknown as {
+        handleConversationItemInputAudioTranscriptionDelta: (ev: {
+          type: 'conversation.item.input_audio_transcription.delta';
+          event_id: string;
+          item_id: string;
+          content_index: number;
+          delta: string;
+        }) => void;
+      }
+    ).handleConversationItemInputAudioTranscriptionDelta({
+      type: 'conversation.item.input_audio_transcription.delta',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      delta: 'hello world',
+    });
+    partial.session.handleConversationItemInputAudioTranscriptionFailed({
+      type: 'conversation.item.input_audio_transcription.failed',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      error: { type: 'server_error', code: 'failed', message: 'boom', param: null },
+    });
+    expect(finals(partial.emitted)).toEqual([['item_1', 'hello world']]);
+    expect(remoteMessage(partial.session, 'item_1').content).toEqual(['hello world']);
+  });
+
   it('reconciles interim transcription before manual commit without corrupting the next turn', () => {
     const { realtimeSession, session, emitted } = makeSession();
     realtimeSession.emit('openai_server_event_received', {

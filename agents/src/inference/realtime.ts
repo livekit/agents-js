@@ -376,6 +376,13 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       previousItemId = this.remoteChatCtx.toChatCtx().items.at(-1)?.id ?? '';
     }
     super.handleConversationItemCreated({ ...event, previous_item_id: previousItemId });
+
+    if (event.item.id) {
+      const deferredTranscript = this.inputTurns.consumePendingRemoteTranscript(event.item.id);
+      if (deferredTranscript !== undefined) {
+        this.applyRemoteTranscript(event.item.id, deferredTranscript);
+      }
+    }
   }
 
   protected override handleConversationItemInputAudioTranscriptionCompleted(
@@ -402,12 +409,39 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   protected override handleConversationItemInputAudioTranscriptionFailed(
     event: apiProto.ConversationItemInputAudioTranscriptionFailedEvent,
   ): void {
-    const shouldFlushFallback = this.isXAI
-      ? this.inputTurns.beforeTranscriptionFailed(event)
-      : false;
+    if (!this.isXAI) {
+      super.handleConversationItemInputAudioTranscriptionFailed(event);
+      return;
+    }
+
+    const partial = this.clearAccumulator(event.item_id, event.content_index ?? 0);
+    const shouldFlushFallback = this.inputTurns.beforeTranscriptionFailed(
+      event.item_id,
+      partial !== undefined,
+    );
     super.handleConversationItemInputAudioTranscriptionFailed(event);
-    if (shouldFlushFallback) {
+    if (partial !== undefined) {
+      this.applyRemoteTranscript(event.item_id, partial);
+      this.emit('input_audio_transcription_completed', {
+        itemId: event.item_id,
+        transcript: partial,
+        isFinal: true,
+        replacesExisting: true,
+      });
+    } else if (shouldFlushFallback) {
       this.inputTurns.flush();
+    }
+  }
+
+  private applyRemoteTranscript(itemId: string, transcript: string): void {
+    const remoteItem = this.remoteChatCtx.get(itemId)?.item;
+    if (remoteItem instanceof llm.ChatMessage) {
+      remoteItem.content = [
+        ...remoteItem.content.filter((content) => typeof content !== 'string'),
+        transcript,
+      ];
+    } else if (!remoteItem) {
+      this.inputTurns.recordPendingRemoteTranscript(itemId, transcript);
     }
   }
 

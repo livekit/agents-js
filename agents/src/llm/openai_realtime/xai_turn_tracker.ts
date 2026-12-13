@@ -37,8 +37,8 @@ export class XaiInputTurnTracker {
   private latestInputEpoch = 0;
   private unclaimedCommitEpochs: { epoch: number; eventId?: string }[] = [];
   private earlyClaimedCommitItems = new Set<string>();
+  private pendingRemoteTranscripts = new Map<string, string>();
   private itemActiveEpochs = new Map<string, ActiveItemEpoch>();
-  private itemsWithDelta = new Map<string, Set<number>>();
   private responseInputEpochs = new Map<string, number>();
   private discardedEpochs = new Set<number>();
   private activeResponseId?: string;
@@ -106,7 +106,6 @@ export class XaiInputTurnTracker {
       event.item_id &&
       event.delta
     ) {
-      this.recordDelta(event.item_id, event.content_index ?? 0);
       this.noteInterimTranscription(event.item_id);
       return;
     }
@@ -145,7 +144,7 @@ export class XaiInputTurnTracker {
       const itemId = this.host.resolveDeletedItemId(event.item_id ?? '');
       if (itemId) {
         this.earlyClaimedCommitItems.delete(itemId);
-        this.itemsWithDelta.delete(itemId);
+        this.pendingRemoteTranscripts.delete(itemId);
         let affectedLatest = false;
         if (this.pendingTranscription?.item_id === itemId) {
           const pendingEpoch = this.pendingTranscriptionEpoch;
@@ -277,7 +276,10 @@ export class XaiInputTurnTracker {
       return;
     }
 
-    if (this.pendingTranscription?.item_id === itemId) {
+    if (
+      this.pendingTranscription?.item_id === itemId ||
+      this.pendingRemoteTranscripts.has(itemId)
+    ) {
       return;
     }
 
@@ -295,8 +297,6 @@ export class XaiInputTurnTracker {
       emitInterim();
       return;
     }
-
-    this.consumeDelta(event.item_id, event.content_index ?? 0);
 
     const isSamePendingItem = this.pendingTranscription?.item_id === event.item_id;
     const existingActive = this.itemActiveEpochs.get(event.item_id);
@@ -334,12 +334,10 @@ export class XaiInputTurnTracker {
     }
   }
 
-  beforeTranscriptionFailed(event: { item_id: string; content_index?: number }): boolean {
+  beforeTranscriptionFailed(itemId: string, hasPartial: boolean): boolean {
     if (!this.host.tracksInputTurns) {
       return false;
     }
-    const itemId = event.item_id;
-    const hadDelta = this.consumeDelta(itemId, event.content_index ?? 0);
     const existingActive = this.itemActiveEpochs.get(itemId);
     if (
       existingActive !== undefined &&
@@ -357,7 +355,7 @@ export class XaiInputTurnTracker {
       return false;
     }
 
-    if (hadDelta) {
+    if (hasPartial) {
       const pendingEpoch = this.pendingTranscriptionEpoch;
       this.clearPendingState();
       if (pendingEpoch > 0) {
@@ -383,6 +381,22 @@ export class XaiInputTurnTracker {
     return activeWasDiscarded || pendingWasDiscarded;
   }
 
+  recordPendingRemoteTranscript(itemId: string, transcript: string): void {
+    if (this.host.hasRemoteItem(itemId)) {
+      this.pendingRemoteTranscripts.delete(itemId);
+    } else {
+      this.pendingRemoteTranscripts.set(itemId, transcript);
+    }
+  }
+
+  consumePendingRemoteTranscript(itemId: string): string | undefined {
+    const transcript = this.pendingRemoteTranscripts.get(itemId);
+    if (transcript !== undefined) {
+      this.pendingRemoteTranscripts.delete(itemId);
+    }
+    return transcript;
+  }
+
   flush(): void {
     const event = this.pendingTranscription;
     if (!event) return;
@@ -390,7 +404,6 @@ export class XaiInputTurnTracker {
     const active = this.itemActiveEpochs.get(event.item_id);
     this.clearPendingState();
     this.itemActiveEpochs.delete(event.item_id);
-    this.consumeDelta(event.item_id, event.content_index ?? 0);
     if (flushedEpoch > 0) {
       this.discardedEpochs.delete(flushedEpoch);
     }
@@ -403,6 +416,7 @@ export class XaiInputTurnTracker {
     ) {
       this.recomputeLatestInput();
     }
+    this.recordPendingRemoteTranscript(event.item_id, event.transcript);
     this.host.onFlush(event);
   }
 
@@ -410,8 +424,8 @@ export class XaiInputTurnTracker {
     this.flush();
     this.unclaimedCommitEpochs.length = 0;
     this.earlyClaimedCommitItems.clear();
+    this.pendingRemoteTranscripts.clear();
     this.itemActiveEpochs.clear();
-    this.itemsWithDelta.clear();
     this.responseInputEpochs.clear();
     this.discardedEpochs.clear();
     this.latestInputEpoch = 0;
@@ -452,25 +466,6 @@ export class XaiInputTurnTracker {
     this.pendingTranscription = undefined;
     this.pendingTranscriptionEpoch = 0;
     this.pendingTranscriptionStable = false;
-  }
-
-  private recordDelta(itemId: string, contentIndex: number): void {
-    let indexes = this.itemsWithDelta.get(itemId);
-    if (!indexes) {
-      indexes = new Set<number>();
-      this.itemsWithDelta.set(itemId, indexes);
-    }
-    indexes.add(contentIndex);
-  }
-
-  private consumeDelta(itemId: string, contentIndex: number): boolean {
-    const indexes = this.itemsWithDelta.get(itemId);
-    if (!indexes) return false;
-    const had = indexes.delete(contentIndex);
-    if (indexes.size === 0) {
-      this.itemsWithDelta.delete(itemId);
-    }
-    return had;
   }
 
   private advanceLatestInput(epoch: number): void {
