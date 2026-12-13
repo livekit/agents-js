@@ -736,6 +736,50 @@ describe('xAI realtime generateReply correlation', () => {
     expect(generations).toHaveLength(1);
     expect(generations[0]?.responseId).toBe('resp_2');
   });
+
+  it('closes an active automatic generation before discarding a late response from an aborted generateReply', async () => {
+    const { session, sentEvents, generations, flushWire } = makeReplySession({
+      autoFlushWire: false,
+    });
+    const ac = new AbortController();
+
+    const abortedReply = session.generateReply('First', { signal: ac.signal });
+
+    // Server-VAD starts an automatic generation before response.create reaches the wire
+    emitResponseCreated(session, 'resp_vad');
+    expect(generations).toHaveLength(1);
+    const vadEvent = generations[0]!;
+    const vadGeneration = session.currentGeneration as realtime.ResponseGeneration;
+    expect(vadEvent.responseId).toBe('resp_vad');
+    expect(vadEvent.userInitiated).toBe(false);
+    expect(vadGeneration._doneFut.done).toBe(false);
+
+    flushWire();
+    ac.abort();
+    await expect(abortedReply).rejects.toThrow('generateReply aborted');
+
+    // Late untagged response.created for the aborted request must close the active generation before overwriting it
+    emitResponseCreated(session, 'resp_1_late');
+    expect(vadGeneration._doneFut.done).toBe(true);
+    await expect(vadEvent.messageStream.getReader().read()).resolves.toEqual({
+      done: true,
+      value: undefined,
+    });
+    await expect(vadEvent.functionStream.getReader().read()).resolves.toEqual({
+      done: true,
+      value: undefined,
+    });
+    expect(session.currentGeneration).toBeInstanceOf(realtime.DiscardedGeneration);
+    expect(generations).toHaveLength(1);
+    expect(
+      sentEvents.some(
+        (event) =>
+          event.type === 'response.cancel' &&
+          'response_id' in event &&
+          event.response_id === 'resp_1_late',
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('xAI realtime generateReply over WebSocket', () => {

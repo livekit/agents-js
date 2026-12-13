@@ -370,15 +370,13 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       };
     }
 
-    const isDiscarded =
-      matchedClientEventId !== undefined &&
+    if (matchedClientEventId !== undefined) {
       this.discardedResponseCreateIds.delete(matchedClientEventId);
-
-    if (!isDiscarded) {
-      this.discardAbandonedResponse();
-      this.closeCurrentGeneration();
-      this.responseSpoke = false;
     }
+
+    this.discardAbandonedResponse();
+    this.closeCurrentGeneration();
+    this.responseSpoke = false;
 
     super.handleResponseCreated(eventToHandle);
   }
