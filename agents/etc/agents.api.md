@@ -148,7 +148,6 @@ export class Agent<UserData = any> {
     onEnter(): Promise<void>;
     // (undocumented)
     onExit(): Promise<void>;
-    // (undocumented)
     onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void>;
     // (undocumented)
     onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void>;

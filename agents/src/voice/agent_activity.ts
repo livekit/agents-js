@@ -2902,8 +2902,9 @@ export class AgentActivity implements RecognitionHooks {
     // reply returns at once, before recognition has stamped the transcript and timings on
     // the span, so that turn is left for recognition to end
     info.userTurnSpanAdopted = info.userTurnSpan !== undefined && !info.skipReply;
+    const turnPreemptive = this._preemptiveGeneration;
     this._userTurnCompletedTask = this.createSpeechTask({
-      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks),
+      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks, turnPreemptive),
       name: 'AgentActivity.userTurnCompleted',
     });
     if (turnHooks !== undefined) {
@@ -3482,9 +3483,10 @@ export class AgentActivity implements RecognitionHooks {
     info: EndOfTurnInfo,
     oldTask?: Task<void>,
     turnHooks?: TurnHooks,
+    turnPreemptive?: PreemptiveGeneration,
   ): Promise<void> {
     try {
-      await this.userTurnCompletedImpl(info, oldTask, turnHooks);
+      await this.userTurnCompletedImpl(info, oldTask, turnHooks, turnPreemptive);
     } finally {
       endAdoptedUserTurnSpan(info);
     }
@@ -3494,6 +3496,7 @@ export class AgentActivity implements RecognitionHooks {
     info: EndOfTurnInfo,
     oldTask?: Task<void>,
     turnHooks?: TurnHooks,
+    turnPreemptive?: PreemptiveGeneration,
   ): Promise<void> {
     if (oldTask) {
       // We never cancel user code as this is very confusing.
@@ -3601,6 +3604,10 @@ export class AgentActivity implements RecognitionHooks {
         } catch (e) {
           if (e instanceof StopResponse) {
             hookSpan.addEvent('stop_response');
+            if (turnPreemptive !== undefined && this._preemptiveGeneration === turnPreemptive) {
+              this._preemptiveGeneration = undefined;
+              turnPreemptive.speechHandle._cancel();
+            }
             return true; // ignore this turn
           }
           // the message may quote the transcript: honour the session's redaction too

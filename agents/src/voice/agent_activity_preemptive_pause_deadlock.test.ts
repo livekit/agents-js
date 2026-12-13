@@ -7,7 +7,7 @@ import { type ChatChunk, LLM, LLMStream } from '../llm/llm.js';
 import type { ToolChoice, ToolContextLike } from '../llm/tool_context.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Future } from '../utils.js';
-import { Agent } from './agent.js';
+import { Agent, StopResponse } from './agent.js';
 import type { AgentActivity } from './agent_activity.js';
 import { AgentSession } from './agent_session.js';
 import type { EndOfTurnInfo, PreemptiveGenerationInfo } from './audio_recognition.js';
@@ -23,25 +23,42 @@ class GatedStream extends LLMStream {
       toolCtx?: ToolContextLike;
       connOptions: APIConnectOptions;
       gate: Future<void>;
+      cancelled: Future<void>;
     },
   ) {
     super(llm, options);
     this.gate = options.gate;
+    this.cancelled = options.cancelled;
   }
 
   private readonly gate: Future<void>;
+  private readonly cancelled: Future<void>;
 
   protected override async run(): Promise<void> {
     this.queue.put({
       id: 'chunk',
       delta: { role: 'assistant', content: 'one moment' },
     } satisfies ChatChunk);
-    await this.gate.await;
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<void>((resolve) => {
+      onAbort = () => {
+        this.cancelled.resolve();
+        resolve();
+      };
+      this.abortController.signal.addEventListener('abort', onAbort, { once: true });
+      if (this.abortController.signal.aborted) onAbort();
+    });
+    try {
+      await Promise.race([this.gate.await, aborted]);
+    } finally {
+      this.abortController.signal.removeEventListener('abort', onAbort!);
+    }
   }
 }
 
 class GatedLLM extends LLM {
   private readonly gate = new Future<void>();
+  readonly cancelled = new Future<void>();
 
   override get model(): string {
     return 'gated';
@@ -71,13 +88,22 @@ class GatedLLM extends LLM {
     toolChoice?: ToolChoice;
     extraKwargs?: Record<string, unknown>;
   }): LLMStream {
-    return new GatedStream(this, { chatCtx, toolCtx, connOptions, gate: this.gate });
+    return new GatedStream(this, {
+      chatCtx,
+      toolCtx,
+      connOptions,
+      gate: this.gate,
+      cancelled: this.cancelled,
+    });
   }
 }
 
 type ActivityInternals = AgentActivity & {
   _currentSpeech?: SpeechHandle;
-  _preemptiveGeneration?: unknown;
+  _preemptiveGeneration?: {
+    speechHandle: SpeechHandle;
+    info: PreemptiveGenerationInfo;
+  };
   _userTurnCompletedTask?: { done: boolean };
 };
 
@@ -114,6 +140,90 @@ function startPreemptiveGeneration(activity: ActivityInternals): void {
 }
 
 describe('AgentActivity parked preemptive generation', () => {
+  it.each([false, true])(
+    'cancels only its own preemptive reply when StopResponse starts a newer turn: %s',
+    async (newTurn) => {
+      const { llm, session, activity } = await startSession();
+      vi.spyOn(session.currentAgent, 'onUserTurnCompleted').mockImplementation(async () => {
+        if (newTurn) {
+          activity.onPreemptiveGeneration({
+            newTranscript: 'another question',
+            transcriptConfidence: 1,
+            startedSpeakingAt: Date.now(),
+          });
+        }
+        throw new StopResponse();
+      });
+
+      try {
+        startPreemptiveGeneration(activity);
+        const first = activity._preemptiveGeneration;
+        expect(first).toBeDefined();
+
+        await activity.onEndOfTurn(endOfTurn('what is the rate'));
+        await vi.waitFor(() => expect(activity._userTurnCompletedTask?.done).toBe(true), {
+          timeout: TIMEOUT,
+        });
+
+        expect(first!.speechHandle.interrupted).toBe(true);
+        await llm.cancelled.await;
+        await first!.speechHandle.waitForPlayout();
+        expect(
+          session.currentAgent.chatCtx.items.filter(
+            (item) => item.type === 'message' && item.role === 'user',
+          ),
+        ).toHaveLength(0);
+        expect(session.history.items.filter((item) => item.type === 'message')).toHaveLength(0);
+        if (newTurn) {
+          expect(activity._preemptiveGeneration).toBeDefined();
+          expect(activity._preemptiveGeneration).not.toBe(first);
+          expect(activity._preemptiveGeneration!.speechHandle.interrupted).toBe(false);
+        } else {
+          expect(activity._preemptiveGeneration).toBeUndefined();
+        }
+      } finally {
+        llm.release();
+        await session.close().catch(() => {});
+      }
+    },
+  );
+
+  it('preserves the next turn preemptive reply when an older turn raises StopResponse', async () => {
+    const { llm, session, activity } = await startSession();
+    vi.spyOn(session.currentAgent, 'onUserTurnCompleted').mockImplementation(async () => {
+      const handle = SpeechHandle.create();
+      activity._currentSpeech = handle;
+      handle.interrupt();
+      activity.onPreemptiveGeneration({
+        newTranscript: 'can I apply online',
+        transcriptConfidence: 1,
+        startedSpeakingAt: Date.now(),
+      });
+      activity._currentSpeech = undefined;
+      throw new StopResponse();
+    });
+
+    try {
+      startPreemptiveGeneration(activity);
+      const first = activity._preemptiveGeneration;
+      expect(first).toBeDefined();
+
+      await activity.onEndOfTurn(endOfTurn('what is the rate'));
+      await vi.waitFor(() => expect(activity._userTurnCompletedTask?.done).toBe(true), {
+        timeout: TIMEOUT,
+      });
+
+      expect(first!.speechHandle.interrupted).toBe(true);
+      const retry = activity._preemptiveGeneration;
+      expect(retry).toBeDefined();
+      expect(retry!.info.newTranscript).toBe('can I apply online');
+      expect(retry!.speechHandle.interrupted).toBe(false);
+    } finally {
+      llm.release();
+      await session.close().catch(() => {});
+    }
+  });
+
   it('does not hang a handoff after a turn is discarded for uninterruptible speech', async () => {
     const { llm, session, activity } = await startSession();
 

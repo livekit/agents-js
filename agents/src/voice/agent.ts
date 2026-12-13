@@ -366,6 +366,14 @@ export class Agent<UserData = any> {
     return Agent.default.transcriptionNode(this, text, modelSettings);
   }
 
+  /**
+   * Called when a user turn is complete, before the message is sent to the LLM.
+   *
+   * This is a good opportunity to update the chat context or edit the new message. In a pipeline
+   * session, throw {@link StopResponse} to discard this turn. The session cancels any preemptive
+   * reply for the turn and leaves the message out of conversation history. The session may still
+   * emit `userInputTranscribed`.
+   */
   async onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void> {}
 
   async onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void> {
