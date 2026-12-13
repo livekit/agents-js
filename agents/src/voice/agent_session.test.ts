@@ -5,6 +5,8 @@ import { ParticipantKind, type RemoteParticipant } from '@livekit/rtc-node';
 import { describe, expect, it, vi } from 'vitest';
 import { APIConnectionError } from '../_exceptions.js';
 import { type JobContext, runWithJobContext } from '../job.js';
+import { ChatMessage } from '../llm/chat_context.js';
+import { validateChatContextStructure } from '../llm/utils.js';
 import type { STTError } from '../stt/stt.js';
 import { Future } from '../utils.js';
 import { AgentSession, jobLogFileIsExported, resolveRecordingOptions } from './agent_session.js';
@@ -407,5 +409,60 @@ describe('AgentSession STT error tolerance', () => {
     session._onError(sttError());
     expect(internals.closingTask).not.toBeNull();
     await internals.closingTask;
+  });
+});
+
+describe('AgentSession _conversationItemAdded', () => {
+  it('replaces an existing user message in place while preserving its original session timestamp', () => {
+    const session = new AgentSession({ vad: null });
+
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'item_a', role: 'user', content: 'first', createdAt: 1_000 }),
+    );
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'item_b', role: 'user', content: 'second', createdAt: 2_000 }),
+    );
+
+    // Even if agent chatCtx rebuilt item_a with a newer timestamp after item_b,
+    // session history preserves item_a's original timestamp so ordering stays valid.
+    session._conversationItemAdded(
+      ChatMessage.create({
+        id: 'item_a',
+        role: 'user',
+        content: 'first revised',
+        createdAt: 3_000,
+      }),
+      { replaceExistingUserMessage: true },
+    );
+
+    expect(session.history.items.map((item) => item.id)).toEqual(['item_a', 'item_b']);
+    const revised = session.history.getById('item_a') as ChatMessage;
+    expect(revised.content).toEqual(['first revised']);
+    expect(revised.createdAt).toBe(1_000);
+    expect(validateChatContextStructure(session.history)).toMatchObject({ valid: true, errors: 0 });
+  });
+
+  it('does not overwrite existing items when replaceExistingUserMessage is not set or roles differ', () => {
+    const session = new AgentSession({ vad: null });
+
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'multi_1', role: 'user', content: 'part 1', createdAt: 1_000 }),
+    );
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'multi_1', role: 'user', content: 'part 2', createdAt: 1_001 }),
+    );
+    expect(
+      session.history.items.map((item) => (item.type === 'message' ? item.content : [])),
+    ).toEqual([['part 1'], ['part 2']]);
+
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'shared', role: 'assistant', content: 'reply', createdAt: 2_000 }),
+    );
+    session._conversationItemAdded(
+      ChatMessage.create({ id: 'shared', role: 'user', content: 'user text', createdAt: 2_001 }),
+      { replaceExistingUserMessage: true },
+    );
+    expect(session.history.items).toHaveLength(4);
+    expect((session.history.items[2] as ChatMessage).role).toBe('assistant');
   });
 });

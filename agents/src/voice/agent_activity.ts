@@ -2136,18 +2136,35 @@ export class AgentActivity implements RecognitionHooks {
         userMetrics.startedSpeakingAt = turnStartedAt / 1000; // ms -> seconds
       }
 
+      const existingIndex = ev.replacesExisting
+        ? this.agent._chatCtx.indexById(ev.itemId)
+        : undefined;
+      const existing =
+        existingIndex !== undefined ? this.agent._chatCtx.items[existingIndex] : undefined;
+      const canReplace = existing?.type === 'message' && existing.role === 'user';
+      const nonStrings = canReplace
+        ? existing.content.filter((entry) => typeof entry !== 'string')
+        : [];
+      const content = nonStrings.length === 0 ? ev.transcript : [...nonStrings, ev.transcript];
+
       const message = ChatMessage.create({
         role: 'user',
-        content: ev.transcript,
+        content,
         id: ev.itemId,
-        createdAt: turnStartedAt,
+        createdAt: canReplace ? existing.createdAt : turnStartedAt,
         transcriptConfidence: ev.confidence ?? 1,
         metrics: userMetrics,
       });
-      // insert rather than append: this transcript can arrive after the reply that
-      // answered it, and the turn it belongs to began before that reply
-      this.agent._chatCtx.insert(message);
-      this.agentSession._conversationItemAdded(message);
+      if (canReplace && existingIndex !== undefined) {
+        this.agent._chatCtx.items.splice(existingIndex, 1, message);
+      } else {
+        // insert rather than append: this transcript can arrive after the reply that
+        // answered it, and the turn it belongs to began before that reply
+        this.agent._chatCtx.insert(message);
+      }
+      this.agentSession._conversationItemAdded(message, {
+        replaceExistingUserMessage: Boolean(ev.replacesExisting),
+      });
     }
   }
 

@@ -1961,9 +1961,42 @@ export class AgentSession<
   }
 
   /** @internal */
-  _conversationItemAdded(item: ChatMessage | AgentHandoffItem): void {
+  _conversationItemAdded(
+    item: ChatMessage | AgentHandoffItem,
+    options?: { replaceExistingUserMessage?: boolean },
+  ): void {
+    let emittedItem = item;
+    if (options?.replaceExistingUserMessage && item.type === 'message' && item.role === 'user') {
+      const existingIndex = this._chatCtx.indexById(item.id);
+      const existing = existingIndex !== undefined ? this._chatCtx.items[existingIndex] : undefined;
+      if (existingIndex !== undefined && existing?.type === 'message' && existing.role === 'user') {
+        const sessionItem =
+          item.createdAt === existing.createdAt
+            ? item
+            : ChatMessage.create({
+                id: item.id,
+                role: item.role,
+                content: [...item.content],
+                interrupted: item.interrupted,
+                createdAt: existing.createdAt,
+                transcriptConfidence: item.transcriptConfidence,
+                metrics: { ...item.metrics },
+                extra: { ...item.extra },
+              });
+        this._chatCtx.items.splice(existingIndex, 1, sessionItem);
+        emittedItem = sessionItem;
+        this.emit(
+          AgentSessionEventTypes.ConversationItemAdded,
+          createConversationItemAddedEvent(emittedItem),
+        );
+        return;
+      }
+    }
     this._chatCtx.insert(item);
-    this.emit(AgentSessionEventTypes.ConversationItemAdded, createConversationItemAddedEvent(item));
+    this.emit(
+      AgentSessionEventTypes.ConversationItemAdded,
+      createConversationItemAddedEvent(emittedItem),
+    );
   }
 
   /** @internal */

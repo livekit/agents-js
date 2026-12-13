@@ -39,6 +39,7 @@ import {
   type ToolsetContext,
   tool,
 } from '../llm/tool_context.js';
+import { validateChatContextStructure } from '../llm/utils.js';
 import { log } from '../log.js';
 import { type SpeechEvent, SpeechEventType } from '../stt/stt.js';
 import { Event, Future, Task } from '../utils.js';
@@ -1866,12 +1867,19 @@ describe('AgentActivity - realtime user turn timing', () => {
     const proto = AgentActivity.prototype as unknown as Record<string, (...args: never[]) => void>;
     return {
       chatCtx,
-      transcribed: (transcript: string, itemId: string, turnStartedAt?: number) =>
+      agentSession: fakeActivity.agentSession,
+      transcribed: (
+        transcript: string,
+        itemId: string,
+        turnStartedAt?: number,
+        replacesExisting?: boolean,
+      ) =>
         proto.onInputAudioTranscriptionCompleted!.call(fakeActivity, {
           transcript,
           itemId,
           isFinal: true,
           turnStartedAt,
+          ...(replacesExisting ? { replacesExisting: true } : {}),
         } as never),
     };
   }
@@ -1931,6 +1939,49 @@ describe('AgentActivity - realtime user turn timing', () => {
       }
       expect(first.createdAt).toBe(1_000_000);
       expect(second.createdAt).toBe(1_005_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replaces an existing user turn in place only when replacesExisting is set and preserves multipart parts otherwise', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_005_000);
+      const { chatCtx, transcribed } = buildRealtimeActivity();
+
+      transcribed('I need', 'item_1', 1_000_000, true);
+      vi.setSystemTime(1_008_000);
+      transcribed('I need help', 'item_1', 1_002_000, true);
+
+      expect(chatCtx.items).toHaveLength(1);
+      const item = chatCtx.getById('item_1');
+      if (!item || item.type !== 'message') throw new Error('expected a user message');
+      expect(item.content).toEqual(['I need help']);
+      expect(item.createdAt).toBe(1_000_000);
+      expect(validateChatContextStructure(chatCtx)).toMatchObject({ valid: true, errors: 0 });
+
+      // Without replacesExisting (e.g. OpenAI multipart audio items), both parts are preserved.
+      const multipart = buildRealtimeActivity();
+      multipart.transcribed('first part', 'multi_1', 1_000_000);
+      multipart.transcribed('second part', 'multi_1', 1_001_000);
+      expect(
+        multipart.chatCtx.items.map((entry) => (entry.type === 'message' ? entry.content : [])),
+      ).toEqual([['first part'], ['second part']]);
+
+      // Even with replacesExisting, never overwrite a non-user message sharing an ID.
+      const nonUser = buildRealtimeActivity();
+      nonUser.chatCtx.insert(
+        ChatMessage.create({
+          id: 'shared_id',
+          role: 'assistant',
+          content: 'assistant reply',
+          createdAt: 1_000_000,
+        }),
+      );
+      nonUser.transcribed('user text', 'shared_id', 1_001_000, true);
+      expect(nonUser.chatCtx.items).toHaveLength(2);
+      expect((nonUser.chatCtx.items[0] as ChatMessage).role).toBe('assistant');
     } finally {
       vi.useRealTimers();
     }
