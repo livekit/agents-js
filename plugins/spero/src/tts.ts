@@ -353,17 +353,41 @@ async function* fetchSpeechPcmChunks(
 
 type AudioQueue = Pick<AsyncIterableQueue<tts.SynthesizedAudio>, 'closed' | 'put'>;
 
+const notRetryable = (error: APIError): APIError => {
+  const options = { body: error.body, retryable: false };
+  if (error instanceof APIStatusError) {
+    return new APIStatusError({
+      message: error.message,
+      options: { ...options, statusCode: error.statusCode, requestId: error.requestId },
+    });
+  }
+  if (error instanceof APITimeoutError) {
+    return new APITimeoutError({ message: error.message, options });
+  }
+  if (error instanceof APIConnectionError) {
+    return new APIConnectionError({ message: error.message, options });
+  }
+  return new APIError(error.message, options);
+};
+
 class FrameEmitter {
   #queue: AudioQueue;
   #requestId: string;
   #sampleRate: number;
+  #resumeMode: boolean;
   #held?: { frame: AudioFrame; segmentId: string };
   #emittedAny = false;
 
-  constructor(queue: AudioQueue, requestId: string, sampleRate: number) {
+  constructor(
+    queue: AudioQueue,
+    requestId: string,
+    sampleRate: number,
+    options: { resumeMode?: boolean } = {},
+  ) {
     this.#queue = queue;
     this.#requestId = requestId;
     this.#sampleRate = sampleRate;
+    this.#resumeMode = options.resumeMode ?? false;
   }
 
   get emittedAny(): boolean {
@@ -377,28 +401,40 @@ class FrameEmitter {
   ): Promise<boolean> {
     const samplesPerFrame = Math.floor((this.#sampleRate * FRAME_DURATION_MS) / 1000);
     const bytes = new AudioByteStream(this.#sampleRate, NUM_CHANNELS, samplesPerFrame);
-    const hadEmittedBefore = this.#emittedAny;
+    const priorHeld = this.#held;
+    let emittedCurrentChunk = false;
+
+    const pushFrame = (frame: AudioFrame) => {
+      const releasingCurrentChunk = this.#held !== undefined && this.#held !== priorHeld;
+      if (this.#release() && releasingCurrentChunk) {
+        emittedCurrentChunk = true;
+      }
+      this.#held = { frame, segmentId };
+    };
 
     try {
       for await (const chunk of chunks) {
         if (signal.aborted) return false;
         for (const frame of bytes.write(chunk)) {
-          this.#release();
-          this.#held = { frame, segmentId };
+          pushFrame(frame);
         }
       }
     } catch (error) {
       if (signal.aborted) return false;
-      const emittedDuringCall = this.#emittedAny && !hadEmittedBefore;
-      if ((emittedDuringCall || this.#emittedAny) && error instanceof APIError && error.retryable) {
-        throw new APIError(error.message, { body: error.body, retryable: false });
+      // Discard any held frame from this failed attempt while preserving any held frame
+      // from a prior succeeded chunk.
+      if (this.#held !== priorHeld) {
+        this.#held = undefined;
+      }
+      const alreadyEmitted = this.#resumeMode ? emittedCurrentChunk : this.#emittedAny;
+      if (alreadyEmitted && error instanceof APIError && error.retryable) {
+        throw notRetryable(error);
       }
       throw error;
     }
 
     for (const frame of bytes.flush()) {
-      this.#release();
-      this.#held = { frame, segmentId };
+      pushFrame(frame);
     }
     return true;
   }
@@ -407,18 +443,19 @@ class FrameEmitter {
     this.#release(true);
   }
 
-  #release(final = false): void {
-    if (!this.#held) return;
-    if (!this.#queue.closed) {
-      this.#emittedAny = true;
-      this.#queue.put({
-        requestId: this.#requestId,
-        segmentId: this.#held.segmentId,
-        frame: this.#held.frame,
-        final,
-      });
-    }
+  #release(final = false): boolean {
+    const held = this.#held;
+    if (!held) return false;
     this.#held = undefined;
+    if (this.#queue.closed) return false;
+    this.#emittedAny = true;
+    this.#queue.put({
+      requestId: this.#requestId,
+      segmentId: held.segmentId,
+      frame: held.frame,
+      final,
+    });
+    return true;
   }
 }
 
@@ -571,7 +608,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   constructor(ttsInstance: TTS, opts: TTSOptions, connOptions?: APIConnectOptions) {
     super(ttsInstance, connOptions);
     this.#opts = opts;
-    this.#emitter = new FrameEmitter(this.queue, shortuuid(), opts.sampleRate);
+    this.#emitter = new FrameEmitter(this.queue, shortuuid(), opts.sampleRate, {
+      resumeMode: true,
+    });
     this.abortSignal.addEventListener(
       'abort',
       () => {

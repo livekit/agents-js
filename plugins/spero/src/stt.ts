@@ -17,7 +17,7 @@ import {
   shortuuid,
   stt,
 } from '@livekit/agents';
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame } from '@livekit/rtc-node';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket } from 'ws';
 import {
@@ -131,6 +131,24 @@ export function _buildSperoSttWsUrl(opts: STTOptions): string {
   url.searchParams.set('vad_rms', String(opts.vadRms));
   url.searchParams.set('max_turn_s', String(opts.maxTurnInS));
   return url.toString();
+}
+
+function toMonoAudioFrame(frame: AudioFrame): AudioFrame {
+  if (frame.channels <= 1) {
+    return frame;
+  }
+  const channels = frame.channels;
+  const samplesPerChannel = frame.samplesPerChannel;
+  const mono = new Int16Array(samplesPerChannel);
+  for (let i = 0; i < samplesPerChannel; i++) {
+    let sum = 0;
+    const offset = i * channels;
+    for (let ch = 0; ch < channels; ch++) {
+      sum += frame.data[offset + ch]!;
+    }
+    mono[i] = Math.round(sum / channels);
+  }
+  return new AudioFrame(mono, frame.sampleRate, NUM_CHANNELS, samplesPerChannel);
 }
 
 function createWavBuffer(frame: AudioFrame): Buffer {
@@ -500,6 +518,8 @@ export class SpeechStream extends stt.SpeechStream {
         this.#ws.close();
       }
       this.#ws = null;
+      this.#speaking = false;
+      this.#currentTranscript = '';
     }
 
     this.close();
@@ -546,7 +566,8 @@ export class SpeechStream extends stt.SpeechStream {
           flushed = true;
           frames.push(...audioBstream.flush());
         } else {
-          frames.push(...audioBstream.write(data.data));
+          const monoFrame = toMonoAudioFrame(data);
+          frames.push(...audioBstream.write(monoFrame.data));
         }
 
         for (const frame of frames) {
@@ -646,15 +667,25 @@ export class SpeechStream extends stt.SpeechStream {
       });
 
       ws.on('close', (code: number, reason: Buffer) => {
+        const mappedStatus = CLOSE_CODE_TO_HTTP_STATUS[code];
+        const isCleanClientClose =
+          !pendingError &&
+          mappedStatus === undefined &&
+          this.#closingWs &&
+          !this.closed &&
+          !this.abortSignal.aborted;
+
         if (this.#speaking) {
-          if (this.#currentTranscript) {
-            this.#emitTranscript(stt.SpeechEventType.FINAL_TRANSCRIPT, this.#currentTranscript);
-          }
-          if (!this.queue.closed) {
-            this.queue.put({
-              type: stt.SpeechEventType.END_OF_SPEECH,
-              requestId: this.#requestId,
-            });
+          if (isCleanClientClose) {
+            if (this.#currentTranscript) {
+              this.#emitTranscript(stt.SpeechEventType.FINAL_TRANSCRIPT, this.#currentTranscript);
+            }
+            if (!this.queue.closed) {
+              this.queue.put({
+                type: stt.SpeechEventType.END_OF_SPEECH,
+                requestId: this.#requestId,
+              });
+            }
           }
           this.#speaking = false;
           this.#currentTranscript = '';
@@ -674,7 +705,6 @@ export class SpeechStream extends stt.SpeechStream {
           return;
         }
 
-        const mappedStatus = CLOSE_CODE_TO_HTTP_STATUS[code];
         if (mappedStatus !== undefined) {
           settle(
             new APIStatusError({
@@ -685,7 +715,7 @@ export class SpeechStream extends stt.SpeechStream {
           return;
         }
 
-        if (this.#closingWs || this.closed || code === 1000) {
+        if (this.#closingWs || this.closed || this.abortSignal.aborted) {
           settle();
           return;
         }
@@ -703,6 +733,8 @@ export class SpeechStream extends stt.SpeechStream {
       });
 
       ws.on('error', (err: Error) => {
+        this.#speaking = false;
+        this.#currentTranscript = '';
         if (this.closed || this.abortSignal.aborted) {
           settle();
           return;
@@ -721,13 +753,13 @@ export class SpeechStream extends stt.SpeechStream {
     switch (event.type) {
       case 'ready': {
         this.#requestId = event.request_id ?? event.session_id ?? this.#requestId ?? shortuuid();
-        this.markProviderProgress();
         return;
       }
 
       case 'partial': {
         const text = event.text || event.stable || '';
         if (!text) return;
+        this.markProviderProgress();
 
         if (!this.#speaking) {
           this.#speaking = true;
@@ -752,6 +784,7 @@ export class SpeechStream extends stt.SpeechStream {
       case 'final': {
         const text = event.text ?? '';
         if (!this.#speaking && !text) return;
+        this.markProviderProgress();
 
         if (!this.#speaking) {
           this.#speaking = true;
@@ -845,12 +878,13 @@ export class SpeechStream extends stt.SpeechStream {
     const metadata: Record<string, unknown> = {};
     if (extra.turnId !== undefined) metadata.turnId = extra.turnId;
     if (extra.latencyMs !== undefined) metadata.latencyMs = extra.latencyMs;
+    if (extra.audioSeconds !== undefined) metadata.audioSeconds = extra.audioSeconds;
 
     const speechData: stt.SpeechData = {
       language: lang ? normalizeLanguage(lang) : asLanguageCode(''),
       text,
-      startTime: this.startTimeOffset,
-      endTime: this.startTimeOffset + (extra.audioSeconds ?? 0),
+      startTime: 0,
+      endTime: 0,
       confidence: 0,
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     };

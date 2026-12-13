@@ -370,4 +370,174 @@ describe('Spero TTS streaming and synthesize()', () => {
     expect(error).toBeInstanceOf(APIError);
     expect(error).toBeInstanceOf(APITimeoutError);
   });
+
+  it('retries later SynthesizeStream chunks on transient 503 without replaying earlier chunks', async () => {
+    const pcmFirst = makePcmBuffer(960, 11); // 40ms (2 frames) at 24 kHz
+    const pcmSecond = makePcmBuffer(960, 22); // 40ms (2 frames) at 24 kHz
+    let secondAttempts = 0;
+
+    const { baseUrl, requests } = await startTtsServer((req, res) => {
+      const input = String(req.body.input ?? '');
+      if (input.includes('First')) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.end(pcmFirst);
+        return;
+      }
+      secondAttempts++;
+      if (secondAttempts === 1) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'temporarily unavailable' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'audio/pcm' });
+      res.end(pcmSecond);
+    });
+
+    const spero = new TTS({ apiKey: 'test-key', baseUrl });
+    const stream = spero.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 5000 },
+    });
+    stream.pushText('First sentence is long enough to emit. ');
+    stream.pushText('Second sentence is also long enough.');
+    stream.endInput();
+
+    const frames: tts.SynthesizedAudio[] = [];
+    for await (const ev of stream) {
+      if (ev !== tts.SynthesizeStream.END_OF_STREAM) frames.push(ev);
+    }
+
+    expect(requests).toHaveLength(3);
+    expect(secondAttempts).toBe(2);
+    expect(frames).toHaveLength(4);
+    expect(frames[0]!.frame.data[0]).toBe(11);
+    expect(frames[1]!.frame.data[0]).toBe(11);
+    expect(frames[2]!.frame.data[0]).toBe(22);
+    expect(frames[3]!.frame.data[0]).toBe(22);
+    expect(frames.slice(0, -1).every((f) => f.final === false)).toBe(true);
+    expect(frames[3]!.final).toBe(true);
+  });
+
+  it('discards held frame from failed chunk attempt while preserving prior chunk held frame in resume mode', async () => {
+    const pcmFirst = makePcmBuffer(480, 11); // 1 frame (20ms) held at end of chunk 1
+    const pcmBadChunk = makePcmBuffer(480, 99); // 1 frame (20ms) held before chunk 2 drops
+    const pcmSecond = makePcmBuffer(960, 22); // 2 frames (40ms) on chunk 2 retry
+    let secondAttempts = 0;
+
+    const { baseUrl, requests } = await startTtsServer((req, res) => {
+      const input = String(req.body.input ?? '');
+      if (input.includes('First')) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.end(pcmFirst);
+        return;
+      }
+      secondAttempts++;
+      if (secondAttempts === 1) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.write(pcmBadChunk, () => {
+          setTimeout(() => res.destroy(), 10);
+        });
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'audio/pcm' });
+      res.end(pcmSecond);
+    });
+
+    const spero = new TTS({ apiKey: 'test-key', baseUrl });
+    const stream = spero.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 5000 },
+    });
+    stream.pushText('First sentence is long enough to emit. ');
+    stream.pushText('Second sentence is also long enough.');
+    stream.endInput();
+
+    const frames: tts.SynthesizedAudio[] = [];
+    for await (const ev of stream) {
+      if (ev !== tts.SynthesizeStream.END_OF_STREAM) frames.push(ev);
+    }
+
+    expect(requests).toHaveLength(3);
+    expect(frames).toHaveLength(3);
+    expect(frames.map((f) => f.frame.data[0])).toEqual([11, 22, 22]);
+    expect(frames.map((f) => f.final)).toEqual([false, false, true]);
+  });
+
+  it('does not retry a later SynthesizeStream chunk once its own frames reached output', async () => {
+    const pcmFirst = makePcmBuffer(960, 11);
+    const pcmBadChunk = makePcmBuffer(960, 99); // 2 frames -> first 99 frame reaches output
+    let secondAttempts = 0;
+
+    const { baseUrl, requests } = await startTtsServer((req, res) => {
+      const input = String(req.body.input ?? '');
+      if (input.includes('First')) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.end(pcmFirst);
+        return;
+      }
+      secondAttempts++;
+      res.writeHead(200, { 'content-type': 'audio/pcm' });
+      res.write(pcmBadChunk, () => {
+        setTimeout(() => res.destroy(), 10);
+      });
+    });
+
+    const spero = new TTS({ apiKey: 'test-key', baseUrl });
+    const errPromise = once(spero, 'error') as Promise<Parameters<tts.TTSCallbacks['error']>>;
+    const stream = spero.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 5000 },
+    });
+    stream.pushText('First sentence is long enough to emit. ');
+    stream.pushText('Second sentence is also long enough.');
+    stream.endInput();
+
+    const frames: tts.SynthesizedAudio[] = [];
+    for await (const ev of stream) {
+      if (ev !== tts.SynthesizeStream.END_OF_STREAM) frames.push(ev);
+    }
+    const [{ error }] = await errPromise;
+
+    expect(requests).toHaveLength(2);
+    expect(secondAttempts).toBe(1);
+    expect(error).toBeInstanceOf(APIError);
+    expect((error as APIError).retryable).toBe(false);
+    expect(frames.map((f) => f.frame.data[0])).toEqual([11, 11, 99]);
+  });
+
+  it('keeps stream-wide replay guard for ChunkedStream when a later chunk fails with 503', async () => {
+    const pcmFirst = makePcmBuffer(960, 11);
+    let secondAttempts = 0;
+
+    const { baseUrl, requests } = await startTtsServer((req, res) => {
+      const input = String(req.body.input ?? '');
+      if (input.startsWith('A')) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.end(pcmFirst);
+        return;
+      }
+      secondAttempts++;
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'temporarily unavailable' }));
+    });
+
+    const spero = new TTS({ apiKey: 'test-key', baseUrl });
+    const errPromise = once(spero, 'error') as Promise<Parameters<tts.TTSCallbacks['error']>>;
+    const longText = `${'A'.repeat(500)}.\n\n${'B'.repeat(500)}.`;
+    const stream = spero.synthesize(longText, {
+      maxRetry: 1,
+      retryIntervalMs: 0,
+      timeoutMs: 5000,
+    });
+
+    const frames: tts.SynthesizedAudio[] = [];
+    for await (const ev of stream) {
+      frames.push(ev);
+    }
+    const [{ error }] = await errPromise;
+
+    expect(requests).toHaveLength(2);
+    expect(secondAttempts).toBe(1);
+    expect(error).toBeInstanceOf(APIStatusError);
+    expect((error as APIStatusError).statusCode).toBe(503);
+    expect((error as APIStatusError).retryable).toBe(false);
+    expect(frames.length).toBeGreaterThan(0);
+  });
 });
