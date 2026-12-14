@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { ChatContext } from '../llm/chat_context.js';
 import {
   type GenerationCreatedEvent,
+  type InputTranscriptionCompleted,
   type RealtimeCapabilities,
   RealtimeModel,
   type RealtimeModelError,
@@ -44,6 +45,7 @@ class FakeRealtimeSession extends RealtimeSession {
   private _tools = ToolContext.empty();
   instructions?: string;
   closed = false;
+  closingTranscript?: InputTranscriptionCompleted;
 
   get chatCtx(): ChatContext {
     return this._chatCtx;
@@ -70,6 +72,9 @@ class FakeRealtimeSession extends RealtimeSession {
   async interrupt(): Promise<void> {}
   async truncate(): Promise<void> {}
   override async close(): Promise<void> {
+    if (this.closingTranscript) {
+      this.emit('input_audio_transcription_completed', this.closingTranscript);
+    }
     this.closed = true;
     await super.close();
   }
@@ -92,7 +97,55 @@ class FakeRealtimeModel extends RealtimeModel {
   async close(): Promise<void> {}
 }
 
-describe('RealtimeModelFallbackAdapter in an AgentSession', () => {
+function userLines(chatCtx: ChatContext): (string | undefined)[] {
+  return chatCtx.items
+    .filter((item) => item.type === 'message' && item.role === 'user')
+    .map((item) => item.textContent);
+}
+
+describe('Realtime models in an AgentSession', () => {
+  it('keeps a turn still open when the session closes in the history', async () => {
+    const model = new FakeRealtimeModel('primary');
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    model.sessions[0]!.closingTranscript = {
+      itemId: 'item_open_at_close',
+      transcript: 'thank you, take care',
+      isFinal: true,
+    };
+
+    await session.close();
+
+    expect(userLines(session.history)).toEqual(['thank you, take care']);
+  });
+
+  it('replays a turn finalized while swapping into the next model', async () => {
+    const primary = new FakeRealtimeModel('primary');
+    const backup = new FakeRealtimeModel('backup');
+    const adapter = new RealtimeModelFallbackAdapter({ models: [primary, backup] });
+    const session = new AgentSession({
+      llm: adapter,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    primary.sessions[0]!.closingTranscript = {
+      itemId: 'item_open_at_swap',
+      transcript: 'thank you, take care',
+      isFinal: true,
+    };
+
+    await adapter.restartSession({ switchModel: true });
+
+    expect(userLines(session.history)).toEqual(['thank you, take care']);
+    expect(userLines(backup.sessions[0]!.chatCtx)).toEqual(['thank you, take care']);
+    await session.close();
+  });
+
   it('binds the AgentSession, fails over without closing the session, and unbinds on close', async () => {
     const primary = new FakeRealtimeModel('primary');
     const backup = new FakeRealtimeModel('backup');
