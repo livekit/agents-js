@@ -879,6 +879,11 @@ export class AgentSession<
     return this._output;
   }
 
+  /** The speech currently playing for this session, if any. */
+  get currentSpeech(): SpeechHandle | undefined {
+    return this.activity?.currentSpeech;
+  }
+
   get userData(): UserData {
     if (this._userData === undefined) {
       throw new Error('Voice agent userData is not set');

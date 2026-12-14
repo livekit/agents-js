@@ -472,4 +472,46 @@ describe('Google Realtime dropped connections', () => {
 
     expect(reply._done).toBe(true);
   });
+
+  it('restarts the Live connection after an avatar decode error', async () => {
+    const { sockets, connect } = fakeServer(['live', 'live']);
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      avatarConfig: { avatarName: 'Kira' },
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 2, retryIntervalMs: 0 },
+    });
+    session = model.session();
+    session.on('error', () => {});
+    const internals = session as unknown as { onAvatarDecoderError(error: Error): void };
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    internals.onAvatarDecoderError(new Error('decode failed'));
+
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+  });
+
+  it('stops a stream that never decodes at the retry limit', async () => {
+    const { sockets, connect } = fakeServer(['live', 'live', 'live']);
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      avatarConfig: { avatarName: 'Kira' },
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 2, retryIntervalMs: 0 },
+    });
+    session = model.session();
+    const errors: llm.RealtimeModelError[] = [];
+    session.on('error', (error: llm.RealtimeModelError) => errors.push(error));
+    const internals = session as unknown as { onAvatarDecoderError(error: Error): void };
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await vi.waitFor(() => expect(sockets).toHaveLength(attempt + 1));
+      internals.onAvatarDecoderError(new Error(`decode failed ${attempt + 1}`));
+    }
+
+    await vi.waitFor(() => expect(errors).toHaveLength(3));
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(errors.map((error) => error.recoverable)).toEqual([true, true, false]);
+  });
 });

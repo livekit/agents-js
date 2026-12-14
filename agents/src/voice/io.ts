@@ -135,32 +135,58 @@ export abstract class AudioOutput extends EventEmitter {
   private _capturing: boolean = false;
   private playbackFinishedCount: number = 0;
   private playbackSegmentsCount: number = 0;
+  private attached = false;
   private lastPlaybackEvent: PlaybackFinishedEvent = {
     playbackPosition: 0,
     interrupted: false,
   };
   protected logger = log();
   protected readonly capabilities: AudioOutputCapabilities;
+  protected _nextInChain?: AudioOutput;
+  private onNextPlaybackStarted = (ev: PlaybackStartedEvent) => this.forwardNextPlaybackStarted(ev);
+  private onNextPlaybackFinished = (ev: PlaybackFinishedEvent) =>
+    this.forwardNextPlaybackFinished(ev);
+  private onNextPlaybackProgressed = (ev: PlaybackProgressedEvent) =>
+    this.forwardNextPlaybackProgressed(ev);
 
   constructor(
     public sampleRate?: number,
-    protected readonly nextInChain?: AudioOutput,
+    nextInChain?: AudioOutput,
     capabilities: AudioOutputCapabilities = { pause: false },
   ) {
     super();
     this.capabilities = capabilities;
 
-    if (this.nextInChain) {
-      this.nextInChain.on(AudioOutput.EVENT_PLAYBACK_STARTED, (ev: PlaybackStartedEvent) =>
-        this.onPlaybackStarted(ev.createdAt),
-      );
-      this.nextInChain.on(AudioOutput.EVENT_PLAYBACK_FINISHED, (ev: PlaybackFinishedEvent) =>
-        this.onPlaybackFinished(ev),
-      );
-      this.nextInChain.on(AudioOutput.EVENT_PLAYBACK_PROGRESSED, (ev: PlaybackProgressedEvent) =>
-        this.onPlaybackProgressed(ev),
-      );
-    }
+    this._nextInChain = nextInChain;
+    this.attachNextListeners(nextInChain);
+  }
+
+  get nextInChain(): AudioOutput | undefined {
+    return this._nextInChain;
+  }
+
+  protected forwardNextPlaybackStarted(ev: PlaybackStartedEvent): void {
+    this.onPlaybackStarted(ev.createdAt);
+  }
+
+  protected forwardNextPlaybackFinished(ev: PlaybackFinishedEvent): void {
+    this.onPlaybackFinished(ev);
+  }
+
+  protected forwardNextPlaybackProgressed(ev: PlaybackProgressedEvent): void {
+    this.onPlaybackProgressed(ev);
+  }
+
+  protected attachNextListeners(next: AudioOutput | undefined): void {
+    next?.on(AudioOutput.EVENT_PLAYBACK_STARTED, this.onNextPlaybackStarted);
+    next?.on(AudioOutput.EVENT_PLAYBACK_FINISHED, this.onNextPlaybackFinished);
+    next?.on(AudioOutput.EVENT_PLAYBACK_PROGRESSED, this.onNextPlaybackProgressed);
+  }
+
+  protected detachNextListeners(next: AudioOutput | undefined): void {
+    next?.off(AudioOutput.EVENT_PLAYBACK_STARTED, this.onNextPlaybackStarted);
+    next?.off(AudioOutput.EVENT_PLAYBACK_FINISHED, this.onNextPlaybackFinished);
+    next?.off(AudioOutput.EVENT_PLAYBACK_PROGRESSED, this.onNextPlaybackProgressed);
   }
 
   /**
@@ -281,12 +307,14 @@ export abstract class AudioOutput extends EventEmitter {
   abstract clearBuffer(): void;
 
   onAttached(): void {
+    this.attached = true;
     if (this.nextInChain) {
       this.nextInChain.onAttached();
     }
   }
 
   onDetached(): void {
+    this.attached = false;
     if (this.nextInChain) {
       this.nextInChain.onDetached();
     }
@@ -308,6 +336,30 @@ export abstract class AudioOutput extends EventEmitter {
     if (this.nextInChain) {
       this.nextInChain.resume();
     }
+  }
+
+  /** Replace the leaf below this wrapper, preserving the wrapper itself. @internal */
+  _replaceAudioTail(sink: AudioOutput): boolean {
+    const next = this._nextInChain;
+    if (!next) return false;
+    if (next._replaceAudioTail(sink)) return true;
+
+    if (next.pendingPlayoutSegments > 0) {
+      if (this.pendingPlayoutSegments > 0) this.flush();
+      next.clearBuffer();
+      // Some sinks report their interrupted finish asynchronously. Detaching them below means
+      // that late event can no longer settle this wrapper, so close its open segment here.
+      if (this.pendingPlayoutSegments > 0) {
+        this.onPlaybackFinished({ playbackPosition: 0, interrupted: true });
+      }
+      this.abandonOpenSegment();
+    }
+    this.detachNextListeners(next);
+    if (this.attached) next.onDetached();
+    this._nextInChain = sink;
+    this.attachNextListeners(sink);
+    if (this.attached) sink.onAttached();
+    return true;
   }
 }
 
@@ -499,6 +551,11 @@ export class AgentOutput {
     if (this._audioSink) {
       this._audioSink.onAttached();
     }
+  }
+
+  /** Replace the leaf audio sink while preserving wrappers such as recorders. */
+  replaceAudioTail(sink: AudioOutput): void {
+    if (!this._audioSink?._replaceAudioTail(sink)) this.audio = sink;
   }
 
   get transcription(): TextOutput | null {

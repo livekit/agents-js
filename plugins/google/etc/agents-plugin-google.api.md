@@ -130,6 +130,43 @@ export interface AIPlatformLLMOptions {
 // @public (undocumented)
 export type ApiVersion = 'v1' | 'v1beta1';
 
+// Warning: (ae-forgotten-export) The symbol "AvatarSession_2" needs to be exported by the entry point index.d.ts
+//
+// @public
+class AvatarSession_3 extends AvatarSession_2 {
+    constructor(model: RealtimeModel_4, options?: {
+        videoQueueSizeMs?: number;
+    });
+    // (undocumented)
+    aclose(): Promise<void>;
+    // (undocumented)
+    get avatarIdentity(): string;
+    // @internal (undocumented)
+    _discardQueuedSpeech(): void;
+    // @internal (undocumented)
+    _flushLocalResampler(): void;
+    // @internal (undocumented)
+    _onModelSessionOpened(): void;
+    // @internal (undocumented)
+    _onModelSessionsClosed(): void;
+    // @internal (undocumented)
+    _onStreamStarted(): void;
+    // (undocumented)
+    get provider(): string;
+    // @internal (undocumented)
+    _pushFrame(frame: VideoFrame_2 | AudioFrame): void;
+    // @internal (undocumented)
+    _pushLocalAudio(frame: AudioFrame): void;
+    // @internal (undocumented)
+    _setAudioMuted(muted: boolean): void;
+    // @internal (undocumented)
+    _setOutputDetached(detached: boolean): void;
+    // Warning: (ae-forgotten-export) The symbol "AgentSession" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    start(agentSession: AgentSession, room: Room): Promise<void>;
+}
+
 declare namespace beta {
     export {
         STT_3 as GeminiSTT,
@@ -482,6 +519,7 @@ declare namespace realtime {
         ClientEvents,
         LiveAPIModels,
         Voice_2 as Voice,
+        AvatarSession_3 as AvatarSession,
         RealtimeModel_4 as RealtimeModel,
         Behavior,
         FunctionResponseScheduling
@@ -525,7 +563,10 @@ class RealtimeModel_4 extends llm.RealtimeModel {
         thinkingConfig?: types.ThinkingConfig;
         toolBehavior?: types.Behavior;
         toolResponseScheduling?: types.FunctionResponseScheduling;
+        avatarConfig?: types.AvatarConfig;
     });
+    // @internal (undocumented)
+    _avatarSession?: AvatarSession_3;
     close(): Promise<void>;
     // (undocumented)
     label(): string;
@@ -724,7 +765,7 @@ type Voice_2 = 'Achernar' | 'Achird' | 'Algenib' | 'Algieba' | 'Alnilam' | 'Aoed
 // Warnings were encountered during analysis:
 //
 // src/aiplatform_llm.ts:176:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
-// src/realtime/realtime_api.ts:379:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_api.ts:392:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { LiveServerContent, UsageMetadata } from '@google/genai';
-import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
+import { Behavior, FunctionResponseScheduling, Modality, ThinkingLevel } from '@google/genai';
 import { llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -112,6 +112,46 @@ describe('Google Realtime model API compatibility', () => {
 
     expect(model.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     vi.unstubAllEnvs();
+  });
+});
+
+describe('Gemini Live Avatar configuration', () => {
+  it('passes avatarConfig to the connect config and defaults to VIDEO', async () => {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      avatarConfig: { avatarName: 'Kira' },
+    });
+    const session = model.session();
+    closeActiveSession.mockRestore();
+
+    const config = (
+      session as unknown as { buildConnectConfig(): { avatarConfig?: unknown } }
+    ).buildConnectConfig();
+    expect(model.capabilities.audioOutput).toBe(true);
+    expect(model._options.responseModalities).toEqual([Modality.VIDEO]);
+    expect(config.avatarConfig).toEqual({ avatarName: 'Kira' });
+    await session.close();
+  });
+
+  it('requires avatarConfig and VIDEO to be set together', () => {
+    expect(
+      () =>
+        new RealtimeModel({
+          apiKey: 'fake-key',
+          avatarConfig: { avatarName: 'Kira' },
+          modalities: [Modality.AUDIO],
+        }),
+    ).toThrow('avatarConfig requires the VIDEO modality');
+    expect(() => new RealtimeModel({ apiKey: 'fake-key', modalities: [Modality.VIDEO] })).toThrow(
+      'the VIDEO modality requires avatarConfig',
+    );
   });
 });
 
