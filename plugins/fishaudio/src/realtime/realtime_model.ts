@@ -463,6 +463,14 @@ export class RealtimeSession extends realtime.RealtimeSession {
     super.handleResponseContentPartAdded(event);
   }
 
+  protected override handleResponseContentPartDone(
+    event: realtime.ResponseContentPartDoneEvent,
+  ): void {
+    if (this.defer(event.response_id, (held) => this.handleResponseContentPartDone(held), event))
+      return;
+    super.handleResponseContentPartDone(event);
+  }
+
   protected override handleResponseTextDelta(event: realtime.ResponseTextDeltaEvent): void {
     if (this.defer(event.response_id, (held) => this.handleResponseTextDelta(held), event)) return;
     super.handleResponseTextDelta(event);
@@ -482,6 +490,17 @@ export class RealtimeSession extends realtime.RealtimeSession {
       return;
     }
     super.handleResponseAudioTranscriptDelta(event);
+  }
+
+  protected override handleResponseAudioTranscriptDone(
+    event: realtime.ResponseAudioTranscriptDoneEvent,
+  ): void {
+    if (
+      this.defer(event.response_id, (held) => this.handleResponseAudioTranscriptDone(held), event)
+    ) {
+      return;
+    }
+    super.handleResponseAudioTranscriptDone(event);
   }
 
   protected override handleResponseAudioDelta(event: realtime.ResponseAudioDeltaEvent): void {
@@ -525,22 +544,23 @@ export class RealtimeSession extends realtime.RealtimeSession {
       return;
     }
     if (responseId) this.skipsToolWait.delete(responseId);
+    // a stray response.done (one can arrive around an interruption) must not end the response
+    // being spoken: the base handler closes the current generation without checking its ID
+    if (responseId !== this.activeResponseId) return;
     try {
       super.handleResponseDone(event);
     } finally {
-      if (responseId === this.activeResponseId) {
-        this.activeResponseId = undefined;
-        if (event.response.status === 'cancelled') {
-          this.cutItemIds = new Set(this.activeItemIds);
-        } else if (event.response.status === 'completed') {
-          for (const itemId of this.unheardItemIds) {
-            if (this.activeItemIds.has(itemId)) this.deleteItem(itemId);
-          }
+      this.activeResponseId = undefined;
+      if (event.response.status === 'cancelled') {
+        this.cutItemIds = new Set(this.activeItemIds);
+      } else if (event.response.status === 'completed') {
+        for (const itemId of this.unheardItemIds) {
+          if (this.activeItemIds.has(itemId)) this.deleteItem(itemId);
         }
-        this.activeItemIds.clear();
-        this.unheardItemIds.clear();
-        this.replayDeferred();
       }
+      this.activeItemIds.clear();
+      this.unheardItemIds.clear();
+      this.replayDeferred();
     }
   }
 }

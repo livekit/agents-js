@@ -48,6 +48,14 @@ class TestSession extends RealtimeSession {
       case 'response.output_audio.delta':
         this.handleResponseAudioDelta(serverEvent as realtime.ResponseAudioDeltaEvent);
         break;
+      case 'response.output_audio_transcript.done':
+        this.handleResponseAudioTranscriptDone(
+          serverEvent as realtime.ResponseAudioTranscriptDoneEvent,
+        );
+        break;
+      case 'response.content_part.done':
+        this.handleResponseContentPartDone(serverEvent as realtime.ResponseContentPartDoneEvent);
+        break;
       case 'response.output_item.done':
         this.handleResponseOutputItemDone(serverEvent as realtime.ResponseOutputItemDoneEvent);
         break;
@@ -635,18 +643,25 @@ describe('Fish Audio realtime', () => {
     expect(created.map((event) => event.responseId)).toEqual(['resp_1', 'resp_2']);
   });
 
-  it('stray response done does not end the reply being spoken', () => {
+  it('stray response done does not end the reply being spoken', async () => {
     const target = session();
     const created = generations(target);
-    replyEvents('resp_1', 'item_1')
-      .slice(0, 3)
-      .forEach((event) => target.event(event));
+    const first = replyEvents('resp_1', 'item_1');
+    first.slice(0, 3).forEach((event) => target.event(event));
     replyEvents('resp_2', 'item_2')
       .slice(0, 3)
       .forEach((event) => target.event(event));
     target.event(responseDone('resp_old', 'cancelled'));
     expect(created).toHaveLength(1);
     expect(state(target).activeResponseId).toBe('resp_1');
+    expect(state(target).currentGeneration).toBeDefined();
+
+    // the reply being spoken keeps streaming after the stray completion
+    target.event(first[2]);
+    first.slice(3).forEach((event) => target.event(event));
+    const [deliveredMessage] = await streamValues(created[0]!.messageStream);
+    expect(deliveredMessage!.messageId).toBe('item_1');
+    expect(await streamValues(deliveredMessage!.audioStream)).toHaveLength(2);
   });
 
   it('tool reply held before the user spoke still waits for the result', () => {
@@ -826,6 +841,43 @@ describe('Fish Audio realtime', () => {
     expect(
       (state(target).deferredEvents.at(-1)?.event as realtime.ResponseTextDeltaEvent).delta,
     ).toBe('sunny');
+  });
+
+  it('end of the transcript and parts of a held reply is held too', () => {
+    const target = session();
+    const created = generations(target);
+    toolResponse(target, 'call_0532b63ae73d4a468bb2527320e72d0b');
+    replyEvents('resp_2', 'item_held')
+      .slice(0, 3)
+      .forEach((event) => target.event(event));
+    const ends = [
+      {
+        type: 'response.output_audio_transcript.done',
+        event_id: 'evt',
+        response_id: 'resp_2',
+        item_id: 'item_held',
+        output_index: 0,
+        content_index: 0,
+        transcript: 'sunny',
+      },
+      {
+        type: 'response.content_part.done',
+        event_id: 'evt',
+        response_id: 'resp_2',
+        item_id: 'item_held',
+        output_index: 0,
+        content_index: 0,
+        part: { type: 'text', text: 'sunny' },
+      },
+    ];
+    // nothing is being spoken, so the base handlers would throw on these
+    ends.forEach((event) => expect(() => target.event(event)).not.toThrow());
+    expect(created.map((event) => event.responseId)).toEqual(['resp_1']);
+    expect(
+      state(target)
+        .deferredEvents.slice(-2)
+        .map(({ event }) => event),
+    ).toEqual(ends);
   });
 
   it('generate reply of a held reply the server cancels ends', async () => {

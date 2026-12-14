@@ -2008,7 +2008,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseContentPartDone(event: api_proto.ResponseContentPartDoneEvent): void {
+  protected handleResponseContentPartDone(event: api_proto.ResponseContentPartDoneEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;
 
     if (!event.part) {
@@ -2119,7 +2119,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     );
   }
 
-  private handleResponseAudioTranscriptDone(
+  protected handleResponseAudioTranscriptDone(
     _event: api_proto.ResponseAudioTranscriptDoneEvent,
   ): void {
     if (this.currentGeneration instanceof DiscardedGeneration) return;

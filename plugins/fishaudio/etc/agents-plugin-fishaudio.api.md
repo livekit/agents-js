@@ -129,7 +129,11 @@ class RealtimeSession_2 extends realtime_2.RealtimeSession {
     // (undocumented)
     protected handleResponseAudioTranscriptDelta(event: realtime_2.ResponseAudioTranscriptDeltaEvent): void;
     // (undocumented)
+    protected handleResponseAudioTranscriptDone(event: realtime_2.ResponseAudioTranscriptDoneEvent): void;
+    // (undocumented)
     protected handleResponseContentPartAdded(event: realtime_2.ResponseContentPartAddedEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartDone(event: realtime_2.ResponseContentPartDoneEvent): void;
     // (undocumented)
     protected handleResponseCreated(event: realtime_2.ResponseCreatedEvent): void;
     // (undocumented)
