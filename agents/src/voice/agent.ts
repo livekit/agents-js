@@ -28,6 +28,7 @@ import {
   ToolError,
   toToolContext,
 } from '../llm/index.js';
+import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
 import { log } from '../log.js';
 import type { STT, SpeechEvent } from '../stt/index.js';
 import { StreamAdapter as STTStreamAdapter } from '../stt/index.js';
@@ -290,7 +291,9 @@ export class Agent<UserData = any> {
 
   /** The running duplex provider session, for provider-specific APIs. */
   get duplexSession(): DuplexSession {
-    const session = this.getActivityOrThrow().realtimeLLMSession;
+    let session = this.getActivityOrThrow().realtimeLLMSession;
+    // behind a RealtimeModelFallbackAdapter, follow whichever child is active
+    if (session instanceof RealtimeFallbackSession) session = session._active;
     if (!(session instanceof DuplexRealtimeSession)) {
       throw new Error('no duplex session, this agent is not running a DuplexModel');
     }

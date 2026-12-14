@@ -55,7 +55,10 @@ import {
   toToolContext,
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
-import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
+import {
+  RealtimeFallbackSession,
+  RealtimeModelFallbackAdapter,
+} from '../llm/realtime_fallback_adapter.js';
 import { isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
 import { exceptionLogFields } from '../log_core.js';
@@ -747,7 +750,11 @@ export class AgentActivity implements RecognitionHooks {
 
     // a duplex model has no text modality, and the adapter resolves each reply from the audio
     // the model produces; without audio a text simulation would only time out on turn one
-    if (this.agentSession._textOnly && this.llm instanceof DuplexRealtimeAdapter) {
+    const duplexOnly =
+      this.llm instanceof DuplexRealtimeAdapter ||
+      (this.llm instanceof RealtimeModelFallbackAdapter &&
+        this.llm.models.every((model) => model instanceof DuplexRealtimeAdapter));
+    if (this.agentSession._textOnly && duplexOnly) {
       throw new Error(
         'a DuplexModel speaks only through audio, so it cannot run under a text simulation; run `lk agent simulate audio` instead',
       );

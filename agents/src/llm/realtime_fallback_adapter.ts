@@ -7,6 +7,8 @@ import { EventEmitter } from 'events';
 import { Task } from '../utils.js';
 import type { AgentSession } from '../voice/agent_session.js';
 import type { ChatContext } from './chat_context.js';
+import { DuplexModel } from './duplex.js';
+import { DuplexRealtimeAdapter } from './duplex_adapter.js';
 import {
   type GenerationCreatedEvent,
   type RealtimeCapabilities,
@@ -29,8 +31,10 @@ export interface RealtimeModelFallbackAdapterOptions {
   /**
    * Ordered realtime models; the first is the primary, the rest are fallbacks. All of them must
    * agree on the `audioOutput`, `turnDetection` and `supportsOverlappingSpeech` capabilities.
+   * A `DuplexModel` (such as GPT-Live) is wrapped in a `DuplexRealtimeAdapter`, as `AgentSession`
+   * does, so full-duplex models can fall back to each other.
    */
-  models: RealtimeModel[];
+  models: Array<RealtimeModel | DuplexModel>;
   /**
    * Milliseconds a failed model stays unavailable before it can be preferred again.
    * Defaults to 10000.
@@ -57,6 +61,14 @@ const HARD_CAPABILITIES = [
  * Capabilities exposed on the adapter as the conservative AND across models; the active model's
  * exact value is available per session through {@link RealtimeFallbackSession.capabilities}.
  */
+/**
+ * How long a swap waits for the old session to close before bringing up the next one. The wait
+ * lets a transcript the old child flushes on close reach the replayed chat context; past it the
+ * close finishes in the background, since a provider can take seconds to close gracefully
+ * (GPT-Live waits up to 5 s for `session.close`) and the caller would hear that as dead air.
+ */
+const SWAP_CLOSE_WAIT_MS = 500;
+
 const SOFT_CAPABILITIES = [
   'messageTruncation',
   'userTranscription',
@@ -150,11 +162,14 @@ export class RealtimeModelFallbackAdapter extends RealtimeModel {
     if (!options.models || options.models.length < 1) {
       throw new Error('at least one RealtimeModel instance must be provided.');
     }
-    super(mergeCapabilities(options.models));
-    this.models = options.models;
+    const models = options.models.map((model) =>
+      model instanceof DuplexModel ? new DuplexRealtimeAdapter(model) : model,
+    );
+    super(mergeCapabilities(models));
+    this.models = models;
     this.cooldown = options.cooldown ?? 10_000;
     this.regenerateOnSwap = options.regenerateOnSwap ?? true;
-    this._activeInstance = options.models[0]!;
+    this._activeInstance = models[0]!;
   }
 
   /** The model of the instance currently serving sessions, matching `FallbackAdapter`. */
@@ -267,6 +282,8 @@ export class RealtimeFallbackSession extends RealtimeSession {
   private swapping = false;
   private closed = false;
   private readonly closedChildren = new WeakSet<RealtimeSession>();
+  // old children still closing in the background after a swap
+  private readonly pendingCloses = new Set<Promise<void>>();
   // fatal errors a child reported while a swap was still bringing it up
   private readonly startupFailures = new WeakMap<RealtimeSession, Error>();
 
@@ -362,6 +379,32 @@ export class RealtimeFallbackSession extends RealtimeSession {
       child.off('metrics_collected', metricsForwarder);
       child.off('input_audio_transcription_completed', transcriptForwarder);
       child.off('error', ignoreError);
+    }
+  }
+
+  /**
+   * Close `child`, but wait at most {@link SWAP_CLOSE_WAIT_MS}; the rest of the close runs in
+   * the background and is awaited by {@link RealtimeFallbackSession.close}.
+   */
+  private async closeChildBounded(child: RealtimeSession): Promise<void> {
+    const closing = this.closeChild(child).catch((error: unknown) => {
+      this.logger.debug({ error }, 'failed to close the old realtime session');
+    });
+    this.pendingCloses.add(closing);
+    void closing.finally(() => this.pendingCloses.delete(closing));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await Promise.race([
+      closing.then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), SWAP_CLOSE_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) {
+      this.logger.debug(
+        { waitMs: SWAP_CLOSE_WAIT_MS },
+        'old realtime session still closing, continuing the swap',
+      );
     }
   }
 
@@ -479,11 +522,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
       let failure: Error | undefined;
       this.swapping = true;
       try {
-        try {
-          await this.closeChild(this.active);
-        } catch (error) {
-          this.logger.debug({ error }, 'failed to close the old realtime session');
-        }
+        await this.closeChildBounded(this.active);
         if (signal?.aborted || this.closed) return;
 
         // snapshot after the close, so a transcript the old child flushed is replayed too
@@ -666,6 +705,7 @@ export class RealtimeFallbackSession extends RealtimeSession {
     }
     try {
       await this.closeChild(this.active);
+      await Promise.all(this.pendingCloses);
     } finally {
       await super.close();
     }
