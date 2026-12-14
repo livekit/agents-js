@@ -16,7 +16,7 @@ import { type IncomingMessage, type ServerResponse, createServer } from 'node:ht
 import { type AddressInfo, type Socket, createServer as createTcpServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { TTS, type TTSOptions, _toVartaloopBody } from './tts.js';
+import { TTS, type TTSOptions, _hasSpeech, _toVartaloopBody } from './tts.js';
 
 const hasVartaloopConfig = Boolean(process.env.VARTALOOP_API_KEY && process.env.OPENAI_API_KEY);
 
@@ -348,6 +348,23 @@ describe('Vartaloop streaming pool', () => {
     }
   });
 
+  it('never sends a closing tag on its own', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveVartaloop(wss);
+
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL, voice: 'hx_bela' });
+    try {
+      // the default tokenizer cuts `</warm>` off after the full stop
+      expect(
+        await synthesizeTurn(vartaloop, ['<warm> Welcome to our hotel. </warm>']),
+      ).not.toHaveLength(0);
+      expect(server.utterances.map((u) => u.text)).toEqual(['<warm> Welcome to our hotel.']);
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
   it('applies updateOptions to the next utterance without reconnecting', async () => {
     const { wss, baseURL } = await startWebSocketServer();
     const server = serveVartaloop(wss);
@@ -438,6 +455,39 @@ describe('Vartaloop options', () => {
       );
       expect(() => vartaloop.updateOptions({ sampleRate: 24000 })).toThrow(/sampleRate/);
     }
+  });
+
+  it('refuses a sampleRate change on a stream, whose audio is framed at the TTS rate', async () => {
+    const vartaloop = new TTS({ apiKey: 'test-key' });
+    const stream = vartaloop.stream();
+    try {
+      expect(() => stream.updateOptions({ sampleRate: 8000 })).toThrow(/sampleRate/);
+    } finally {
+      stream.close();
+      await vartaloop.close();
+    }
+  });
+
+  it('never sends style to an expressive voice, which refuses it', () => {
+    for (const voice of ['hx_bela', 'x_becca']) {
+      const body = _toVartaloopBody(
+        { ...TEST_TTS_OPTIONS, voice, expression: 'whisper' },
+        'a.',
+        'r',
+      );
+      expect(body).not.toHaveProperty('style');
+    }
+    expect(
+      _toVartaloopBody({ ...TEST_TTS_OPTIONS, expression: 'whisper' }, 'a.', 'r'),
+    ).toHaveProperty('style', 'whisper');
+  });
+
+  it('treats markup alone as nothing to say', () => {
+    expect(_hasSpeech('</warm>')).toBe(false);
+    expect(_hasSpeech('<warm> </warm> .')).toBe(false);
+    expect(_hasSpeech('<warm> Welcome to our hotel. </warm>')).toBe(true);
+    expect(_hasSpeech('नमस्ते।')).toBe(true);
+    expect(_hasSpeech('4321')).toBe(true);
   });
 
   it('reports the model for metrics', () => {

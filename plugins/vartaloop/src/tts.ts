@@ -134,6 +134,19 @@ const PROFILES: readonly string[] = ['default', 'telephony'];
 const EXPRESSIONS: readonly string[] = ['neutral', 'excited', 'sad', 'whisper'];
 const ROMAN_HINDI: readonly string[] = ['auto', 'off'];
 const SAMPLE_RATES: readonly number[] = [8000, 16000, 24000];
+// Voice ids of the expressive models: they take direction as tags in the text and refuse `style`.
+const EXPRESSIVE_PREFIXES = ['hx_', 'x_'];
+const isExpressiveVoice = (voice: string) => EXPRESSIVE_PREFIXES.some((p) => voice.startsWith(p));
+
+/**
+ * Whether `text` has something to say once markup (`<warm>`, `</warm>`) is set aside. The API
+ * answers 400 to an utterance of markup alone, which the sentence tokenizer can cut off on its own
+ * (`… hotel. </warm>`).
+ *
+ * @internal
+ */
+export const _hasSpeech = (text: string): boolean =>
+  /[\p{L}\p{N}]/u.test(text.replace(/<[^<>]*>/g, ''));
 
 const checkOptions = (opts: TTSOptions) => {
   if (opts.speed !== undefined && !(opts.speed >= 0.5 && opts.speed <= 2.0)) {
@@ -519,6 +532,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
    */
   updateOptions(opts: Partial<TTSOptions>) {
     const next = { ...this.#opts, ...this.#overrides, ...opts };
+    if (next.sampleRate !== this.#opts.sampleRate) {
+      // the audio of this stream is framed at the TTS's rate
+      throw new Error('sampleRate is fixed for the life of the TTS; create a new one to change it');
+    }
     checkOptions(next);
     this.#overrides = { ...this.#overrides, ...opts };
   }
@@ -690,7 +707,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         for await (const event of tokenizer) {
           if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
           const text = event.token.trim();
-          if (!text) continue;
+          if (!_hasSpeech(text)) continue;
           const utteranceId = shortuuid();
           if (ws.readyState !== WebSocket.OPEN) {
             throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
@@ -1273,7 +1290,8 @@ export const _toVartaloopBody = (
     format: 'pcm16',
     request_id: requestId,
   };
-  if (opts.expression && opts.expression !== 'neutral') {
+  if (opts.expression && opts.expression !== 'neutral' && !isExpressiveVoice(opts.voice)) {
+    // an expressive voice refuses `style` and plays neutral instead
     body.style = opts.expression;
   }
   if (opts.digits) {
