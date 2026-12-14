@@ -23,21 +23,14 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type RawData, WebSocket } from 'ws';
-import type {
-  TTSDigits,
-  TTSExpressions,
-  TTSModels,
-  TTSProfiles,
-  TTSRomanHindi,
-  TTSVoices,
-} from './models.js';
-import { TagCarry, expressionMood, isExpressive, stripTags } from './tags.js';
+import type { TTSDigits, TTSExpressions, TTSProfiles, TTSRomanHindi, TTSVoices } from './models.js';
 
 const DEFAULT_BASE_URL = 'https://api.vartaloop.ai';
 // How the sender waits for the base stream's per-segment metrics mark (see sendTask).
 const METRICS_MARK_POLL_MS = 5;
 const METRICS_MARK_GRACE_MS = 200;
-const DEFAULT_MODEL: TTSModels = 'narad';
+// Reported for metrics; the voice picks the model on the server, the API has no model field.
+const MODEL = 'narad';
 const DEFAULT_VOICE: TTSVoices = 'saanvi';
 const API_KEY_ENV = 'VARTALOOP_API_KEY';
 const SAMPLE_RATE = 24000;
@@ -65,22 +58,14 @@ const currentOptions = new WeakMap<TTS, TTSOptions>();
  */
 export interface TTSOptions {
   /**
-   * The model family. The API has no model field: the value names the model in metrics and logs.
-   * @defaultValue 'narad'
-   */
-  model: TTSModels | string;
-  /**
-   * The voice id. The voice decides the language and the model: Hinglish text to a Hinglish voice,
-   * English text to an English one. Voices starting `hx_` (Hinglish v5 Expressive, e.g. `hx_bela`,
-   * `hx_sahil`) and `x_` (English (US) Expressive, e.g. `x_becca`, `x_stanley`) take direction as
-   * tags in the text: `<warm> … </warm>`, `<laughs>`, `<pause>`. `GET /v1/voices` lists the ids.
+   * The voice id. The voice decides the language and so the text normaliser: Hinglish text to a
+   * Hinglish voice, English text to an English one. `GET /v1/voices` lists the ids.
    * @defaultValue 'saanvi'
    */
   voice: TTSVoices | string;
   /**
    * Delivery of the voice: `neutral`, `excited`, `sad` or `whisper`. A voice without that
-   * expression plays neutral. On an expressive voice it is sent as a mood tag around every sentence
-   * that has no mood of its own, and any of the 82 moods is accepted (`warm`, `calm`, ...).
+   * expression plays neutral; any other name is refused.
    * @defaultValue 'neutral'
    */
   expression: TTSExpressions | string;
@@ -113,7 +98,8 @@ export interface TTSOptions {
    */
   raw: boolean;
   /**
-   * Output sample rate. The API produces 24 kHz audio; this must be 24000.
+   * Output sample rate: 24000 (the model's own), 16000 or 8000, resampled on the server. Fixed
+   * for the life of the TTS.
    * @defaultValue 24000
    */
   sampleRate: number;
@@ -133,7 +119,6 @@ export interface TTSOptions {
 }
 
 const defaultTTSOptions: TTSOptions = {
-  model: DEFAULT_MODEL,
   voice: DEFAULT_VOICE,
   expression: 'neutral',
   digits: 'auto',
@@ -146,6 +131,9 @@ const defaultTTSOptions: TTSOptions = {
 
 const DIGITS: readonly string[] = ['auto', 'hi', 'mixed', 'en'];
 const PROFILES: readonly string[] = ['default', 'telephony'];
+const EXPRESSIONS: readonly string[] = ['neutral', 'excited', 'sad', 'whisper'];
+const ROMAN_HINDI: readonly string[] = ['auto', 'off'];
+const SAMPLE_RATES: readonly number[] = [8000, 16000, 24000];
 
 const checkOptions = (opts: TTSOptions) => {
   if (opts.speed !== undefined && !(opts.speed >= 0.5 && opts.speed <= 2.0)) {
@@ -160,26 +148,14 @@ const checkOptions = (opts: TTSOptions) => {
   if (opts.profile !== undefined && !PROFILES.includes(opts.profile)) {
     throw new Error('profile must be default or telephony');
   }
-  if (opts.romanHindi !== undefined && !['auto', 'off'].includes(opts.romanHindi)) {
+  if (opts.romanHindi !== undefined && !ROMAN_HINDI.includes(opts.romanHindi)) {
     throw new Error('romanHindi must be auto or off');
   }
-  if (isExpressive(opts.voice)) {
-    expressionMood(opts.expression); // an expression with no matching mood is refused here
+  if (!EXPRESSIONS.includes(opts.expression)) {
+    // the API answers 400 `unknown style` for every request: refuse it up front
+    throw new Error(`expression must be one of ${EXPRESSIONS.join(', ')}`);
   }
 };
-
-/** The mood that plays `expression` on an expressive voice (`undefined` on the others). */
-const moodOf = (opts: TTSOptions): string | undefined =>
-  isExpressive(opts.voice) ? expressionMood(opts.expression) : undefined;
-
-/**
- * One whole text for `POST /v1/tts`: the expression as a mood on an expressive voice, the tags
- * removed on a voice that would read them out as words.
- *
- * @internal
- */
-export const _prepareText = (opts: TTSOptions, text: string): string =>
-  isExpressive(opts.voice) ? new TagCarry().prepare(text, moodOf(opts)) ?? text : stripTags(text);
 
 /** A server event on the WebSocket; binary frames carry the audio itself. */
 interface ServerEvent {
@@ -207,7 +183,7 @@ export class TTS extends tts.TTS {
   label = 'vartaloop.TTS';
 
   get model(): string {
-    return this.#opts.model;
+    return MODEL;
   }
 
   get provider(): string {
@@ -223,15 +199,15 @@ export class TTS extends tts.TTS {
    */
   constructor(opts: Partial<TTSOptions> = {}) {
     const resolvedOpts: TTSOptions = { ...defaultTTSOptions, ...opts };
-    super(SAMPLE_RATE, NUM_CHANNELS, { streaming: true, alignedTranscript: false });
+    super(resolvedOpts.sampleRate, NUM_CHANNELS, { streaming: true, alignedTranscript: false });
 
     if (!resolvedOpts.apiKey) {
       throw new Error(
         `Vartaloop API key is required, whether as an argument or as $${API_KEY_ENV}`,
       );
     }
-    if (resolvedOpts.sampleRate !== SAMPLE_RATE) {
-      throw new Error(`Vartaloop TTS produces ${SAMPLE_RATE} Hz audio; sampleRate must be it`);
+    if (!SAMPLE_RATES.includes(resolvedOpts.sampleRate)) {
+      throw new Error('sampleRate must be 24000, 16000 or 8000');
     }
     resolvedOpts.baseUrl = resolvedOpts.baseUrl.replace(/\/+$/, '');
     checkOptions(resolvedOpts);
@@ -266,8 +242,8 @@ export class TTS extends tts.TTS {
         `Vartaloop API key is required, whether as an argument or as $${API_KEY_ENV}`,
       );
     }
-    if (next.sampleRate !== SAMPLE_RATE) {
-      throw new Error(`Vartaloop TTS produces ${SAMPLE_RATE} Hz audio; sampleRate must be it`);
+    if (next.sampleRate !== this.#opts.sampleRate) {
+      throw new Error('sampleRate is fixed for the life of the TTS; create a new one to change it');
     }
     next.baseUrl = next.baseUrl.replace(/\/+$/, '');
     checkOptions(next);
@@ -365,7 +341,7 @@ export class ChunkedStream extends tts.ChunkedStream {
   protected async run() {
     const requestId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
-    const body = _toVartaloopBody(this.#opts, _prepareText(this.#opts, this.#text), requestId);
+    const body = _toVartaloopBody(this.#opts, this.#text, requestId);
     body.stream = true;
     const payload = JSON.stringify(body);
 
@@ -617,8 +593,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const requestId = shortuuid();
     this.#startInputPump();
     const tokenizer = new tokenize.basic.SentenceTokenizer().stream();
-    // Moods that span sentences and tags cut off on their own, see TagCarry.
-    const tagCarry = new TagCarry();
     // Utterances sent and not yet ended, in order, each with its segment (id and position).
     const pending: { utteranceId: string; segmentId: string; segmentIndex: number }[] = [];
     // Set once the sender has nothing more to send (or the sender failed).
@@ -712,56 +686,32 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           await sleep(METRICS_MARK_POLL_MS);
         }
       };
-      // Sends one utterance under `segment`; false when the turn is over and nothing was sent.
-      const sendUtterance = async (
-        text: string,
-        segment: { id: string; index: number },
-      ): Promise<boolean> => {
-        if (ws.readyState !== WebSocket.OPEN) {
-          throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
-        }
-        if (lastSentSegment !== -1 && segment.index > lastSentSegment) {
-          await waitForMetricsMark(ws, segment.index);
-          if (this.abortController.signal.aborted || attemptOver || utteranceError) return false;
+      try {
+        for await (const event of tokenizer) {
+          if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
+          const text = event.token.trim();
+          if (!text) continue;
+          const utteranceId = shortuuid();
           if (ws.readyState !== WebSocket.OPEN) {
             throw new APIConnectionError({ message: 'Vartaloop WebSocket closed mid-generation' });
           }
-        }
-        lastSentSegment = Math.max(lastSentSegment, segment.index);
-        const utteranceId = shortuuid();
-        // Built after any wait above, so an updateOptions() made meanwhile applies.
-        const body = _toVartaloopBody(this.#utteranceOptions(), text, utteranceId);
-        pending.push({ utteranceId, segmentId: segment.id, segmentIndex: segment.index });
-        this.markStarted();
-        ws.send(JSON.stringify(body));
-        if (pending.length === 1) armWatchdog();
-        return true;
-      };
-      try {
-        // The segment of the latest sentence, sent or held back (a sentence of only tags).
-        let lastSegment: { id: string; index: number } | undefined;
-        for await (const event of tokenizer) {
-          if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
-          if (!event.token.trim()) continue;
           const segment = stableSegment(event.segmentId || requestId);
-          lastSegment = segment;
-          const sentenceOpts = this.#utteranceOptions();
-          const text = isExpressive(sentenceOpts.voice)
-            ? tagCarry.prepare(event.token.trim(), moodOf(sentenceOpts)) ?? ''
-            : stripTags(event.token.trim());
-          if (!text) continue;
-          if (!(await sendUtterance(text, segment))) break;
-        }
-        // Sounds after the last sentence (`… hai. <laughs>`), or a reply of only sounds: the
-        // server speaks them on their own.
-        const tail = tagCarry.finish();
-        if (
-          tail &&
-          lastSegment &&
-          isExpressive(this.#utteranceOptions().voice) &&
-          !(this.abortController.signal.aborted || attemptOver || utteranceError)
-        ) {
-          await sendUtterance(tail, lastSegment);
+          if (lastSentSegment !== -1 && segment.index > lastSentSegment) {
+            await waitForMetricsMark(ws, segment.index);
+            if (this.abortController.signal.aborted || attemptOver || utteranceError) break;
+            if (ws.readyState !== WebSocket.OPEN) {
+              throw new APIConnectionError({
+                message: 'Vartaloop WebSocket closed mid-generation',
+              });
+            }
+          }
+          lastSentSegment = Math.max(lastSentSegment, segment.index);
+          // Built after any wait above, so an updateOptions() made meanwhile applies.
+          const body = _toVartaloopBody(this.#utteranceOptions(), text, utteranceId);
+          pending.push({ utteranceId, segmentId: segment.id, segmentIndex: segment.index });
+          this.markStarted();
+          ws.send(JSON.stringify(body));
+          if (pending.length === 1) armWatchdog();
         }
       } finally {
         senderDone = true;
@@ -1308,7 +1258,7 @@ const connectWebSocket = async ({
  * The JSON of one utterance, shared by the REST and the WebSocket path.
  *
  * Only fields that differ from the server's defaults are sent, so the request log stays readable
- * and the server's own default for anything unset keeps applying. The API has no `model` field.
+ * and the server's own default for anything unset keeps applying.
  *
  * @internal
  */
@@ -1323,8 +1273,7 @@ export const _toVartaloopBody = (
     format: 'pcm16',
     request_id: requestId,
   };
-  if (opts.expression && opts.expression !== 'neutral' && !isExpressive(opts.voice)) {
-    // the expressive voices take their direction as tags in the text, never as `style`
+  if (opts.expression && opts.expression !== 'neutral') {
     body.style = opts.expression;
   }
   if (opts.digits) {
@@ -1347,6 +1296,9 @@ export const _toVartaloopBody = (
   }
   if (opts.romanHindi !== undefined && opts.romanHindi !== 'auto') {
     body.roman_hindi = opts.romanHindi;
+  }
+  if (opts.sampleRate !== SAMPLE_RATE) {
+    body.sample_rate = opts.sampleRate;
   }
   if (opts.raw) {
     body.raw = true;
