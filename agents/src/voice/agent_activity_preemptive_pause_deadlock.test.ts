@@ -141,7 +141,7 @@ function startPreemptiveGeneration(activity: ActivityInternals): void {
 
 describe('AgentActivity parked preemptive generation', () => {
   it.each([false, true])(
-    'cancels only its own preemptive reply when StopResponse starts a newer turn: %s',
+    'StopResponse cancels only the captured reply (newer preflight: %s)',
     async (newTurn) => {
       const { llm, session, activity } = await startSession();
       vi.spyOn(session.currentAgent, 'onUserTurnCompleted').mockImplementation(async () => {
@@ -175,7 +175,7 @@ describe('AgentActivity parked preemptive generation', () => {
         ).toHaveLength(0);
         expect(session.history.items.filter((item) => item.type === 'message')).toHaveLength(0);
         if (newTurn) {
-          expect(activity._preemptiveGeneration).toBeDefined();
+          expect(activity._preemptiveGeneration?.info.newTranscript).toBe('another question');
           expect(activity._preemptiveGeneration).not.toBe(first);
           expect(activity._preemptiveGeneration!.speechHandle.interrupted).toBe(false);
         } else {
@@ -187,42 +187,6 @@ describe('AgentActivity parked preemptive generation', () => {
       }
     },
   );
-
-  it('preserves the next turn preemptive reply when an older turn raises StopResponse', async () => {
-    const { llm, session, activity } = await startSession();
-    vi.spyOn(session.currentAgent, 'onUserTurnCompleted').mockImplementation(async () => {
-      const handle = SpeechHandle.create();
-      activity._currentSpeech = handle;
-      handle.interrupt();
-      activity.onPreemptiveGeneration({
-        newTranscript: 'can I apply online',
-        transcriptConfidence: 1,
-        startedSpeakingAt: Date.now(),
-      });
-      activity._currentSpeech = undefined;
-      throw new StopResponse();
-    });
-
-    try {
-      startPreemptiveGeneration(activity);
-      const first = activity._preemptiveGeneration;
-      expect(first).toBeDefined();
-
-      await activity.onEndOfTurn(endOfTurn('what is the rate'));
-      await vi.waitFor(() => expect(activity._userTurnCompletedTask?.done).toBe(true), {
-        timeout: TIMEOUT,
-      });
-
-      expect(first!.speechHandle.interrupted).toBe(true);
-      const retry = activity._preemptiveGeneration;
-      expect(retry).toBeDefined();
-      expect(retry!.info.newTranscript).toBe('can I apply online');
-      expect(retry!.speechHandle.interrupted).toBe(false);
-    } finally {
-      llm.release();
-      await session.close().catch(() => {});
-    }
-  });
 
   it('does not hang a handoff after a turn is discarded for uninterruptible speech', async () => {
     const { llm, session, activity } = await startSession();

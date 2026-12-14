@@ -367,12 +367,11 @@ export class Agent<UserData = any> {
   }
 
   /**
-   * Called when a user turn is complete, before the message is sent to the LLM.
+   * Called when the user's turn ends. Preemptive inference may already have started.
    *
-   * This is a good opportunity to update the chat context or edit the new message. In a pipeline
-   * session, throw {@link StopResponse} to discard this turn. The session cancels any preemptive
-   * reply for the turn and leaves the message out of conversation history. The session may still
-   * emit `userInputTranscribed`.
+   * In a pipeline session, throw {@link StopResponse} to discard the turn and cancel its
+   * pending reply. The session skips the automatic reply and omits the user message from
+   * conversation history. It can still emit `AgentSessionEventTypes.UserInputTranscribed`.
    */
   async onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void> {}
 

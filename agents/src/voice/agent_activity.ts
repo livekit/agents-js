@@ -2514,6 +2514,8 @@ export class AgentActivity implements RecognitionHooks {
 
   onPreemptiveGeneration(info: PreemptiveGenerationInfo): void {
     const preemptiveOpts = this.agentSession.sessionOptions.turnHandling.preemptiveGeneration;
+    // TODO: Port livekit/agents#8892 to retry the latest preflight once interrupted speech
+    // finishes and its tool results are in the chat context.
     if (
       !preemptiveOpts.enabled ||
       this.schedulingPaused ||
@@ -3605,8 +3607,7 @@ export class AgentActivity implements RecognitionHooks {
           if (e instanceof StopResponse) {
             hookSpan.addEvent('stop_response');
             if (turnPreemptive !== undefined && this._preemptiveGeneration === turnPreemptive) {
-              this._preemptiveGeneration = undefined;
-              turnPreemptive.speechHandle._cancel();
+              this.cancelPreemptiveGeneration();
             }
             return true; // ignore this turn
           }
