@@ -20,10 +20,13 @@ function step(name: string, fn: () => unknown): void {
   try {
     if (fn() === false) return;
   } catch (error) {
-    log().debug({ error }, `could not preload ${name}`);
+    log().debug({ error, moduleName: name }, 'failed to preload module');
     return;
   }
-  log().debug({ elapsed: Math.round(performance.now() - started) }, `preloaded ${name}`);
+  log().debug(
+    { moduleName: name, durationMs: Math.round(performance.now() - started) },
+    'preloaded module',
+  );
 }
 
 /** @internal Preload the local inference binding unless explicitly disabled. */

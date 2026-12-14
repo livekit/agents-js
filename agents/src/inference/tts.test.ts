@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import { APIConnectionError, APIStatusError } from '../_exceptions.js';
 import * as agents from '../index.js';
 import { normalizeLanguage } from '../language.js';
-import { initializeLogger } from '../log.js';
+import { initializeLogger, log } from '../log.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { STT } from './stt.js';
 import { describeLiveKitInference } from './test_utils.js';
@@ -506,6 +506,151 @@ describe('Inference TTS gateway notices', () => {
         cause: 'unknown',
       },
     ]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+});
+
+describe('Inference TTS fallback activation logs', () => {
+  const docsUrl = 'https://docs.livekit.io/agents/logic/fallback-strategies/#inference';
+  const audioEvent = {
+    type: 'output_audio',
+    session_id: 'session-1',
+    audio: Buffer.alloc(3200).toString('base64'),
+  };
+  const doneEvent = { type: 'done', session_id: 'session-1' };
+
+  function spyOnFallbackLogs() {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    const info = vi.spyOn(log(), 'info').mockImplementation(() => undefined);
+    const fallbackCalls = (spy: typeof warn) =>
+      spy.mock.calls.filter(
+        (args) => typeof args[1] === 'string' && args[1].startsWith('LiveKit Inference TTS'),
+      );
+    return {
+      warnCalls: () => fallbackCalls(warn),
+      infoCalls: () => fallbackCalls(info),
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('warns once with a docs link when a system default voice serves the turn', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'system_default',
+        provider: 'cartesia',
+        model: 'cartesia/sonic-3',
+        voice: 'default-voice',
+        cause: 'provider_error',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    const expectedEvent = {
+      sessionId: 'session-1',
+      fallbackType: 'system_default',
+      provider: 'cartesia',
+      model: 'cartesia/sonic-3',
+      voice: 'default-voice',
+      cause: 'provider_error',
+    };
+    expect(logs.warnCalls()).toEqual([
+      [
+        expectedEvent,
+        'LiveKit Inference TTS: the primary model failed, so a system default voice is serving ' +
+          'this turn (cartesia/sonic-3, cause: provider_error). To choose your own ' +
+          `fallback models, see ${docsUrl}`,
+      ],
+    ]);
+    expect(logs.infoCalls()).toEqual([]);
+    expect(result.fallbackEvents).toEqual([expectedEvent]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+
+  it('logs one info line without a docs link when a configured fallback serves the turn', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'fallback',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'timeout',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    const infoCalls = logs.infoCalls();
+    expect(infoCalls).toHaveLength(1);
+    expect(infoCalls[0]![1]).toBe(
+      'LiveKit Inference TTS: fallback model deepgram/aura-2 is serving this turn ' +
+        '(cause: timeout).',
+    );
+    expect(infoCalls[0]![1]).not.toContain('https://');
+    expect(infoCalls[0]![0]).toMatchObject({
+      sessionId: 'session-1',
+      provider: 'deepgram',
+      model: 'deepgram/aura-2',
+      voice: 'asteria',
+      cause: 'timeout',
+    });
+    expect(logs.warnCalls()).toEqual([]);
+    expect(result.fallbackEvents).toHaveLength(1);
+  });
+
+  it('logs unknown fallback types as info without a docs link', async () => {
+    const logs = spyOnFallbackLogs();
+    await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'future_type',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'future_cause',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(logs.warnCalls()).toEqual([]);
+    expect(logs.infoCalls().map((args) => args[1])).toEqual([
+      'LiveKit Inference TTS: fallback model deepgram/aura-2 is serving this turn ' +
+        '(cause: unknown).',
+    ]);
+  });
+
+  it('does not log or emit for malformed fallback notices', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'system_default',
+        model: 42,
+        cause: 'timeout',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(logs.warnCalls()).toEqual([]);
+    expect(logs.infoCalls()).toEqual([]);
+    expect(result.fallbackEvents).toEqual([]);
     expect(result.audioEvents).toHaveLength(1);
   });
 });

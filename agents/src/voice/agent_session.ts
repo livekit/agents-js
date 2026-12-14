@@ -81,6 +81,8 @@ import {
   DEFAULT_SESSION_CONNECT_OPTIONS,
   type ResolvedSessionConnectOptions,
   type SessionConnectOptions,
+  type _SessionLLMConnectOptions,
+  _inheritedAPITimeout,
   recordingEnabled,
 } from '../types.js';
 import { Event, Task, asError, waitUntilAborted } from '../utils.js';
@@ -761,7 +763,10 @@ export class AgentSession<
     // Merge user-provided connOptions with defaults
     this._connOptions = {
       sttConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.sttConnOptions },
-      llmConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.llmConnOptions },
+      llmConnOptions: resolveLLMConnectOptions(connOptions?.llmConnOptions, () => {
+        const model = this.activity?.llm ?? this.llm;
+        return model instanceof BaseLLM ? model._defaultTimeoutMs : undefined;
+      }),
       ttsConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.ttsConnOptions },
       maxUnrecoverableErrors:
         connOptions?.maxUnrecoverableErrors ??
@@ -955,7 +960,7 @@ export class AgentSession<
     if (consoleInst.enabled && !consoleInst.ioAcquired) {
       if (this.input.audio || this.output.audio) {
         this.logger.warn(
-          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding...',
+          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding',
         );
       }
 
@@ -1014,7 +1019,7 @@ export class AgentSession<
 
     if (ctx) {
       if (room && ctx.room === room && !room.isConnected) {
-        this.logger.debug('Auto-connecting to room via job context');
+        this.logger.debug('auto-connecting to room via job context');
         tasks.push(ctx.connect());
       }
 
@@ -1066,7 +1071,11 @@ export class AgentSession<
 
     // Log used IO configuration
     this.logger.debug(
-      `using audio io: ${this.input.audio ? '`' + this.input.audio.constructor.name + '`' : '(none)'} -> \`AgentSession\` -> ${this.output.audio ? '`' + this.output.audio.constructor.name + '`' : '(none)'}`,
+      {
+        audioInput: this.input.audio?.constructor.name,
+        audioOutput: this.output.audio?.constructor.name,
+      },
+      'configured session audio I/O',
     );
 
     if (
@@ -1083,7 +1092,8 @@ export class AgentSession<
     }
 
     this.logger.debug(
-      `using transcript io: \`AgentSession\` -> ${this.output.transcription ? '`' + this.output.transcription.constructor.name + '`' : '(none)'}`,
+      { transcriptionOutput: this.output.transcription?.constructor.name },
+      'configured session transcription output',
     );
 
     this.started = true;
@@ -1218,7 +1228,7 @@ export class AgentSession<
         try {
           await oldTask.result;
         } catch (error) {
-          this.logger.error(error, 'previous updateAgent transition failed');
+          this.logger.error({ error }, 'previous updateAgent transition failed');
         }
       }
 
@@ -1628,7 +1638,7 @@ export class AgentSession<
           throw new Error('agent handoffs are not supported while AMD is running');
         }
         if (this.closing && newActivity === 'start') {
-          this.logger.warn({ agentId: agent.id }, 'Session is closing, skipping start of activity');
+          this.logger.warn({ agentId: agent.id }, 'session is closing, skipping start of activity');
           return;
         }
 
@@ -1690,7 +1700,7 @@ export class AgentSession<
         if (this.closing && newActivity === 'start') {
           this.logger.warn(
             { agentId: this.nextActivity?.agent.id },
-            'Session is closing, skipping start of next activity',
+            'session is closing, skipping start of next activity',
           );
           if (reusableResources) {
             await cleanupReusableResources(reusableResources, this.logger);
@@ -1721,7 +1731,7 @@ export class AgentSession<
         this._conversationItemAdded(handoffItem);
         this.logger.debug(
           { previousAgentId: prevActivityObj?.agent.id, newAgentId: agent.id },
-          'Agent handoff inserted into chat context',
+          'agent handoff inserted into chat context',
         );
 
         const activity = this.activity!;
@@ -1925,7 +1935,16 @@ export class AgentSession<
       }
     }
 
-    this.logger.error(error, 'AgentSession is closing due to an unrecoverable error');
+    this.logger.error(
+      {
+        type: error.type,
+        label: error.label,
+        timestamp: error.timestamp,
+        recoverable: error.recoverable,
+        error: error.error,
+      },
+      'AgentSession is closing due to an unrecoverable error',
+    );
 
     this.closingTask = (async () => {
       this.closing = true;
@@ -2108,7 +2127,7 @@ export class AgentSession<
     }
 
     this.userAwayTimer = setTimeout(() => {
-      this.logger.debug('User away timeout triggered');
+      this.logger.debug('user away timeout triggered');
       this._updateUserState('away');
     }, this.sessionOptions.userAwayTimeout * 1000);
   }
@@ -2235,7 +2254,7 @@ export class AgentSession<
     if (this.closing) return;
     if (ev.isFinal && this._userState !== 'speaking') {
       if (this._userState === 'away') {
-        this.logger.debug('User returned from away state due to speech input');
+        this.logger.debug('user returned from away state due to speech input');
         this._updateUserState('listening');
       } else if (this._userState === 'listening' && this._agentState === 'listening') {
         this._setUserAwayTimer();
@@ -2304,7 +2323,7 @@ export class AgentSession<
         try {
           await activity.interrupt({ force: true }).await;
         } catch (error) {
-          this.logger.warn({ error }, 'Error interrupting activity');
+          this.logger.warn({ error }, 'error interrupting activity');
         }
       }
 
@@ -2461,4 +2480,28 @@ export class AgentSession<
 
     this.logger.info({ reason, error }, 'AgentSession closed');
   }
+}
+
+function resolveLLMConnectOptions(
+  connOptions: SessionConnectOptions['llmConnOptions'],
+  providerTimeout: () => number | undefined,
+) {
+  const resolved: _SessionLLMConnectOptions = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
+  if (connOptions?.timeoutMs === undefined) {
+    // Copies receive the active provider's timeout as an ordinary number.
+    const defaultTimeoutMs = resolved.timeoutMs;
+    let explicitTimeoutMs: number | undefined;
+    Object.defineProperties(resolved, {
+      timeoutMs: {
+        configurable: true,
+        enumerable: true,
+        get: () => explicitTimeoutMs ?? providerTimeout() ?? defaultTimeoutMs,
+        set: (value: number) => {
+          explicitTimeoutMs = value;
+        },
+      },
+      [_inheritedAPITimeout]: { get: () => explicitTimeoutMs === undefined },
+    });
+  }
+  return resolved;
 }

@@ -159,7 +159,7 @@ describe('Silero VADStream inference errors', () => {
     try {
       stream.pushFrame(new AudioFrame(new Int16Array(512), TARGET_SAMPLE_RATE, 1, 512));
       await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
-      expect(errorSpy).toHaveBeenCalledWith(error, 'Error in VAD inference task');
+      expect(errorSpy).toHaveBeenCalledWith({ error }, 'error in VAD inference task');
     } finally {
       if (!closeSpy.mock.calls.length) stream.close();
       runSpy.mockRestore();

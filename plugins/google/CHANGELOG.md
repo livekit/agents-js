@@ -1,5 +1,27 @@
 # @livekit/agents-plugin-google
 
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add beta speech-to-speech translation sessions and Gemini Live translation support, including `gemini-4-live-translate`. - [#3142](https://github.com/livekit/agents-js/pull/3142) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Add Gemini Transcribe Live and unary STT models, smart transcription mode, word timestamps, diarization, and streaming usage metrics. - [#3195](https://github.com/livekit/agents-js/pull/3195) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Use stable log messages and structured diagnostic fields. Keep provider text and conversation data redactable. - [#3163](https://github.com/livekit/agents-js/pull/3163) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Zoom and Perplexity decision models. All built-in decision models forward per-call headers through retries and fallback. - [#3177](https://github.com/livekit/agents-js/pull/3177) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.0
+
+## 1.11.1
+
+### Patch Changes
+
+- Add Gemini 4 Live support, including context updates and the Gemini API version fallback. - [`05388ee`](https://github.com/livekit/agents-js/commit/05388ee51cbb7d100af3ca9807ad1a08671fdaeb) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Expose and log the Gemini Live session ID when a realtime connection opens. - [#3137](https://github.com/livekit/agents-js/pull/3137) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

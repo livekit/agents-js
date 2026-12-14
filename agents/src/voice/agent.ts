@@ -843,7 +843,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
 
               // If the Task finished before the AgentTask was completed, complete it with an error.
               this.#logger.error(
-                `The Task finished before ${this.constructor.name} was completed.`,
+                { agentTask: this.constructor.name },
+                'task finished before the agent task completed',
               );
               this.complete(
                 new Error(`The Task finished before ${this.constructor.name} was completed.`),
@@ -857,8 +858,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
             !oldActivity.llm.capabilities.manualFunctionCalls
           ) {
             this.#logger.error(
-              `Realtime model does not support resuming function calls from chat context, ` +
-                `using AgentTask inside a function tool may have unexpected behavior.`,
+              { hint: 'avoid using AgentTask inside a tool with this model' },
+              'realtime model cannot resume tool calls from chat context',
             );
           }
 
@@ -921,8 +922,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
                 await pendingOnEnterTask.result;
               } catch (error) {
                 this.#logger.error(
-                  { error },
-                  `error in onEnter task of agent ${this.constructor.name}`,
+                  { error, agentName: this.constructor.name },
+                  'agent onEnter task failed',
                 );
               }
             }
@@ -931,8 +932,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
               // The activity never started because close owns the previous activity.
             } else if (session.currentAgent !== this) {
               this.#logger.warn(
-                `${this.constructor.name} completed, but the agent has changed in the meantime. ` +
-                  `Ignoring handoff to the previous agent, likely due to AgentSession.updateAgent being invoked.`,
+                { agentName: this.constructor.name },
+                'agent task completed after the active agent changed; skipping handoff',
               );
               // Shutdown closes the parent after this task returns. Closing it here
               // would wait for the tool that is currently awaiting this task.

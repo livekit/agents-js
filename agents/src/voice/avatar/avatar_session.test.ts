@@ -202,8 +202,8 @@ describe('AvatarSession base', () => {
     await session.start(agentSession.session, room.room);
 
     expect(warn).toHaveBeenCalledWith(
-      { audioOutput: 'MockAudioOutput' },
-      expect.stringContaining('AvatarSession.start() was called after AgentSession.start()'),
+      { audioOutput: 'MockAudioOutput', hint: 'start AvatarSession before AgentSession' },
+      'avatar started after AgentSession and may replace the existing audio output',
     );
   });
 
