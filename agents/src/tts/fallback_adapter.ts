@@ -354,12 +354,14 @@ export class FallbackAdapter extends TTS {
 
   markUnAvailable(index: number): void {
     const status = this._status[index]!;
-    if (status.recoveringTask && !status.recoveringTask.done) {
-      return;
-    }
+    // before the probe check: a sticky success may have marked it available while its probe runs
     if (status.available) {
       status.available = false;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, false);
+    }
+    // a probe already running decides recovery; don't start a second one
+    if (status.recoveringTask && !status.recoveringTask.done) {
+      return;
     }
     this.tryRecovery(index);
   }

@@ -1326,10 +1326,11 @@ describe('TTS FallbackAdapter', () => {
 
 // Sticky routing: each scripted instance answers request n (user attempts and recovery probes
 // alike, in arrival order) with responses[n]: 'ok' (audio tagged with the instance), 'partial'
-// (some audio, then a failure) or 'down' (a failure before any audio); once the script runs out
-// it answers 'ok'.
+// (some audio, then a failure), 'down' (a failure before any audio) or 'held-down' (a failure
+// before any audio, once the request's finish gate opens); once the script runs out it answers
+// `rest` ('ok' unless given).
 
-type Response = 'ok' | 'partial' | 'down';
+type Response = 'ok' | 'partial' | 'down' | 'held-down';
 
 const TAGS = { primary: 1000, fallback: 2000, middle: 3000, last: 4000 } as const;
 type Name = keyof typeof TAGS;
@@ -1349,12 +1350,13 @@ class ScriptedTTS extends TTS {
   readonly tag: number;
   responses: Response[];
   requests = 0;
-  /** Set: the next request holds after its audio until the gate opens. */
+  /** Set: the next request holds after its audio (or, if 'held-down', before failing) until the gate opens. */
   finish?: Gate;
 
   constructor(
     readonly name: Name,
     responses: Response[],
+    private readonly rest: Response = 'ok',
   ) {
     super(SAMPLE_RATE, 1, { streaming: true });
     this.label = name;
@@ -1372,7 +1374,7 @@ class ScriptedTTS extends TTS {
 
   nextResponse(): [Response, Gate | undefined] {
     this.requests++;
-    return [this.responses.shift() ?? 'ok', this.finish];
+    return [this.responses.shift() ?? this.rest, this.finish];
   }
 
   synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
@@ -1393,6 +1395,18 @@ async function playScript(
   finish: Gate | undefined,
   abortSignal: AbortSignal,
 ): Promise<void> {
+  const hold = async () => {
+    if (finish && !abortSignal.aborted) {
+      await Promise.race([
+        finish.opened,
+        new Promise((resolve) => abortSignal.addEventListener('abort', resolve, { once: true })),
+      ]);
+    }
+  };
+  if (response === 'held-down') {
+    await hold();
+    throw new APIConnectionError({ message: `${tts.name} down` });
+  }
   if (response === 'down') {
     throw new APIConnectionError({ message: `${tts.name} down` });
   }
@@ -1542,6 +1556,13 @@ function recordAvailability(adapter: FallbackAdapter): [string, boolean][] {
     (ev: AvailabilityChangedEvent) => events.push([ev.tts.model, ev.available]),
   );
   return events;
+}
+
+/** The instances whose failed recovery probe is waiting on its retry timer. */
+function pendingRetries(adapter: FallbackAdapter): number[] {
+  const timeouts = (adapter as unknown as { _recoveryTimeouts: Map<number, unknown> })
+    ._recoveryTimeouts;
+  return [...timeouts.keys()].sort();
 }
 
 function availability(adapter: FallbackAdapter): boolean[] {
@@ -1849,6 +1870,127 @@ describe('TTS FallbackAdapter sticky routing', () => {
         expect(primary.requests).toBe(2);
       } finally {
         finish.open();
+        await adapter.close();
+      }
+    });
+
+    // The fallback's own recovery probe is still running when an older request succeeds on it
+    // (sticky restores it) and a newer request then fails on it: the newer failure marks it
+    // unavailable again without starting a second probe, and the probe's outcome decides.
+    it.each([
+      ['succeeds', 'ok'],
+      ['fails', 'held-down'],
+    ] as const)(
+      'with sticky, a failure during a held recovery probe marks the instance unavailable (probe %s)',
+      async (_outcome, probe) => {
+        const primary = new ScriptedTTS('primary', [], 'down');
+        // served, older (held), concurrent failure, its probe (held), newer failure
+        const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', probe, 'down']);
+        const adapter = new FallbackAdapter({
+          ttsInstances: [primary, fallback],
+          ...NO_RETRY,
+          sticky: true,
+        });
+        const events = recordAvailability(adapter);
+        const fallbackEvents = () => events.filter(([n]) => n === 'fallback').map(([, a]) => a);
+        const olderFinish = new Gate();
+        const probeFinish = new Gate();
+        try {
+          expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
+          await waitForRecovery(adapter);
+
+          fallback.finish = olderFinish;
+          const older = request(adapter, streamed);
+          expect(await firstAudio(older, primary, fallback)).toBe('fallback');
+          fallback.finish = probeFinish;
+
+          await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+            APIConnectionError,
+          );
+          fallback.finish = undefined;
+          await adapter.status[0]!.recoveringTask?.result;
+          const probeTask = adapter.status[1]!.recoveringTask;
+          expect(probeTask?.done).toBe(false);
+
+          olderFinish.open();
+          await finishSpeaking(older);
+          expect(adapter.status[1]!.available).toBe(true);
+          expect(fallbackEvents()).toEqual([false, true]);
+          expect(adapter.status[1]!.recoveringTask).toBe(probeTask);
+
+          await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+            APIConnectionError,
+          );
+          expect(adapter.status[1]!.available).toBe(false);
+          expect(fallbackEvents()).toEqual([false, true, false]);
+          // no second probe while the first one runs
+          expect(adapter.status[1]!.recoveringTask).toBe(probeTask);
+          expect(fallback.requests).toBe(5);
+
+          probeFinish.open();
+          await waitForRecovery(adapter);
+          const recovered = probe === 'ok';
+          expect(adapter.status[1]!.available).toBe(recovered);
+          expect(fallbackEvents()).toEqual(
+            recovered ? [false, true, false, true] : [false, true, false],
+          );
+          // a failed probe retries on its timer; a successful one leaves nothing pending
+          expect(pendingRetries(adapter).includes(1)).toBe(!recovered);
+          expect(fallback.requests).toBe(5);
+        } finally {
+          olderFinish.open();
+          probeFinish.open();
+          await adapter.close();
+        }
+      },
+    );
+
+    it('with sticky, a restoration cancels the pending retry and a later failure probes again', async () => {
+      const primary = new ScriptedTTS('primary', [], 'down');
+      // served, older (held), concurrent failure, its probe, later failure, a new probe
+      const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', 'down', 'down', 'ok']);
+      const adapter = new FallbackAdapter({
+        ttsInstances: [primary, fallback],
+        ...NO_RETRY,
+        sticky: true,
+      });
+      const events = recordAvailability(adapter);
+      const fallbackEvents = () => events.filter(([n]) => n === 'fallback').map(([, a]) => a);
+      const olderFinish = new Gate();
+      try {
+        expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
+        await waitForRecovery(adapter);
+
+        fallback.finish = olderFinish;
+        const older = request(adapter, streamed);
+        expect(await firstAudio(older, primary, fallback)).toBe('fallback');
+        fallback.finish = undefined;
+
+        await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+          APIConnectionError,
+        );
+        await waitForRecovery(adapter);
+        expect(pendingRetries(adapter)).toEqual([0, 1]);
+
+        olderFinish.open();
+        await finishSpeaking(older);
+        expect(adapter.status[1]!.available).toBe(true);
+        expect(fallbackEvents()).toEqual([false, true]);
+        expect(pendingRetries(adapter)).toEqual([0]);
+        expect(fallback.requests).toBe(4);
+
+        await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+          APIConnectionError,
+        );
+        expect(fallbackEvents()).toEqual([false, true, false]);
+        await waitForRecovery(adapter);
+        // the later failure started one new probe, which recovered the fallback
+        expect(fallback.requests).toBe(6);
+        expect(adapter.status[1]!.available).toBe(true);
+        expect(fallbackEvents()).toEqual([false, true, false, true]);
+        expect(pendingRetries(adapter)).toEqual([0]);
+      } finally {
+        olderFinish.open();
         await adapter.close();
       }
     });

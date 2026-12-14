@@ -4036,6 +4036,10 @@ class FallbackAdapter_2 extends STT {
 class FallbackAdapter_3 extends TTS {
     // Warning: (ae-forgotten-export) The symbol "FallbackAdapterOptions_3" needs to be exported by the entry point index.d.ts
     constructor(opts: FallbackAdapterOptions_3);
+    // @internal
+    attemptSucceeded(index: number, attemptId: number): void;
+    // @internal
+    beginAttempt(index: number): number;
     close(): Promise<void>;
     // @internal
     createResamplerForTTS(index: number): AudioResampler | null;
@@ -4053,6 +4057,7 @@ class FallbackAdapter_3 extends TTS {
     releaseIdleConnections(): Promise<void>;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
+    readonly sticky: boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "SynthesizeStream"
     stream(options?: {
         connOptions?: APIConnectOptions;
@@ -4060,6 +4065,8 @@ class FallbackAdapter_3 extends TTS {
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "ChunkedStream"
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     readonly ttsInstances: TTS[];
+    // @internal
+    ttsOrder(): number[];
     // (undocumented)
     get _wrappedTts(): readonly TTS[];
 }
