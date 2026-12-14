@@ -29,6 +29,11 @@ interface TTSStatus {
   recoveringTask: Task<void> | null;
   /** User attempts in flight; recovery probes discard their audio, so their notices aren't forwarded. */
   serving: number;
+  /**
+   * The latest user attempt that selected this instance and has not failed (sticky routing);
+   * shared by the synthesize and stream paths. 0 when there is none.
+   */
+  selectionId: number;
 }
 
 /**
@@ -41,6 +46,11 @@ export interface FallbackAdapterOptions {
   maxRetryPerTTS?: number;
   /** Delay in milliseconds before attempting to recover a failed TTS instance. Defaults to 1000. */
   recoveryDelayMs?: number;
+  /**
+   * Keep using the current TTS until it fails, even if a higher-priority TTS recovers. On
+   * failure, try the remaining TTS instances in the given order. Defaults to false.
+   */
+  sticky?: boolean;
 }
 
 /**
@@ -97,22 +107,74 @@ export class FallbackAdapter extends TTS {
   readonly maxRetryPerTTS: number;
   /** Delay in milliseconds before attempting to recover a failed TTS instance. */
   readonly recoveryDelayMs: number;
+  /** Keep using the current TTS until it fails, even if a higher-priority TTS recovers. */
+  readonly sticky: boolean;
 
   private _status: TTSStatus[] = [];
   private _logger = log();
   private _recoveryTimeouts: Map<number, NodeJS.Timeout> = new Map();
+  private _attemptId = 0;
 
   label: string = `tts.FallbackAdapter`;
 
   /**
-   * The instance the next request goes to first: the first one marked available, or the primary
-   * once all are down (they are then all retried, primary first). A failed instance's recovery
-   * task flips it back to available, so a recovered primary is reported again before it has
-   * served.
+   * The order a request tries the instances in: the given order, or with `sticky` the most
+   * recently selected available instance first, then the rest in the given order.
+   * @internal
+   */
+  ttsOrder(): number[] {
+    const order = this.ttsInstances.map((_, i) => i);
+    if (!this.sticky) return order;
+    const rank = (i: number) => (this._status[i]!.available ? this._status[i]!.selectionId : 0);
+    let selected = 0;
+    for (const i of order) {
+      if (rank(i) > rank(selected)) selected = i;
+    }
+    order.splice(selected, 1);
+    order.unshift(selected);
+    return order;
+  }
+
+  /**
+   * The instance the next request goes to first: the first available one in request order, or
+   * the primary once all are down (they are then all retried, primary first). Without `sticky`,
+   * a failed instance's recovery task flips it back to available, so a recovered primary is
+   * reported again before it has served.
    */
   private nextInstance(): TTS {
-    const index = this._status.findIndex((status) => status.available);
-    return this.ttsInstances[index === -1 ? 0 : index]!;
+    const index = this.ttsOrder().find((i) => this._status[i]!.available);
+    return this.ttsInstances[index ?? 0]!;
+  }
+
+  /**
+   * Stamps a user attempt on the instance it selects (sticky routing) and returns its id.
+   * @internal
+   */
+  beginAttempt(index: number): number {
+    this._attemptId++;
+    this._status[index]!.selectionId = this._attemptId;
+    return this._attemptId;
+  }
+
+  /**
+   * Restores this selection after concurrent failures without outranking a newer selection that
+   * has not failed; with `sticky`, an instance that served while marked unavailable is available
+   * again.
+   * @internal
+   */
+  attemptSucceeded(index: number, attemptId: number): void {
+    const status = this._status[index]!;
+    status.selectionId = Math.max(status.selectionId, attemptId);
+    if (this.sticky && !status.available) {
+      status.available = true;
+      // it is healthy: a probe still waiting to retry is no longer needed
+      const timeoutId = this._recoveryTimeouts.get(index);
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+        this._recoveryTimeouts.delete(index);
+      }
+      this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
+    }
   }
 
   /**
@@ -144,10 +206,12 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances = opts.ttsInstances;
     this.maxRetryPerTTS = opts.maxRetryPerTTS ?? 2;
     this.recoveryDelayMs = opts.recoveryDelayMs ?? 1000;
+    this.sticky = opts.sticky ?? false;
     this._status = opts.ttsInstances.map(() => ({
       available: true,
       recoveringTask: null,
       serving: 0,
+      selectionId: 0,
     }));
     this.setupEventForwarding();
   }
@@ -263,14 +327,18 @@ export class FallbackAdapter extends TTS {
           throw new Error('Recovery test completed but no audio was received');
         }
 
-        status.available = true;
         status.recoveringTask = null;
-        this._logger.info({ tts: tts.label }, 'TTS recovered');
-        this.emitAvailabilityChanged(tts, true);
+        // a sticky success may already have marked it available while the probe ran
+        if (!status.available) {
+          status.available = true;
+          this._logger.info({ tts: tts.label }, 'TTS recovered');
+          this.emitAvailabilityChanged(tts, true);
+        }
       } catch (error) {
         status.recoveringTask = null;
-        // Don't schedule retry if we're shutting down
-        if (controller.signal.aborted) {
+        // Don't schedule retry if we're shutting down, or if a sticky success marked it
+        // available while the probe ran
+        if (controller.signal.aborted || status.available) {
           return;
         }
         this._logger.debug({ tts: tts.label, error }, 'TTS recovery failed, will retry');
@@ -446,7 +514,7 @@ class FallbackChunkedStream extends ChunkedStream {
     if (allTTSFailed) {
       this._logger.warn('all fallback TTS instances failed, retrying from first');
     }
-    for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
+    for (const i of this.adapter.ttsOrder()) {
       if (this.abortSignal.aborted) return;
       const tts = this.adapter.ttsInstances[i]!;
       const status = this.adapter.status[i]!;
@@ -465,6 +533,7 @@ class FallbackChunkedStream extends ChunkedStream {
       let closeStream: () => void = () => {};
 
       status.serving++;
+      const attemptId = this.adapter.beginAttempt(i);
       try {
         this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
         const connOptions: APIConnectOptions = {
@@ -535,11 +604,14 @@ class FallbackChunkedStream extends ChunkedStream {
         }
 
         this._logger.debug({ tts: tts.label }, 'TTS synthesis succeeded');
+        this.adapter.attemptSucceeded(i, attemptId);
         this.servedTts = tts;
         recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
         return;
       } catch (error) {
         if (this.abortSignal.aborted) return;
+        // a failed attempt, even after audio, is no longer the sticky choice
+        status.selectionId = 0;
         if (sawRawAudio) {
           this._logger.error(
             { tts: tts.label, error: providerError ?? error },
@@ -636,7 +708,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
       }
     })();
 
-    for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
+    for (const i of this.adapter.ttsOrder()) {
       if (this.abortSignal.aborted) return;
       const originalTts = this.adapter.ttsInstances[i]!;
       const status = this.adapter.status[i]!;
@@ -662,6 +734,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
       let captureStartedTime: () => void = () => {};
 
       status.serving++;
+      const attemptId = this.adapter.beginAttempt(i);
       try {
         resampler = this.adapter.createResamplerForTTS(i);
         this._logger.debug({ tts: originalTts.label }, 'attempting TTS stream');
@@ -818,12 +891,15 @@ class FallbackSynthesizeStream extends SynthesizeStream {
 
         this.queue.put(SynthesizeStream.END_OF_STREAM);
         this._logger.debug({ tts: originalTts.label }, 'TTS stream succeeded');
+        this.adapter.attemptSucceeded(i, attemptId);
         this.servedTts = originalTts;
         recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
         await readInputLLMStream.catch(() => {});
         return;
       } catch (error) {
         if (this.abortSignal.aborted) return;
+        // a failed attempt, even after audio, is no longer the sticky choice
+        status.selectionId = 0;
         if (this.audioPushed) {
           this._logger.error(
             { tts: originalTts.label, error: providerError ?? error },
