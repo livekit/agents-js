@@ -127,6 +127,9 @@ export class APIStatusError extends APIError {
   }
 }
 
+/** @internal The largest provider delay honored by an automatic retry. */
+export const _MAX_RETRY_AFTER_MS = 60_000;
+
 function parseRetryAfterMs(header: string | null | undefined): number | undefined {
   const value = header?.trim();
   if (!value) return undefined;

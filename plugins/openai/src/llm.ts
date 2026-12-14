@@ -530,6 +530,11 @@ export class LLM extends llm.LLM {
     });
   }
 
+  /** @internal */
+  protected get _streamReadTimeoutEnabled(): boolean {
+    return false;
+  }
+
   chat({
     chatCtx,
     toolCtx: toolCtxInput,
@@ -610,6 +615,7 @@ export class LLM extends llm.LLM {
       chatCtx,
       toolCtx,
       connOptions,
+      streamReadTimeoutMs: this._streamReadTimeoutEnabled ? connOptions.timeoutMs : undefined,
       modelOptions: extras,
       strictToolSchema: this.#opts.strictToolSchema || false,
       gatewayOptions: undefined, // OpenAI plugin doesn't use gateway authentication
