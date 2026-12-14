@@ -314,10 +314,7 @@ export class SpeechStream extends stt.SpeechStream {
 
           const data = result.value;
           const flushing = data === SpeechStream.FLUSH_SENTINEL;
-          const frames =
-            result.done || flushing
-              ? stream.flush()
-              : stream.write(data.data.buffer as ArrayBuffer);
+          const frames = result.done || flushing ? stream.flush() : stream.write(data.data);
           if (flushing) {
             this.#audioDurationCollector.flush();
           }

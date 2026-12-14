@@ -182,7 +182,8 @@ describe('xai STT recovery', () => {
     });
     const { stream, onError } = startStream();
     await vi.waitFor(() => expect(ready).toBe(true));
-    const samples = Int16Array.from({ length: sampleCount }, (_, index) => index + 1);
+    const backing = Int16Array.from({ length: sampleCount + 2 }, (_, index) => index);
+    const samples = backing.subarray(1, sampleCount + 1);
     stream.pushFrame(new AudioFrame(samples, 16000, 1, sampleCount));
     stream.endInput();
     await drain(stream);
@@ -191,7 +192,7 @@ describe('xai STT recovery', () => {
     const audioPackets = packets.slice(0, -1) as Buffer[];
     const audio = Buffer.concat(audioPackets);
     expect(audio.byteLength).toBe(samples.byteLength);
-    expect(audio).toEqual(Buffer.from(samples.buffer));
+    expect(audio).toEqual(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
     expect(onError).not.toHaveBeenCalled();
   });
 
