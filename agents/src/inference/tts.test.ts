@@ -347,6 +347,21 @@ describe('Inference Gemini TTS', () => {
     expect(makeTts({ model }).markup.providerKey).toBe(key);
   });
 
+  it.each([
+    ['cartesia/sonic-3', 'cartesia'],
+    ['cartesia/sonic-3.6', 'cartesia'],
+    ['cartesia/sonic-latest', 'cartesia'],
+    ['cartesia/sonic-2', ''],
+    ['cartesia/sonic-turbo', ''],
+    ['cartesia/sonic', ''],
+    ['inworld/inworld-tts-2', 'inworld'],
+    ['inworld/inworld-tts-2-flash', ''],
+    ['inworld/inworld-tts-1.5-max', ''],
+    ['fishaudio/s3-pro', 'fishaudio'],
+  ] as const)('applies markup to %s only if it supports expressive mode', (model, key) => {
+    expect(makeTts({ model }).markup.providerKey).toBe(key);
+  });
+
   it('carries expression markers in each transcript style', async () => {
     const packets = await captureInputTranscriptPackets(
       'google/gemini-3.8-flash-tts',

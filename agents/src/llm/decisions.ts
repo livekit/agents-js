@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { AudioFrame } from '@livekit/rtc-node';
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
 import {
@@ -14,7 +15,7 @@ import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { stripExprMarkup } from '../tts/provider_format.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
-import { delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
+import { delay, mergeFrames, waitUntilAborted, waitUntilTimeout } from '../utils.js';
 import type { ChatContext, ChatMessage } from './chat_context.js';
 
 export type DecisionKind = 'probability' | 'choice' | 'score';
@@ -55,6 +56,14 @@ export type Decision = Probability | Choice | Score;
 export interface DecisionCapabilities {
   /** Decision kinds the model can evaluate */
   decisionKinds: DecisionKind[];
+  /** Accepted inputs. Defaults to text. An audio-only model requires audio on every call. */
+  inputModalities?: Array<'text' | 'audio'>;
+}
+
+function isAudioFrameArray(
+  audio: AudioFrame | readonly AudioFrame[],
+): audio is readonly AudioFrame[] {
+  return Array.isArray(audio);
 }
 
 function validateProbability(value: number): void {
@@ -385,7 +394,7 @@ const DecisionModelEventEmitter = EventEmitter as new <
 >() => TypedEmitter<Callbacks>;
 
 /**
- * Provider-neutral batched decisions over a text input or conversation.
+ * Provider-neutral batched decisions over text or, when supported, audio.
  *
  * A ChatContext is converted to a `role: text` transcript, so every provider receives
  * the same text. In `onUserTurnCompleted`, add the new message to the context first.
@@ -421,9 +430,11 @@ export abstract class DecisionModel<
    * and malformed responses throw.
    *
    * @param input - Text to evaluate, sent as-is, or a conversation converted to a
-   *   transcript of user and assistant text.
+   *   transcript of user and assistant text. Required without audio; optional with it.
    * @param decisions - Decisions keyed by name. The provider receives copies that keep each
    *   decision's class and fields; JavaScript private (`#`) fields are not copied.
+   * @param audio - A recording for the model to hear, combined into one frame.
+   *   Requires an audio-capable model.
    * @param connOptions - Retry and per-attempt timeout settings.
    * @param abortSignal - Cancels the in-flight request and any pending retry.
    * @param extraHeaders - Additional headers sent with every attempt. Provider-required headers
@@ -432,12 +443,14 @@ export abstract class DecisionModel<
   async evaluate({
     input,
     decisions,
+    audio,
     connOptions = DEFAULT_API_CONNECT_OPTIONS,
     abortSignal,
     extraHeaders,
   }: {
-    input: string | ChatContext;
+    input?: string | ChatContext;
     decisions: Readonly<Record<string, Decision>>;
+    audio?: AudioFrame | readonly AudioFrame[] | null;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
     extraHeaders?: Readonly<Record<string, string>>;
@@ -446,6 +459,17 @@ export abstract class DecisionModel<
     return tracer.startActiveSpan(
       async (span) => {
         try {
+          const inputModalities = this.capabilities.inputModalities ?? ['text'];
+          if (audio == null) {
+            if (!inputModalities.includes('text')) {
+              throw new Error('decision model requires audio: pass evaluate({ audio: ... })');
+            }
+            if (input === undefined) {
+              throw new Error('decision input is required without audio');
+            }
+          } else if (!inputModalities.includes('audio')) {
+            throw new Error('decision model does not support audio input');
+          }
           genAI.setRequestAttributes(span, {
             operation: undefined,
             model: this.model,
@@ -454,7 +478,23 @@ export abstract class DecisionModel<
           span.setAttribute('lk.decision_count', Object.keys(decisions).length);
           const definitions = copyDecisions(decisions);
           validateDecisions(definitions, this.capabilities);
-          const text = typeof input === 'string' ? input : formatTranscript(input);
+          let frame: AudioFrame | undefined;
+          if (audio != null) {
+            if (isAudioFrameArray(audio)) {
+              frame = mergeFrames([...audio]);
+              for (const part of audio) Object.assign(frame.userdata, part.userdata);
+            } else {
+              frame = audio;
+            }
+          }
+          if (frame !== undefined) {
+            span.setAttribute(
+              'lk.decision_audio_duration',
+              frame.samplesPerChannel / frame.sampleRate,
+            );
+          }
+          const text =
+            input === undefined ? '' : typeof input === 'string' ? input : formatTranscript(input);
           if (Object.keys(definitions).length === 0) {
             return new DecisionResponse({
               results: {},
@@ -481,6 +521,7 @@ export abstract class DecisionModel<
                 connOptions,
                 abortSignal: signal,
                 extraHeaders: headers,
+                ...(frame === undefined ? {} : { audio: frame }),
               });
               const outcome = await waitUntilTimeout(
                 waitUntilAborted(request, signal),
@@ -560,12 +601,14 @@ export abstract class DecisionModel<
     connOptions,
     abortSignal,
     extraHeaders,
+    audio,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
     extraHeaders: Readonly<Record<string, string>>;
+    audio?: AudioFrame;
   }): Promise<DecisionResponse>;
 
   /** Release resources owned by this model, if any. */

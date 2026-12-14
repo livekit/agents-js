@@ -6,7 +6,7 @@ import { AudioResampler } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import type { Span } from '@opentelemetry/api';
 import { context as otelContext } from '@opentelemetry/api';
-import type { ReadableStream, ReadableStreamDefaultReader } from 'stream/web';
+import { ReadableStream, type ReadableStreamDefaultReader } from 'stream/web';
 import type { Instructions } from '../llm/chat_context.js';
 import {
   type ChatContext,
@@ -18,6 +18,7 @@ import {
 import type { ChatChunk } from '../llm/llm.js';
 import { hasResponse } from '../llm/llm.js';
 import {
+  CONFIRM_DUPLICATE_PARAM,
   type JSONObject,
   type ToolChoice,
   type ToolContext,
@@ -888,10 +889,17 @@ export function performLLMInference(
           });
         }
       }
-      llmStreamReader?.releaseLock();
-      await llmStream?.cancel();
-      await textWriter.close();
-      await toolCallWriter.close();
+      try {
+        llmStreamReader?.releaseLock();
+        await llmStream?.cancel();
+      } finally {
+        try {
+          await textWriter.close();
+        } finally {
+          // the tool executor waits for this stream to end, whatever happened before
+          await toolCallWriter.close();
+        }
+      }
     }
   };
 
@@ -911,6 +919,49 @@ export function performLLMInference(
     Task.from((controller) => inferenceTask(controller.signal), controller, 'performLLMInference'),
     data,
   ];
+}
+
+/**
+ * Stand in for an LLM step whose whole output is calls to `toolCalls`.
+ *
+ * No request is made and no `llm_node` span is recorded, so the calls reach the normal tool
+ * executor without being attributed to the LLM.
+ */
+export function performDirectToolCalls(
+  toolCalls: Readonly<Record<string, JSONObject>>,
+  toolCtx: ToolContext,
+): [Task<void>, _LLMGenerationData] {
+  let toolCallController!: ReadableStreamDefaultController<FunctionCall>;
+  const textStream = new ReadableStream<string | FlushSentinel>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  const toolCallStream = new ReadableStream<FunctionCall>({
+    start(controller) {
+      toolCallController = controller;
+    },
+  });
+  const data = new _LLMGenerationData(textStream, toolCallStream);
+
+  for (const [name, args] of Object.entries(toolCalls)) {
+    // onDuplicate: 'confirm' adds a required parameter that only the LLM answers. A direct
+    // call leaves it unset, as the LLM does for a call it hasn't been asked to confirm.
+    const unconfirmed =
+      toolCtx.getFunctionTool(name)?.onDuplicate === 'confirm' &&
+      !Object.hasOwn(args, CONFIRM_DUPLICATE_PARAM);
+    const toolCall = FunctionCall.create({
+      id: `${data.id}/fnc_${data.generatedToolCalls.length}`,
+      callId: shortuuid('call_'),
+      name,
+      args: JSON.stringify(unconfirmed ? { ...args, [CONFIRM_DUPLICATE_PARAM]: null } : args),
+    });
+    data.generatedToolCalls.push(toolCall);
+    toolCallController.enqueue(toolCall);
+  }
+  toolCallController.close();
+
+  return [Task.from(async () => {}, undefined, 'performDirectToolCalls'), data];
 }
 
 export function performTTSInference(
