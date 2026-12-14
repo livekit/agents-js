@@ -23,7 +23,7 @@ const DANDA_BOUNDARY_RE = /[।॥]["'”’»)]*(?=\s)/g;
 // a line break ends a sentence (e.g. bulleted/numbered lists without trailing punctuation)
 const NEWLINE_BOUNDARY_RE = /\r?\n/g;
 
-export const splitSentences = (
+const splitSentences = (
   text: string,
   minSentenceLength: number,
   retainFormat: boolean,

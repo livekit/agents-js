@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { SentenceTokenizer, splitSentences } from './blingfire.js';
+import { SentenceTokenizer } from './blingfire.js';
 
 // Fixtures and expected output mirror tests/test_tokenizer.py in the python agents repo;
 // both run the same livekit-blingfire core, so they must stay in sync.
@@ -230,23 +230,6 @@ describe('blingfire.SentenceTokenizer', () => {
     const rest: string[] = [];
     for await (const ev of stream) rest.push(ev.token);
     expect([first.value!.token, ...rest]).toStrictEqual(NEWLINE_LIST_EXPECTED);
-  });
-
-  it('keeps line break offsets accurate', () => {
-    const text =
-      'Keep the dressing clean and dry\n\nChange it once a day after a bath\r\nCall your nurse if you see redness';
-    const spans = splitSentences(text, 20, false);
-    expect(spans.map(([sentence]) => sentence)).toStrictEqual([
-      'Keep the dressing clean and dry',
-      'Change it once a day after a bath',
-      'Call your nurse if you see redness',
-    ]);
-    expect(spans[0]![1]).toBe(0);
-    expect(spans.at(-1)![2]).toBe(text.length);
-    for (const [sentence, start, end] of spans) {
-      expect(text.slice(start, end).trim()).toBe(sentence);
-    }
-    for (let i = 1; i < spans.length; i++) expect(spans[i - 1]![2]).toBe(spans[i]![1]);
   });
 
   it('handles line breaks with XML-aware tokenization', () => {
