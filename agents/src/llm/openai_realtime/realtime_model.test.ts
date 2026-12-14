@@ -49,6 +49,7 @@ type ResponseDoneSessionInternals = {
     messageChannel: stream.StreamChannel<llm.MessageGeneration>;
     functionChannel: stream.StreamChannel<llm.FunctionCall>;
     messages: Map<string, never>;
+    responseId: string;
     _doneFut: Future;
     _createdTimestamp: number;
     _firstTokenTimestamp?: number;
@@ -252,7 +253,7 @@ describe('RealtimeSession response.done status handling', () => {
     vi.restoreAllMocks();
   });
 
-  function createResponseDoneSession(): ResponseDoneSessionInternals {
+  function createResponseDoneSession(responseId: string): ResponseDoneSessionInternals {
     stubTaskRuntime();
 
     const model = new RealtimeModel({ apiKey: 'test-key' });
@@ -261,6 +262,7 @@ describe('RealtimeSession response.done status handling', () => {
       messageChannel: stream.createStreamChannel<llm.MessageGeneration>(),
       functionChannel: stream.createStreamChannel<llm.FunctionCall>(),
       messages: new Map<string, never>(),
+      responseId,
       _doneFut: new Future(),
       _createdTimestamp: Date.now(),
     };
@@ -268,7 +270,7 @@ describe('RealtimeSession response.done status handling', () => {
   }
 
   it('emits a recoverable APIError when response.done reports failed', () => {
-    const session = createResponseDoneSession();
+    const session = createResponseDoneSession('resp_failed');
     const errors: llm.RealtimeModelError[] = [];
     session.on('error', (error) => errors.push(error));
 
@@ -303,7 +305,7 @@ describe('RealtimeSession response.done status handling', () => {
   });
 
   it('handles string response.done status details', () => {
-    const session = createResponseDoneSession();
+    const session = createResponseDoneSession('resp_incomplete');
 
     expect(() =>
       session.handleResponseDone({
@@ -319,6 +321,75 @@ describe('RealtimeSession response.done status handling', () => {
       }),
     ).not.toThrow();
   });
+});
+
+it('leaves the replacement response running when late events arrive', async () => {
+  stubTaskRuntime();
+  const session = new RealtimeModel({ apiKey: 'test-key' }).session();
+  const internals = session as unknown as {
+    handleResponseCreated: (event: api_proto.ResponseCreatedEvent) => void;
+    handleResponseAudioDelta: (event: api_proto.ResponseAudioDeltaEvent) => void;
+    handleResponseDone: (event: api_proto.ResponseDoneEvent) => void;
+    handleResponseOutputItemDone: (event: api_proto.ResponseOutputItemDoneEvent) => void;
+  };
+  const generations: llm.GenerationCreatedEvent[] = [];
+  session.on('generation_created', (event) => generations.push(event));
+  const response = (id: string, status: api_proto.ResponseStatus): api_proto.ResponseResource => ({
+    id,
+    object: 'realtime.response',
+    status,
+    status_details: status,
+    output: [],
+  });
+
+  internals.handleResponseCreated({
+    type: 'response.created',
+    event_id: 'event_a',
+    response: response('resp_a', 'in_progress'),
+  });
+  internals.handleResponseCreated({
+    type: 'response.created',
+    event_id: 'event_b',
+    response: response('resp_b', 'in_progress'),
+  });
+  internals.handleResponseAudioDelta({
+    type: 'response.audio.delta',
+    event_id: 'event_audio',
+    response_id: 'resp_a',
+    item_id: 'a',
+    output_index: 0,
+    content_index: 0,
+    delta: 'AAAA',
+  });
+  internals.handleResponseDone({
+    type: 'response.done',
+    event_id: 'event_done_a',
+    response: response('resp_a', 'cancelled'),
+  });
+  internals.handleResponseOutputItemDone({
+    type: 'response.output_item.done',
+    event_id: 'event_call',
+    response_id: 'resp_b',
+    output_index: 0,
+    item: {
+      id: 'call_item',
+      object: 'realtime.item',
+      type: 'function_call',
+      call_id: 'call',
+      name: 'get_weather',
+      arguments: '{}',
+    },
+  });
+
+  const [first, second] = generations;
+  expect(first).toBeDefined();
+  expect(second).toBeDefined();
+  const firstCalls: llm.FunctionCall[] = [];
+  for await (const call of first!.functionStream) firstCalls.push(call);
+  expect(firstCalls).toEqual([]);
+  const call = await second!.functionStream.getReader().read();
+  expect(call.value?.name).toBe('get_weather');
+  await session.close();
 });
 
 describe('RealtimeSession fatal error handling', () => {
@@ -1758,6 +1829,86 @@ it('retries a failed WebSocket handshake', async () => {
     expect(errors.map((error) => error.recoverable)).toEqual([true]);
     // nothing reached the server, so there is nothing to replay
     expect(reconnected).not.toHaveBeenCalled();
+  } finally {
+    await session.close();
+    server.clients.forEach((socket) => socket.terminate());
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+it('waits for a replacement response before a scheduled reconnect', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+
+  server.on('connection', (socket) => {
+    socket.send(
+      JSON.stringify({ type: 'session.created', event_id: 'event_session', session: {} }),
+    );
+    socket.on('message', (data) => {
+      const event = JSON.parse(data.toString()) as api_proto.ClientEvent;
+      if (event.type !== 'response.create') return;
+
+      const sendResponse = (type: 'response.created' | 'response.done', id: string) => {
+        socket.send(
+          JSON.stringify({
+            type,
+            event_id: `event_${type}_${id}`,
+            response: {
+              id,
+              object: 'realtime.response',
+              status:
+                type === 'response.created'
+                  ? 'in_progress'
+                  : id === 'resp_a'
+                    ? 'cancelled'
+                    : 'completed',
+              status_details:
+                type === 'response.created'
+                  ? 'in_progress'
+                  : id === 'resp_a'
+                    ? 'cancelled'
+                    : 'completed',
+              output: [],
+              ...(type === 'response.created' && id === 'resp_a'
+                ? { metadata: event.response?.metadata }
+                : {}),
+            },
+          }),
+        );
+      };
+
+      sendResponse('response.created', 'resp_a');
+      setTimeout(() => {
+        sendResponse('response.created', 'resp_b');
+        setTimeout(() => {
+          sendResponse('response.done', 'resp_a');
+          sendResponse('response.done', 'resp_b');
+        }, 50);
+      }, 100);
+    });
+  });
+
+  const session = new RealtimeModel({
+    apiKey: 'test-key',
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    maxSessionDuration: 50,
+  }).session();
+  const order: string[] = [];
+  const errors: llm.RealtimeModelError[] = [];
+  session.on('metrics_collected', (metric) => {
+    if (metric.type === 'realtime_model_metrics' && metric.requestId) order.push(metric.requestId);
+  });
+  session.on('session_reconnected', () => order.push('reconnected'));
+  session.on('error', (error) => errors.push(error));
+
+  try {
+    void session.generateReply();
+    await vi.waitFor(() => expect(order).toContain('reconnected'), { timeout: 5_000 });
+    expect(order).toEqual(['resp_b', 'reconnected']);
+    expect(errors.map((error) => error.recoverable)).toEqual([true]);
   } finally {
     await session.close();
     server.clients.forEach((socket) => socket.terminate());

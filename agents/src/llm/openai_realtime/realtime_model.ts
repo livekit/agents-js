@@ -78,6 +78,7 @@ export interface ResponseGeneration {
   messageChannel: stream.StreamChannel<llm.MessageGeneration>;
   functionChannel: stream.StreamChannel<llm.FunctionCall>;
   messages: Map<string, MessageGeneration>;
+  responseId: string;
 
   /** @internal */
   _doneFut: Future;
@@ -1138,6 +1139,16 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.currentGeneration = undefined;
   }
 
+  private generationFor(responseId?: string): ResponseGeneration | undefined {
+    const generation = this.currentGeneration;
+    if (generation instanceof DiscardedGeneration) return undefined;
+    if (!generation) {
+      throw new Error(`event of response ${responseId} with no response in progress`);
+    }
+    if (responseId && responseId !== generation.responseId) return undefined;
+    return generation;
+  }
+
   private rejectResponseCreatedFutures(reason: string): void {
     for (const handle of Object.values(this.responseCreatedFutures)) {
       if (!handle.doneFut.done) {
@@ -1609,12 +1620,19 @@ export class RealtimeSession extends llm.RealtimeSession {
         ...(recycleTask ? [recycleTask.result] : []),
       ]);
 
-      const currentGeneration = this.currentGeneration;
-      if (waitReconnectTask?.done && currentGeneration) {
-        if (currentGeneration instanceof DiscardedGeneration) {
-          this.currentGeneration = undefined;
-        } else {
-          await waitUntilAborted(currentGeneration._doneFut.await, sessionSignal);
+      if (waitReconnectTask?.done) {
+        while (this.currentGeneration) {
+          const currentGeneration = this.currentGeneration;
+          if (currentGeneration instanceof DiscardedGeneration) {
+            this.currentGeneration = undefined;
+            break;
+          }
+          if (currentGeneration._doneFut.done) break;
+          const { isAborted } = await waitUntilAborted(
+            currentGeneration._doneFut.await,
+            sessionSignal,
+          );
+          if (isAborted) break;
         }
       }
 
@@ -1707,10 +1725,13 @@ export class RealtimeSession extends llm.RealtimeSession {
       return;
     }
 
+    // One response runs at a time. End a previous one whose response.done is still in flight.
+    this.closeCurrentGeneration('response.created before the previous response.done');
     const currentGeneration: ResponseGeneration = {
       messageChannel: stream.createStreamChannel<llm.MessageGeneration>(),
       functionChannel: stream.createStreamChannel<llm.FunctionCall>(),
       messages: new Map(),
+      responseId: event.response.id,
       _doneFut: new Future(),
       _createdTimestamp: Date.now(),
     };
@@ -1741,11 +1762,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private handleResponseOutputItemAdded(event: api_proto.ResponseOutputItemAddedEvent): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
-
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
     if (!event.item.type) {
       throw new Error('item.type is not set');
@@ -1780,14 +1798,14 @@ export class RealtimeSession extends llm.RealtimeSession {
       modalitiesFut.resolve(['text']);
     }
 
-    this.currentGeneration.messageChannel.write({
+    generation.messageChannel.write({
       messageId: itemId,
       textStream: itemGeneration.textChannel.stream(),
       audioStream: itemGeneration.audioChannel.stream(),
       modalities: modalitiesFut.await,
     });
 
-    this.currentGeneration.messages.set(itemId, itemGeneration);
+    generation.messages.set(itemId, itemGeneration);
   }
 
   protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void {
@@ -1950,16 +1968,13 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private handleResponseContentPartAdded(event: api_proto.ResponseContentPartAddedEvent): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
-
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
     const itemId = event.item_id;
     const itemType = event.part.type;
 
-    const itemGeneration = this.currentGeneration.messages.get(itemId);
+    const itemGeneration = generation.messages.get(itemId);
     if (!itemGeneration) {
       this.#logger.warn(
         { itemId },
@@ -1983,8 +1998,8 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     }
 
-    if (this.currentGeneration._firstTokenTimestamp === undefined) {
-      this.currentGeneration._firstTokenTimestamp = Date.now();
+    if (generation._firstTokenTimestamp === undefined) {
+      generation._firstTokenTimestamp = Date.now();
     }
   }
 
@@ -2006,22 +2021,16 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
-
-    const itemGeneration = this.currentGeneration.messages.get(event.item_id);
+    const itemGeneration = generation.messages.get(event.item_id);
     if (!itemGeneration) {
       throw new Error('itemGeneration is not set');
     }
 
-    if (
-      !this.oaiRealtimeModel.capabilities.audioOutput &&
-      !this.currentGeneration._firstTokenTimestamp
-    ) {
-      this.currentGeneration._firstTokenTimestamp = Date.now();
+    if (!this.oaiRealtimeModel.capabilities.audioOutput && !generation._firstTokenTimestamp) {
+      generation._firstTokenTimestamp = Date.now();
     }
 
     itemGeneration.textChannel.write(event.delta);
@@ -2039,11 +2048,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   private handleResponseAudioTranscriptDelta(
     event: api_proto.ResponseAudioTranscriptDeltaEvent,
   ): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
-
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
     const itemId = event.item_id;
 
@@ -2053,7 +2059,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       delta = createTimedString({ text: event.delta, startTime: event.start_time });
     }
 
-    const itemGeneration = this.currentGeneration.messages.get(itemId);
+    const itemGeneration = generation.messages.get(itemId);
     if (!itemGeneration) {
       throw new Error('itemGeneration is not set');
     } else {
@@ -2063,19 +2069,16 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
-
-    const itemGeneration = this.currentGeneration.messages.get(event.item_id);
+    const itemGeneration = generation.messages.get(event.item_id);
     if (!itemGeneration) {
       throw new Error('itemGeneration is not set');
     }
 
-    if (this.currentGeneration._firstTokenTimestamp === undefined) {
-      this.currentGeneration._firstTokenTimestamp = Date.now();
+    if (generation._firstTokenTimestamp === undefined) {
+      generation._firstTokenTimestamp = Date.now();
     }
 
     if (!itemGeneration.modalities.done) {
@@ -2127,11 +2130,8 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     }
 
-    if (this.currentGeneration instanceof DiscardedGeneration) return;
-
-    if (!this.currentGeneration) {
-      throw new Error('currentGeneration is not set');
-    }
+    const generation = this.generationFor(event.response_id);
+    if (!generation) return;
 
     const itemId = event.item.id;
     const itemType = event.item.type;
@@ -2141,7 +2141,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       if (!item.call_id || !item.name || !item.arguments) {
         throw new Error('item is not a function call');
       }
-      this.currentGeneration.functionChannel.write(
+      generation.functionChannel.write(
         llm.FunctionCall.create({
           callId: item.call_id,
           name: item.name,
@@ -2149,7 +2149,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         }),
       );
     } else if (itemType === 'message') {
-      const itemGeneration = this.currentGeneration.messages.get(itemId);
+      const itemGeneration = generation.messages.get(itemId);
       if (!itemGeneration) {
         return;
       }
@@ -2164,46 +2164,45 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private handleResponseDone(_event: api_proto.ResponseDoneEvent): void {
-    if (this.currentGeneration instanceof DiscardedGeneration) {
-      this.currentGeneration = undefined;
-      return;
-    }
-
     if (!this.currentGeneration) {
       // OpenAI has a race condition where we could receive response.done without any
       // previous response.created (This happens generally during interruption)
       return;
     }
 
-    const createdTimestamp = this.currentGeneration._createdTimestamp;
-    const firstTokenTimestamp = this.currentGeneration._firstTokenTimestamp;
+    // A response replaced by a newer one was closed when the newer one was created.
+    const generation = this.generationFor(_event.response.id);
+    if (!generation) return;
+
+    const createdTimestamp = generation._createdTimestamp;
+    const firstTokenTimestamp = generation._firstTokenTimestamp;
 
     this.#logger.debug(
       {
-        messageCount: this.currentGeneration.messages.size,
+        messageCount: generation.messages.size,
       },
       'closing generation channels in handleResponseDone',
     );
 
-    for (const generation of this.currentGeneration.messages.values()) {
-      generation.textChannel.close();
-      generation.audioChannel.close();
-      if (!generation.modalities.done) {
-        generation.modalities.resolve(this._options.modalities);
+    for (const message of generation.messages.values()) {
+      message.textChannel.close();
+      message.audioChannel.close();
+      if (!message.modalities.done) {
+        message.modalities.resolve(this._options.modalities);
       }
     }
 
-    this.currentGeneration.functionChannel.close();
-    this.currentGeneration.messageChannel.close();
+    generation.functionChannel.close();
+    generation.messageChannel.close();
 
-    for (const itemId of this.currentGeneration.messages.keys()) {
+    for (const itemId of generation.messages.keys()) {
       const remoteItem = this.remoteChatCtx.get(itemId);
       if (remoteItem && remoteItem.item instanceof llm.ChatMessage) {
-        remoteItem.item.content.push(this.currentGeneration.messages.get(itemId)!.audioTranscript);
+        remoteItem.item.content.push(generation.messages.get(itemId)!.audioTranscript);
       }
     }
 
-    this.currentGeneration._doneFut.resolve();
+    generation._doneFut.resolve();
     this.currentGeneration = undefined;
 
     // Calculate and emit metrics
