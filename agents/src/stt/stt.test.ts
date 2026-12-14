@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioFrame } from '@livekit/rtc-node';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { APIConnectionError, APIStatusError } from '../_exceptions.js';
 import { initializeLogger } from '../log.js';
@@ -176,6 +177,33 @@ class IdleDropStream extends SpeechStream {
   }
 }
 
+class IdleStream extends SpeechStream {
+  label = 'idle-stream';
+
+  constructor(sampleRate: number, numChannels: number | null = 1) {
+    super(new UntimestampedSTT(), sampleRate, undefined, numChannels);
+  }
+
+  protected async run(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.abortSignal.addEventListener('abort', () => resolve(), { once: true });
+    });
+  }
+
+  async queuedFrames(): Promise<AudioFrame[]> {
+    const frames: AudioFrame[] = [];
+    while (true) {
+      const item = (await this.input.next()).value;
+      if (item === SpeechStream.FLUSH_SENTINEL) return frames;
+      frames.push(item as AudioFrame);
+    }
+  }
+
+  updateNumChannels(numChannels: number): void {
+    this.numChannels = numChannels;
+  }
+}
+
 const connOptions: APIConnectOptions = { maxRetry: 3, retryIntervalMs: 1, timeoutMs: 10_000 };
 
 describe('SpeechStream retry budget', () => {
@@ -264,6 +292,74 @@ describe('STT event timestamps', () => {
 
       expect(value?.createdAt).toBeGreaterThanOrEqual(before);
       expect(value?.createdAt).toBeLessThanOrEqual(Date.now());
+    } finally {
+      stream.close();
+    }
+  });
+});
+
+describe('SpeechStream input channels', () => {
+  it('keeps the declared channels while resampling', async () => {
+    const stream = new IdleStream(16_000, 2);
+    try {
+      const stereo = new Int16Array(2400 * 2);
+      for (let i = 0; i < 2400; i++) {
+        stereo[i * 2] = 1000;
+        stereo[i * 2 + 1] = -3000;
+      }
+      stream.pushFrame(new AudioFrame(stereo, 48_000, 2, 2400));
+      stream.flush();
+
+      const frames = await stream.queuedFrames();
+      expect(new Set(frames.map((frame) => frame.channels))).toEqual(new Set([2]));
+      expect(frames.reduce((sum, frame) => sum + frame.samplesPerChannel, 0)).toBe(800);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it.each([16_000, 48_000])(
+    'mixes stereo input at %i Hz to mono at its real duration',
+    async (inputRate) => {
+      const stream = new IdleStream(16_000);
+      try {
+        const samplesPerChannel = inputRate / 20;
+        const stereo = new Int16Array(samplesPerChannel * 2);
+        for (let i = 0; i < samplesPerChannel; i++) {
+          stereo[i * 2] = 1000;
+          stereo[i * 2 + 1] = -3000;
+        }
+        stream.pushFrame(new AudioFrame(stereo, inputRate, 2, samplesPerChannel));
+        stream.flush();
+
+        const frames = await stream.queuedFrames();
+        expect(new Set(frames.map((frame) => frame.channels))).toEqual(new Set([1]));
+        expect(frames.reduce((sum, frame) => sum + frame.samplesPerChannel, 0)).toBe(800);
+      } finally {
+        stream.close();
+      }
+    },
+  );
+
+  it('rebuilds the resampler after a channel count update', async () => {
+    const stream = new IdleStream(16_000);
+    try {
+      const stereo = new Int16Array(2400 * 2);
+      for (let i = 0; i < 2400; i++) {
+        stereo[i * 2] = 1000;
+        stereo[i * 2 + 1] = -3000;
+      }
+      stream.pushFrame(new AudioFrame(stereo, 48_000, 2, 2400));
+      stream.flush();
+      await stream.queuedFrames();
+
+      stream.updateNumChannels(2);
+      stream.pushFrame(new AudioFrame(stereo, 48_000, 2, 2400));
+      stream.flush();
+
+      const frames = await stream.queuedFrames();
+      expect(new Set(frames.map((frame) => frame.channels))).toEqual(new Set([2]));
+      expect(frames.reduce((sum, frame) => sum + frame.samplesPerChannel, 0)).toBe(800);
     } finally {
       stream.close();
     }

@@ -243,7 +243,7 @@ export class SpeechStream extends stt.SpeechStream {
   label = 'inworld.SpeechStream';
 
   constructor(sttInstance: STT, opts: STTOptions, connOptions?: APIConnectOptions) {
-    super(sttInstance, opts.sampleRate, connOptions);
+    super(sttInstance, opts.sampleRate, connOptions, opts.numChannels);
     this.#opts = opts;
   }
 

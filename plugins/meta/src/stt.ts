@@ -500,7 +500,7 @@ export class SpeechStream extends stt.SpeechStream {
   label = 'meta.SpeechStream';
 
   constructor(sttInstance: STT, opts: ResolvedSTTOptions, connOptions?: APIConnectOptions) {
-    super(sttInstance, SAMPLE_RATE, connOptions);
+    super(sttInstance, SAMPLE_RATE, connOptions, CHANNELS);
     this.#opts = opts;
     this.#timeoutMs = connOptions?.timeoutMs ?? DEFAULT_API_CONNECT_OPTIONS.timeoutMs;
     SPEECH_STREAM_TEST_STATES.set(this, () => ({
@@ -774,9 +774,6 @@ export class SpeechStream extends stt.SpeechStream {
       }
 
       this.#audioConsumed = true;
-      if (item.channels !== CHANNELS) {
-        throw new APIError('Meta Muse realtime ASR requires mono audio', { retryable: false });
-      }
       pending = Buffer.concat([
         pending,
         Buffer.from(item.data.buffer, item.data.byteOffset, item.data.byteLength),

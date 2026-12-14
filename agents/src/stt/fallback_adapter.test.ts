@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioFrame } from '@livekit/rtc-node';
 import type { EventEmitter } from 'node:events';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { APIConnectionError, APIError } from '../_exceptions.js';
@@ -109,6 +110,40 @@ class NonStreamingSTT extends FakeSTT {
 
   override async close(): Promise<void> {
     this.closeCount++;
+  }
+}
+
+class StereoStream extends SpeechStream {
+  label = 'stereo-stream';
+  frames: AudioFrame[] = [];
+
+  constructor(stt: STT, connOptions?: APIConnectOptions) {
+    super(stt, undefined, connOptions, 2);
+  }
+
+  protected async run(): Promise<void> {
+    for await (const item of this.input) {
+      if (typeof item !== 'symbol') this.frames.push(item);
+    }
+  }
+}
+
+class StereoSTT extends STT {
+  label = 'stereo-stt';
+  streams: StereoStream[] = [];
+
+  constructor() {
+    super({ streaming: true, interimResults: false });
+  }
+
+  protected async _recognize(_frame: AudioBuffer): Promise<SpeechEvent> {
+    throw new Error('not implemented');
+  }
+
+  stream(options?: { connOptions?: APIConnectOptions }): StereoStream {
+    const stream = new StereoStream(this, options?.connOptions);
+    this.streams.push(stream);
+    return stream;
   }
 }
 
@@ -816,5 +851,18 @@ describe('FallbackAdapter dynamic model/provider getters', () => {
     expect(events.length).toBeGreaterThan(0);
     expect(adapter.model).toBe('primary-model');
     expect(adapter.provider).toBe('primary-provider');
+  });
+
+  it('forwards stereo to a stereo child stream', async () => {
+    const child = new StereoSTT();
+    const stream = new FallbackAdapter({ sttInstances: [child] }).stream();
+    try {
+      stream.pushFrame(new AudioFrame(new Int16Array(1600), 16_000, 2, 800));
+      await delay(10);
+
+      expect(child.streams[0]!.frames.map((frame) => frame.channels)).toEqual([2]);
+    } finally {
+      stream.close();
+    }
   });
 });

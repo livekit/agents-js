@@ -3309,6 +3309,9 @@ interface DescribesOptions {
 // @internal
 function discardPreparedCloudTracer(jobId: string): void;
 
+// @public
+export function downmixToMono(frame: AudioFrame): AudioFrame;
+
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "convertMarkup"
 //
 // @public
@@ -8080,7 +8083,7 @@ export interface SpeechSteeringOptions {
 abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     // (undocumented)
     [Symbol.asyncIterator](): SpeechStream;
-    constructor(stt: STT, sampleRate?: number, connectionOptions?: APIConnectOptions);
+    constructor(stt: STT, sampleRate?: number, connectionOptions?: APIConnectOptions, numChannels?: number | null);
     // (undocumented)
     protected abortController: AbortController;
     // (undocumented)
@@ -8111,6 +8114,8 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected neededSampleRate?: number;
     // (undocumented)
     next(): Promise<IteratorResult<SpeechEvent>>;
+    // (undocumented)
+    protected numChannels: number | null;
     // Warning: (ae-incompatible-release-tags) The symbol "output" is marked as @public, but its signature references "AsyncIterableQueue" which is marked as @internal
     // Warning: (ae-incompatible-release-tags) The symbol "output" is marked as @public, but its signature references "AsyncIterableQueue" which is marked as @internal
     //
@@ -10719,13 +10724,13 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:425:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
-// src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
+// src/stt/stt.ts:400:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:430:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 // src/voice/agent_session.ts:1115:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
