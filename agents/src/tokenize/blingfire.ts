@@ -20,8 +20,10 @@ function blingfire(): Blingfire {
 
 // a danda, plus any closing quotes/brackets it ends, followed by whitespace
 const DANDA_BOUNDARY_RE = /[।॥]["'”’»)]*(?=\s)/g;
+// a line break ends a sentence (e.g. bulleted/numbered lists without trailing punctuation)
+const NEWLINE_BOUNDARY_RE = /\r?\n/g;
 
-const splitSentences = (
+export const splitSentences = (
   text: string,
   minSentenceLength: number,
   retainFormat: boolean,
@@ -30,12 +32,13 @@ const splitSentences = (
 
   const { spans } = blingfire().textToSentencesWithOffsets(text);
 
-  // blingfire doesn't treat the danda ("।", "॥") used by Hindi, Bengali, etc. as a
-  // sentence terminator, so also end a sentence after a danda followed by whitespace
+  // blingfire doesn't treat the danda ("।", "॥") used by Hindi, Bengali, etc. or bare
+  // line breaks (e.g. unpunctuated lists) as sentence terminators, so include both
   const ends = [
     ...new Set([
       ...spans.map(([, end]) => end),
       ...Array.from(text.matchAll(DANDA_BOUNDARY_RE), (m) => m.index! + m[0].length),
+      ...Array.from(text.matchAll(NEWLINE_BOUNDARY_RE), (m) => m.index! + m[0].length),
     ]),
   ].sort((a, b) => a - b);
 
@@ -56,7 +59,7 @@ const splitSentences = (
     if (retainFormat) {
       sentences.push([rawSentence, start, text.length]);
     } else {
-      const sentence = rawSentence.trim();
+      const sentence = rawSentence.replace(/\s*\n+\s*/g, ' ').trim();
       if (sentence) sentences.push([sentence, start, text.length]);
     }
   }
