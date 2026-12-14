@@ -294,6 +294,27 @@ describe('tokenizer', () => {
       expect([first.value!.token, ...rest]).toStrictEqual(NEWLINE_LIST_EXPECTED);
     });
 
+    it.each([
+      [
+        'Call Acme Inc. They open at nine. Then ask for the manager please.',
+        ['Call Acme Inc. They open at nine.', 'Then ask for the manager please.'],
+      ],
+      [
+        'Ask Bob Smith Jr. He knows the way. Then turn left at the light.',
+        ['Ask Bob Smith Jr. He knows the way.', 'Then turn left at the light.'],
+      ],
+      [
+        '- Compare prices at Acme Inc. and Contoso Ltd. online\n- Place your order by Monday',
+        ['- Compare prices at Acme Inc. and Contoso Ltd. online', '- Place your order by Monday'],
+      ],
+    ])('keeps suffix periods and offsets: %s', (text, expected) => {
+      const spans = splitSentences(text, 20);
+      expect(spans.map(([sentence]) => sentence)).toStrictEqual(expected);
+      for (const [sentence, start, end] of spans) {
+        expect(text.slice(start, end).trim()).toBe(sentence);
+      }
+    });
+
     it('keeps line break offsets accurate', () => {
       const text =
         'Keep the dressing clean and dry\n\nChange it once a day after a bath\r\nCall your nurse if you see redness';
