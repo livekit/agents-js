@@ -1,5 +1,5 @@
 ---
-'@livekit/agents-plugin-fishaudio': minor
+'@livekit/agents-plugin-fishaudio': patch
 '@livekit/agents': patch
 ---
 
