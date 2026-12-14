@@ -313,7 +313,7 @@ describe('Spero STT WebSocket streaming', () => {
     expect(stream.terminalError?.message).toContain('3 attempts');
   });
 
-  it('does not promote interim transcript to FINAL_TRANSCRIPT or END_OF_SPEECH on failed disconnect', async () => {
+  it('does not promote interim transcript to FINAL_TRANSCRIPT on failed disconnect and emits END_OF_SPEECH', async () => {
     const { baseUrl } = await startWsServer((ws) => {
       ws.send(JSON.stringify({ type: 'ready', session_id: 'sess_err' }));
       ws.on('message', (_data, isBinary) => {
@@ -343,9 +343,73 @@ describe('Spero STT WebSocket streaming', () => {
     expect(error).toBeInstanceOf(APIStatusError);
     expect(
       events.filter((e) => e.type !== stt.SpeechEventType.RECOGNITION_USAGE).map((e) => e.type),
-    ).toEqual([stt.SpeechEventType.START_OF_SPEECH, stt.SpeechEventType.INTERIM_TRANSCRIPT]);
+    ).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
     expect(events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)).toBe(false);
-    expect(events.some((e) => e.type === stt.SpeechEventType.END_OF_SPEECH)).toBe(false);
+    expect(events.some((e) => e.type === stt.SpeechEventType.END_OF_SPEECH)).toBe(true);
+  });
+
+  it('emits END_OF_SPEECH and drops unconfirmed partial when provider closes with 4503 before reconnect', async () => {
+    let attempts = 0;
+    let resolveSecondReady!: () => void;
+    const secondReady = new Promise<void>((resolve) => {
+      resolveSecondReady = resolve;
+    });
+
+    const { baseUrl } = await startWsServer((ws) => {
+      attempts++;
+      const attempt = attempts;
+      ws.send(JSON.stringify({ type: 'ready', session_id: `sess_${attempt}` }));
+
+      if (attempt === 1) {
+        ws.on('message', (_data, isBinary) => {
+          if (isBinary) {
+            ws.send(JSON.stringify({ type: 'partial', text: 'dropped partial', audio_s: 0.1 }));
+            setTimeout(() => {
+              ws.close(4503, 'service unavailable');
+            }, 10);
+          }
+        });
+        return;
+      }
+
+      resolveSecondReady();
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          const ctrl = JSON.parse(data.toString()) as { type: string };
+          if (ctrl.type === 'stop') {
+            ws.close(1000, 'done');
+          }
+        }
+      });
+    });
+
+    const spero = new STT({ apiKey: 'test-key', baseUrl });
+    const stream = spero.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 5000 },
+    });
+
+    stream.pushFrame(makeSilentFrame(100, 16000));
+    await secondReady;
+    stream.endInput();
+
+    const events: stt.SpeechEvent[] = [];
+    for await (const ev of stream) {
+      events.push(ev);
+    }
+
+    expect(attempts).toBe(2);
+    expect(
+      events.filter((e) => e.type !== stt.SpeechEventType.RECOGNITION_USAGE).map((e) => e.type),
+    ).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+    expect(events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)).toBe(false);
   });
 
   it('downmixes 16 kHz stereo frames to mono PCM16 with exact sample count and averaged values', async () => {

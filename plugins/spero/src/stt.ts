@@ -517,9 +517,8 @@ export class SpeechStream extends stt.SpeechStream {
       if (this.#ws?.readyState === WebSocket.OPEN) {
         this.#ws.close();
       }
+      this.#finishSpeaking(false);
       this.#ws = null;
-      this.#speaking = false;
-      this.#currentTranscript = '';
     }
 
     this.close();
@@ -603,16 +602,36 @@ export class SpeechStream extends stt.SpeechStream {
     }
   }
 
+  #finishSpeaking(promoteInterim: boolean): void {
+    if (!this.#speaking) return;
+
+    if (promoteInterim && this.#currentTranscript) {
+      this.#emitTranscript(stt.SpeechEventType.FINAL_TRANSCRIPT, this.#currentTranscript);
+    }
+    if (!this.queue.closed && !this.closed && !this.abortSignal.aborted) {
+      this.queue.put({
+        type: stt.SpeechEventType.END_OF_SPEECH,
+        requestId: this.#requestId,
+      });
+    }
+    this.#speaking = false;
+    this.#currentTranscript = '';
+  }
+
   async #recvTask(ws: WebSocket): Promise<void> {
     let pendingError: Error | undefined;
+    let settled = false;
 
     return new Promise<void>((resolve, reject) => {
       const settle = (err?: Error) => {
+        if (settled) return;
+        settled = true;
         if (err) reject(err);
         else resolve();
       };
 
       ws.on('message', (data: Buffer, isBinary: boolean) => {
+        if (settled) return;
         if (isBinary) {
           this.#logger.warn('received unexpected binary message from Spero STT');
           return;
@@ -667,6 +686,7 @@ export class SpeechStream extends stt.SpeechStream {
       });
 
       ws.on('close', (code: number, reason: Buffer) => {
+        if (settled) return;
         const mappedStatus = CLOSE_CODE_TO_HTTP_STATUS[code];
         const isCleanClientClose =
           !pendingError &&
@@ -675,21 +695,7 @@ export class SpeechStream extends stt.SpeechStream {
           !this.closed &&
           !this.abortSignal.aborted;
 
-        if (this.#speaking) {
-          if (isCleanClientClose) {
-            if (this.#currentTranscript) {
-              this.#emitTranscript(stt.SpeechEventType.FINAL_TRANSCRIPT, this.#currentTranscript);
-            }
-            if (!this.queue.closed) {
-              this.queue.put({
-                type: stt.SpeechEventType.END_OF_SPEECH,
-                requestId: this.#requestId,
-              });
-            }
-          }
-          this.#speaking = false;
-          this.#currentTranscript = '';
-        }
+        this.#finishSpeaking(isCleanClientClose);
 
         if (!this.#receivedUsageEvent && this.#speechDuration > 0 && !this.queue.closed) {
           this.queue.put({
@@ -733,8 +739,8 @@ export class SpeechStream extends stt.SpeechStream {
       });
 
       ws.on('error', (err: Error) => {
-        this.#speaking = false;
-        this.#currentTranscript = '';
+        if (settled) return;
+        this.#finishSpeaking(false);
         if (this.closed || this.abortSignal.aborted) {
           settle();
           return;
