@@ -637,7 +637,7 @@ describe('sessionReportToJSON close_reason', () => {
 });
 
 describe('sessionReportToJSON duration_ms', () => {
-  it('is the session length even when recording started earlier', () => {
+  it('uses the report duration when recording starts before the session', () => {
     const report = createSessionReport({
       jobId: 'job',
       roomId: 'room-id',
@@ -650,7 +650,22 @@ describe('sessionReportToJSON duration_ms', () => {
       timestamp: 66_000,
     });
     expect(report.duration).toBe(65_000);
-    expect(sessionReportToJSON(report).duration_ms).toBe(60_000);
+    expect(sessionReportToJSON(report).duration_ms).toBe(65_000);
+  });
+
+  it('serializes an unknown duration as null', () => {
+    const report = createSessionReport({
+      jobId: 'job',
+      roomId: 'room-id',
+      room: 'room',
+      options: baseOptions(),
+      events: [],
+      chatHistory: ChatContext.empty(),
+      timestamp: 66_000,
+    });
+
+    expect(report.duration).toBeUndefined();
+    expect(sessionReportToJSON(report).duration_ms).toBeNull();
   });
 });
 
@@ -682,6 +697,7 @@ describe('createSessionReport', () => {
     expect(report.audioRecordingStartedAt).toBeUndefined();
     expect(report.duration).toBeDefined();
     expect(report.duration).toBeGreaterThan(0);
+    expect(sessionReportToJSON(report).duration_ms).toBe(report.duration);
   });
 
   it('includes recording options in report options and serializes a defensive copy', () => {

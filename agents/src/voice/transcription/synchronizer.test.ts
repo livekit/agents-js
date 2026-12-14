@@ -323,13 +323,9 @@ describe('TranscriptionSynchronizer enabled behavior', () => {
 
 describe('TranscriptionSynchronizer attachment warnings', () => {
   const textDetachedWarning =
-    'TranscriptSynchronizer text output was detached while audio output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.transcription was ' +
-    'replaced after AgentSession.start().';
+    'transcription output detached while audio was active; transcript synchronization is disabled';
   const audioDetachedWarning =
-    'TranscriptSynchronizer audio output was detached while text output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.audio was replaced after ' +
-    'AgentSession.start().';
+    'audio output detached while transcription was active; transcript synchronization is disabled';
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -350,13 +346,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.audioOutput.captureFrame(frame);
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(1);
 
     synchronizer.textOutput.onAttached();
     synchronizer.textOutput.onDetached();
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 
@@ -374,13 +370,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.textOutput.captureText('hello');
     await synchronizer.textOutput.captureText('again');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(1);
 
     synchronizer.audioOutput.onAttached();
     synchronizer.audioOutput.onDetached();
     await synchronizer.textOutput.captureText('third');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 });

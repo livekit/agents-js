@@ -100,6 +100,22 @@ describe('AMDTranscriber', () => {
     expect(amd.endTurn('Yes, that works.').amd).toBe('Yes, that works.');
   });
 
+  it('emits a final only for the open turn', async () => {
+    const [amd, stream] = transcriber();
+    const emitted: string[] = [];
+    amd.on('user_input_transcribed', (event) => emitted.push(event.transcript));
+    amd.endTurn('Sam Lee speaking.', { lateWait: 300 });
+    const late = amd.lateFinal;
+    expect(late).toBeDefined();
+    const waiting = late!.wait();
+    stream.sendFinal('Sam Lee speaking.');
+    expect(await waiting).toBe('Sam Lee speaking.');
+    expect(emitted).toEqual([]);
+
+    await amdHeard(amd, stream, 'Yes, that works.');
+    expect(emitted).toEqual(['Yes, that works.']);
+  });
+
   it('a final after the wait belongs to the next turn', async () => {
     const [amd, stream] = transcriber();
     amd.endTurn('Sam Lee speaking.', { lateWait: 300 });

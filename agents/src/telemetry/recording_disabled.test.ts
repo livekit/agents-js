@@ -12,6 +12,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatContext } from '../llm/chat_context.js';
 import { initializeLogger, log } from '../log.js';
+import { Tagger } from '../observability.js';
 import type { SessionReport } from '../voice/report.js';
 import { SimpleOTLPHttpLogExporter } from './otel_http_exporter.js';
 import { PinoCloudExporter } from './pino_otel_transport.js';
@@ -298,6 +299,34 @@ describe('recording disabled upload gate', () => {
       }),
     });
 
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips recording upload after the outcome upload disables the gate', async () => {
+    const exportSpy = vi
+      .spyOn(SimpleOTLPHttpLogExporter.prototype, 'export')
+      .mockImplementation(async function () {
+        const { scopeName } = (this as unknown as { config: { scopeName: string } }).config;
+        if (scopeName === 'evaluations') uploadGate.disable();
+      });
+    const submitSpy = mockFormSubmit(200);
+    const tagger = new Tagger();
+    tagger.success();
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: false,
+        logs: false,
+        transcript: true,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    expect(exportSpy).toHaveBeenCalledTimes(2);
     expect(submitSpy).not.toHaveBeenCalled();
   });
 

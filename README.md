@@ -41,6 +41,8 @@ originally written in Python.
 
 ## Installation
 
+LiveKit Agents for Node.js and its plugins require Node.js 22 or later.
+
 The framework includes a variety of plugins that make it easy to process streaming input or generate
 output. For example, there are plugins for converting text-to-speech or running inference with
 popular LLMs.
@@ -63,6 +65,9 @@ Currently, only the following plugins are supported:
 | ---------------------------------------------------------------------------------------------------- | ------------- |
 | [@livekit/agents-plugin-openai](https://www.npmjs.com/package/@livekit/agents-plugin-openai)         | LLM, TTS, STT |
 | [@livekit/agents-plugin-google](https://www.npmjs.com/package/@livekit/agents-plugin-google)         | LLM, TTS      |
+| [@livekit/agents-plugin-typesafe](https://www.npmjs.com/package/@livekit/agents-plugin-typesafe)     | Decisions     |
+| [@livekit/agents-plugin-perplexity](https://www.npmjs.com/package/@livekit/agents-plugin-perplexity) | LLM, Decisions |
+| [@livekit/agents-plugin-zoom](https://www.npmjs.com/package/@livekit/agents-plugin-zoom)             | Decisions     |
 | [@livekit/agents-plugin-deepgram](https://www.npmjs.com/package/@livekit/agents-plugin-deepgram)     | STT, TTS      |
 | [@livekit/agents-plugin-elevenlabs](https://www.npmjs.com/package/@livekit/agents-plugin-elevenlabs) | TTS           |
 | [@livekit/agents-plugin-cartesia](https://www.npmjs.com/package/@livekit/agents-plugin-cartesia)     | STT, TTS      |
@@ -81,8 +86,8 @@ Currently, only the following plugins are supported:
 | [@livekit/agents-plugin-mistralai](https://www.npmjs.com/package/@livekit/agents-plugin-mistralai)   | LLM, STT, TTS |
 | [@livekit/agents-plugin-xai](https://www.npmjs.com/package/@livekit/agents-plugin-xai)               | LLM, TTS      |
 | [@livekit/agents-plugin-phonic](https://www.npmjs.com/package/@livekit/agents-plugin-phonic)         | Realtime      |
-| [@livekit/agents-plugin-fishaudio](https://www.npmjs.com/package/@livekit/agents-plugin-fishaudio)   | TTS           |
-| [@livekit/agents-plugin-hume](https://www.npmjs.com/package/@livekit/agents-plugin-hume)             | TTS           |
+| [@livekit/agents-plugin-fishaudio](https://www.npmjs.com/package/@livekit/agents-plugin-fishaudio)   | TTS, Realtime |
+| [@livekit/agents-plugin-hume](https://www.npmjs.com/package/@livekit/agents-plugin-hume)             | Decisions     |
 | [@livekit/agents-plugin-speechify](https://www.npmjs.com/package/@livekit/agents-plugin-speechify)   | TTS           |
 
 ## Docs and guides

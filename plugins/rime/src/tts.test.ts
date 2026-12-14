@@ -167,14 +167,14 @@ describe('Rime TTS streaming', () => {
     const rimeTTS = new TTS({ apiKey: 'test-rime-key', modelId: 'arcana' });
 
     expect(warnSpy).toHaveBeenCalledWith(
-      "Rime Arcana is no longer supported. Use modelId: 'coda' instead.",
+      "Rime Arcana is no longer supported. Use modelId: 'coda' instead",
     );
 
     warnSpy.mockClear();
     rimeTTS.updateOptions({ modelId: 'arcana' });
 
     expect(warnSpy).toHaveBeenCalledWith(
-      "Rime Arcana is no longer supported. Use modelId: 'coda' instead.",
+      "Rime Arcana is no longer supported. Use modelId: 'coda' instead",
     );
   });
 

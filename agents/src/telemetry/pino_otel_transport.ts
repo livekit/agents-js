@@ -10,11 +10,28 @@
  */
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import { AccessToken } from 'livekit-server-sdk';
+import { pino } from 'pino';
+import { APIStatusError } from '../_exceptions.js';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
-import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute } from './redaction.js';
+import { isPIIAttribute, redactSerializedException } from './redaction.js';
+import { ATTR_ERROR_TYPE } from './trace_types.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
+
+// Export failures must not be sent back into the exporter that just failed.
+const exporterLogger = pino({}, process.stderr);
+
+function logFlushError(error: unknown): void {
+  // This logger writes directly to stderr to avoid exporting its own records.
+  exporterLogger.error(
+    {
+      [ATTR_ERROR_TYPE]: error instanceof Error ? error.name : typeof error,
+      statusCode: error instanceof APIStatusError ? error.statusCode : undefined,
+    },
+    'failed to export cloud logs; retained the records for retry',
+  );
+}
 
 export interface PinoLogObject {
   level: number;
@@ -87,22 +104,6 @@ function convertValue(value: unknown): unknown {
   return { stringValue: String(value) };
 }
 
-function redactSerializedException(value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return value;
-  }
-
-  const exception = value as Record<string, unknown>;
-  if (typeof exception.type !== 'string' || typeof exception.message !== 'string') {
-    return value;
-  }
-
-  return {
-    type: exception.type,
-    message: REDACTED_EXCEPTION_MESSAGE,
-  };
-}
-
 /**
  * Standalone Pino log exporter for LiveKit Cloud.
  *
@@ -147,12 +148,12 @@ export class PinoCloudExporter {
 
     if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => {
-        this.flush().catch(console.error);
+        this.flush().catch(logFlushError);
       }, this.flushIntervalMs);
     }
 
     if (this.pendingLogs.length >= this.batchSize) {
-      this.flush().catch(console.error);
+      this.flush().catch(logFlushError);
     }
   }
 
@@ -221,7 +222,7 @@ export class PinoCloudExporter {
         await this.sendLogs(logs);
       } catch (error) {
         this.pendingLogs = [...logs, ...this.pendingLogs];
-        console.error('[PinoCloudExporter] Failed to flush logs:', error);
+        logFlushError(error);
         return;
       }
     }
@@ -275,7 +276,7 @@ export class PinoCloudExporter {
 
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      throw new Error(`Log export failed: status ${response.status}`);
+      throw new APIStatusError({ options: { statusCode: response.status } });
     }
   }
 

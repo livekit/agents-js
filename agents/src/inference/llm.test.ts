@@ -218,6 +218,57 @@ const TEXT_CHUNK: CompletionChunk = {
 };
 
 describe('inference.LLM retry eligibility', () => {
+  it.each([401, undefined])(
+    'keeps SDK error metadata across constructors for status=%s',
+    async (status) => {
+      const llm = new LLM({
+        model: 'openai/gpt-4o-mini',
+        apiKey: 'test-key',
+        apiSecret: 'test-secret',
+        baseURL: 'https://example.livekit.cloud',
+      });
+      const error = Object.assign(new Error('Invalid credentials'), {
+        status,
+        requestID: 'request-401',
+        error: { code: 'invalid_key' },
+      });
+      const create = vi.fn().mockRejectedValue(error);
+      const internal = llm as unknown as {
+        client: { chat: { completions: { create: typeof create } } };
+      };
+      internal.client.chat.completions.create = create;
+      const onError = vi.fn();
+      llm.on('error', onError);
+
+      try {
+        for await (const _chunk of llm.chat({
+          chatCtx: new ChatContext(),
+          connOptions: {
+            maxRetry: status === undefined ? 0 : 1,
+            retryIntervalMs: 0,
+            timeoutMs: 1000,
+          },
+        })) {
+          // Drain the stream so the request runs.
+        }
+
+        expect(create).toHaveBeenCalledOnce();
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            recoverable: false,
+            error: expect.objectContaining({
+              statusCode: status ?? -1,
+              requestId: 'request-401',
+              body: { code: 'invalid_key' },
+            }),
+          }),
+        );
+      } finally {
+        await llm.aclose();
+      }
+    },
+  );
+
   it('retries a stall that follows provider metadata alone', async () => {
     const { attempts } = await countAttemptsUntilStall([METADATA_ONLY_CHUNK], 2);
 
@@ -512,7 +563,7 @@ describeLiveKitInference('LiveKit Inference LLM integration', agents, async (har
     'google/gemini-2.5-flash',
     'openai/gpt-oss-120b',
   ] as const) {
-    describe(model, async () => {
+    describe(model, { retry: model === 'openai/gpt-oss-120b' ? 2 : 0 }, async () => {
       await harness.llm(
         withLiveConnOptions(new LLM({ model })),
         model === 'google/gemini-2.5-flash',

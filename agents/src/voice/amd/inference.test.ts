@@ -170,9 +170,9 @@ function sha256(text: string): string {
 
 describe('AMD inference', () => {
   it('keeps the classifier and menu prompts byte-identical to Python', () => {
-    expect(CLASSIFY_PROMPT).toHaveLength(5059);
+    expect(CLASSIFY_PROMPT).toHaveLength(5116);
     expect(sha256(CLASSIFY_PROMPT)).toBe(
-      '9837ebd5610c7b34b833a2fbbfb07d192ce68a586c071ab8f69b1abdbf9c506f',
+      '7c8815485a6a47eed504721b7d7a19b8f7166447cd242619deca4bf3bb921f99',
     );
     expect(MENU_PROMPT).toHaveLength(528);
     expect(sha256(MENU_PROMPT)).toBe(
