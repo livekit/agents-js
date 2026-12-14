@@ -1,0 +1,19 @@
+agents/etc/agents.api.md
+  s_f265da2436c5c7::t_5e924de0cc8b63 4883-4885,5434-5437,5555-5557,5780,5920-5922,6776-6783,6856-6892,6957,7707-7711,10885-10886,10894-10898
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe95e2cde2fa96d79ddb63561d85ae225b79c7ee",
+  "prompts": {},
+  "sessions": {
+    "s_f265da2436c5c7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264af-7436-74c3-8931-926e58de7604",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
