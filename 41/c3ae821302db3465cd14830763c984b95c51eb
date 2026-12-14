@@ -1,0 +1,29 @@
+agents/etc/agents.api.md
+  s_9fcb37b0536183::t_b3dd0e7b662234 433,441,823,830-831,10263,10282
+agents/src/beta/guardrail.test.ts
+  s_9fcb37b0536183::t_3b6e24685d3649 419-443
+agents/src/beta/guardrail.ts
+  s_9fcb37b0536183::t_06ff9c623a3d3c 95,97,99,151,153,155,178,180,188,192,194-195,220,241,256,270,343,424,437,469-472,490,568,751-757,765,771,773,777-778,780,794-795,802,805-806,808,818-821,832-833,835,839,841-845,847,863,1038-1045
+agents/src/beta/guardrail.type.test.ts
+  s_9fcb37b0536183::t_ef139ecb59b7fa 1-33
+agents/src/beta/guardrail_session.test.ts
+  s_9fcb37b0536183::t_cbdb8b625037e0 28-29,46,65,164-168,432-435,439,697-848
+agents/src/voice/agent_activity.ts
+  s_9fcb37b0536183::t_34d730f2c19da4 4425
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41c3ae821302db3465cd14830763c984b95c51eb",
+  "prompts": {},
+  "sessions": {
+    "s_9fcb37b0536183": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_9fcb37b0536183",
+        "model": "unknown"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
