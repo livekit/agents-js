@@ -2987,6 +2987,7 @@ export interface DecisionAvailabilityChangedEvent {
 // @public (undocumented)
 export interface DecisionCapabilities {
     decisionKinds: DecisionKind[];
+    inputModalities?: Array<'text' | 'audio'>;
 }
 
 // @public
@@ -3025,8 +3026,9 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
     // (undocumented)
     readonly capabilities: DecisionCapabilities;
     evaluate(input: {
-        input: string | ChatContext;
+        input?: string | ChatContext;
         decisions: Readonly<Record<string, Decision>>;
+        audio?: AudioFrame | readonly AudioFrame[] | null;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
         extraHeaders?: Readonly<Record<string, string>>;
@@ -3038,6 +3040,7 @@ export abstract class DecisionModel<Callbacks extends DecisionModelCallbacks = D
         connOptions: APIConnectOptions;
         abortSignal: AbortSignal;
         extraHeaders: Readonly<Record<string, string>>;
+        audio?: AudioFrame;
     }): Promise<DecisionResponse>;
     // (undocumented)
     label(): string;
@@ -3078,8 +3081,9 @@ export class DecisionModelFallbackAdapter extends DecisionModel<DecisionModelFal
     readonly attemptTimeoutMs: number;
     // (undocumented)
     evaluate(input: {
-        input: string | ChatContext;
+        input?: string | ChatContext;
         decisions: Readonly<Record<string, Decision>>;
+        audio?: AudioFrame | readonly AudioFrame[] | null;
         connOptions?: APIConnectOptions;
         abortSignal?: AbortSignal;
         extraHeaders?: Readonly<Record<string, string>>;
@@ -10726,7 +10730,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
-// src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
+// src/utils.ts:475:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:430:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 // src/voice/agent_session.ts:1115:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
 // src/voice/agent_session.ts:1886:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
