@@ -4422,7 +4422,7 @@ export class AgentActivity implements RecognitionHooks {
       };
 
       // Leaving the loop early must not cancel the LLM's text stream: that errors its writer,
-      // and the LLM task then fails to close its tool-call stream.
+      // and the LLM task then reports a failed generation.
       const textSource: AsyncIterable<string | FlushSentinel> = guardrail?._hasChecks(
         'agent_sentence',
       )

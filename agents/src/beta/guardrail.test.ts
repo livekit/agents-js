@@ -416,6 +416,31 @@ describe('DecisionGuardrail', () => {
     expect(seen[0]).toEqual(seen[1]);
   });
 
+  it('runs a check whose timeout is too long for a timer', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 1, 10));
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, timeout: Infinity })((event) =>
+      event.get('abusive') ? new BlockResponse('stop') : undefined,
+    );
+    // a timer given Infinity fires after 1 ms, before the model answers
+    await expect(checkTurn(session, 'hello')).resolves.toEqual(new BlockResponse('stop'));
+    await guardrail.aclose();
+  });
+
+  it('applies the onError a check started with when its handler changes it', async () => {
+    const session = new StubSession();
+    const guardrail = createGuardrail(session, new TestModel(() => 0));
+    const handler = (): undefined => {
+      guardrail.updateOptions(handler, { onError: 'allow' });
+      throw new Error('handler failed');
+    };
+    guardrail.onUserTurn({ decisions: ABUSIVE, eager: false, onError: 'block' })(handler);
+    await expect(checkTurn(session, 'hello')).resolves.toEqual(new BlockResponse());
+    // the new option applies from the next check
+    await expect(checkTurn(session, 'hello')).resolves.toBeUndefined();
+    await guardrail.aclose();
+  });
+
   it('applies onError when the evaluation outlasts the timeout', async () => {
     const session = new StubSession();
     const guardrail = createGuardrail(session, new TestModel(() => 0, 100));

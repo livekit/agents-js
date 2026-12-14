@@ -430,7 +430,7 @@ export class AgentsConsole {
     transport?: SessionTransport;
 }
 
-// @public (undocumented)
+// @public
 interface AgentSentenceCheckOptions {
     decisions: Readonly<Record<string, Decision>>;
     input?: GuardrailInput;
@@ -438,7 +438,7 @@ interface AgentSentenceCheckOptions {
     timeout?: number;
 }
 
-// @public (undocumented)
+// @public
 type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -820,15 +820,15 @@ export interface AgentTaskContext<ResultT = unknown, UserData = unknown> extends
 export interface AgentTaskCreateOptions<ResultT = unknown, UserData = any> extends AgentTaskOptions<UserData>, AgentHooks<UserData, AgentTaskContext<ResultT, UserData>> {
 }
 
-// @public (undocumented)
+// @public
 interface AgentTurnCheckOptions {
     decisions: Readonly<Record<string, Decision>>;
     input?: GuardrailInput;
     timeout?: number;
 }
 
-// @public (undocumented)
-type AgentTurnHandler = (event: GuardrailDecisionEvent) => void;
+// @public
+type AgentTurnHandler = (event: GuardrailDecisionEvent) => undefined;
 
 // @public
 export interface AgentUpdateOptions {
@@ -3063,7 +3063,6 @@ class DecisionGuardrail {
     }): AsyncGenerator<string | FlushSentinel>;
     // @internal
     _hasChecks(hook: GuardrailHook): boolean;
-    // (undocumented)
     get model(): DecisionModel;
     onAgentSentence(options: AgentSentenceCheckOptions): <Handler extends AgentSentenceHandler>(handler: Handler) => Handler;
     onAgentTurn(options: AgentTurnCheckOptions): <Handler extends AgentTurnHandler>(handler: Handler) => Handler;
@@ -4603,7 +4602,6 @@ interface GoogleTTSOptions {
 interface GuardrailCheckUpdate {
     decisions?: Readonly<Record<string, Decision>>;
     enabled?: boolean;
-    // (undocumented)
     input?: GuardrailInput;
     onError?: GuardrailOnError;
     timeout?: number;
@@ -4619,16 +4617,12 @@ class GuardrailDecisionEvent {
         itemId?: string;
     });
     get(name: string): DecisionResult['value'] | undefined;
-    // (undocumented)
     get<T>(name: string, defaultValue: T): DecisionResult['value'] | T;
-    // (undocumented)
     readonly hook: GuardrailHook;
     readonly inputText: string;
     readonly itemId?: string;
-    // (undocumented)
     readonly response: DecisionResponse;
     readonly speechId?: string;
-    // (undocumented)
     readonly type: "guardrail_decision";
 }
 
@@ -8359,15 +8353,12 @@ interface SteerOptions {
 // @public
 class SteerResponse {
     constructor(options: string | SteerOptions);
-    // (undocumented)
     readonly instructions?: string;
     // @internal
     get _llmToolChoice(): ToolChoice | undefined;
     // @internal
     _toolCallArguments(): Record<string, JSONObject>;
-    // (undocumented)
     readonly toolCalls?: DirectToolCalls;
-    // (undocumented)
     readonly toolChoice?: string;
 }
 
@@ -10269,7 +10260,7 @@ export type UserTranscriptionTimeoutEvent = {
     createdAt: number;
 };
 
-// @public (undocumented)
+// @public
 interface UserTurnCheckOptions {
     decisions: Readonly<Record<string, Decision>>;
     eager?: boolean;
@@ -10288,7 +10279,7 @@ export type UserTurnExceededEvent = {
     createdAt: number;
 };
 
-// @public (undocumented)
+// @public
 type UserTurnHandler = (event: GuardrailDecisionEvent) => BlockResponse | SteerResponse | undefined;
 
 // @public

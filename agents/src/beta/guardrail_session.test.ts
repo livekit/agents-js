@@ -25,6 +25,8 @@ import { initializeLogger } from '../log.js';
 import { Agent } from '../voice/agent.js';
 import { AgentSession } from '../voice/agent_session.js';
 import type { EndOfTurnInfo } from '../voice/audio_recognition.js';
+import { AgentSessionEventTypes, createUserInputTranscribedEvent } from '../voice/events.js';
+import type { SpeechHandle } from '../voice/speech_handle.js';
 import { FakeLLM } from '../voice/testing/fake_llm.js';
 import { UPDATE_TEMPLATE } from '../voice/tool_executor.js';
 import type { TurnHooks } from '../voice/turn_hooks.js';
@@ -41,6 +43,7 @@ afterEach(async () => {
 
 class KeywordModel extends DecisionModel {
   readonly inputs: string[] = [];
+  readonly signals: AbortSignal[] = [];
 
   constructor(
     private readonly keyword: string,
@@ -59,6 +62,7 @@ class KeywordModel extends DecisionModel {
     abortSignal: AbortSignal;
   }): Promise<DecisionResponse> {
     this.inputs.push(input);
+    this.signals.push(abortSignal);
     if (this.delay) {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, this.delay);
@@ -157,7 +161,11 @@ function endOfTurn(transcript: string): EndOfTurnInfo {
 async function runSpoken(session: AgentSession, transcript: string): Promise<void> {
   await session._activity!.onEndOfTurn(endOfTurn(transcript));
   await session._activity!._userTurnCompletedTask!.result;
-  await vi.waitFor(() => expect(session._activity?.currentSpeech?.done ?? true).toBe(true));
+  await vi.waitFor(() => {
+    const activity = session._activity;
+    expect(activity?._queuedSpeeches.every((speech) => speech.done()) ?? true).toBe(true);
+    expect(activity?.currentSpeech?.done() ?? true).toBe(true);
+  });
 }
 
 interface OrderHarness {
@@ -421,18 +429,14 @@ describe('DecisionGuardrail AgentSession integration', () => {
     const rail = new DecisionGuardrail(session, { model });
     rail.onUserTurn({ decisions: FLAG })(() => undefined);
     const emit = (transcript: string) =>
-      session.emit('user_input_transcribed', {
-        type: 'user_input_transcribed',
-        transcript,
-        isFinal: true,
-        itemId: null,
-        speakerId: null,
-        language: null,
-        createdAt: Date.now(),
-      });
+      session.emit(
+        AgentSessionEventTypes.UserInputTranscribed,
+        createUserInputTranscribedEvent({ transcript, isFinal: true }),
+      );
     emit('discard this');
     await vi.waitFor(() => expect(model.inputs).toEqual(['discard this']));
     session.clearUserTurn();
+    expect(model.signals[0]?.aborted).toBe(true);
     emit('new turn');
     await vi.waitFor(() => expect(model.inputs).toEqual(['discard this', 'new turn']));
   });
@@ -689,5 +693,157 @@ describe('DecisionGuardrail AgentSession integration', () => {
       undefined,
       { type: 'function', function: { name: 'lookup_order' } },
     ]);
+  });
+
+  it('asks for a forced tool choice after direct calls that return nothing', async () => {
+    const llm = new RecordingLLM([
+      // log_complaint returns nothing, which on its own asks for no reply
+      { input: '', toolCalls: [{ name: 'start_refund', args: { amount: 5 } }] },
+      { input: '"refunded"', content: 'You will get 5 dollars back.' },
+    ]);
+    const harness = orderAgent();
+    const session = await startSession(llm, harness.agent);
+    installSteer(
+      session,
+      new SteerResponse({ toolCalls: 'log_complaint', toolChoice: 'start_refund' }),
+    );
+    await session.run({ userInput: 'refund my order' }).wait();
+
+    expect(harness.runs).toEqual([
+      ['log_complaint', undefined],
+      ['start_refund', 5],
+    ]);
+    expect(llm.calls[0]?.toolChoice).toEqual({
+      type: 'function',
+      function: { name: 'start_refund' },
+    });
+  });
+
+  it("runs direct calls when the agent's LLM may not call tools", async () => {
+    const llm = new RecordingLLM([{ input: '"shipped"', content: 'It shipped.' }]);
+    const harness = orderAgent();
+    const session = await startSession(llm, harness.agent);
+    session._activity!.updateOptions({ toolChoice: 'none' });
+    installSteer(session, new SteerResponse({ toolCalls: 'lookup_order' }));
+    await session.run({ userInput: 'where is my order' }).wait();
+
+    // the agent's tool choice limits its LLM, not the calls the handler asked for
+    expect(harness.runs).toEqual([['lookup_order', 0]]);
+    expect(llm.calls.map((call) => call.toolChoice)).toEqual(['none']);
+    expect(assistantMessages(session)).toEqual(['It shipped.']);
+  });
+
+  it("makes no LLM request for the agent's tool choice after a direct call with no result", async () => {
+    const llm = new RecordingLLM([{ input: 'this order is a mess', content: 'Unsteered.' }]);
+    const harness = orderAgent();
+    const session = await startSession(llm, harness.agent);
+    session._activity!.updateOptions({ toolChoice: 'required' });
+    installSteer(session, new SteerResponse({ toolCalls: 'log_complaint' }));
+    await session.run({ userInput: 'this order is a mess' }).wait();
+
+    // the agent's 'required' is for a step the LLM gets: it isn't a reason to give it one
+    expect(harness.runs).toEqual([['log_complaint', undefined]]);
+    expect(llm.calls).toEqual([]);
+  });
+
+  it.each([
+    // the instructions are for a reply that no tool asked for
+    ['unused instructions', { instructions: 'Apologize.', toolCalls: 'log_complaint' }, true],
+    // a handoff leaves the reply to the next agent, so the LLM never gets the tool
+    ['a handoff', { toolCalls: 'to_billing', toolChoice: 'start_refund' }, true],
+    ['no instructions', { toolCalls: 'log_complaint' }, false],
+    ['empty instructions', { instructions: '', toolCalls: 'log_complaint' }, false],
+    ['a tool result', { instructions: 'Apologize.', toolCalls: 'lookup_order' }, false],
+  ] as const)('warns about a steer the reply never uses: %s', async (_label, steer, warned) => {
+    const llm = new RecordingLLM([{ input: '"shipped"', content: 'It shipped.' }]);
+    const harness = orderAgent();
+    const session = await startSession(llm, harness.agent);
+    const warn = vi.spyOn(
+      (session._activity as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger,
+      'warn',
+    );
+    try {
+      installSteer(session, new SteerResponse(steer));
+      await session.run({ userInput: 'this order is a mess' }).wait();
+      const warnings = warn.mock.calls.filter(
+        ([, message]) =>
+          typeof message === 'string' &&
+          message.startsWith('no reply was generated after the direct tool calls'),
+      );
+      expect(warnings).toHaveLength(warned ? 1 : 0);
+      if (warned) expect(warnings[0]?.[0]).toMatchObject({ tools: [steer.toolCalls] });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('adds no system message for a steer with empty instructions', async () => {
+    for (const spoken of [true, false]) {
+      const llm = new RecordingLLM([
+        { input: 'refund my order', toolCalls: [{ name: 'start_refund', args: { amount: 5 } }] },
+        { input: '"refunded"', content: 'Done.' },
+      ]);
+      const harness = orderAgent();
+      const session = await startSession(llm, harness.agent);
+      // such as instructions built from data that turned out empty
+      installSteer(session, new SteerResponse({ instructions: '', toolChoice: 'start_refund' }));
+
+      if (spoken) await runSpoken(session, 'refund my order');
+      else await session.run({ userInput: 'refund my order' }).wait();
+
+      // the LLM's request ends with the user's turn, not with an empty system message
+      expect(llm.calls[0]).toMatchObject({
+        lastType: 'user',
+        toolChoice: { type: 'function', function: { name: 'start_refund' } },
+      });
+      expect(llm.calls.flatMap((call) => call.systemMessages)).not.toContain('');
+      expect(harness.runs).toEqual([['start_refund', 5]]);
+      await session.close();
+    }
+  });
+
+  it('says no replacement for a typed turn that was interrupted during its check', async () => {
+    const llm = new RecordingLLM([{ input: 'you idiot', content: 'Never generated.' }]);
+    const session = await startSession(llm);
+    const model = new KeywordModel('idiot', 100);
+    let handled = false;
+    new DecisionGuardrail(session, { model }).onUserTurn({ decisions: FLAG })((event) => {
+      handled = true;
+      return event.get('flag') ? new BlockResponse('Please keep it civil.') : undefined;
+    });
+    const handle = session.generateReply({ userInput: 'you idiot' });
+    // the check is still evaluating
+    await vi.waitFor(() => expect(model.inputs).toHaveLength(1));
+    handle.interrupt();
+    await vi.waitFor(() => expect(handled).toBe(true));
+    await handle.waitForPlayout();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // the turn stays in the history, but nothing is said to a user who cut in
+    expect(messageSummary(session)).toEqual([['user', 'you idiot']]);
+    expect(llm.calls).toEqual([]);
+  });
+
+  it('cancels a pending preemptive reply when the spoken turn is blocked', async () => {
+    const llm = new RecordingLLM([{ input: 'you idiot', content: 'Never said.', duration: 200 }]);
+    const session = await startSession(llm, undefined, {
+      turnHandling: { preemptiveGeneration: { enabled: true } },
+    });
+    guard(session, 'idiot').onUserTurn({ decisions: FLAG })((event) =>
+      event.get('flag') ? new BlockResponse() : undefined,
+    );
+    session._activity!.onPreemptiveGeneration({
+      newTranscript: 'you idiot',
+      transcriptConfidence: 1,
+      startedSpeakingAt: Date.now(),
+    });
+    await vi.waitFor(() => expect(llm.calls).toHaveLength(1));
+    const preemptive = (
+      session._activity as unknown as { _preemptiveGeneration?: { speechHandle: SpeechHandle } }
+    )._preemptiveGeneration!.speechHandle;
+    await runSpoken(session, 'you idiot');
+
+    expect(preemptive.interrupted).toBe(true);
+    expect(assistantMessages(session)).toEqual([]);
   });
 });

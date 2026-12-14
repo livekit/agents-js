@@ -92,8 +92,11 @@ export interface SteerOptions {
  * @throws Error if no field is set.
  */
 export class SteerResponse {
+  /** Extra instructions for the LLM. */
   readonly instructions?: string;
+  /** Tools to run before the LLM replies. */
   readonly toolCalls?: DirectToolCalls;
+  /** Name of the one tool the LLM has to call in its first step. */
   readonly toolChoice?: string;
 
   constructor(options: string | SteerOptions) {
@@ -145,8 +148,11 @@ export class SteerResponse {
 
 /** What a check's handler receives: the decision model's results for one input. */
 export class GuardrailDecisionEvent {
+  /** Identifies the event as a guardrail decision. */
   readonly type = 'guardrail_decision' as const;
+  /** The hook of the check that ran. */
   readonly hook: GuardrailHook;
+  /** The decision model's response: one result for each decision. */
   readonly response: DecisionResponse;
   /** The text that was checked. It is conversation content: don't log it unredacted. */
   readonly inputText: string;
@@ -169,8 +175,9 @@ export class GuardrailDecisionEvent {
     this.itemId = options.itemId;
   }
 
-  /** The result for `name`, or `defaultValue` if that decision has no result. */
+  /** The result for `name`, or `undefined` if that decision has no result. */
   get(name: string): DecisionResult['value'] | undefined;
+  /** The result for `name`, or `defaultValue` if that decision has no result. */
   get<T>(name: string, defaultValue: T): DecisionResult['value'] | T;
   get<T>(name: string, defaultValue?: T): DecisionResult['value'] | T | undefined {
     return this.response.results[name]?.value ?? defaultValue;
@@ -178,11 +185,14 @@ export class GuardrailDecisionEvent {
 }
 
 type Verdict = BlockResponse | SteerResponse | undefined;
+/** Handles an `onUserTurn` check. It can block the reply, steer it, or let it go ahead. */
 export type UserTurnHandler = (
   event: GuardrailDecisionEvent,
 ) => BlockResponse | SteerResponse | undefined;
+/** Handles an `onAgentSentence` check. It can block the reply at the checked sentence. */
 export type AgentSentenceHandler = (event: GuardrailDecisionEvent) => BlockResponse | undefined;
-export type AgentTurnHandler = (event: GuardrailDecisionEvent) => void;
+/** Handles an `onAgentTurn` check. It can only observe, and it can't return a promise. */
+export type AgentTurnHandler = (event: GuardrailDecisionEvent) => undefined;
 
 /** Registered check identity carried by eager state. @internal */
 export interface GuardrailCheck {
@@ -207,6 +217,7 @@ export interface GuardrailEvaluation {
   error?: unknown;
 }
 
+/** Options for `DecisionGuardrail.onUserTurn`. */
 export interface UserTurnCheckOptions {
   /** Evaluated together in one request. */
   decisions: Readonly<Record<string, Decision>>;
@@ -227,6 +238,7 @@ export interface UserTurnCheckOptions {
   eager?: boolean;
 }
 
+/** Options for `DecisionGuardrail.onAgentSentence`. */
 export interface AgentSentenceCheckOptions {
   /** Evaluated together in one request per sentence. */
   decisions: Readonly<Record<string, Decision>>;
@@ -241,6 +253,7 @@ export interface AgentSentenceCheckOptions {
   onError?: GuardrailOnError;
 }
 
+/** Options for `DecisionGuardrail.onAgentTurn`. */
 export interface AgentTurnCheckOptions {
   /** Evaluated together in one request per message. */
   decisions: Readonly<Record<string, Decision>>;
@@ -254,6 +267,7 @@ export interface AgentTurnCheckOptions {
 export interface GuardrailCheckUpdate {
   /** The new decisions, evaluated together in one request. */
   decisions?: Readonly<Record<string, Decision>>;
+  /** The new input: the turn alone, or the conversation up to it. */
   input?: GuardrailInput;
   /** The new timeout, in milliseconds. */
   timeout?: number;
@@ -326,6 +340,7 @@ export class DecisionGuardrail {
     this.#session._guardrail = this;
   }
 
+  /** The decision model that evaluates the checks. */
   get model(): DecisionModel {
     return this.#model;
   }
@@ -406,7 +421,7 @@ export class DecisionGuardrail {
         options.input !== undefined ||
         options.enabled !== undefined
       ) {
-        this.#cancelEvaluation(this.#eager.get(check));
+        this.#eager.get(check)?.cancel();
         this.#eager.delete(check);
       }
     }
@@ -419,7 +434,7 @@ export class DecisionGuardrail {
     this.#session.off(AgentSessionEventTypes.UserInputTranscribed, this.#onUserInputTranscribed);
     this.#session.off(AgentSessionEventTypes.ConversationItemAdded, this.#onConversationItemAdded);
     if (this.#session._guardrail === this) this.#session._guardrail = undefined;
-    for (const evaluation of this._takeTurn().values()) this.#cancelEvaluation(evaluation);
+    for (const evaluation of this._takeTurn().values()) evaluation.cancel();
     await Promise.allSettled([...this.#tasks]);
     if (this.#ownsModel) await this.#model.aclose();
   }
@@ -451,7 +466,10 @@ export class DecisionGuardrail {
     if (!transcript.trim()) {
       if (!this.#warnedEmptyTurn) {
         this.#warnedEmptyTurn = true;
-        log().warn('onUserTurn guardrail checks got a turn without text; applying onError');
+        log().warn(
+          { hint: "a realtime model's turns need an STT in the session to be checked" },
+          'onUserTurn guardrail checks got a turn without text; applying onError',
+        );
       }
       return combine(checks.map((check) => this.#failedVerdict(check)));
     }
@@ -469,7 +487,7 @@ export class DecisionGuardrail {
           Object.keys(evaluation.response?.errors ?? {}).length > 0 ||
           normalizeWhitespace(evaluation.input) !== normalizeWhitespace(input))
       ) {
-        this.#cancelEvaluation(evaluation);
+        evaluation.cancel();
         evaluation = undefined;
       }
       return this.#runCheck(check, evaluateInput, transcript, {
@@ -547,7 +565,7 @@ export class DecisionGuardrail {
           next: () => reader.read(),
           return: async () => {
             // Release, don't cancel: cancelling errors the writable side, and the LLM task
-            // then fails to close its streams. A read still pending rejects, see below.
+            // then reports a failed generation. A read still pending rejects, see below.
             released = true;
             reader.releaseLock();
             return { done: true as const, value: undefined };
@@ -715,10 +733,6 @@ export class DecisionGuardrail {
     return evaluation;
   }
 
-  #cancelEvaluation(evaluation: GuardrailEvaluation | undefined): void {
-    evaluation?.cancel();
-  }
-
   #failedVerdict(check: GuardrailCheck): Verdict {
     return check.onError === 'block' ? new BlockResponse() : undefined;
   }
@@ -734,6 +748,13 @@ export class DecisionGuardrail {
       validateSteer?: (steer: SteerResponse) => void | Promise<void>;
     } = {},
   ): Promise<Verdict> {
+    // Read now: a handler can change the check's options while this check waits.
+    const failed = this.#failedVerdict(check);
+    const logFields = {
+      hook: check.hook,
+      handler: check.handler.name || undefined,
+      onError: check.onError,
+    };
     const evaluation = options.evaluation ?? this.#startEvaluation(evaluateInput, check.decisions);
     const deadline = performance.now() + check.timeout;
     let response: DecisionResponse;
@@ -741,22 +762,22 @@ export class DecisionGuardrail {
     try {
       response = await withTimeout(evaluation.promise, check.timeout, () => {
         timedOut = true;
-        this.#cancelEvaluation(evaluation);
+        evaluation.cancel();
       });
     } catch (error) {
       // An evaluation its owner cancelled (a block, an interruption, a newer transcript) did
       // not fail: nobody is waiting for this verdict.
       if (timedOut || !evaluation.controller.signal.aborted) {
-        log().warn({ error, hook: check.hook }, 'guardrail check failed');
+        log().warn({ error, ...logFields }, 'guardrail check failed; applying onError');
       }
-      return this.#failedVerdict(check);
+      return failed;
     }
     if (Object.keys(response.errors).length > 0) {
       log().warn(
-        { hook: check.hook, failedDecisions: Object.keys(response.errors).sort() },
-        'guardrail check failed',
+        { ...logFields, failedDecisions: Object.keys(response.errors).sort() },
+        'guardrail check failed; applying onError',
       );
-      return this.#failedVerdict(check);
+      return failed;
     }
 
     const event = new GuardrailDecisionEvent({
@@ -770,21 +791,21 @@ export class DecisionGuardrail {
     try {
       verdict = check.handler(event);
     } catch (error) {
-      log().warn({ error, hook: check.hook }, 'guardrail handler failed');
-      return this.#failedVerdict(check);
+      log().warn({ error, ...logFields }, 'guardrail handler failed; applying onError');
+      return failed;
     }
     if (types.isPromise(verdict)) {
       // Registration only catches a native async function, not a bound one or a function that
       // returns a promise. Nothing awaits this promise, so its rejection is handled here. The
       // warning below already reports the failed check.
       verdict.catch((error) =>
-        log().debug({ error, hook: check.hook }, 'guardrail handler promise rejected'),
+        log().debug({ error, ...logFields }, 'guardrail handler promise rejected'),
       );
       log().warn(
-        { hook: check.hook },
-        'guardrail handler returned a promise; handlers must be synchronous, so the check failed',
+        logFields,
+        'guardrail handler returned a promise, but handlers must be synchronous; applying onError',
       );
-      return this.#failedVerdict(check);
+      return failed;
     }
     if (verdict === undefined || verdict === null) return undefined;
     if (verdict instanceof BlockResponse && check.hook !== 'agent_turn') return verdict;
@@ -794,7 +815,10 @@ export class DecisionGuardrail {
         !hasDirectToolCalls(verdict.toolCalls) &&
         verdict.toolChoice === undefined
       ) {
-        log().warn('guardrail handler returned a SteerResponse with nothing in it; ignoring it');
+        log().warn(
+          logFields,
+          'guardrail handler returned a SteerResponse with nothing in it; ignoring it',
+        );
         return undefined;
       }
       try {
@@ -805,18 +829,22 @@ export class DecisionGuardrail {
         );
       } catch (error) {
         log().error(
-          { error, hook: check.hook },
-          "guardrail handler returned a SteerResponse the reply can't apply",
+          { error, ...logFields },
+          "guardrail handler returned a SteerResponse the reply can't apply; applying onError",
         );
-        return this.#failedVerdict(check);
+        return failed;
       }
       return verdict;
     }
+    // Only the type is logged: a response can carry text that quotes the conversation.
     log().warn(
-      { hook: check.hook },
-      "guardrail handler returned a result its hook doesn't support",
+      {
+        ...logFields,
+        resultType: typeof verdict === 'object' ? verdict.constructor?.name : typeof verdict,
+      },
+      "guardrail handler returned a result its hook doesn't support; applying onError",
     );
-    return this.#failedVerdict(check);
+    return failed;
   }
 
   #onUserInputTranscribed = (event: UserInputTranscribedEvent): void => {
@@ -832,7 +860,7 @@ export class DecisionGuardrail {
     }
     this.#turnText = `${this.#turnText} ${event.transcript}`.trim();
     for (const check of checks) {
-      this.#cancelEvaluation(this.#eager.get(check));
+      this.#eager.get(check)?.cancel();
       let input: string | ChatContext = this.#turnText;
       if (check.input === 'history') {
         let history: ChatContext;
@@ -1007,10 +1035,14 @@ function withTimeout<T>(
   onTimeout?: () => void,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      onTimeout?.();
-      reject(new Error('guardrail check timed out'));
-    }, timeout);
+    // setTimeout fires after 1 ms for a delay that doesn't fit in 32 bits, such as Infinity
+    const timer = setTimeout(
+      () => {
+        onTimeout?.();
+        reject(new Error('guardrail check timed out'));
+      },
+      Math.min(timeout, 2 ** 31 - 1),
+    );
     Promise.resolve(promise).then(
       (value) => {
         clearTimeout(timer);
