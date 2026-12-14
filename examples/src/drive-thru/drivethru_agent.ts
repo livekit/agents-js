@@ -134,7 +134,6 @@ Do not call this tool unless the user clearly refers to a known combo meal by na
 Regular items like a single cheeseburger cannot be made into a meal unless such a combo explicitly exists.
 
 Only call this function once the user has clearly specified both a drink and a sauce — always ask for them if they're missing.
-Once all required details are known, call this function immediately instead of confirming the order or asking what else they want.
 
 A meal can only be Medium or Large; Small is not an available option.
 Drink and fries sizes can differ (e.g., "large fries but a medium Coke").
