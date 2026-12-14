@@ -148,7 +148,6 @@ export class Agent<UserData = any> {
     onEnter(): Promise<void>;
     // (undocumented)
     onExit(): Promise<void>;
-    // (undocumented)
     onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void>;
     // (undocumented)
     onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void>;
@@ -4881,6 +4880,9 @@ interface InferenceTTSOptions<TModel extends TTSModels> {
     voice?: string;
 }
 
+// @internal
+export const _inheritedAPITimeout: unique symbol;
+
 // Warning: (ae-internal-missing-underscore) The name "initializeLogger" should be prefixed with an underscore because the declaration is marked as @internal
 //
 // @internal (undocumented)
@@ -5429,6 +5431,10 @@ export abstract class LLM extends LLM_base {
         toolChoice?: ToolChoice;
         extraKwargs?: Record<string, unknown>;
     }): LLMStream;
+    // @internal (undocumented)
+    get _defaultTimeoutMs(): number | undefined;
+    // @internal (undocumented)
+    get _honorRetryAfter(): boolean;
     // (undocumented)
     abstract label(): string;
     get model(): string;
@@ -5546,6 +5552,9 @@ declare namespace llm {
         RealtimeModelError,
         RealtimeSessionOptions,
         RealtimeSessionReconnectedEvent,
+        RealtimeModelFallbackAdapter,
+        RealtimeAvailabilityChangedEvent,
+        RealtimeModelFallbackAdapterOptions,
         RemoteChatContext,
         computeChatCtxDiff,
         createToolOptions,
@@ -5768,6 +5777,7 @@ class LLMStream_2 extends llm_2.LLMStream {
         providerFmt?: llm_2.ProviderFormat;
         strictToolSchema: boolean;
         inferenceClass?: InferenceClass;
+        streamReadTimeoutMs?: number;
     });
     // (undocumented)
     protected run(): Promise<void>;
@@ -5906,6 +5916,9 @@ const MAX_LOGS_PER_MINUTE = 5;
 
 // @public
 const MAX_PAYLOAD_ATTR_LEN = 1024;
+
+// @internal
+export const _MAX_RETRY_AFTER_MS = 60000;
 
 // @public (undocumented)
 const MAX_SPANS_PER_MINUTE = 6;
@@ -6760,6 +6773,14 @@ declare namespace realtime {
     }
 }
 
+// @public
+export interface RealtimeAvailabilityChangedEvent {
+    // (undocumented)
+    available: boolean;
+    // (undocumented)
+    realtimeModel: RealtimeModel;
+}
+
 // @public (undocumented)
 export interface RealtimeCapabilities {
     audioOutput: boolean;
@@ -6832,6 +6853,43 @@ export interface RealtimeModelError {
     type: 'realtime_model_error';
 }
 
+// @public
+export class RealtimeModelFallbackAdapter extends RealtimeModel {
+    constructor(options: RealtimeModelFallbackAdapterOptions);
+    // @internal
+    _activeInstance: RealtimeModel;
+    // (undocumented)
+    close(): Promise<void>;
+    readonly cooldown: number;
+    // @internal (undocumented)
+    _emitAvailabilityChanged(realtimeModel: RealtimeModel, available: boolean): void;
+    // (undocumented)
+    label(): string;
+    get model(): string;
+    readonly models: RealtimeModel[];
+    // (undocumented)
+    off(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    // (undocumented)
+    on(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    // (undocumented)
+    once(event: 'realtime_availability_changed', listener: (ev: RealtimeAvailabilityChangedEvent) => void): this;
+    get provider(): string;
+    readonly regenerateOnSwap: boolean;
+    // @internal (undocumented)
+    _removeSession(session: RealtimeSession): void;
+    restartSession(options?: {
+        switchModel?: boolean;
+    }): Promise<void>;
+    session(options?: RealtimeSessionOptions): RealtimeSession;
+}
+
+// @public
+export interface RealtimeModelFallbackAdapterOptions {
+    cooldown?: number;
+    models: RealtimeModel[];
+    regenerateOnSwap?: boolean;
+}
+
 // @public (undocumented)
 export type RealtimeModelMetrics = {
     type: 'realtime_model_metrics';
@@ -6896,6 +6954,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
+    get capabilities(): RealtimeCapabilities;
     // (undocumented)
     abstract get chatCtx(): ChatContext;
     abstract clearAudio(): Promise<void>;
@@ -7644,6 +7703,11 @@ export class SessionHost {
     // @internal
     _waitForSimulationFinalized(): Promise<void>;
 }
+
+// @internal (undocumented)
+export type _SessionLLMConnectOptions = APIConnectOptions & {
+    [_inheritedAPITimeout]?: boolean;
+};
 
 // @public (undocumented)
 export interface SessionReport {
@@ -10818,8 +10882,8 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // Warnings were encountered during analysis:
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
-// src/_exceptions.ts:152:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:425:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
@@ -10827,11 +10891,11 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:468:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:429:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1119:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1899:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1899:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1899:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:431:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1124:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts

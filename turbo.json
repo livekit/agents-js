@@ -144,7 +144,10 @@
     "MODAL_PROXY_TOKEN_SECRET",
     "MODEL_API_KEY",
     "STT_TEST_STREAM_SPEED",
-    "VITEST"
+    "VITEST",
+    "VLMRUN_API_KEY",
+    "VLMRUN_GATEWAY_BASE_URL",
+    "VLMRUN_GATEWAY_URL"
   ],
   "tasks": {
     "build": {

@@ -3,7 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
-import { APIError, APIStatusError, APITimeoutError, isAPIError } from '../_exceptions.js';
+import {
+  APIError,
+  APIStatusError,
+  APITimeoutError,
+  _MAX_RETRY_AFTER_MS,
+  isAPIError,
+} from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
 import { genAI, recordException, traceTypes, tracer } from '../telemetry/index.js';
 import { stripExprMarkup } from '../tts/provider_format.js';
@@ -362,9 +368,6 @@ function validateResponse(
 
 class DecisionRequestTimeoutError extends Error {}
 
-/** The largest provider retry hint an automatic decision retry will honor. */
-const MAX_RETRY_AFTER_MS = 60_000;
-
 /** Lets a fallback adapter recheck cooldown before each provider attempt. @internal */
 export const beforeDecisionAttempt = Symbol('beforeDecisionAttempt');
 
@@ -507,7 +510,7 @@ export abstract class DecisionModel<
               }
               const retryAfterMs = error instanceof APIStatusError ? error.retryAfterMs : undefined;
               // Surface long rate limits so callers can decide when to try again.
-              if (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_MS) throw error;
+              if (retryAfterMs !== undefined && retryAfterMs > _MAX_RETRY_AFTER_MS) throw error;
               const retryDelayMs = Math.max(
                 intervalForRetry(connOptions, attempt),
                 retryAfterMs ?? 0,
