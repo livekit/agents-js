@@ -1531,9 +1531,10 @@ export class AudioRecognition {
       case SpeechEventType.START_OF_SPEECH:
         if (this.turnDetectionMode !== 'stt') break;
         {
-          const speechStartTime = Date.now();
+          const speechStartTime = ev.speechStartTime ?? Date.now();
+          this.speechStartTime ??= speechStartTime;
           this.endEouWaitSpan('user_resumed', speechStartTime);
-          const span = this.ensureUserTurnSpan(speechStartTime);
+          const span = this.ensureUserTurnSpan(this.speechStartTime);
           const ctx = this.userTurnContext(span);
           this.endpointing.onStartOfSpeech(speechStartTime, this.isAgentSpeaking);
           this.turnBackchannelOverAgent = false;

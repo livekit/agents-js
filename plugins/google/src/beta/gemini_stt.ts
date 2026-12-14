@@ -7,6 +7,7 @@ import {
   ApiError as GenAIAPIError,
   GoogleGenAI,
   Modality,
+  VoiceActivityType,
 } from '@google/genai';
 import {
   type APIConnectOptions,
@@ -90,6 +91,10 @@ interface TranscriptState {
   language: LanguageCode;
   pendingInterim: string;
   document: string;
+  speaking: boolean;
+  explicitActivity: boolean;
+  speechHasFinal: boolean;
+  awaitingLateFinal: boolean;
 }
 
 interface InteractionAnnotation {
@@ -624,6 +629,7 @@ class SpeechStream extends stt.SpeechStream {
   readonly #client: Promise<GoogleGenAI>;
   readonly #logger = log();
   #unreportedAudio = 0;
+  #inputStartedAt?: number;
 
   constructor(
     geminiSTT: STT,
@@ -641,6 +647,8 @@ class SpeechStream extends stt.SpeechStream {
     let sendTask: Promise<void> | undefined;
     const attemptAbort = new AbortController();
     let acceptSession = true;
+    this.#inputStartedAt = Date.now() - this.startTimeOffset * 1000;
+    const state = this.#newTranscriptState();
     try {
       const client = await this.#client;
       let resolveReceive!: () => void;
@@ -649,7 +657,6 @@ class SpeechStream extends stt.SpeechStream {
         resolveReceive = resolve;
         rejectReceive = reject;
       });
-      const state = this.#newTranscriptState();
       const connectTask = client.live.connect({
         model: this.#opts.model,
         config: this.#connectConfig(),
@@ -755,6 +762,7 @@ class SpeechStream extends stt.SpeechStream {
       acceptSession = false;
       attemptAbort.abort();
       await sendTask?.catch(() => {});
+      this.#stopSpeaking(state);
       this.#reportUsage();
       await session?.close();
     }
@@ -811,60 +819,150 @@ class SpeechStream extends stt.SpeechStream {
 
   #newTranscriptState(): TranscriptState {
     const defaultLanguage = this.#opts.language ?? normalizeLanguage('en-US');
-    return { defaultLanguage, language: defaultLanguage, pendingInterim: '', document: '' };
+    return {
+      defaultLanguage,
+      language: defaultLanguage,
+      pendingInterim: '',
+      document: '',
+      speaking: false,
+      explicitActivity: false,
+      speechHasFinal: false,
+      awaitingLateFinal: false,
+    };
   }
 
   #processMessage(message: types.LiveServerMessage, state: TranscriptState): void {
-    const serverContent = message.serverContent;
-    if (!serverContent) return;
-    const smart = this.#opts.mode === 'smart';
-    const interim = serverContent.interimInputTranscription;
-    if (interim) {
+    const voiceActivity = message.voiceActivity;
+    const voiceActivityType = voiceActivity?.voiceActivityType;
+    const voiceActivityOffset = parseOffset(voiceActivity?.audioOffset);
+
+    if (voiceActivityType === VoiceActivityType.ACTIVITY_START) {
       this.markProviderProgress();
-      if (interim.languageCode) state.language = normalizeLanguage(interim.languageCode);
-      const text = interim.text?.trim();
-      if (text) {
-        state.pendingInterim = text;
-        this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, text, state.language);
-      }
+      state.awaitingLateFinal = false;
+      this.#startSpeaking(state, voiceActivityOffset, true);
     }
-    const transcription = serverContent.inputTranscription;
-    if (transcription) {
-      this.markProviderProgress();
-      if (transcription.languageCode)
-        state.language = normalizeLanguage(transcription.languageCode);
-      let text = transcription.text?.trim() ?? '';
-      let metadata: Record<string, unknown> | undefined;
-      if (smart) {
-        metadata = { document: text };
-        const previous = state.document;
-        state.document = text;
-        text = smartTurnText(previous, text);
-        state.pendingInterim = '';
-        if (!text && state.document !== previous) {
-          this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
-          this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, '', state.language, metadata);
-          state.language = state.defaultLanguage;
-        } else if (!text) {
-          this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
+
+    const serverContent = message.serverContent;
+    const smart = this.#opts.mode === 'smart';
+    let turnCompleted = false;
+    if (serverContent) {
+      const interim = serverContent.interimInputTranscription;
+      if (interim) {
+        this.markProviderProgress();
+        if (interim.languageCode) state.language = normalizeLanguage(interim.languageCode);
+        const text = interim.text?.trim();
+        if (text) {
+          state.pendingInterim = text;
+          if (!state.awaitingLateFinal) this.#startSpeaking(state);
+          this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, text, state.language);
         }
       }
-      if (text) {
+
+      const transcription = serverContent.inputTranscription;
+      if (transcription) {
+        this.markProviderProgress();
+        if (transcription.languageCode)
+          state.language = normalizeLanguage(transcription.languageCode);
+        let text = transcription.text?.trim() ?? '';
+        let metadata: Record<string, unknown> | undefined;
+        if (smart) {
+          metadata = { document: text };
+          const previous = state.document;
+          state.document = text;
+          text = smartTurnText(previous, text);
+          state.pendingInterim = '';
+          if (!text && state.document !== previous) {
+            if (!state.awaitingLateFinal) this.#startSpeaking(state);
+            this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
+            this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, '', state.language, metadata);
+            state.speechHasFinal = true;
+            state.awaitingLateFinal = false;
+            if (!state.explicitActivity && voiceActivityType !== VoiceActivityType.ACTIVITY_END) {
+              this.#stopSpeaking(state);
+            }
+            state.language = state.defaultLanguage;
+          } else if (!text) {
+            this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
+            state.speechHasFinal = true;
+            state.awaitingLateFinal = false;
+            if (!state.explicitActivity && voiceActivityType !== VoiceActivityType.ACTIVITY_END) {
+              this.#stopSpeaking(state);
+            }
+          }
+        }
+        if (text) {
+          state.pendingInterim = '';
+          if (!state.awaitingLateFinal) this.#startSpeaking(state);
+          this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, text, state.language, metadata);
+          state.speechHasFinal = true;
+          state.awaitingLateFinal = false;
+          if (!state.explicitActivity && voiceActivityType !== VoiceActivityType.ACTIVITY_END) {
+            this.#stopSpeaking(state);
+          }
+          state.language = state.defaultLanguage;
+        }
+      }
+
+      if (serverContent.generationComplete || serverContent.turnComplete) {
+        turnCompleted = true;
+        this.markProviderProgress();
+        if (state.pendingInterim && !smart) {
+          if (!state.awaitingLateFinal) this.#startSpeaking(state);
+          this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, state.pendingInterim, state.language);
+          state.speechHasFinal = true;
+          state.awaitingLateFinal = false;
+        } else if (state.pendingInterim) {
+          this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
+        }
         state.pendingInterim = '';
-        this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, text, state.language, metadata);
         state.language = state.defaultLanguage;
       }
     }
-    if (serverContent.generationComplete || serverContent.turnComplete) {
+
+    if (voiceActivityType === VoiceActivityType.ACTIVITY_END) {
       this.markProviderProgress();
-      if (state.pendingInterim && !smart) {
-        this.#send(stt.SpeechEventType.FINAL_TRANSCRIPT, state.pendingInterim, state.language);
-      } else if (state.pendingInterim) {
-        this.#send(stt.SpeechEventType.INTERIM_TRANSCRIPT, '', state.language);
-      }
-      state.pendingInterim = '';
-      state.language = state.defaultLanguage;
+      const wasSpeaking = state.speaking;
+      const hadFinal = state.speechHasFinal;
+      this.#stopSpeaking(state, voiceActivityOffset);
+      if (wasSpeaking && !hadFinal) state.awaitingLateFinal = true;
     }
+
+    if (turnCompleted && !state.explicitActivity) this.#stopSpeaking(state);
+  }
+
+  #startSpeaking(state: TranscriptState, audioOffset?: number, explicit = false): void {
+    if (explicit) state.explicitActivity = true;
+    if (state.speaking) return;
+    state.speaking = true;
+    state.speechHasFinal = false;
+    const speechStartTime =
+      audioOffset !== undefined && audioOffset >= 0 && this.#inputStartedAt !== undefined
+        ? this.#inputStartedAt + (this.startTimeOffset + audioOffset) * 1000
+        : undefined;
+    this.#put({ type: stt.SpeechEventType.START_OF_SPEECH, speechStartTime });
+  }
+
+  #stopSpeaking(state: TranscriptState, audioOffset?: number): void {
+    state.explicitActivity = false;
+    if (!state.speaking) return;
+    state.speaking = false;
+    state.speechHasFinal = false;
+    const endTime = audioOffset !== undefined && audioOffset > 0 ? audioOffset : 0;
+    this.#put({
+      type: stt.SpeechEventType.END_OF_SPEECH,
+      alternatives:
+        endTime > 0
+          ? [
+              {
+                language: '' as LanguageCode,
+                text: '',
+                confidence: 1,
+                startTime: 0,
+                endTime: endTime + this.startTimeOffset,
+              },
+            ]
+          : undefined,
+    });
   }
 
   #send(

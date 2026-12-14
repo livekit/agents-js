@@ -2,17 +2,23 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type * as genai from '@google/genai';
+import { VoiceActivityType } from '@google/genai';
 import {
   APIConnectionError,
   APIStatusError,
+  AgentSessionEventTypes,
+  type ChatContext,
+  type ChatMessage,
   DEFAULT_API_CONNECT_OPTIONS,
   stt,
+  voice,
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
+import { ReadableStream, type ReadableStreamDefaultController } from 'node:stream/web';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { STT, type STTOptions, _isSessionDurationClose, _smartTurnText } from './gemini_stt.js';
 
-type ServerFrame = Pick<genai.LiveServerMessage, 'serverContent'>;
+type ServerFrame = Pick<genai.LiveServerMessage, 'serverContent' | 'voiceActivity'>;
 type Interaction = {
   status: string;
   output_text: string;
@@ -78,12 +84,40 @@ vi.mock('@google/genai', async (importOriginal) => {
   };
 });
 
-function message(serverContent: ServerFrame['serverContent']): ServerFrame {
-  return { serverContent };
+function message(
+  serverContent?: ServerFrame['serverContent'],
+  voiceActivity?: ServerFrame['voiceActivity'],
+): ServerFrame {
+  return { serverContent, voiceActivity };
+}
+
+function activity(voiceActivityType: VoiceActivityType, audioOffset?: string): ServerFrame {
+  return message(undefined, { voiceActivityType, audioOffset });
 }
 
 function frame(samples = 160, sampleRate = 16000): AudioFrame {
   return new AudioFrame(new Int16Array(samples), sampleRate, 1, samples);
+}
+
+class TestAudioInput extends voice.AudioInput {
+  readonly #controller: ReadableStreamDefaultController<AudioFrame>;
+
+  constructor() {
+    super();
+    let controller!: ReadableStreamDefaultController<AudioFrame>;
+    this.multiStream.addInputStream(
+      new ReadableStream<AudioFrame>({
+        start(streamController) {
+          controller = streamController;
+        },
+      }),
+    );
+    this.#controller = controller;
+  }
+
+  push(audio: AudioFrame): void {
+    this.#controller.enqueue(audio);
+  }
 }
 
 async function drain(
@@ -104,6 +138,12 @@ function texts(events: stt.SpeechEvent[], eventType: stt.SpeechEventType): strin
   return events
     .filter((event) => event.type === eventType)
     .map((event) => event.alternatives![0].text);
+}
+
+function speechTypes(events: stt.SpeechEvent[]): stt.SpeechEventType[] {
+  return events
+    .filter((event) => event.type !== stt.SpeechEventType.RECOGNITION_USAGE)
+    .map((event) => event.type);
 }
 
 function word(
@@ -199,6 +239,282 @@ describe('Gemini STT', () => {
       'First utterance.',
       'Second utterance.',
     ]);
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+  });
+
+  it('emits voice activity speech boundaries without duplicating them for a late final', async () => {
+    const events = await drain([
+      activity(VoiceActivityType.ACTIVITY_START),
+      message({ interimInputTranscription: { text: 'hello' } }),
+      activity(VoiceActivityType.ACTIVITY_END),
+      message({ inputTranscription: { text: 'Hello.' } }),
+      message({ turnComplete: true }),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+    ]);
+    expect(texts(events, stt.SpeechEventType.FINAL_TRANSCRIPT)).toEqual(['Hello.']);
+  });
+
+  it('preserves voice activity audio offsets', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    mocks.messages = [
+      activity(VoiceActivityType.ACTIVITY_START, '0.250s'),
+      message({ inputTranscription: { text: 'Hello.' } }),
+      activity(VoiceActivityType.ACTIVITY_END, '1.400s'),
+      message({ turnComplete: true }),
+    ];
+    const stream = new STT({ apiKey: 'test-key' }).stream();
+    stream.startTimeOffset = 7;
+    stream.pushFrame(frame());
+    stream.endInput();
+    const events: stt.SpeechEvent[] = [];
+    for await (const event of stream) events.push(event);
+
+    const start = events.find((event) => event.type === stt.SpeechEventType.START_OF_SPEECH)!;
+    const end = events.find((event) => event.type === stt.SpeechEventType.END_OF_SPEECH)!;
+    expect(start.speechStartTime).toBe(10_250);
+    expect(end.alternatives?.[0].endTime).toBeCloseTo(8.4);
+  });
+
+  it('infers speech boundaries from turn transcripts without voice activity', async () => {
+    const events = await drain([
+      message({ interimInputTranscription: { text: 'first' } }),
+      message({ inputTranscription: { text: 'First.' } }),
+      message({ generationComplete: true }),
+      message({ inputTranscription: { text: 'Second.' } }),
+      message({ turnComplete: true }),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+  });
+
+  it('deduplicates duplicate and unmatched voice activity events', async () => {
+    const events = await drain([
+      activity(VoiceActivityType.ACTIVITY_END),
+      activity(VoiceActivityType.ACTIVITY_START),
+      activity(VoiceActivityType.ACTIVITY_START),
+      message({ inputTranscription: { text: 'One.' } }),
+      message({ turnComplete: true }),
+      activity(VoiceActivityType.ACTIVITY_END),
+      message({ inputTranscription: { text: 'Two.' } }),
+      message({ turnComplete: true }),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+  });
+
+  it('orders combined voice activity and server content and preserves the end offset', async () => {
+    const events = await drain([
+      message(
+        { interimInputTranscription: { text: 'hi' } },
+        { voiceActivityType: VoiceActivityType.ACTIVITY_START },
+      ),
+      message(
+        { inputTranscription: { text: 'Hi.' }, turnComplete: true },
+        { voiceActivityType: VoiceActivityType.ACTIVITY_END, audioOffset: '0.800s' },
+      ),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+    const end = events.find((event) => event.type === stt.SpeechEventType.END_OF_SPEECH)!;
+    expect(end.alternatives?.[0].endTime).toBeCloseTo(0.8);
+  });
+
+  it('emits no speech boundaries for a bare completion', async () => {
+    expect(speechTypes(await drain([message({ generationComplete: true })]))).toEqual([]);
+  });
+
+  it.each([
+    [VoiceActivityType.TYPE_UNSPECIFIED, 2],
+    [VoiceActivityType.ACTIVITY_START, 0],
+    [VoiceActivityType.ACTIVITY_END, 0],
+  ])('treats voice activity %s as provider progress as appropriate', async (type, retries) => {
+    const stream = new STT({ apiKey: 'test-key' }).stream({
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 2 },
+    });
+    const internals = stream as unknown as { _numRetries: number };
+    internals._numRetries = 2;
+    mocks.messages = [activity(type)];
+    stream.pushFrame(frame());
+    stream.endInput();
+    for await (const _event of stream) {
+      // drain
+    }
+    expect(internals._numRetries).toBe(retries);
+  });
+
+  it('preserves the end offset when a final and activity end share a message', async () => {
+    const events = await drain([
+      message({ interimInputTranscription: { text: 'hi' } }),
+      message(
+        { inputTranscription: { text: 'Hi.' } },
+        { voiceActivityType: VoiceActivityType.ACTIVITY_END, audioOffset: '1.250s' },
+      ),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+    const end = events.find((event) => event.type === stt.SpeechEventType.END_OF_SPEECH)!;
+    expect(end.alternatives?.[0].endTime).toBeCloseTo(1.25);
+  });
+
+  it('clears pending-final state after an unchanged smart document', async () => {
+    const events = await drain(
+      [
+        activity(VoiceActivityType.ACTIVITY_START),
+        message({ interimInputTranscription: { text: 'hello' } }),
+        message({ inputTranscription: { text: 'Hello.' } }),
+        activity(VoiceActivityType.ACTIVITY_END),
+        message({ turnComplete: true }),
+        activity(VoiceActivityType.ACTIVITY_START),
+        message({ interimInputTranscription: { text: 'undo that' } }),
+        activity(VoiceActivityType.ACTIVITY_END),
+        message({ inputTranscription: { text: 'Hello.' } }),
+        message({ turnComplete: true }),
+        message({ inputTranscription: { text: 'Hello. Add a reminder.' } }),
+        message({ turnComplete: true }),
+      ],
+      { mode: 'smart' },
+    );
+
+    expect(
+      speechTypes(events).filter((type) => type === stt.SpeechEventType.START_OF_SPEECH),
+    ).toHaveLength(3);
+    expect(
+      speechTypes(events).filter((type) => type === stt.SpeechEventType.END_OF_SPEECH),
+    ).toHaveLength(3);
+  });
+
+  it('waits for activity end after completion when speech activity was explicit', async () => {
+    const events = await drain([
+      activity(VoiceActivityType.ACTIVITY_START, '0.200s'),
+      message({ inputTranscription: { text: 'Hello.' } }),
+      message({ generationComplete: true }),
+      activity(VoiceActivityType.ACTIVITY_END, '1.750s'),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+    const end = events.find((event) => event.type === stt.SpeechEventType.END_OF_SPEECH)!;
+    expect(end.alternatives?.[0].endTime).toBeCloseTo(1.75);
+  });
+
+  it('closes transcript-inferred speech on generation complete', async () => {
+    const events = await drain([
+      message({ interimInputTranscription: { text: 'hello' } }),
+      message({ generationComplete: true }),
+    ]);
+
+    expect(speechTypes(events)).toEqual([
+      stt.SpeechEventType.START_OF_SPEECH,
+      stt.SpeechEventType.INTERIM_TRANSCRIPT,
+      stt.SpeechEventType.FINAL_TRANSCRIPT,
+      stt.SpeechEventType.END_OF_SPEECH,
+    ]);
+    expect(texts(events, stt.SpeechEventType.FINAL_TRANSCRIPT)).toEqual(['hello']);
+  });
+
+  it.each([
+    [
+      'commits a turn from Gemini voice activity speech events',
+      [
+        activity(VoiceActivityType.ACTIVITY_START),
+        message({ interimInputTranscription: { text: 'hello' } }),
+        activity(VoiceActivityType.ACTIVITY_END),
+        message({ inputTranscription: { text: 'Hello there.' } }),
+        message({ turnComplete: true }),
+      ],
+    ],
+    [
+      'commits one turn when the final follows activity end and turn complete',
+      [
+        activity(VoiceActivityType.ACTIVITY_START),
+        activity(VoiceActivityType.ACTIVITY_END),
+        message({ turnComplete: true }),
+        message({ inputTranscription: { text: 'Hello there.' } }),
+        message({ turnComplete: true }),
+      ],
+    ],
+  ])('%s with STT turn detection', async (_name, serverMessages) => {
+    mocks.messages = serverMessages;
+    const googleSTT = new STT({ apiKey: 'test-key' });
+    const llm = new voice.testing.FakeLLM([
+      { input: 'Hello there.', content: 'Hi!', ttft: 0, duration: 0 },
+    ]);
+    const committedTurns: string[] = [];
+    const userStates: string[] = [];
+
+    class TestAgent extends voice.Agent {
+      override async onUserTurnCompleted(
+        _turnCtx: ChatContext,
+        newMessage: ChatMessage,
+      ): Promise<void> {
+        committedTurns.push(newMessage.textContent ?? '');
+      }
+    }
+
+    const session = new voice.AgentSession({
+      stt: googleSTT,
+      llm,
+      vad: null,
+      turnHandling: {
+        turnDetection: 'stt',
+        endpointing: { minDelay: 0, maxDelay: 100 },
+      },
+    });
+    const audioInput = new TestAudioInput();
+    session.input.audio = audioInput;
+    session.on(AgentSessionEventTypes.UserStateChanged, (event) => userStates.push(event.newState));
+    await session.start({ agent: new TestAgent({ instructions: 'test' }) });
+    try {
+      audioInput.push(frame());
+      await vi.waitFor(() => expect(committedTurns).toEqual(['Hello there.']));
+    } finally {
+      await session.close();
+      await googleSTT.close();
+    }
+
+    expect(userStates.filter((state) => state === 'speaking')).toHaveLength(1);
+    expect(userStates.at(-1)).toBe('listening');
   });
 
   it('does not concatenate cumulative interims', async () => {

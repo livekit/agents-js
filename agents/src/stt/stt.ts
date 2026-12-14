@@ -116,6 +116,8 @@ export interface RecognitionUsage {
 export interface SpeechEvent {
   type: SpeechEventType;
   alternatives?: [SpeechData, ...SpeechData[]];
+  /** Server-reported wall-clock time of speech onset, in milliseconds since the Unix epoch. */
+  speechStartTime?: number;
   /** Wall-clock time when speech ended, in milliseconds since the Unix epoch. */
   speechEndTime?: number;
   requestId?: string;
