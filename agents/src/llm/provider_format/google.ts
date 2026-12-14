@@ -47,29 +47,21 @@ export async function toChatCtx(
       continue; // Skip unknown message types
     }
 
-    // If the effective role changed, finalize the previous turn
-    if (role !== currentRole) {
-      if (currentRole !== null && parts.length > 0) {
-        turns.push({ role: currentRole, parts: [...parts] });
-      }
-      parts = [];
-      currentRole = role;
-    }
-
+    const itemParts: Record<string, unknown>[] = [];
     if (msg.type === 'message') {
       for (const content of msg.content) {
         if (content && typeof content === 'string') {
-          parts.push({ text: content });
+          itemParts.push({ text: content });
         } else if (isInstructions(content)) {
-          parts.push({ text: content.value });
+          itemParts.push({ text: content.value });
         } else if (content && typeof content === 'object') {
           if (content.type === 'image_content') {
-            parts.push(await toImagePart(content));
+            itemParts.push(await toImagePart(content));
           } else if (content.type === 'audio_content') {
             continue;
           } else {
             // Handle other content types as JSON
-            parts.push({ text: JSON.stringify(content) });
+            itemParts.push({ text: JSON.stringify(content) });
           }
         }
       }
@@ -84,10 +76,10 @@ export async function toChatCtx(
       if (msg.thoughtSignature) {
         functionCallPart.thoughtSignature = msg.thoughtSignature;
       }
-      parts.push(functionCallPart);
+      itemParts.push(functionCallPart);
     } else if (msg.type === 'function_call_output') {
       const response = msg.isError ? { error: msg.output } : { output: msg.output };
-      parts.push({
+      itemParts.push({
         functionResponse: {
           id: msg.callId,
           name: msg.name,
@@ -95,6 +87,19 @@ export async function toChatCtx(
         },
       });
     }
+
+    if (itemParts.length === 0) {
+      continue;
+    }
+
+    if (role !== currentRole) {
+      if (currentRole !== null) {
+        turns.push({ role: currentRole, parts });
+      }
+      parts = [];
+      currentRole = role;
+    }
+    parts.push(...itemParts);
   }
 
   // Finalize the last turn

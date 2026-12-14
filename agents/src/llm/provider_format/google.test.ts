@@ -722,6 +722,23 @@ describe('Google Provider Format - toChatCtx', () => {
     expect(formatData.systemMessages).toEqual(['You are a helpful assistant']);
   });
 
+  it('should not split a turn around an audio only message', async () => {
+    const frame = new AudioFrame(new Int16Array(240), 24000, 1, 240);
+    const ctx = ChatContext.empty();
+    ctx.addMessage({ role: 'user', content: 'Use metric units' });
+    ctx.addMessage({ role: 'assistant', content: [createAudioContent({ frame: [frame] })] });
+    ctx.addMessage({ role: 'user', content: 'Round to two decimals' });
+
+    const [result] = await toChatCtx(ctx, false);
+
+    expect(result).toEqual([
+      {
+        role: 'user',
+        parts: [{ text: 'Use metric units' }, { text: 'Round to two decimals' }],
+      },
+    ]);
+  });
+
   it('should group consecutive messages by role', async () => {
     const ctx = ChatContext.empty();
     ctx.addMessage({ role: 'user', content: 'First user message' });
