@@ -1995,6 +1995,64 @@ describe('TTS FallbackAdapter sticky routing', () => {
       }
     });
 
+    // A request that skips an unavailable instance starts a probe while that instance's earlier
+    // failed probe still waits on its retry timer; when the new probe fails too, only one retry
+    // may stay live, so restoring the instance (or closing the adapter) leaves none to fire.
+    it.each(['sticky restoration', 'close'] as const)(
+      'leaves no live retry timer after a skipped instance probes again (%s)',
+      async (end) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+        // older (held), concurrent failure, its probe, the probe started by the skip
+        const primary = new ScriptedTTS('primary', ['ok', 'down', 'down', 'down']);
+        // concurrent failure, its probe (recovers), served after the skip
+        const fallback = new ScriptedTTS('fallback', ['down', 'ok', 'ok']);
+        const adapter = new FallbackAdapter({
+          ttsInstances: [primary, fallback],
+          ...NO_RETRY,
+          sticky: true,
+        });
+        const olderFinish = new Gate();
+        try {
+          primary.finish = olderFinish;
+          const older = request(adapter, streamed);
+          expect(await firstAudio(older, primary, fallback)).toBe('primary');
+          primary.finish = undefined;
+
+          await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+            APIConnectionError,
+          );
+          await waitForRecovery(adapter);
+          expect(availability(adapter)).toEqual([false, true]);
+          expect(pendingRetries(adapter)).toEqual([0]);
+
+          // the primary comes first (no available instance is selected), is skipped, and
+          // skipping it starts a probe that fails
+          expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
+          await waitForRecovery(adapter);
+          expect(primary.requests).toBe(4);
+
+          if (end === 'sticky restoration') {
+            olderFinish.open();
+            await finishSpeaking(older);
+            expect(adapter.status[0]!.available).toBe(true);
+          } else {
+            older.close();
+            await adapter.close();
+          }
+          expect(pendingRetries(adapter)).toEqual([]);
+
+          // no retry is left to probe the primary again
+          await vi.advanceTimersByTimeAsync(3 * NO_RETRY.recoveryDelayMs);
+          await waitForRecovery(adapter);
+          expect(primary.requests).toBe(4);
+        } finally {
+          olderFinish.open();
+          await adapter.close();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('with sticky, a failure after partial audio clears the selection', async () => {
       const primary = new ScriptedTTS('primary', ['down', 'ok']);
       const fallback = new ScriptedTTS('fallback', ['ok', 'partial']);

@@ -305,6 +305,12 @@ export class FallbackAdapter extends TTS {
     if (status.recoveringTask && !status.recoveringTask.done) {
       return;
     }
+    // this probe replaces a failed one's pending retry; if it fails it sets its own
+    const pendingRetry = this._recoveryTimeouts.get(index);
+    if (pendingRetry !== undefined) {
+      clearTimeout(pendingRetry);
+      this._recoveryTimeouts.delete(index);
+    }
     status.recoveringTask = Task.from(async (controller) => {
       try {
         const testStream = tts.synthesize(
