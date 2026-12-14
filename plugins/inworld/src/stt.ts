@@ -358,7 +358,7 @@ export class SpeechStream extends stt.SpeechStream {
           const frames =
             result.done || result.value === SpeechStream.FLUSH_SENTINEL
               ? stream.flush()
-              : stream.write(result.value.data.buffer as ArrayBuffer);
+              : stream.write(result.value.data);
 
           for await (const frame of frames) {
             const frameDuration = frame.samplesPerChannel / frame.sampleRate;

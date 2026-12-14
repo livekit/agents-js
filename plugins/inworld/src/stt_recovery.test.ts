@@ -140,7 +140,8 @@ describe('inworld STT recovery', () => {
 
       const { stream } = startStream();
       await vi.waitFor(() => expect(configured).toBe(true));
-      const audio = new Int16Array(samples).map((_, index) => index);
+      const backing = Int16Array.from({ length: samples + 2 }, (_, index) => index);
+      const audio = backing.subarray(1, samples + 1);
       stream.pushFrame(new AudioFrame(audio, 16000, 1, samples));
       if (explicitFlush) stream.flush();
       stream.endInput();
@@ -154,7 +155,8 @@ describe('inworld STT recovery', () => {
         received.map((message) => (Buffer.isBuffer(message) ? message.length : message)),
       ).toEqual([...expectedLengths, 'endTurn', 'closeStream']);
       const receivedAudio = Buffer.concat(received.filter(Buffer.isBuffer));
-      expect(receivedAudio.equals(Buffer.from(audio.buffer))).toBe(true);
+      const expectedAudio = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
+      expect(receivedAudio.equals(expectedAudio)).toBe(true);
       expect(stream.terminalError).toBeUndefined();
     },
   );
