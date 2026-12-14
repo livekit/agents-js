@@ -219,7 +219,8 @@ export class FallbackAdapter extends TTS {
     const tts = this.ttsInstances[index]!;
     if (this.sampleRate !== tts.sampleRate) {
       this._logger.debug(
-        `resampling ${tts.label} from ${tts.sampleRate}Hz to ${this.sampleRate}Hz`,
+        { tts: tts.label, inputSampleRateHz: tts.sampleRate, outputSampleRateHz: this.sampleRate },
+        'resampling TTS audio',
       );
       return new AudioResampler(tts.sampleRate, this.sampleRate, tts.numChannels);
     }
@@ -443,7 +444,7 @@ class FallbackChunkedStream extends ChunkedStream {
     let lastRequestId: string = '';
     let lastSegmentId: string = '';
     if (allTTSFailed) {
-      this._logger.warn('All fallback TTS instances failed, retrying from first...');
+      this._logger.warn('all fallback TTS instances failed, retrying from first');
     }
     for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
       if (this.abortSignal.aborted) return;
@@ -615,7 +616,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
     if (this.abortSignal.aborted) return;
     const allTTSFailed = this.adapter.status.every((s) => !s.available);
     if (allTTSFailed) {
-      this._logger.warn('All fallback TTS instances failed, retrying from first...');
+      this._logger.warn('all fallback TTS instances failed, retrying from first');
     }
     let textReceived = false;
     let inputEnded = false;
@@ -627,7 +628,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           if (typeof input === 'string' && input.trim().length > 0) textReceived = true;
         }
       } catch (error) {
-        this._logger.debug({ error }, 'Error reading input LLM stream');
+        this._logger.debug({ error }, 'error reading input LLM stream');
         throw error;
       } finally {
         this.tokenBuffer.push(SynthesizeStream.END_OF_STREAM);

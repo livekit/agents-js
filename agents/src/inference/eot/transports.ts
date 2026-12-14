@@ -191,8 +191,7 @@ export class LocalTransport implements StreamingTurnDetectionTransport {
       if (!this._warnedNoExecutor) {
         this._warnedNoExecutor = true;
         this._logger.warn(
-          'local audio EOT unavailable (no inference executor / native binding); ' +
-            'defaulting predictions to 1.0 so turns still commit after minDelay',
+          'local audio EOT is unavailable; using a positive prediction so turns commit after minDelay',
         );
       }
       stream._resolvePrediction(requestId, 1.0);
@@ -218,10 +217,7 @@ export class LocalTransport implements StreamingTurnDetectionTransport {
       prob = out.probability;
       inferenceDurationMs = out.inferenceDurationMs;
     } catch (err) {
-      this._logger.error(
-        { err: err instanceof Error ? err.message : String(err) },
-        'local audio EOT inference (executor) failed',
-      );
+      this._logger.error({ error: err }, 'local audio EOT inference (executor) failed');
       prob = 1.0;
     }
     const freshStream = this._streamRef?.deref();
@@ -569,7 +565,7 @@ export class CloudTransport implements StreamingTurnDetectionTransport {
         }
         const retryIntervalMs = intervalForRetry(this._connOptions, this._numRetries);
         this._logger.warn(
-          { err: err.message, attempt: this._numRetries, retryIntervalMs },
+          { error: err, attempt: this._numRetries, retryIntervalMs },
           'livekit turn detector connection failed; retrying',
         );
         await delay(retryIntervalMs);

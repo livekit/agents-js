@@ -4,8 +4,10 @@
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
+import { ChatContext } from '../llm/chat_context.js';
+import { ToolContext } from '../llm/tool_context.js';
 import { Future, type Task } from '../utils.js';
-import { performTTSInference, performTextForwarding } from './generation.js';
+import { performLLMInference, performTTSInference, performTextForwarding } from './generation.js';
 
 async function checkPendingRead<T>(
   createTask: (source: ReadableStream<T>, abort: AbortController) => Task<void>,
@@ -49,6 +51,34 @@ async function checkPendingRead<T>(
 }
 
 describe('pending generation reader cancellation', () => {
+  it('ends the LLM tool call stream when the provider stream fails to cancel', async () => {
+    const abort = new AbortController();
+    const source = new ReadableStream<string>({
+      cancel() {
+        throw new Error('provider cancel failed');
+      },
+    });
+    const [task, data] = performLLMInference(
+      async () => source,
+      ChatContext.empty(),
+      ToolContext.empty(),
+      {},
+      abort,
+    );
+    const done = task.result.catch(() => undefined);
+    let toolCallsEnded = false;
+    void data.toolCallStream
+      .getReader()
+      .read()
+      .then(({ done }) => {
+        toolCallsEnded = done;
+      });
+    await vi.waitFor(() => expect(source.locked).toBe(true));
+    abort.abort();
+    await vi.waitFor(() => expect(toolCallsEnded).toBe(true), { timeout: 500 });
+    await done;
+  });
+
   it.each(['finish', 'abort', 'error'] as const)(
     'does not cancel a released TTS text reader on %s',
     async (outcome) => {

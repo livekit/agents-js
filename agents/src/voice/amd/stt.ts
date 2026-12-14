@@ -4,12 +4,15 @@
 
 /** Attribute session and AMD STT transcripts to committed turns without access to AgentSession. */
 import type { AudioFrame } from '@livekit/rtc-node';
+import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
+import { EventEmitter } from 'node:events';
 import * as inference from '../../inference/index.js';
 import { CLIENT_FEATURE_HEADER } from '../../inference/utils.js';
 import { log } from '../../log.js';
 import { type STT, SpeechEventType, type SpeechStream } from '../../stt/stt.js';
 import type { APIConnectOptions } from '../../types.js';
 import { Event } from '../../utils.js';
+import { type UserInputTranscribedEvent, createUserInputTranscribedEvent } from '../events.js';
 import { AMDTranscript, type AMDTranscriptSource } from './chat_context.js';
 import { CLIENT_FEATURE } from './inference.js';
 
@@ -78,14 +81,21 @@ export class LateAMDFinal {
   }
 }
 
+type AMDTranscriberCallbacks = {
+  user_input_transcribed: (event: UserInputTranscribedEvent) => void;
+};
+
 /**
  * Collect each turn's session transcript and, with an AMD STT, its own transcript too.
  *
  * Neither source wins: the classifier sees both, so a late or missing transcript from
  * one STT does not empty the turn. Without session STT, AMD uses its own transcript
  * alone. If the AMD stream fails, turns fall back to the session transcript alone.
+ *
+ * Emits `user_input_transcribed` for each AMD STT final, except a late final that goes to
+ * a turn that already ended.
  */
-export class AMDTranscriber {
+export class AMDTranscriber extends (EventEmitter as new () => TypedEmitter<AMDTranscriberCallbacks>) {
   private sessionEnabled: boolean;
   private amdEnabled: boolean;
   private current = new AMDTurnTranscriptAccumulator();
@@ -105,6 +115,7 @@ export class AMDTranscriber {
     private readonly connOptions: APIConnectOptions,
     { sessionStt = true }: { sessionStt?: boolean } = {},
   ) {
+    super();
     this.sessionEnabled = sessionStt || model === undefined;
     this.amdEnabled = model !== undefined;
   }
@@ -150,6 +161,7 @@ export class AMDTranscriber {
           this.late = undefined;
           if (late === undefined || !late.deliver(transcript)) {
             this.pushTranscript(transcript, { source: 'amd' });
+            this.emitFinal(transcript);
           }
         }
       }
@@ -160,6 +172,18 @@ export class AMDTranscriber {
       this.fail(error);
     } finally {
       stream.close();
+    }
+  }
+
+  private emitFinal(transcript: string): void {
+    try {
+      this.emit(
+        'user_input_transcribed',
+        createUserInputTranscribedEvent({ transcript, isFinal: true }),
+      );
+    } catch (error) {
+      // A listener failure is not an STT failure.
+      this.logger.error({ error }, 'amd transcript listener failed');
     }
   }
 

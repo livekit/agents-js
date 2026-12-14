@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { LiveCallbacks, LiveConnectParameters, Session } from '@google/genai';
 import { Live } from '@google/genai';
-import { DEFAULT_API_CONNECT_OPTIONS, llm } from '@livekit/agents';
+import { DEFAULT_API_CONNECT_OPTIONS, llm, log } from '@livekit/agents';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealtimeModel, type RealtimeSession } from './realtime_api.js';
 
@@ -17,6 +17,7 @@ function fakeServer() {
       callbacks.onopen?.();
       const send = (): void => {};
       return {
+        setupComplete: { sessionId: 'gemini-session-1' },
         sendClientContent: send,
         sendRealtimeInput: send,
         sendToolResponse: send,
@@ -50,6 +51,20 @@ describe('Google Realtime initial session options', () => {
     sessions.push(session);
     return session;
   }
+
+  it('exposes and logs the Gemini session ID on connect', async () => {
+    const info = vi.spyOn(log(), 'info').mockClear();
+    fakeServer();
+    const session = open(new RealtimeModel({ apiKey: 'test-key' }));
+
+    await vi.waitFor(() => expect(session.sessionId).toBe('gemini-session-1'));
+
+    expect(info).toHaveBeenCalledOnce();
+    expect(info).toHaveBeenCalledWith(
+      { sessionId: 'gemini-session-1' },
+      'connected to Gemini Realtime API',
+    );
+  });
 
   it('connects once with the seeded config when the framework applies it again', async () => {
     const connect = fakeServer();

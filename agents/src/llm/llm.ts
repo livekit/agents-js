@@ -4,7 +4,12 @@
 import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import type { Span } from '@opentelemetry/api';
 import { EventEmitter } from 'node:events';
-import { APIConnectionError, APIError } from '../_exceptions.js';
+import {
+  APIConnectionError,
+  APIError,
+  APIStatusError,
+  _MAX_RETRY_AFTER_MS,
+} from '../_exceptions.js';
 import { log } from '../log.js';
 import type { LLMMetrics } from '../metrics/base.js';
 import { genAI, inputDelta, recordException, traceTypes, tracer } from '../telemetry/index.js';
@@ -93,6 +98,16 @@ export abstract class LLM extends (EventEmitter as new () => TypedEmitter<LLMCal
   }
 
   abstract label(): string;
+
+  /** @internal */
+  get _defaultTimeoutMs(): number | undefined {
+    return undefined;
+  }
+
+  /** @internal */
+  get _honorRetryAfter(): boolean {
+    return false;
+  }
 
   /**
    * Get the model name/identifier for this LLM instance.
@@ -334,9 +349,17 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
         );
       } catch (error) {
         if (error instanceof APIError) {
-          const retryInterval = intervalForRetry(this._connOptions, i);
+          const retryAfterMs =
+            this.#llm._honorRetryAfter && error instanceof APIStatusError
+              ? error.retryAfterMs ?? 0
+              : 0;
+          const retryInterval = Math.max(intervalForRetry(this._connOptions, i), retryAfterMs);
 
-          if (this._connOptions.maxRetry === 0 || !error.retryable) {
+          if (
+            this._connOptions.maxRetry === 0 ||
+            !error.retryable ||
+            retryAfterMs > _MAX_RETRY_AFTER_MS
+          ) {
             this.emitError({ error, recoverable: false });
             throw error;
           } else if (i === this._connOptions.maxRetry) {
@@ -348,8 +371,8 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
           } else {
             this.emitError({ error, recoverable: true });
             this.logger.warn(
-              { llm: this.#llm.label(), attempt: i + 1, error },
-              `failed to generate LLM completion, retrying in ${retryInterval}ms`,
+              { llm: this.#llm.label(), attempt: i + 1, error, retryIntervalMs: retryInterval },
+              'failed to generate LLM completion; retrying',
             );
           }
 

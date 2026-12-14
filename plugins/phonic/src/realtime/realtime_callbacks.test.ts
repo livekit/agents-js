@@ -54,7 +54,7 @@ it.each(['throw', 'reject'] as const)(
       expect(onConversationCreated).toHaveBeenCalledExactlyOnceWith('conv_123');
       await vi.waitFor(() =>
         expect(logError).toHaveBeenCalledWith(
-          failure,
+          { error: failure },
           'Phonic onConversationCreated callback failed',
         ),
       );

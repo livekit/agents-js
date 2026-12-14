@@ -14,7 +14,8 @@ import type { SentenceStream, WordStream } from '../tokenize/index.js';
 import { BufferedWordStream } from '../tokenize/token_stream.js';
 import type { ChunkedStream } from '../tts/index.js';
 import { SynthesizeStream as BaseSynthesizeStream, TTS as BaseTTS } from '../tts/index.js';
-import { dropBracketCues, sentenceTokenizer } from '../tts/provider_format.js';
+import { dropBracketCues, sentenceTokenizer, splitExprMarkup } from '../tts/provider_format.js';
+import type { FallbackActivatedEvent } from '../tts/tts.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import {
   Event,
@@ -72,7 +73,30 @@ export type FishAudioModels =
   | 'fishaudio/s2-pro'
   | 'fishaudio/s3-pro';
 
-export type AssemblyAIModels = 'assemblyai' | 'assemblyai/assemblyai-tts-1';
+export type AssemblyAIModels =
+  | 'assemblyai'
+  | 'assemblyai/assemblyai-tts-1'
+  | 'assemblyai/assemblyai-tts-1-1';
+
+export type GoogleTTSModels = 'google/gemini-3.8-flash-lite-tts' | 'google/gemini-3.8-flash-tts';
+
+const GEMINI_STYLE_MODELS = new Set<GoogleTTSModels>([
+  'google/gemini-3.8-flash-lite-tts',
+  'google/gemini-3.8-flash-tts',
+]);
+const GEMINI_MAX_STYLE_CHARS = 1000;
+const GEMINI_EXPRESSION_MARKER_RE = /<expr\b(?=[^>]*type="expression")[^>]*?\/\s*>/g;
+// Legacy Sonic models predate the inline emotion, speed, and volume tags (sonic-3 and later).
+const CARTESIA_NO_MARKUP_MODELS = new Set([
+  'cartesia/sonic',
+  'cartesia/sonic-2',
+  'cartesia/sonic-turbo',
+  'cartesia/sonic-preview',
+]);
+
+/** Docs page that explains how to configure Inference fallback models. */
+const INFERENCE_FALLBACK_DOCS_URL =
+  'https://docs.livekit.io/agents/logic/fallback-strategies/#inference';
 
 export interface CartesiaOptions {
   emotion?: string;
@@ -163,6 +187,12 @@ export interface AssemblyAIOptions {
   word_timestamps?: boolean;
 }
 
+/** See https://ai.google.dev/gemini-api/docs/speech-generation#controllable */
+export interface GoogleTTSOptions {
+  /** Natural-language delivery direction, for example "calm and warm"; up to 1000 characters. */
+  style?: string;
+}
+
 type _TTSModels =
   | CartesiaModels
   | DeepgramTTSModels
@@ -170,7 +200,8 @@ type _TTSModels =
   | InworldModels
   | XaiTTSModels
   | FishAudioModels
-  | AssemblyAIModels;
+  | AssemblyAIModels
+  | GoogleTTSModels;
 
 export type TTSModels =
   | CartesiaModels
@@ -180,6 +211,7 @@ export type TTSModels =
   | XaiTTSModels
   | FishAudioModels
   | AssemblyAIModels
+  | GoogleTTSModels
   | AnyString;
 
 export type ModelWithVoice = `${_TTSModels}:${string}` | TTSModels;
@@ -198,7 +230,9 @@ export type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels
             ? FishAudioOptions
             : TModel extends AssemblyAIModels
               ? AssemblyAIOptions
-              : Record<string, unknown>;
+              : TModel extends GoogleTTSModels
+                ? GoogleTTSOptions
+                : Record<string, unknown>;
 
 /** Parse a model string into [model, voice]. Voice is undefined if not specified. */
 export function parseTTSModelString(model: string): [string, string | undefined] {
@@ -306,6 +340,32 @@ function splitPlainWords(text: string): [string, number, number][] {
     match.index!,
     match.index! + match[0].length,
   ]);
+}
+
+function geminiPackets(
+  text: string,
+  extra: Record<string, unknown>,
+): Array<[string, Record<string, unknown>]> {
+  const base = String(extra.style || '');
+  const bounds = [
+    0,
+    ...Array.from(text.matchAll(GEMINI_EXPRESSION_MARKER_RE), (match) => match.index),
+    text.length,
+  ];
+  const packets: Array<[string, Record<string, unknown>]> = [];
+
+  for (let i = 0; i < bounds.length - 1; i++) {
+    const [words, markers] = splitExprMarkup(text.slice(bounds[i]!, bounds[i + 1]!));
+    const transcript = words.trim();
+    if (!transcript) continue;
+
+    const marker = markers.find(({ type }) => type === 'expression')?.value ?? '';
+    let style = [base, marker].filter(Boolean).join(', ');
+    if (style.length > GEMINI_MAX_STYLE_CHARS) style = base;
+    packets.push([transcript, { ...extra, style }]);
+  }
+
+  return packets;
 }
 
 interface TtsSocketState {
@@ -473,10 +533,16 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
   protected override markupProviderKey(): string {
     const model = this.opts?.model ?? '';
     const provider = model.split('/')[0] ?? '';
-    if (provider === 'inworld' && model.includes('tts-2')) {
+    if (provider === 'inworld' && model.includes('tts-2') && !model.includes('flash')) {
       return 'inworld';
     } else if (provider === 'inworld') {
-      return ''; // older inworld models don't support markup
+      // older models don't support markup, and tts-2-flash ignores steering tags
+      return '';
+    } else if (provider === 'cartesia' && CARTESIA_NO_MARKUP_MODELS.has(model)) {
+      return '';
+    } else if (provider === 'google') {
+      // Delivery markers ride each transcript's extra.style in geminiPackets.
+      return GEMINI_STYLE_MODELS.has(model as GoogleTTSModels) ? 'gemini' : '';
     }
     return provider;
   }
@@ -615,7 +681,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
         }
         state.onMessage?.(event);
       } catch (error) {
-        this.#logger.error({ error }, 'Error handling TTS WebSocket message');
+        this.#logger.error({ error }, 'error handling TTS WebSocket message');
       }
     });
     socket.on('error', (error) => {
@@ -740,7 +806,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
 
       const validatedEvent = await ttsClientEventSchema.parseAsync(event);
       if (ws.readyState !== WebSocket.OPEN) {
-        this.#logger.warn('Trying to send client TTS event to a closed WebSocket');
+        this.#logger.warn('trying to send client TTS event to a closed WebSocket');
         return;
       }
       ws.send(JSON.stringify(validatedEvent));
@@ -796,18 +862,30 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
           ? this.tts.markup.convert(this.tts.markup.normalize(ev.token))
           : ev.token;
 
-        this.markStarted();
-        await sendClientEvent(
-          {
-            type: 'input_transcript',
-            transcript: converted + ' ',
-            generation_config: generationConfig,
-            extra: (this.opts.modelOptions as Record<string, unknown>) ?? {},
-          },
-          ws,
-          signal,
-        );
-        inputSentEvent.set();
+        const extra = (this.opts.modelOptions as Record<string, unknown>) ?? {};
+        const packets =
+          this.tts.markup.providerKey === 'gemini'
+            ? this.expressive
+              ? geminiPackets(converted, extra)
+              : ([[converted, { ...extra, style: String(extra.style || '') }]] as Array<
+                  [string, Record<string, unknown>]
+                >)
+            : ([[converted, extra]] as Array<[string, Record<string, unknown>]>);
+
+        for (const [transcript, packetExtra] of packets) {
+          this.markStarted();
+          await sendClientEvent(
+            {
+              type: 'input_transcript',
+              transcript: transcript + ' ',
+              generation_config: generationConfig,
+              extra: packetExtra,
+            },
+            ws,
+            signal,
+          );
+          inputSentEvent.set();
+        }
       }
 
       await sendClientEvent({ type: 'session.flush' }, ws, signal);
@@ -824,7 +902,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     ) => {
       const onMessage = (event: TtsServerEvent) => {
         void eventChannel.write(event).catch((error) => {
-          this.#logger.debug({ error }, 'Failed to queue TTS server event');
+          this.#logger.debug({ error }, 'failed to queue TTS server event');
         });
       };
       const onDisconnect = (error?: Error) => {
@@ -909,16 +987,30 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
             case 'session.created':
               currentSessionId = serverEvent.session_id;
               break;
-            case 'fallback_activated':
-              this.tts.emit('fallback_activated', {
+            case 'fallback_activated': {
+              const event: FallbackActivatedEvent = {
                 sessionId: serverEvent.session_id,
                 fallbackType: serverEvent.fallback_type,
                 provider: serverEvent.provider,
                 model: serverEvent.model,
                 voice: serverEvent.voice,
                 cause: serverEvent.cause,
-              });
+              };
+              if (serverEvent.fallback_type === 'system_default') {
+                this.#logger.warn(
+                  event,
+                  `LiveKit Inference TTS: the primary model failed, so a system default voice is serving this turn (${serverEvent.model}, cause: ${serverEvent.cause}). To choose your own fallback models, see ${INFERENCE_FALLBACK_DOCS_URL}`,
+                );
+              } else {
+                this.#logger.info(
+                  event,
+                  `LiveKit Inference TTS: fallback model ${serverEvent.model} is serving this turn (cause: ${serverEvent.cause}).`,
+                );
+              }
+              // Emit after logging so a throwing listener cannot suppress the log.
+              this.tts.emit('fallback_activated', event);
               break;
+            }
             case 'output_audio':
               const base64Data = new Int8Array(Buffer.from(serverEvent.audio, 'base64'));
               for (const frame of bstream.write(base64Data.buffer)) {
@@ -971,8 +1063,8 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
               return;
             case 'error':
               this.#logger.error(
-                { serverEvent },
-                'Received error message from LiveKit TTS WebSocket',
+                { 'lk.pii.event': serverEvent },
+                'received error message from LiveKit TTS WebSocket',
               );
               await resourceCleanup();
               completionFuture.reject(
@@ -994,7 +1086,7 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
         try {
           await serverEventStream.cancel();
         } catch (e) {
-          this.#logger.debug('Error cancelling serverEventStream (may already be cancelled):', e);
+          this.#logger.debug({ error: e }, 'failed to cancel inference response stream');
         }
       }
     };

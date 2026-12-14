@@ -98,6 +98,8 @@ export {
   parseTTSModelString,
   TTS,
   type FallbackActivatedEvent,
+  type GoogleTTSModels,
+  type GoogleTTSOptions,
   type TTSFallbackModel,
   type TTSFallbackModelType,
   type TTSModels,

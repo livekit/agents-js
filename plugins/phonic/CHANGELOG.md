@@ -1,5 +1,30 @@
 # @livekit/agents-plugin-phonic
 
+## 1.12.1
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.1
+
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Use stable log messages and structured diagnostic fields. Keep provider text and conversation data redactable. - [#3163](https://github.com/livekit/agents-js/pull/3163) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.0
+
+## 1.11.1
+
+### Patch Changes
+
+- Keep caller audio pushed before the Phonic conversation is ready instead of dropping it. - [#3086](https://github.com/livekit/agents-js/pull/3086) ([@arunwpm-work](https://github.com/arunwpm-work))
+- Add `dataRetentionPolicy` and `externalStoragePolicy` realtime config options so a conversation can set zero data retention and deliver its transcripts and audio to an external storage policy. - [#3085](https://github.com/livekit/agents-js/pull/3085) ([@arunwpm-work](https://github.com/arunwpm-work))
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

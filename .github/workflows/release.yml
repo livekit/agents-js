@@ -136,6 +136,9 @@ jobs:
         with:
           command: publish
           releases: ${{ needs.release.outputs.releases }}
+          # npm scans a new version before it shows it. The 1.11.1 release
+          # took 6 to 8 minutes, longer than the 5m default.
+          args: --wait 15m
 
   # The end state, asserted: fails when a tag is not on the remote, a
   # GitHub release is missing or still a draft, or npm lacks the version.
