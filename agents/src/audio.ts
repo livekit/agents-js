@@ -29,6 +29,21 @@ export function calculateAudioDurationSeconds(frame: AudioBuffer) {
     : frame.samplesPerChannel / frame.sampleRate;
 }
 
+/** Average interleaved PCM channels into mono, returning mono frames unchanged. */
+export function downmixToMono(frame: AudioFrame): AudioFrame {
+  if (frame.channels === 1) return frame;
+
+  const mono = new Int16Array(frame.samplesPerChannel);
+  for (let i = 0; i < frame.samplesPerChannel; i++) {
+    let sum = 0;
+    for (let channel = 0; channel < frame.channels; channel++) {
+      sum += frame.data[i * frame.channels + channel]!;
+    }
+    mono[i] = Math.trunc(sum / frame.channels);
+  }
+  return new AudioFrame(mono, frame.sampleRate, 1, frame.samplesPerChannel);
+}
+
 /** AudioByteStream translates between LiveKit AudioFrame packets and raw byte data. */
 export class AudioByteStream {
   #sampleRate: number;

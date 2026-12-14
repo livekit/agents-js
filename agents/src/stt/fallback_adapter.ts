@@ -369,7 +369,7 @@ class FallbackSpeechStream extends SpeechStream {
   private _logger = log();
 
   constructor(adapter: FallbackAdapter, connOptions: APIConnectOptions) {
-    super(adapter, undefined, connOptions);
+    super(adapter, undefined, connOptions, null);
     this.fallbackAdapter = adapter;
   }
 

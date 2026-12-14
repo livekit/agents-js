@@ -6,7 +6,7 @@ import type { TypedEventEmitter as TypedEmitter } from '@livekit/typed-emitter';
 import { EventEmitter } from 'node:events';
 import type { ReadableStream } from 'node:stream/web';
 import { APIConnectionError, APIError } from '../_exceptions.js';
-import { calculateAudioDurationSeconds } from '../audio.js';
+import { calculateAudioDurationSeconds, downmixToMono } from '../audio.js';
 import type { LanguageCode } from '../language.js';
 import { log } from '../log.js';
 import type { STTMetrics } from '../metrics/base.js';
@@ -341,7 +341,9 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
   protected output = new AsyncIterableQueue<SpeechEvent>();
   protected queue = new AsyncIterableQueue<SpeechEvent>();
   protected neededSampleRate?: number;
+  protected numChannels: number | null;
   protected resampler?: AudioResampler;
+  private resamplerChannels = 0;
   abstract label: string;
   protected closed = false;
   #stt: STT;
@@ -358,11 +360,13 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
     stt: STT,
     sampleRate?: number,
     connectionOptions: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
+    numChannels: number | null = 1,
   ) {
     this.#stt = stt;
     this._connOptions = connectionOptions;
     this.deferredInputStream = new DeferredReadableStream<AudioFrame>();
     this.neededSampleRate = sampleRate;
+    this.numChannels = numChannels;
     this.monitorMetrics();
     this.pumpInput();
 
@@ -578,9 +582,22 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
       throw new Error('Stream is closed');
     }
 
+    if (this.numChannels !== null && frame.channels !== this.numChannels) {
+      if (this.numChannels !== 1) {
+        throw new Error(`expected ${this.numChannels}-channel frames, got ${frame.channels}`);
+      }
+      frame = downmixToMono(frame);
+    }
+
     if (this.neededSampleRate && frame.sampleRate !== this.neededSampleRate) {
-      if (!this.resampler) {
-        this.resampler = new AudioResampler(frame.sampleRate, this.neededSampleRate);
+      if (!this.resampler || this.resamplerChannels !== frame.channels) {
+        this.resampler?.close();
+        this.resampler = new AudioResampler(
+          frame.sampleRate,
+          this.neededSampleRate,
+          frame.channels,
+        );
+        this.resamplerChannels = frame.channels;
       }
     }
 
@@ -606,6 +623,9 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
     }
     if (this.closed) {
       throw new Error('Stream is closed');
+    }
+    if (this.resampler) {
+      for (const frame of this.resampler.flush()) this.input.put(frame);
     }
     this.input.put(SpeechStream.FLUSH_SENTINEL);
   }

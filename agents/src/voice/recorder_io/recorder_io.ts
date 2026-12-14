@@ -9,6 +9,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import { TransformStream } from 'node:stream/web';
+import { downmixToMono } from '../../audio.js';
 import { configureFfmpeg } from '../../ffmpeg.js';
 import { log } from '../../log.js';
 import { isStreamReaderReleaseError } from '../../stream/deferred_stream.js';
@@ -73,19 +74,7 @@ export class Track {
 
   /** Mono frames at the recording rate, of which the resampler may still hold some back. */
   private resample(frame: AudioFrame): AudioFrame[] {
-    let mono = frame.data;
-    if (frame.channels > 1) {
-      mono = new Int16Array(frame.samplesPerChannel);
-      for (let i = 0; i < frame.samplesPerChannel; i++) {
-        let sum = 0;
-        for (let ch = 0; ch < frame.channels; ch++) {
-          sum += frame.data[i * frame.channels + ch]!;
-        }
-        mono[i] = Math.round(sum / frame.channels);
-      }
-    }
-
-    const monoFrame = new AudioFrame(mono, frame.sampleRate, 1, frame.samplesPerChannel);
+    const monoFrame = downmixToMono(frame);
     if (frame.sampleRate === this.sampleRate) {
       return [monoFrame];
     }

@@ -392,16 +392,13 @@ describe('Meta Muse STT', () => {
     expect(ws.sentText.filter(isEndStream)).toHaveLength(1);
   });
 
-  it('does not retry stereo after consuming input', async () => {
-    const factory = new FakeFactory([websocket(), websocket()]);
-    const provider = new STT({ apiKey: 'test-key', webSocketFactory: factory.create });
-    const { error } = await collect(provider, {
+  it('sends stereo input as mono wire audio', async () => {
+    const ws = websocket();
+    await collect(new STT({ apiKey: 'test-key', webSocketFactory: new FakeFactory([ws]).create }), {
       audio: frame(7680, 24_000, 2),
-      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 200 },
+      connOptions: TEST_OPTIONS,
     });
-    expect(error).toMatchObject({ retryable: false });
-    expect(error?.message).toMatch(/mono audio/);
-    expect(factory.calls).toHaveLength(1);
+    expect(ws.sentBytes.reduce((sum, packet) => sum + packet.length, 0)).toBe(3840);
   });
 
   it('uses absolute pacing that accounts for send time', async () => {

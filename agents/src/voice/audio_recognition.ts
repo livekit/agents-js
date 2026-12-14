@@ -505,6 +505,7 @@ export class AudioRecognition {
   private turnSpeechDuration = 0;
   private turnTranscriptReceived = false;
   private sampleRate?: number;
+  private numChannels = 1;
 
   private userTurnSpan?: Span;
   // eou_wait: one span per user turn, from the last speech anchor to the turn decision
@@ -626,6 +627,8 @@ export class AudioRecognition {
     const broadcast = new TransformStream<AudioFrame, AudioFrame>(
       {
         transform: (chunk, controller) => {
+          this.sampleRate = chunk.sampleRate;
+          this.numChannels = chunk.channels;
           controller.enqueue(chunk);
           // Fan the same frame into the audio EOT detector stream when
           // one is attached. The FSM accepts arbitrary-rate input and
@@ -2284,11 +2287,6 @@ export class AudioRecognition {
             this.turnDetectorPredictionFut = undefined;
             this.turnDetectorFlushed = false;
 
-            // Capture sample rate from the first VAD event if not already set
-            if (ev.frames.length > 0 && ev.frames[0]) {
-              this.sampleRate = ev.frames[0].sampleRate;
-            }
-
             this.bounceEOUTask?.cancel();
             break;
           case VADEventType.INFERENCE_DONE:
@@ -2629,7 +2627,11 @@ export class AudioRecognition {
             this.sttFlushRequested = this.sttPipeline?.flush() ?? false;
           } else if (audioDetached && this.sampleRate !== undefined) {
             // flush the stt by pushing silence
-            const silenceFrame = createSilenceFrame(delayDuration, this.sampleRate);
+            const silenceFrame = createSilenceFrame(
+              delayDuration,
+              this.sampleRate,
+              this.numChannels,
+            );
             this.silenceAudioWriter.write(silenceFrame);
           }
 

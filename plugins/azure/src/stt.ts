@@ -231,7 +231,7 @@ export class SpeechStream extends stt.SpeechStream {
   label = 'azure.SpeechStream';
 
   constructor(stt: STT, opts: STTOptions, connOptions: APIConnectOptions) {
-    super(stt, opts.sampleRate, connOptions);
+    super(stt, opts.sampleRate, connOptions, opts.numChannels);
     this._opts = opts;
     this.#connOptions = connOptions;
   }

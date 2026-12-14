@@ -70,7 +70,7 @@ export class StreamAdapterWrapper extends SpeechStream {
   label: string;
 
   constructor(stt: STT, vad: VAD, connOptions?: APIConnectOptions) {
-    super(stt, undefined, connOptions);
+    super(stt, undefined, connOptions, null);
     this.#stt = stt;
     this.#vadStream = vad.stream();
     this.label = `stt.StreamAdapterWrapper<${this.#stt.label}>`;

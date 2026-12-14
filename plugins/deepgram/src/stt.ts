@@ -324,7 +324,7 @@ export class SpeechStream extends stt.SpeechStream {
   label = 'deepgram.SpeechStream';
 
   constructor(stt: STT, opts: STTOptions, connOptions?: APIConnectOptions) {
-    super(stt, opts.sampleRate, connOptions);
+    super(stt, opts.sampleRate, connOptions, opts.numChannels);
     this.#opts = opts;
     this.closed = false;
     this.#audioDurationCollector = new PeriodicCollector(

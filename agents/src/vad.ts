@@ -9,6 +9,7 @@ import type {
   ReadableStreamDefaultReader,
   WritableStreamDefaultWriter,
 } from 'node:stream/web';
+import { downmixToMono } from './audio.js';
 import { log } from './log.js';
 import type { VADMetrics } from './metrics/base.js';
 import { DeferredReadableStream } from './stream/deferred_stream.js';
@@ -147,7 +148,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        await this.inputWriter.write(value);
+        await this.inputWriter.write(downmixToMono(value));
       }
     } catch (e) {
       this.logger.error({ error: e }, 'failed to forward deferred audio');
@@ -231,7 +232,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
     if (this.closed) {
       throw new Error('Stream is closed');
     }
-    this.inputWriter.write(frame);
+    this.inputWriter.write(downmixToMono(frame));
   }
 
   /**
