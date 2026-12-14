@@ -1,0 +1,26 @@
+agents/src/voice/agent_activity_preemptive_pause_deadlock.test.ts
+  s_df4a5d18479775::t_e4d50f10ef1d08 144
+  s_df4a5d18479775::t_edef3f6cc25438 178
+agents/src/voice/agent.ts
+  s_df4a5d18479775::t_8942139f64b640 370,372-374
+agents/src/voice/agent_activity.ts
+  s_df4a5d18479775::t_9bd8f2c4ad7fbe 2517-2518,3610
+agents/src/voice/agent_v2.ts
+  s_df4a5d18479775::t_b847d3091d9378 66-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "682871f4358f8555f9cae9e3ba6a0f405a9cc614",
+  "prompts": {},
+  "sessions": {
+    "s_df4a5d18479775": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264af-285c-7461-a938-500b877c9803",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
