@@ -549,6 +549,13 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       expect(noInstructions!.session.think.response_token_limit).toBeUndefined();
     });
 
+    it("sends an unlimited response token limit as 'inf'", async () => {
+      await start(makeModel({ responseTokenLimit: Infinity }));
+      const conn = await fake.conn();
+      await waitFor(() => conn.ofType('session.update').length > 0);
+      expect(conn.ofType('session.update')[0]!.session.think.response_token_limit).toBe('inf');
+    });
+
     it("restores the model's tool choice after a tool reply overrides it", async () => {
       const session = await start(makeModel({ toolChoice: 'required' }));
       const conn = await fake.conn();
@@ -869,7 +876,8 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       ]);
     });
 
-    it('keeps only what was heard of a reply interrupted before response.done', async () => {
+    // a reply the caller barged into, truncated to what played before Zoom ends the response
+    async function interruptedReply(heard = 'Your order') {
       const session = await start(makeModel());
       const gens: llm.GenerationCreatedEvent[] = [];
       session.on('generation_created', (g: llm.GenerationCreatedEvent) => gens.push(g));
@@ -889,24 +897,43 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       });
       await waitFor(() => gens.length === 1 && session.chatCtx.items.length === 1);
       const read = collect(gens[0]!);
-
-      // the caller barges in; the activity truncates to what played before Zoom ends the response
       await session.interrupt();
       await session.truncate({
         messageId: 'item_9',
         modalities: ['audio'],
-        audioEndMs: 600,
-        audioTranscript: 'Your order',
+        audioEndMs: heard ? 600 : 0,
+        audioTranscript: heard,
       });
       conn.emit('response.output_audio_transcript.delta', {
         response_id: 'resp_9',
         item_id: 'item_9',
         delta: 'ships Thursday.',
       });
+      return { session, conn, read };
+    }
+
+    it('keeps only what was heard of a reply interrupted before response.done', async () => {
+      const { session, conn, read } = await interruptedReply();
       conn.emit('response.done', { response: { id: 'resp_9', status: 'cancelled' } });
       await read;
-      await waitFor(() => (session.chatCtx.items[0] as llm.ChatMessage).content.length > 0);
-      expect((session.chatCtx.items[0] as llm.ChatMessage).textContent).toBe('Your order');
+      expect((session.chatCtx.items[0] as llm.ChatMessage).content).toEqual(['Your order']);
+    });
+
+    it('keeps what was heard when a late response.done for another response comes first', async () => {
+      const { session, conn, read } = await interruptedReply();
+      // the engine ends the current response at any response.done, whatever its id
+      conn.emit('response.done', { response: { id: 'resp_8', status: 'completed' } });
+      conn.emit('response.done', { response: { id: 'resp_9', status: 'cancelled' } });
+      await read;
+      await sleep(50);
+      expect((session.chatCtx.items[0] as llm.ChatMessage).content).toEqual(['Your order']);
+    });
+
+    it('leaves a reply interrupted before any of it was heard empty', async () => {
+      const { session, conn, read } = await interruptedReply('');
+      conn.emit('response.done', { response: { id: 'resp_9', status: 'cancelled' } });
+      await read;
+      expect((session.chatCtx.items[0] as llm.ChatMessage).content).toEqual([]);
     });
 
     it("sends no cancel after Zoom's own barge-in", async () => {

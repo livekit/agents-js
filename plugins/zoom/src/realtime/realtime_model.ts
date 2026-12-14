@@ -731,7 +731,8 @@ export class RealtimeSession extends EngineRealtimeSession {
       ),
       response_token_limit: optional<number | 'inf'>(
         'response_token_limit',
-        opts.responseTokenLimit,
+        // JSON.stringify sends Infinity as null
+        opts.responseTokenLimit === Infinity ? 'inf' : opts.responseTokenLimit,
         'inf',
       ),
     };
@@ -1024,7 +1025,6 @@ export class RealtimeSession extends EngineRealtimeSession {
         this.#claimResponse(event);
         break;
       case 'response.done':
-        this.#applyTruncatedTranscripts();
         this.#activeResponse = undefined;
         this.#activeCancelled = false;
         this.#pumpReplies();
@@ -1032,20 +1032,32 @@ export class RealtimeSession extends EngineRealtimeSession {
     }
   }
 
-  #applyTruncatedTranscripts(): void {
-    // runs before the engine stores each message's transcript at response.done
+  protected override handleResponseDone(event: api_proto.ResponseDoneEvent): void {
+    // The engine appends each message's generated transcript here; for a message truncate()
+    // already stored what was heard of, it appends that instead. The engine ends the current
+    // response at any response.done, whatever its id, so this applies to that response too.
+    const heard = new Map<string, string>();
     const generation = this.currentGeneration;
     if (generation && !(generation instanceof DiscardedGeneration)) {
       for (const [messageId, message] of generation.messages) {
-        const heard = this.#truncatedTranscripts.get(messageId);
-        if (heard === undefined) continue;
-        message.audioTranscript = heard;
-        // truncate already stored it; the engine appends it again
-        const remote = this.remoteChatCtx.get(messageId);
-        if (remote && remote.item.type === 'message') remote.item.content = [];
+        const text = this.#truncatedTranscripts.get(messageId);
+        if (text === undefined) continue;
+        heard.set(messageId, text);
+        message.audioTranscript = text;
+        this.#setContent(messageId, []);
       }
+      this.#truncatedTranscripts.clear();
     }
-    this.#truncatedTranscripts.clear();
+    super.handleResponseDone(event);
+    for (const [messageId, text] of heard) {
+      // nothing was heard: keep the message empty, not ['']
+      if (!text) this.#setContent(messageId, []);
+    }
+  }
+
+  #setContent(messageId: string, content: llm.ChatContent[]): void {
+    const remote = this.remoteChatCtx.get(messageId);
+    if (remote && remote.item.type === 'message') remote.item.content = content;
   }
 
   #claimResponse(event: Record<string, unknown>): void {

@@ -160,6 +160,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     // (undocumented)
     protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void;
     // (undocumented)
+    protected handleResponseDone(event: api_proto.ResponseDoneEvent): void;
+    // (undocumented)
     interrupt(): Promise<void>;
     // (undocumented)
     pushAudio(frame: AudioFrame): void;

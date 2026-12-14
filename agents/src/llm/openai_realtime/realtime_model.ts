@@ -2167,7 +2167,8 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
   }
 
-  private handleResponseDone(_event: api_proto.ResponseDoneEvent): void {
+  /** @internal */
+  protected handleResponseDone(_event: api_proto.ResponseDoneEvent): void {
     if (this.currentGeneration instanceof DiscardedGeneration) {
       this.currentGeneration = undefined;
       return;
