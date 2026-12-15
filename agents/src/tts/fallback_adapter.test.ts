@@ -2393,6 +2393,73 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     },
   );
 
+  it('does not forward the metrics of a probe through a StreamAdapter around a nested adapter', async () => {
+    // the middle adapter streams (it has a streaming backup), so it wraps the inner adapter,
+    // whose only instance does not stream, in a StreamAdapter that synthesizes per sentence
+    const primary = new MockTTS('primary', SAMPLE_RATE, false);
+    const inner = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
+    const middle = new FallbackAdapter({
+      ttsInstances: [inner, new ScriptedTTS('fallback', [])],
+      ...NO_RETRY,
+    });
+    const outer = new FallbackAdapter({ ttsInstances: [middle], ...NO_RETRY });
+    const metrics: TTSMetrics[] = [];
+    outer.on('metrics_collected', (m) => metrics.push(m));
+    try {
+      outer.markUnAvailable(0);
+      await waitForRecovery(outer);
+      await delay(0);
+      expect(outer.status[0]!.available).toBe(true);
+      expect(metrics).toEqual([]);
+
+      // a real request through the same path is still forwarded
+      await drain(streamText(outer, 'hello'));
+      await delay(0);
+      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['primary', 5]]);
+    } finally {
+      await outer.close();
+    }
+  });
+
+  it('forwards a StreamAdapter request a caller makes, even from a probe notice', async () => {
+    // a StreamAdapter the caller wraps around an adapter: its requests are real wherever started
+    const other = new MockTTS('other', SAMPLE_RATE, false);
+    const wrappedAdapter = new FallbackAdapter({ ttsInstances: [other], ...NO_RETRY });
+    const wrapped = new StreamAdapter(wrappedAdapter);
+    const metrics: TTSMetrics[] = [];
+    wrappedAdapter.on('metrics_collected', (m) => metrics.push(m));
+
+    const primary = new ScriptedTTS('primary', ['down']);
+    primary.notify = true;
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    let follow: Promise<void> | undefined;
+    primary.on('fallback_activated', (event) => {
+      if (event.voice === PROBE_TEXT) follow = drain(streamText(wrapped, 'hello'));
+    });
+    try {
+      // outside any probe
+      await drain(streamText(wrapped, 'hello'));
+      await delay(0);
+      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['other', 5]]);
+
+      // from a listener reacting to a probe's notice
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      await vi.waitFor(() => expect(follow).toBeDefined());
+      await follow;
+      await delay(0);
+      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
+        ['other', 5],
+        ['other', 5],
+      ]);
+    } finally {
+      await follow?.catch(() => {});
+      await adapter.close();
+      await wrapped.close();
+    }
+  });
+
   it('does not report recovery when closed while a probe holds after audio', async () => {
     const primary = new ScriptedTTS('primary', ['down', 'ok']);
     const fallback = new ScriptedTTS('fallback', []);

@@ -8,6 +8,7 @@ import type { APIConnectOptions } from '../types.js';
 import { USERDATA_TIMED_TRANSCRIPT } from '../types.js';
 import { Task } from '../utils.js';
 import { createTimedString } from '../voice/io.js';
+import { ownCall, startRequest } from './probe_scope.js';
 import type { ChunkedStream, FallbackActivatedEvent, TTSError } from './tts.js';
 import { SynthesizeStream, TTS } from './tts.js';
 
@@ -109,10 +110,11 @@ export class StreamAdapter extends TTS {
   stream(options?: { connOptions?: APIConnectOptions }): StreamAdapterWrapper {
     // decided now, alongside the wrapper's own snapshot of the expressive flag
     const lowering = !!this.#tts.markup.providerKey && this.#tts.expressive;
-    return new StreamAdapterWrapper(
-      this.#tts,
-      this._tokenizerFor({ lowering }),
-      options?.connOptions,
+    // a caller's request starts outside a TTS fallback recovery probe; a fallback adapter's own
+    // call (one wrapping a non-streaming instance) stays in its scope
+    return startRequest(
+      () =>
+        new StreamAdapterWrapper(this.#tts, this._tokenizerFor({ lowering }), options?.connOptions),
     );
   }
 }
@@ -210,7 +212,10 @@ export class StreamAdapterWrapper extends SynthesizeStream {
       controller: AbortController,
     ) => {
       this.markStarted();
-      const audioStream = this.#tts.synthesize(text, this.connOptions, this.abortSignal);
+      // the wrapper's own call: it stays in the scope the request runs in (see probe_scope.ts)
+      const audioStream = ownCall(() =>
+        this.#tts.synthesize(text, this.connOptions, this.abortSignal),
+      );
 
       // wait for previous audio transcription to complete before starting
       // to queuing audio frames of the current token

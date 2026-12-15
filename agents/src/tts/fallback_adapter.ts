@@ -4,7 +4,6 @@
 import { AudioResampler } from '@livekit/rtc-node';
 import { type Throws, ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { type Attributes, type Span, trace } from '@opentelemetry/api';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { APIConnectionError, APIError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { TTSMetrics } from '../metrics/base.js';
@@ -12,6 +11,7 @@ import * as traceTypes from '../telemetry/trace_types.js';
 import { blingfire } from '../tokenize/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Task, cancelAndWait } from '../utils.js';
+import { inRecoveryProbe, ownCall, startRequest } from './probe_scope.js';
 import { StreamAdapter } from './stream_adapter.js';
 import {
   ChunkedStream,
@@ -71,42 +71,6 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 };
 
 const FORWARD_POLL_MS = 10;
-
-/**
- * Set inside a recovery probe. The probe's streams inherit it, so an event a child emits from
- * one of them (its metrics, a fallback notice) can be told apart from one a user request
- * caused, even while the same instance serves a request. A child's listeners run inside it
- * too, so every request made through the adapter starts outside it (see `startRequest`): one
- * a listener starts from a probe's event is a real request.
- */
-const inRecoveryProbe = new AsyncLocalStorage<true>();
-
-/**
- * Above 0 only while an adapter itself calls an instance's `stream()` or `synthesize()`: for a
- * probe, or for a request it is serving.
- */
-let ownCallDepth = 0;
-
-/**
- * An adapter's own call to one of its instances, which stays in whatever scope it runs in: a
- * probe's call, or one a request makes from inside a probe of an outer adapter, at any depth.
- */
-function ownCall<T>(call: () => T): T {
-  ownCallDepth++;
-  try {
-    return call();
-  } finally {
-    ownCallDepth--;
-  }
-}
-
-/**
- * Starts an adapter request outside the probe scope, unless an adapter's own call makes it: an
- * outer adapter calling this one as its instance, whose probe, if any, this request is part of.
- */
-function startRequest<T>(create: () => T): T {
-  return ownCallDepth > 0 ? create() : inRecoveryProbe.exit(create);
-}
 
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
