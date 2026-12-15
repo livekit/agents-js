@@ -609,6 +609,14 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     return stream;
   }
 
+  /**
+   * Forgets a stream that has settled, so a finished one isn't kept until the TTS closes.
+   * @internal
+   */
+  forgetStream(stream: SynthesizeStream<TModel>): void {
+    this.streams.delete(stream);
+  }
+
   async connectWs(timeout: number): Promise<WebSocket> {
     let baseURL = this.opts.baseURL;
     if (baseURL.startsWith('http://') || baseURL.startsWith('https://')) {
@@ -736,6 +744,10 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     this.opts = opts;
     this.tts = tts;
     this.expressive = tts.expressive;
+  }
+
+  protected override onStreamDone(): void {
+    this.tts.forgetStream(this);
   }
 
   get label() {

@@ -8643,6 +8643,8 @@ class SynthesizeStream_2<TModel extends TTSModels> extends SynthesizeStream {
     // (undocumented)
     get label(): string;
     // (undocumented)
+    protected onStreamDone(): void;
+    // (undocumented)
     protected run(): Promise<void>;
     // (undocumented)
     updateOptions(opts: Partial<Pick<InferenceTTSOptions<TModel>, 'model' | 'voice' | 'language' | 'modelOptions'>>): void;
@@ -9793,6 +9795,8 @@ class TTS_2<TModel extends TTSModels> extends TTS {
     closeWs(ws: WebSocket_2): Promise<void>;
     // (undocumented)
     connectWs(timeout: number): Promise<WebSocket_2>;
+    // @internal
+    forgetStream(stream: SynthesizeStream_2<TModel>): void;
     // (undocumented)
     static fromModelString(modelString: string): TTS_2<AnyString>;
     // (undocumented)

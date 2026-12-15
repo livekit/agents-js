@@ -318,6 +318,8 @@ export class FallbackAdapter extends TTS {
       inRecoveryProbe.run(true, async () => {
         let testStream: ChunkedStream | SynthesizeStream | undefined;
         const closeTestStream = () => testStream?.close();
+        let deadline: NodeJS.Timeout | undefined;
+        let timedOut = false;
         try {
           const text = 'Hello world, this is a recovery test.';
           const connOptions: APIConnectOptions = {
@@ -336,6 +338,11 @@ export class FallbackAdapter extends TTS {
           } else {
             testStream = ownCall(() => tts.synthesize(text, connOptions, controller.signal));
           }
+          // a provider can connect and then never answer; give up and probe again later
+          deadline = setTimeout(() => {
+            timedOut = true;
+            closeTestStream();
+          }, connOptions.timeoutMs);
           let audioReceived = false;
           for await (const audio of testStream) {
             if (audio === SynthesizeStream.END_OF_STREAM) break;
@@ -345,6 +352,9 @@ export class FallbackAdapter extends TTS {
           if (controller.signal.aborted) {
             status.recoveringTask = null;
             return;
+          }
+          if (timedOut) {
+            throw new Error(`Recovery test got no complete answer in ${connOptions.timeoutMs} ms`);
           }
           if (testStream.error) {
             throw testStream.error;
@@ -376,6 +386,7 @@ export class FallbackAdapter extends TTS {
           }, this.recoveryDelayMs);
           this._recoveryTimeouts.set(index, timeoutId);
         } finally {
+          clearTimeout(deadline);
           controller.signal.removeEventListener('abort', closeTestStream);
           closeTestStream();
         }

@@ -20,6 +20,7 @@ import {
 } from '../types.js';
 import { AsyncIterableQueue, delay, mergeFrames, startSoon, toError } from '../utils.js';
 import type { TimedString } from '../voice/io.js';
+import { inRecoveryProbe } from './probe_scope.js';
 import {
   type MarkupInfo,
   type SpeechSteeringOptions,
@@ -572,6 +573,9 @@ export abstract class SynthesizeStream
 
   private emitError({ error, recoverable }: { error: Error; recoverable: boolean }) {
     this.#error = error;
+    // a fallback adapter's recovery probe is not the instance's caller's request: its failure
+    // stays on the stream, and the adapter decides what it means
+    if (inRecoveryProbe.getStore()) return;
     this.#tts.emit('error', {
       type: 'tts_error',
       timestamp: Date.now(),
@@ -1061,6 +1065,9 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
 
   private emitError({ error, recoverable }: { error: Error; recoverable: boolean }) {
     this.#error = error;
+    // a fallback adapter's recovery probe is not the instance's caller's request: its failure
+    // stays on the stream, and the adapter decides what it means
+    if (inRecoveryProbe.getStore()) return;
     this.#tts.emit('error', {
       type: 'tts_error',
       timestamp: Date.now(),

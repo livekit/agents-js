@@ -808,16 +808,10 @@ describe('TTS FallbackAdapter', () => {
     const adapterErrors: TTSError[] = [];
     adapter.on('error', (error) => adapterErrors.push(error));
 
-    // the failed instance is probed for recovery immediately and the probe
-    // fails too, so a downed provider keeps producing child errors long after
-    // the utterance it broke
+    // the failed instance is probed for recovery immediately and the probe fails too; the
+    // probe's failure stays on its stream, so only the utterance's failure is a child error
     const childErrors: TTSError[] = [];
-    const probeFailed = new Promise<void>((resolve) => {
-      primary.on('error', (error) => {
-        childErrors.push(error);
-        if (childErrors.length === 2) resolve();
-      });
-    });
+    primary.on('error', (error) => childErrors.push(error));
 
     const stream = adapter.stream();
     stream.updateInputStream(
@@ -834,10 +828,10 @@ describe('TTS FallbackAdapter', () => {
       if (event === SynthesizeStream.END_OF_STREAM) break;
       frameCount++;
     }
-    await probeFailed;
+    await adapter.status[0]!.recoveringTask?.result;
 
     expect(frameCount).toBeGreaterThan(0);
-    expect(childErrors.map((e) => e.recoverable)).toEqual([false, false]);
+    expect(childErrors.map((e) => e.recoverable)).toEqual([false]);
     expect(adapterErrors).toEqual([]);
 
     stream.close();
@@ -2457,6 +2451,55 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       await follow?.catch(() => {});
       await adapter.close();
       await wrapped.close();
+    }
+  });
+
+  it('does not emit a failed probe as an error on the instance', async () => {
+    // a caller may also use the instance directly and count its errors; a probe is not its request
+    const primary = new ScriptedTTS('primary', ['down', 'down']);
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    const errors: TTSError[] = [];
+    primary.on('error', (error) => errors.push(error));
+    try {
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(2);
+      expect(adapter.status[0]!.available).toBe(false);
+      // the user attempt's failure only
+      expect(errors).toHaveLength(1);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('gives up on a probe that never answers and probes again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
+    // the user attempt fails; the first probe connects but never answers; the next recovers
+    const primary = new ScriptedTTS('primary', ['down', 'held-down']);
+    const stall = new Gate(); // never opened
+    primary.finish = stall;
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await stall.held;
+      primary.finish = undefined;
+      expect(primary.requests).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(10_000); // the probe's deadline
+      await waitForRecovery(adapter);
+      expect(adapter.status[0]!.available).toBe(false);
+      expect(pendingRetries(adapter)).toEqual([0]);
+
+      await vi.advanceTimersByTimeAsync(NO_RETRY.recoveryDelayMs);
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(3);
+      expect(adapter.status[0]!.available).toBe(true);
+    } finally {
+      stall.open();
+      await adapter.close();
+      vi.useRealTimers();
     }
   });
 
