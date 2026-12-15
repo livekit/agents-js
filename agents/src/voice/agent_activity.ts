@@ -11,6 +11,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ReadableStream, type ReadableStreamDefaultReader, TransformStream } from 'node:stream/web';
 import type { Logger } from 'pino';
 import {
+  BlockResponse,
+  type GuardrailCheck,
+  type GuardrailEvaluation,
+  SteerResponse,
+} from '../beta/guardrail.js';
+import {
   BaseStreamingTurnDetector,
   type BaseStreamingTurnDetectorStream,
 } from '../inference/eot/base.js';
@@ -56,7 +62,7 @@ import {
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
 import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
-import { isSameToolChoice } from '../llm/tool_context.js';
+import { type JSONObject, isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
 import { exceptionLogFields } from '../log_core.js';
 import type {
@@ -84,7 +90,7 @@ import {
 import { splitWords } from '../tokenize/basic/word.js';
 import { StreamAdapter as TTSStreamAdapter } from '../tts/stream_adapter.js';
 import { TTS, type TTSError } from '../tts/tts.js';
-import { isFlushSentinel } from '../types.js';
+import { type FlushSentinel, isFlushSentinel } from '../types.js';
 import {
   AsyncIterableQueue,
   Event,
@@ -149,11 +155,13 @@ import {
   type _TextOut,
   _injectRunningToolCalls,
   _stripRunningToolCalls,
+  alignedTranscriptOrText,
   applyInstructionsModality,
   forwardedTextFor,
   hasExpressiveInstructions,
   interruptedToolOutput,
   performAudioForwarding,
+  performDirectToolCalls,
   performLLMInference,
   performTTSInference,
   performTextForwarding,
@@ -189,6 +197,8 @@ import { createSilenceFrameLike, setParticipantSpanAttributes } from './utils.js
 
 export const agentActivityStorage = new AsyncLocalStorage<AgentActivity>();
 export const onEnterStorage = new AsyncLocalStorage<OnEnterData>();
+
+type DirectToolCallsReply = 'optional' | 'expected' | 'required';
 
 /**
  * Whether two transcripts of the same utterance differ only in formatting (casing,
@@ -1949,6 +1959,24 @@ export class AgentActivity implements RecognitionHooks {
   clearUserTurn() {
     this.audioRecognition?.clearUserTurn();
     this.realtimeSession?.clearAudio();
+    this.cancelGuardrailEvaluations(this.agentSession._guardrail?._takeTurn());
+  }
+
+  private cancelGuardrailEvaluations(
+    evaluations: Map<GuardrailCheck, GuardrailEvaluation> | undefined,
+  ): void {
+    for (const evaluation of evaluations?.values() ?? []) evaluation.cancel();
+  }
+
+  private sayGuardrailReplacement(text: string): void {
+    try {
+      this.agentSession.say(text);
+    } catch (error) {
+      this.logger.warn(
+        { error },
+        "can't say the guardrail's replacement, the session has no way to speak text",
+      );
+    }
   }
 
   say(
@@ -2523,6 +2551,8 @@ export class AgentActivity implements RecognitionHooks {
 
   onPreemptiveGeneration(info: PreemptiveGenerationInfo): void {
     const preemptiveOpts = this.agentSession.sessionOptions.turnHandling.preemptiveGeneration;
+    // TODO: Port livekit/agents#8892 to retry the latest preflight once interrupted speech
+    // finishes and its tool results are in the chat context.
     if (
       !preemptiveOpts.enabled ||
       this.schedulingPaused ||
@@ -2841,6 +2871,7 @@ export class AgentActivity implements RecognitionHooks {
   async onEndOfTurn(info: EndOfTurnInfo): Promise<boolean> {
     if (this.schedulingPaused || this.newTurnsBlocked) {
       this.cancelPreemptiveGeneration();
+      this.cancelGuardrailEvaluations(this.agentSession._guardrail?._takeTurn());
       this.logger.warn(
         { 'lk.pii.user_input': info.newTranscript },
         'skipping user input, speech scheduling is paused',
@@ -2907,12 +2938,16 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     const oldTask = this._userTurnCompletedTask;
+    // Transfer eager checks with this turn. The next transcript now owns a fresh set.
+    const eagerEvaluations = this.agentSession._guardrail?._takeTurn() ?? new Map();
     // the user turn ends after onUserTurnCompleted (see endAdoptedUserTurnSpan). A skipped
     // reply returns at once, before recognition has stamped the transcript and timings on
     // the span, so that turn is left for recognition to end
     info.userTurnSpanAdopted = info.userTurnSpan !== undefined && !info.skipReply;
+    const turnPreemptive = this._preemptiveGeneration;
     this._userTurnCompletedTask = this.createSpeechTask({
-      taskFn: () => this.userTurnCompleted(info, oldTask, turnHooks),
+      taskFn: () =>
+        this.userTurnCompleted(info, oldTask, turnHooks, eagerEvaluations, turnPreemptive),
       name: 'AgentActivity.userTurnCompleted',
     });
     if (turnHooks !== undefined) {
@@ -3244,6 +3279,10 @@ export class AgentActivity implements RecognitionHooks {
      * task starts, since the task opens the turn in its first synchronous statements.
      */
     continueTurnFrom?: SpeechHandle;
+    /** Run user-turn guardrails for typed input. Audio turns are checked at end-of-turn. */
+    checkUserTurn?: boolean;
+    directToolCalls?: Readonly<Record<string, Readonly<JSONObject>>>;
+    directToolCallsReply?: DirectToolCallsReply;
   }): SpeechHandle {
     const {
       userMessage,
@@ -3255,6 +3294,9 @@ export class AgentActivity implements RecognitionHooks {
       scheduleSpeech = true,
       inputDetails,
       continueTurnFrom,
+      checkUserTurn = false,
+      directToolCalls,
+      directToolCallsReply = 'optional',
     } = options;
 
     let instructions: string | Instructions | undefined = defaultInstructions;
@@ -3275,6 +3317,9 @@ export class AgentActivity implements RecognitionHooks {
 
     if (this.llm === undefined) {
       throw new Error('trying to generate reply without an LLM model');
+    }
+    if (directToolCalls && this.llm instanceof RealtimeModel) {
+      throw new Error('direct tool calls are not supported with a realtime model');
     }
 
     if (toolChoice === undefined) {
@@ -3349,6 +3394,7 @@ export class AgentActivity implements RecognitionHooks {
               toolChoice: toOaiToolChoice(toolChoice !== undefined ? toolChoice : this.toolChoice),
             },
             abortController,
+            checkUserTurn,
           }),
         ownedSpeechHandle: handle,
         name: 'AgentActivity.realtimeReply',
@@ -3376,6 +3422,10 @@ export class AgentActivity implements RecognitionHooks {
             abortController,
             instructions,
             userMessage,
+            undefined,
+            directToolCalls,
+            directToolCallsReply,
+            checkUserTurn,
           ),
         ownedSpeechHandle: handle,
         name: 'AgentActivity.pipelineReply',
@@ -3491,10 +3541,13 @@ export class AgentActivity implements RecognitionHooks {
     info: EndOfTurnInfo,
     oldTask?: Task<void>,
     turnHooks?: TurnHooks,
+    eagerEvaluations: Map<GuardrailCheck, GuardrailEvaluation> = new Map(),
+    turnPreemptive?: PreemptiveGeneration,
   ): Promise<void> {
     try {
-      await this.userTurnCompletedImpl(info, oldTask, turnHooks);
+      await this.userTurnCompletedImpl(info, oldTask, turnHooks, eagerEvaluations, turnPreemptive);
     } finally {
+      this.cancelGuardrailEvaluations(eagerEvaluations);
       endAdoptedUserTurnSpan(info);
     }
   }
@@ -3503,6 +3556,8 @@ export class AgentActivity implements RecognitionHooks {
     info: EndOfTurnInfo,
     oldTask?: Task<void>,
     turnHooks?: TurnHooks,
+    eagerEvaluations: Map<GuardrailCheck, GuardrailEvaluation> = new Map(),
+    turnPreemptive?: PreemptiveGeneration,
   ): Promise<void> {
     if (oldTask) {
       // We never cancel user code as this is very confusing.
@@ -3610,6 +3665,9 @@ export class AgentActivity implements RecognitionHooks {
         } catch (e) {
           if (e instanceof StopResponse) {
             hookSpan.addEvent('stop_response');
+            if (turnPreemptive !== undefined && this._preemptiveGeneration === turnPreemptive) {
+              this.cancelPreemptiveGeneration();
+            }
             return true; // ignore this turn
           }
           // the message may quote the transcript: honour the session's redaction too
@@ -3667,10 +3725,48 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     let replyInstructions: string | undefined;
+    let steerToolChoice: ToolChoice | undefined;
+    let steerToolCalls: Record<string, JSONObject> | undefined;
+    let directToolCallsReply: DirectToolCallsReply = 'optional';
+    const guardrail = this.agentSession._guardrail;
+    if (guardrail) {
+      // the tools the reply below will have: generateReply adds the turn hooks' tools
+      const agentTools = this.tools;
+      const replyTools = this.agentSession._turnHooks?.onReplyGeneration(agentTools) ?? agentTools;
+      const verdict = await guardrail._runUserTurnChecks({
+        chatCtx,
+        userMessage,
+        eager: eagerEvaluations,
+        toolCtx: replyTools,
+        directToolCalls: !(this.llm instanceof RealtimeModel),
+      });
+      if (verdict instanceof BlockResponse) {
+        this.cancelPreemptiveGeneration();
+        if (!(this.llm instanceof RealtimeModel)) {
+          this.agent._chatCtx.insert(userMessage);
+          this.agentSession._conversationItemAdded(userMessage);
+        }
+        if (verdict.say) this.sayGuardrailReplacement(verdict.say);
+        return;
+      }
+      if (verdict instanceof SteerResponse) {
+        steerToolChoice = verdict._llmToolChoice;
+        const calls = verdict._toolCallArguments();
+        steerToolCalls = Object.keys(calls).length > 0 ? calls : undefined;
+        if (verdict.toolChoice !== undefined) directToolCallsReply = 'required';
+        else if (verdict.instructions) directToolCallsReply = 'expected';
+        if (verdict.instructions) {
+          if (this.llm instanceof RealtimeModel) replyInstructions = verdict.instructions;
+          else chatCtx.addMessage({ role: 'system', content: verdict.instructions });
+        }
+      }
+    }
     if (this.llm instanceof RealtimeModel) {
       // ignore stt transcription for realtime model
       userMessage = undefined;
-      replyInstructions = turnHooks?.replyInstructions || undefined;
+      const hookInstructions = turnHooks?.replyInstructions || undefined;
+      replyInstructions =
+        [replyInstructions, hookInstructions].filter(Boolean).join('\n') || undefined;
     } else if (this.llm === undefined) {
       return;
     }
@@ -3697,7 +3793,9 @@ export class AgentActivity implements RecognitionHooks {
         transcriptsEquivalent(preemptive.info.newTranscript, userMessage?.rawTextContent) &&
         preemptive.chatCtx.isEquivalent(chatCtx) &&
         preemptive.tools.equals(this.tools) &&
-        isSameToolChoice(preemptive.toolChoice, this.toolChoice)
+        isSameToolChoice(preemptive.toolChoice, this.toolChoice) &&
+        steerToolCalls === undefined &&
+        steerToolChoice === undefined
       ) {
         speechHandle = preemptive.speechHandle;
         // The pipeline task retains the ChatMessage created for preemptive generation.
@@ -3734,6 +3832,9 @@ export class AgentActivity implements RecognitionHooks {
         userMessage,
         chatCtx,
         instructions: replyInstructions,
+        toolChoice: steerToolChoice,
+        directToolCalls: steerToolCalls,
+        directToolCallsReply,
         inputDetails: { modality: 'audio' },
         // the invalidated preemptive attempt answered this same turn: one agent_turn
         continueTurnFrom: discardedPreemptive,
@@ -4078,6 +4179,9 @@ export class AgentActivity implements RecognitionHooks {
     newMessage,
     span,
     _previousUserMetrics,
+    directToolCalls,
+    directToolCallsReply,
+    checkUserTurn,
   }: {
     stateLease: AgentStateLease;
     chatCtx: ChatContext;
@@ -4088,8 +4192,43 @@ export class AgentActivity implements RecognitionHooks {
     newMessage?: ChatMessage;
     span: Span;
     _previousUserMetrics?: MetricsReport;
+    directToolCalls?: Readonly<Record<string, Readonly<JSONObject>>>;
+    directToolCallsReply: DirectToolCallsReply;
+    checkUserTurn: boolean;
   }): Promise<void> => {
     const { speechHandle } = stateLease;
+
+    let steer: string | undefined;
+    const guardrail = this.agentSession._guardrail;
+    if (checkUserTurn && newMessage && guardrail) {
+      const verdict = await guardrail._runUserTurnChecks({
+        chatCtx,
+        userMessage: newMessage,
+        eager: new Map(),
+        toolCtx,
+        directToolCalls: true,
+      });
+      if (verdict instanceof BlockResponse) {
+        this.agent._chatCtx.insert(newMessage);
+        this.agentSession._conversationItemAdded(newMessage);
+        if (verdict.say && !speechHandle.interrupted) {
+          this.sayGuardrailReplacement(verdict.say);
+        }
+        return;
+      }
+      if (verdict instanceof SteerResponse) {
+        steer = verdict.instructions || undefined;
+        if (verdict.toolChoice !== undefined) {
+          modelSettings = { ...modelSettings, toolChoice: verdict._llmToolChoice };
+        }
+        const calls = verdict._toolCallArguments();
+        if (Object.keys(calls).length > 0) {
+          directToolCalls = calls;
+          if (verdict.toolChoice !== undefined) directToolCallsReply = 'required';
+          else if (steer) directToolCallsReply = 'expected';
+        }
+      }
+    }
 
     // the turn's id, not this step's handle: a model-generated tool reply continues its parent
     span.setAttribute(traceTypes.ATTR_SPEECH_ID, speechHandle._turnSpeechId);
@@ -4119,6 +4258,9 @@ export class AgentActivity implements RecognitionHooks {
     // Insert new message into temporary chat context for LLM inference
     if (newMessage) {
       chatCtx.insert(newMessage);
+    }
+    if (steer) {
+      chatCtx.addMessage({ role: 'system', content: steer });
     }
 
     if (instructions) {
@@ -4170,9 +4312,10 @@ export class AgentActivity implements RecognitionHooks {
     const runningCalls = getRunningTasks(this.agentSession);
     _injectRunningToolCalls(chatCtx, runningCalls);
     const tasks: Array<Task<void>> = [];
-    const deltaScope = this.agentSession.sessionOptions.recordingOptions.inputDelta
-      ? this.inputDeltaTracker.begin()
-      : undefined;
+    const deltaScope =
+      !directToolCalls && this.agentSession.sessionOptions.recordingOptions.inputDelta
+        ? this.inputDeltaTracker.begin()
+        : undefined;
     const llmAbortController = new AbortController();
     const abortLlm = () => llmAbortController.abort();
     if (replyAbortController.signal.aborted) {
@@ -4191,9 +4334,11 @@ export class AgentActivity implements RecognitionHooks {
         this.llm?.model,
         this.llm?.provider,
       );
-    const [llmTask, llmGenData] = deltaScope
-      ? inputDelta.runWithScope(deltaScope, startLlmInference)
-      : startLlmInference();
+    const [llmTask, llmGenData] = directToolCalls
+      ? performDirectToolCalls(directToolCalls, toolCtx)
+      : deltaScope
+        ? inputDelta.runWithScope(deltaScope, startLlmInference)
+        : startLlmInference();
     tasks.push(llmTask);
     // as python's _on_llm_task_done: a genuine LLM failure (not a cancellation) fails the
     // speech, through exception() and the agent_turn span. Nothing else awaits this task's
@@ -4214,9 +4359,16 @@ export class AgentActivity implements RecognitionHooks {
 
     const segmentQueue = new AsyncIterableQueue<SpeechSegment>();
     let synthesizeTask: Task<void> | null = null;
+    let sentenceBlock: BlockResponse | undefined;
+
+    const onSentenceBlocked = async (response: BlockResponse): Promise<void> => {
+      // Already-approved sentences still play. A tool call emitted before this verdict may
+      // still run and start a follow-up; holding those calls is a known source limitation.
+      sentenceBlock = response;
+      llmTask.cancel();
+    };
 
     const produceSegments = async (controller: AbortController): Promise<void> => {
-      const reader = llmGenData.textStream.getReader();
       let current: SpeechSegment | null = null;
       let prevTtsTask: Task<void> | null = null;
 
@@ -4270,11 +4422,21 @@ export class AgentActivity implements RecognitionHooks {
         if (failed?.status === 'rejected') throw failed.reason;
       };
 
+      // Leaving the loop early must not cancel the LLM's text stream: that errors its writer,
+      // and the LLM task then reports a failed generation.
+      const textSource: AsyncIterable<string | FlushSentinel> = guardrail?._hasChecks(
+        'agent_sentence',
+      )
+        ? guardrail._gateAgentSentences(llmGenData.textStream, {
+            chatCtx,
+            speechId: speechHandle.id,
+            onBlock: onSentenceBlocked,
+            signal: controller.signal,
+          })
+        : llmGenData.textStream.values({ preventCancel: true });
       try {
-        while (!controller.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
+        for await (const value of textSource) {
+          if (controller.signal.aborted) break;
           if (isFlushSentinel(value)) {
             await endSegment();
             continue;
@@ -4291,7 +4453,6 @@ export class AgentActivity implements RecognitionHooks {
           await endSegment();
         } finally {
           segmentQueue.close();
-          reader.releaseLock();
         }
       }
     };
@@ -4396,7 +4557,14 @@ export class AgentActivity implements RecognitionHooks {
           ]);
           if (timedTextsStream) {
             this.logger.debug('using TTS aligned transcripts for transcription node input');
-            transcriptionInput = timedTextsStream;
+            // A server-side fallback can serve the turn without word timings; the timed
+            // stream then ends empty and the generated text is forwarded instead.
+            transcriptionInput = alignedTranscriptOrText(
+              timedTextsStream,
+              segment.textStream,
+              segmentAbortController.signal,
+              () => segment.ttsGenData?.error != null,
+            );
           }
         }
 
@@ -4554,7 +4722,8 @@ export class AgentActivity implements RecognitionHooks {
       session: this.agentSession,
       speechHandle,
       toolCtx,
-      toolChoice: modelSettings.toolChoice,
+      // The choice applies to the LLM step after direct calls, not calls the LLM did not make.
+      toolChoice: directToolCalls ? undefined : modelSettings.toolChoice,
       toolCallStream: llmGenData.toolCallStream,
       controller: replyAbortController,
       onToolExecutionStarted,
@@ -4693,6 +4862,10 @@ export class AgentActivity implements RecognitionHooks {
       );
     }
 
+    if (sentenceBlock?.say && !speechHandle.interrupted && !this.agentSession._closing) {
+      this.sayGuardrailReplacement(sentenceBlock.say);
+    }
+
     if (
       !speechHandle.interrupted &&
       toolOutput.output.length > 0 &&
@@ -4749,6 +4922,22 @@ export class AgentActivity implements RecognitionHooks {
       schedulingPaused = true;
     }
 
+    const pendingToolChoice = directToolCalls ? modelSettings.toolChoice : undefined;
+    const replyRequired = directToolCalls !== undefined && directToolCallsReply === 'required';
+    const needsReply =
+      functionToolsExecutedEvent.hasToolReply ||
+      (replyRequired && !schedulingPaused && !maxStepsReached);
+    if (directToolCalls && directToolCallsReply !== 'optional' && !needsReply) {
+      this.logger.warn(
+        {
+          speech_id: speechHandle.id,
+          tools: Object.keys(directToolCalls),
+          draining: schedulingPaused,
+        },
+        'no reply was generated after the direct tool calls, so the instructions or tool choice given with them were not used',
+      );
+    }
+
     const toolMessages = [
       ...functionToolsExecutedEvent.functionCalls,
       ...functionToolsExecutedEvent.functionCallOutputs,
@@ -4762,23 +4951,35 @@ export class AgentActivity implements RecognitionHooks {
       this.agentSession._toolItemsAdded(toolCallOutputs);
     }
 
-    if (functionToolsExecutedEvent.hasToolReply && !this.agentSession._closing) {
+    if (needsReply && !this.agentSession._closing) {
       _stripRunningToolCalls(chatCtx);
       chatCtx.insert(toolMessages);
 
       // Increment step count on the existing handle.
       speechHandle._numSteps += 1;
 
-      // Avoid setting tool_choice to "required" or a specific function when
-      // passing tool response back to the LLM.
-      const respondToolChoice =
-        maxStepsReached || schedulingPaused || modelSettings.toolChoice === 'none'
-          ? 'none'
-          : _replyToolChoice(
-              toolOutput.output
-                .filter((out) => out.toolCallOutput.replyRequired)
-                .map((out) => out.replyToolChoice),
-            ) ?? 'auto';
+      // Avoid setting tool_choice to "required" or a specific function when passing the
+      // results of the LLM's own tool calls back.
+      let respondToolChoice: ToolChoice;
+      if (maxStepsReached || schedulingPaused || modelSettings.toolChoice === 'none') {
+        // 'none' when max steps are reached guarantees a final text response
+        respondToolChoice = 'none';
+      } else if (replyRequired && pendingToolChoice !== undefined) {
+        // a tool the caller named outranks a progress report's request to keep the tools
+        // out of its answer
+        respondToolChoice = pendingToolChoice;
+      } else {
+        // After direct tool calls the LLM hasn't had its step yet, so a tool choice given
+        // with them is passed on, unless the tools ask for another.
+        respondToolChoice =
+          _replyToolChoice(
+            toolOutput.output
+              .filter((out) => out.toolCallOutput.replyRequired)
+              .map((out) => out.replyToolChoice),
+          ) ??
+          pendingToolChoice ??
+          'auto';
+      }
 
       // Reuse the same speechHandle for the tool response.
       const toolResponseLease = this.createAgentStateLease(speechHandle);
@@ -4813,6 +5014,9 @@ export class AgentActivity implements RecognitionHooks {
     instructions?: string | Instructions,
     newMessage?: ChatMessage,
     _previousUserMetrics?: MetricsReport,
+    directToolCalls?: Record<string, JSONObject>,
+    directToolCallsReply: DirectToolCallsReply = 'optional',
+    checkUserTurn: boolean = false,
   ): Promise<void> =>
     withAgentTurn(
       stateLease.speechHandle,
@@ -4829,6 +5033,9 @@ export class AgentActivity implements RecognitionHooks {
             newMessage,
             span,
             _previousUserMetrics,
+            directToolCalls,
+            directToolCallsReply,
+            checkUserTurn,
           });
         } finally {
           // an interruption while the tools run makes the task return early: the verdict is
@@ -5709,11 +5916,12 @@ export class AgentActivity implements RecognitionHooks {
 
   private async realtimeReplyTask({
     stateLease,
-    modelSettings: { toolChoice },
+    modelSettings,
     tools,
     userInput,
     instructions,
     abortController,
+    checkUserTurn = false,
   }: {
     stateLease: AgentStateLease;
     modelSettings: ModelSettings;
@@ -5721,6 +5929,7 @@ export class AgentActivity implements RecognitionHooks {
     tools?: ToolContextEntry[];
     userInput?: string;
     instructions?: string | Instructions;
+    checkUserTurn?: boolean;
   }): Promise<void> {
     const { speechHandle } = stateLease;
     speechHandleStorage.enterWith(speechHandle);
@@ -5736,6 +5945,48 @@ export class AgentActivity implements RecognitionHooks {
     await speechHandle.waitIfNotInterrupted(authorizationTasks);
     if (speechHandle.interrupted) {
       return;
+    }
+
+    let toolChoice = modelSettings.toolChoice;
+    // Inside onEnter, hide flagged tools even when no tools were passed.
+    let turnTools: ToolContext | undefined;
+    const toolCtx = tools !== undefined ? new ToolContext(tools) : this.tools;
+    const onEnterIgnored = this._onEnterIgnoredTools(toolCtx);
+    if (tools !== undefined || onEnterIgnored.length > 0) {
+      turnTools = toolCtx._flattenedCopy();
+      turnTools._exclude(onEnterIgnored);
+    }
+
+    const guardrail = this.agentSession._guardrail;
+    if (checkUserTurn && userInput !== undefined && guardrail) {
+      const userMessage = ChatMessage.create({ role: 'user', content: userInput });
+      const verdict = await guardrail._runUserTurnChecks({
+        chatCtx: this.agent.chatCtx,
+        userMessage,
+        eager: new Map(),
+        toolCtx: turnTools ?? toolCtx,
+        directToolCalls: false,
+      });
+      if (verdict instanceof BlockResponse) {
+        // Keep blocked typed input local: updating a realtime provider can trigger a reply.
+        this.agent._chatCtx.insert(userMessage);
+        this.agentSession._conversationItemAdded(userMessage);
+        if (verdict.say && !speechHandle.interrupted) {
+          this.sayGuardrailReplacement(verdict.say);
+        }
+        return;
+      }
+      if (verdict instanceof SteerResponse) {
+        toolChoice = verdict._llmToolChoice ?? toolChoice;
+        if (verdict.instructions) {
+          instructions = [
+            instructions && renderInstructions(instructions, speechHandle.inputDetails.modality),
+            verdict.instructions,
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+      }
     }
 
     if (userInput) {
@@ -5763,15 +6014,6 @@ export class AgentActivity implements RecognitionHooks {
       }
       this.agent._chatCtx.insert(message);
       this.agentSession._conversationItemAdded(message);
-    }
-
-    // inside onEnter, hide flagged tools even when no tools were passed (fall back to this.tools)
-    let turnTools: ToolContext | undefined;
-    const toolCtx = tools !== undefined ? new ToolContext(tools) : this.tools;
-    const onEnterIgnored = this._onEnterIgnoredTools(toolCtx);
-    if (tools !== undefined || onEnterIgnored.length > 0) {
-      turnTools = toolCtx._flattenedCopy();
-      turnTools._exclude(onEnterIgnored);
     }
 
     const perResponseToolChoice =
