@@ -1677,8 +1677,11 @@ describe('TTS FallbackAdapter sticky routing', () => {
         // Node re-arms a failed probe after recoveryDelayMs, so a primary still down after its
         // first probe recovers later on its own. Sticky requests served by the fallback never
         // reach the downed primary, so only that timer recovers it.
-        // the user attempt, the first probe and one timed retry fail; the next retry recovers it
-        const primary = new ScriptedTTS('primary', ['down', 'down', 'down']);
+        // the user attempt, the first probe and one timed retry fail (the retry holds until the
+        // gate opens, so the primary stays down until then); the next retry recovers it
+        const primary = new ScriptedTTS('primary', ['down', 'down', 'held-down']);
+        const retryGate = new Gate();
+        primary.finish = retryGate;
         const fallback = new ScriptedTTS('fallback', []);
         const last = new ScriptedTTS('last', []);
         const instances = [primary, fallback, last];
@@ -1698,6 +1701,9 @@ describe('TTS FallbackAdapter sticky routing', () => {
               expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
             }
           }
+          expect(adapter.status[0]!.available).toBe(false);
+          primary.finish = undefined;
+          retryGate.open();
           await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true), {
             timeout: 2000,
           });
@@ -1723,6 +1729,7 @@ describe('TTS FallbackAdapter sticky routing', () => {
             ['primary', true],
           ]);
         } finally {
+          retryGate.open();
           await adapter.close();
         }
       },
@@ -2307,40 +2314,70 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     }
   });
 
-  it('forwards events of a request a listener starts from a recovery probe notice', async () => {
-    // a caller's own listener on the instance runs while the probe's stream emits; a request it
-    // starts through the adapter is a real request, whose metrics and notices are forwarded
-    const primary = new ScriptedTTS('primary', ['down']);
-    primary.notify = true;
-    const fallback = new ScriptedTTS('fallback', []);
-    fallback.notify = true;
-    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-    const metrics: TTSMetrics[] = [];
-    adapter.on('metrics_collected', (m) => metrics.push(m));
-    const voices: string[] = [];
-    adapter.on('fallback_activated', (event) => voices.push(event.voice));
-    let follow: Promise<Name> | undefined;
-    primary.on('fallback_activated', (event) => {
-      if (event.voice === PROBE_TEXT) follow = speak(adapter, true, primary, fallback);
-    });
-    try {
-      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
-      await waitForRecovery(adapter);
-      await vi.waitFor(() => expect(follow).toBeDefined());
-      expect(await follow).toBe('fallback');
-      await delay(0);
+  it.each(PATHS)(
+    'forwards events of a request a listener starts from a recovery probe notice (%s)',
+    async (_path, followStreamed) => {
+      // a caller's own listener on the instance runs while the probe's stream emits; a request it
+      // starts through the adapter is a real request, whose metrics and notices are forwarded
+      const primary = new ScriptedTTS('primary', ['down']);
+      primary.notify = true;
+      const fallback = new ScriptedTTS('fallback', []);
+      fallback.notify = true;
+      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+      const metrics: TTSMetrics[] = [];
+      adapter.on('metrics_collected', (m) => metrics.push(m));
+      const voices: string[] = [];
+      adapter.on('fallback_activated', (event) => voices.push(event.voice));
+      let follow: Promise<Name> | undefined;
+      primary.on('fallback_activated', (event) => {
+        if (event.voice === PROBE_TEXT) follow = speak(adapter, followStreamed, primary, fallback);
+      });
+      try {
+        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+        await waitForRecovery(adapter);
+        await vi.waitFor(() => expect(follow).toBeDefined());
+        expect(await follow).toBe('fallback');
+        await delay(0);
 
-      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
-        ['fallback', 5],
-        ['fallback', 5],
-      ]);
-      // the failed attempt's notice, the original request's and the follow-up's; not the probe's
-      expect(voices).toEqual(['hello', 'hello', 'hello']);
-    } finally {
-      await follow?.catch(() => {});
-      await adapter.close();
-    }
-  });
+        expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
+          ['fallback', 5],
+          ['fallback', 5],
+        ]);
+        // the failed attempt's notice, the original request's and (a streamed follow-up's; the
+        // scripted chunked synthesis sends none); not the probe's
+        expect(voices).toEqual(followStreamed ? ['hello', 'hello', 'hello'] : ['hello', 'hello']);
+      } finally {
+        await follow?.catch(() => {});
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each([
+    ['stream', true],
+    ['chunked synthesis', false],
+  ] as const)(
+    'does not forward the metrics of a probe through a nested adapter (%s)',
+    async (_path, streaming) => {
+      // the outer adapter probes the inner one, whose own child synthesizes
+      const primary = streaming
+        ? new ScriptedTTS('primary', [])
+        : new MockTTS('primary', SAMPLE_RATE, false);
+      const inner = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
+      const outer = new FallbackAdapter({ ttsInstances: [inner], ...NO_RETRY });
+      const metrics: TTSMetrics[] = [];
+      outer.on('metrics_collected', (m) => metrics.push(m));
+      try {
+        outer.markUnAvailable(0);
+        await waitForRecovery(outer);
+        await delay(0);
+        expect(outer.status[0]!.available).toBe(true);
+        expect(metrics).toEqual([]);
+      } finally {
+        await outer.close();
+      }
+    },
+  );
 
   it('does not report recovery when closed while a probe holds after audio', async () => {
     const primary = new ScriptedTTS('primary', ['down', 'ok']);

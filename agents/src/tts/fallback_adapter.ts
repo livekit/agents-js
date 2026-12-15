@@ -76,10 +76,30 @@ const FORWARD_POLL_MS = 10;
  * Set inside a recovery probe. The probe's streams inherit it, so an event a child emits from
  * one of them (its metrics, a fallback notice) can be told apart from one a user request
  * caused, even while the same instance serves a request. A child's listeners run inside it
- * too, so every request made through the adapter starts outside it (see `synthesize` and
- * `stream`): one a listener starts from a probe's event is a real request.
+ * too, so every request made through the adapter starts outside it (see `startRequest`): one
+ * a listener starts from a probe's event is a real request.
  */
 const inRecoveryProbe = new AsyncLocalStorage<true>();
+
+/** Above 0 only while a probe itself calls an instance's `stream()` or `synthesize()`. */
+let probeCallDepth = 0;
+
+function probeCall<T>(call: () => T): T {
+  probeCallDepth++;
+  try {
+    return call();
+  } finally {
+    probeCallDepth--;
+  }
+}
+
+/**
+ * Starts an adapter request outside the probe scope, except when a probe itself makes the call:
+ * an outer adapter probing this one as its instance, whose probe this request then is.
+ */
+function startRequest<T>(create: () => T): T {
+  return probeCallDepth > 0 ? create() : inRecoveryProbe.exit(create);
+}
 
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
@@ -337,13 +357,13 @@ export class FallbackAdapter extends TTS {
           // Probe the way a streaming instance serves: some (the inference TTS) don't
           // implement chunked synthesis at all, and could otherwise never recover.
           if (tts.capabilities.streaming) {
-            const stream = tts.stream({ connOptions });
+            const stream = probeCall(() => tts.stream({ connOptions }));
             testStream = stream;
             controller.signal.addEventListener('abort', closeTestStream, { once: true });
             stream.pushText(text);
             stream.endInput();
           } else {
-            testStream = tts.synthesize(text, connOptions, controller.signal);
+            testStream = probeCall(() => tts.synthesize(text, connOptions, controller.signal));
           }
           let audioReceived = false;
           for await (const audio of testStream) {
@@ -414,7 +434,7 @@ export class FallbackAdapter extends TTS {
     connOptions?: APIConnectOptions,
     abortSignal?: AbortSignal,
   ): ChunkedStream {
-    return inRecoveryProbe.exit(
+    return startRequest(
       () =>
         new FallbackChunkedStream(
           this,
@@ -431,7 +451,7 @@ export class FallbackAdapter extends TTS {
    * @param options - Optional configuration including connection options
    */
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream {
-    return inRecoveryProbe.exit(
+    return startRequest(
       () =>
         new FallbackSynthesizeStream(
           this,
