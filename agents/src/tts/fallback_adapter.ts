@@ -11,7 +11,7 @@ import * as traceTypes from '../telemetry/trace_types.js';
 import { blingfire } from '../tokenize/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Task, cancelAndWait } from '../utils.js';
-import { inRecoveryProbe, ownCall, startRequest } from './probe_scope.js';
+import { inRecoveryProbe, isProbeEvent } from './probe_scope.js';
 import { StreamAdapter } from './stream_adapter.js';
 import {
   ChunkedStream,
@@ -224,7 +224,7 @@ export class FallbackAdapter extends TTS {
 
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
     // a recovery probe's synthesis is not usage the caller asked for
-    if (inRecoveryProbe.getStore()) return;
+    if (isProbeEvent()) return;
     this.emit('metrics_collected', metrics);
   };
 
@@ -249,7 +249,7 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances.forEach((tts, i) => {
       const status = this._status[i]!;
       const forwardFallbackActivated = (event: FallbackActivatedEvent) => {
-        if (status.serving > 0 && !inRecoveryProbe.getStore()) {
+        if (status.serving > 0 && !isProbeEvent()) {
           this.emit('fallback_activated', event);
         }
       };
@@ -330,13 +330,13 @@ export class FallbackAdapter extends TTS {
           // Probe the way a streaming instance serves: some (the inference TTS) don't
           // implement chunked synthesis at all, and could otherwise never recover.
           if (tts.capabilities.streaming) {
-            const stream = ownCall(() => tts.stream({ connOptions }));
+            const stream = tts.stream({ connOptions });
             testStream = stream;
             controller.signal.addEventListener('abort', closeTestStream, { once: true });
             stream.pushText(text);
             stream.endInput();
           } else {
-            testStream = ownCall(() => tts.synthesize(text, connOptions, controller.signal));
+            testStream = tts.synthesize(text, connOptions, controller.signal);
           }
           // a provider can connect and then never answer; give up and probe again later
           deadline = setTimeout(() => {
@@ -368,8 +368,7 @@ export class FallbackAdapter extends TTS {
           if (!status.available) {
             status.available = true;
             this._logger.info({ tts: tts.label }, 'TTS recovered');
-            // listeners run outside the probe: what they start is not part of it
-            inRecoveryProbe.exit(() => this.emitAvailabilityChanged(tts, true));
+            this.emitAvailabilityChanged(tts, true);
           }
         } catch (error) {
           status.recoveringTask = null;
@@ -416,14 +415,11 @@ export class FallbackAdapter extends TTS {
     connOptions?: APIConnectOptions,
     abortSignal?: AbortSignal,
   ): ChunkedStream {
-    return startRequest(
-      () =>
-        new FallbackChunkedStream(
-          this,
-          text,
-          connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
-          abortSignal,
-        ),
+    return new FallbackChunkedStream(
+      this,
+      text,
+      connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+      abortSignal,
     );
   }
 
@@ -433,12 +429,9 @@ export class FallbackAdapter extends TTS {
    * @param options - Optional configuration including connection options
    */
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream {
-    return startRequest(
-      () =>
-        new FallbackSynthesizeStream(
-          this,
-          options?.connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
-        ),
+    return new FallbackSynthesizeStream(
+      this,
+      options?.connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
     );
   }
 
@@ -590,7 +583,7 @@ class FallbackChunkedStream extends ChunkedStream {
           ...this.connOptions,
           maxRetry: this.adapter.maxRetryPerTTS,
         };
-        const stream = ownCall(() => tts.synthesize(this.inputText, connOptions, this.abortSignal));
+        const stream = tts.synthesize(this.inputText, connOptions, this.abortSignal);
         closeStream = () => stream.close();
         this.abortSignal.addEventListener('abort', closeStream, { once: true });
         if (this.abortSignal.aborted) return;
@@ -794,7 +787,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           maxRetry: this.adapter.maxRetryPerTTS,
         };
 
-        stream = ownCall(() => tts.stream({ connOptions }));
+        stream = tts.stream({ connOptions });
         if (this.abortSignal.aborted) return;
         let bufferIndex = 0;
         let streamOutputCompleted = false;

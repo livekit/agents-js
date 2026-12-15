@@ -20,7 +20,7 @@ import {
 } from '../types.js';
 import { AsyncIterableQueue, delay, mergeFrames, startSoon, toError } from '../utils.js';
 import type { TimedString } from '../voice/io.js';
-import { isProbeCall } from './probe_scope.js';
+import { emitOutsideProbe, inProbe } from './probe_scope.js';
 import {
   type MarkupInfo,
   type SpeechSteeringOptions,
@@ -208,6 +208,17 @@ export abstract class TTS extends (EventEmitter as new () => TypedEmitter<TTSCal
    */
   #expressive = false;
   abstract label: string;
+
+  /**
+   * Listeners run outside a fallback adapter's recovery probe, so what they start is never
+   * part of it (see probe_scope.ts).
+   */
+  override emit<E extends keyof TTSCallbacks>(
+    event: E,
+    ...args: Parameters<TTSCallbacks[E]>
+  ): boolean {
+    return emitOutsideProbe(() => super.emit(event, ...args));
+  }
 
   constructor(sampleRate: number, numChannels: number, capabilities: TTSCapabilities) {
     super();
@@ -425,8 +436,8 @@ export abstract class SynthesizeStream
   #startedTime?: number;
   #startedHrTime?: bigint;
   #error?: Error;
-  /** Created by a fallback adapter's recovery probe (see `isProbeCall`); decided once, here. */
-  #probe = isProbeCall();
+  /** Created inside a fallback adapter's recovery probe (see probe_scope.ts); decided once, here. */
+  #probe = inProbe();
   #attemptAudioPushed = false;
   #inputBuffer: Array<string | typeof SynthesizeStream.FLUSH_SENTINEL> = [];
   #inputEnded = false;
@@ -932,8 +943,8 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
   #outputTokens = 0;
   #startedTime: number;
   #error?: Error;
-  /** Created by a fallback adapter's recovery probe (see `isProbeCall`); decided once, here. */
-  #probe = isProbeCall();
+  /** Created inside a fallback adapter's recovery probe (see probe_scope.ts); decided once, here. */
+  #probe = inProbe();
   #metricsQueue = new AsyncIterableQueue<SynthesizedAudio>();
 
   protected abortController = new AbortController();

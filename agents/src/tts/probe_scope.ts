@@ -4,51 +4,39 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 /**
- * Set inside a TTS fallback recovery probe. The probe's streams inherit it, so an event a child
- * emits from one of them (its metrics, a fallback notice) can be told apart from one a user
- * request caused, even while the same instance serves a request. A child's listeners run inside
- * it too, so every request a caller makes starts outside it (see `startRequest`): one a listener
- * starts from a probe's event is a real request.
+ * Set inside a TTS fallback recovery probe. Everything the probe runs inherits it: the streams
+ * it creates and any streams those create later, at any depth of nested adapters. Listeners
+ * never run inside it (see `emitOutsideProbe`), so a request a caller starts from an event is a
+ * real request wherever the event came from.
  * @internal
  */
 export const inRecoveryProbe = new AsyncLocalStorage<true>();
 
-/**
- * Above 0 only while an adapter itself calls the TTS it wraps (`stream()` or `synthesize()`): for
- * a probe, or for a request it is serving.
- */
-let ownCallDepth = 0;
+/** Whether the code runs inside a recovery probe. @internal */
+export function inProbe(): boolean {
+  return inRecoveryProbe.getStore() === true;
+}
+
+/** True while listeners run for an event raised inside a recovery probe. */
+let probeEvent = false;
 
 /**
- * An adapter's own call to a TTS it wraps, which stays in whatever scope it runs in: a probe's
- * call, or one a request makes from inside a probe of an outer adapter, at any depth.
+ * Runs a TTS's event emission with its listeners outside the probe scope, recording whether the
+ * event came from a probe for the listeners that need to know (see `isProbeEvent`). An event a
+ * listener re-emits while handling a probe's event (a wrapper forwarding it) is a probe's too.
  * @internal
  */
-export function ownCall<T>(call: () => T): T {
-  ownCallDepth++;
+export function emitOutsideProbe<T>(emit: () => T): T {
+  const previous = probeEvent;
+  probeEvent = previous || inProbe();
   try {
-    return call();
+    return inRecoveryProbe.exit(emit);
   } finally {
-    ownCallDepth--;
+    probeEvent = previous;
   }
 }
 
-/**
- * Whether a stream created now belongs to a recovery probe: it is created inside a probe, by an
- * adapter's own call (the probe's, or a nested adapter's or StreamAdapter's on its behalf). A
- * request a caller makes directly on a provider, even from a listener running inside a probe,
- * is not.
- * @internal
- */
-export function isProbeCall(): boolean {
-  return ownCallDepth > 0 && inRecoveryProbe.getStore() === true;
-}
-
-/**
- * Starts an adapter request outside the probe scope, unless an adapter's own call makes it: an
- * outer adapter calling this one as its instance, whose probe, if any, this request is part of.
- * @internal
- */
-export function startRequest<T>(create: () => T): T {
-  return ownCallDepth > 0 ? create() : inRecoveryProbe.exit(create);
+/** Whether the event being emitted now came from a recovery probe. @internal */
+export function isProbeEvent(): boolean {
+  return probeEvent;
 }

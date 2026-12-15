@@ -9703,6 +9703,7 @@ abstract class TTS extends TTS_base {
     get capabilities(): TTSCapabilities;
     // (undocumented)
     close(): Promise<void>;
+    emit<E extends keyof TTSCallbacks>(event: E, ...args: Parameters<TTSCallbacks[E]>): boolean;
     // @internal
     get expressive(): boolean;
     // (undocumented)

@@ -2250,6 +2250,69 @@ describe('TTS FallbackAdapter recovery probe', () => {
 
 const PROBE_TEXT = 'Hello world, this is a recovery test.';
 
+/**
+ * A provider whose chunked synthesis streams through a child it creates later, inside its own
+ * run (as the AssemblyAI TTS does); it does not advertise streaming itself.
+ */
+class DeferredChildTTS extends TTS {
+  label = 'deferred';
+  down = true;
+  constructor() {
+    super(SAMPLE_RATE, 1, { streaming: false });
+  }
+  synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
+    return new DeferredChildChunkedStream(this, text, connOptions, abortSignal);
+  }
+  stream(options?: { connOptions?: APIConnectOptions }) {
+    return new DeferredChildStream(this, options?.connOptions);
+  }
+}
+
+class DeferredChildStream extends SynthesizeStream {
+  label = 'deferred.SynthesizeStream';
+  constructor(
+    private provider: DeferredChildTTS,
+    connOptions?: APIConnectOptions,
+  ) {
+    super(provider, connOptions);
+  }
+  protected async run(): Promise<void> {
+    for await (const _ of this.input) {
+      if (this.abortController.signal.aborted) return;
+    }
+    if (this.provider.down) throw new APIConnectionError({ message: 'deferred down' });
+    this.queue.put({
+      requestId: 'req',
+      segmentId: 'seg',
+      frame: new AudioFrame(new Int16Array(240), SAMPLE_RATE, 1, 240),
+      final: false,
+    });
+  }
+}
+
+class DeferredChildChunkedStream extends ChunkedStream {
+  label = 'deferred.ChunkedStream';
+  constructor(
+    private provider: DeferredChildTTS,
+    text: string,
+    private options?: APIConnectOptions,
+    abortSignal?: AbortSignal,
+  ) {
+    super(text, provider, options, abortSignal);
+  }
+  protected async run(): Promise<void> {
+    // created here, after synthesize() returned
+    const child = this.provider.stream({ connOptions: this.options });
+    child.pushText(this.inputText);
+    child.endInput();
+    for await (const audio of child) {
+      if (audio === SynthesizeStream.END_OF_STREAM) break;
+      this.queue.put(audio);
+    }
+    if (child.error) throw child.error;
+  }
+}
+
 describe('TTS FallbackAdapter recovery probe isolation', () => {
   beforeAll(() => {
     initializeLogger({ pretty: false, level: 'silent' });
@@ -2511,6 +2574,36 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
         expect(otherErrors).toHaveLength(1);
       } finally {
         await follow?.catch(() => {});
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each(['directly', 'through a StreamAdapter around a nested adapter'] as const)(
+    'does not emit errors from a child stream a probed provider creates later (%s)',
+    async (how) => {
+      const provider = new DeferredChildTTS();
+      const errors: TTSError[] = [];
+      provider.on('error', (error) => errors.push(error));
+      const instance =
+        how === 'directly'
+          ? provider
+          : new StreamAdapter(new FallbackAdapter({ ttsInstances: [provider], ...NO_RETRY }));
+      const adapter = new FallbackAdapter({ ttsInstances: [instance], ...NO_RETRY });
+      try {
+        adapter.markUnAvailable(0);
+        await waitForRecovery(adapter);
+        await delay(0);
+        expect(adapter.status[0]!.available).toBe(false); // the probe failed
+        expect(errors).toEqual([]);
+
+        // a real request's failure is still emitted
+        await drain(
+          provider.synthesize('hello', { maxRetry: 0, timeoutMs: 1000, retryIntervalMs: 0 }),
+        );
+        await delay(0);
+        expect(errors.length).toBeGreaterThan(0);
+      } finally {
         await adapter.close();
       }
     },
