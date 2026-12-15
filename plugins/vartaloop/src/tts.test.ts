@@ -348,23 +348,6 @@ describe('Vartaloop streaming pool', () => {
     }
   });
 
-  it('never sends a closing tag on its own', async () => {
-    const { wss, baseURL } = await startWebSocketServer();
-    const server = serveVartaloop(wss);
-
-    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL, voice: 'hx_bela' });
-    try {
-      // the default tokenizer cuts `</warm>` off after the full stop
-      expect(
-        await synthesizeTurn(vartaloop, ['<warm> Welcome to our hotel. </warm>']),
-      ).not.toHaveLength(0);
-      expect(server.utterances.map((u) => u.text)).toEqual(['<warm> Welcome to our hotel.']);
-    } finally {
-      await vartaloop.close();
-      await closeWebSocketServer(wss);
-    }
-  });
-
   it('applies updateOptions to the next utterance without reconnecting', async () => {
     const { wss, baseURL } = await startWebSocketServer();
     const server = serveVartaloop(wss);
@@ -482,10 +465,10 @@ describe('Vartaloop options', () => {
     ).toHaveProperty('style', 'whisper');
   });
 
-  it('treats markup alone as nothing to say', () => {
-    expect(_hasSpeech('</warm>')).toBe(false);
-    expect(_hasSpeech('<warm> </warm> .')).toBe(false);
-    expect(_hasSpeech('<warm> Welcome to our hotel. </warm>')).toBe(true);
+  it('treats punctuation alone as nothing to say', () => {
+    expect(_hasSpeech('...')).toBe(false);
+    expect(_hasSpeech(' - !')).toBe(false);
+    expect(_hasSpeech('Welcome to our hotel.')).toBe(true);
     expect(_hasSpeech('नमस्ते।')).toBe(true);
     expect(_hasSpeech('4321')).toBe(true);
   });

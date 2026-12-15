@@ -139,14 +139,12 @@ const EXPRESSIVE_PREFIXES = ['hx_', 'x_'];
 const isExpressiveVoice = (voice: string) => EXPRESSIVE_PREFIXES.some((p) => voice.startsWith(p));
 
 /**
- * Whether `text` has something to say once markup (`<warm>`, `</warm>`) is set aside. The API
- * answers 400 to an utterance of markup alone, which the sentence tokenizer can cut off on its own
- * (`… hotel. </warm>`).
+ * Whether `text` has something to say: the API answers 400 `nothing to say after normalisation`
+ * to an utterance of punctuation alone.
  *
  * @internal
  */
-export const _hasSpeech = (text: string): boolean =>
-  /[\p{L}\p{N}]/u.test(text.replace(/<[^<>]*>/g, ''));
+export const _hasSpeech = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
 
 const checkOptions = (opts: TTSOptions) => {
   if (opts.speed !== undefined && !(opts.speed >= 0.5 && opts.speed <= 2.0)) {
@@ -167,6 +165,9 @@ const checkOptions = (opts: TTSOptions) => {
   if (!EXPRESSIONS.includes(opts.expression)) {
     // the API answers 400 `unknown style` for every request: refuse it up front
     throw new Error(`expression must be one of ${EXPRESSIONS.join(', ')}`);
+  }
+  if (opts.expression !== 'neutral' && isExpressiveVoice(opts.voice)) {
+    log().warn('expression is not supported on expressive voices (hx_, x_), it will play neutral');
   }
 };
 
