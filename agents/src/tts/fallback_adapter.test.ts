@@ -2212,3 +2212,65 @@ describe('TTS FallbackAdapter recovery probe', () => {
     }
   });
 });
+
+describe('TTS FallbackAdapter sticky recovery without requests', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  // Requests that succeed on the sticky instance never reach the downed primary, so nothing a
+  // request does probes it; the timed retry loop started when it failed recovers it on its own.
+  it.each(PATHS)(
+    'recovers a downed primary on its retry timer while sticky requests stay on the secondary (%s)',
+    async (_path, streamed) => {
+      // the user attempt, the first probe and one timed retry fail; the next retry recovers it
+      const primary = new ScriptedTTS('primary', ['down', 'down', 'down']);
+      const secondary = new ScriptedTTS('fallback', []);
+      const last = new ScriptedTTS('last', []);
+      const instances = [primary, secondary, last];
+      const adapter = new FallbackAdapter({
+        ttsInstances: instances,
+        maxRetryPerTTS: 0,
+        recoveryDelayMs: 20,
+        sticky: true,
+      });
+      const events = recordAvailability(adapter);
+      try {
+        expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
+        // sticky requests while the primary is down: they never try it
+        for (let i = 0; i < 2; i++) {
+          expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
+        }
+
+        await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true), {
+          timeout: 2000,
+        });
+        expect(primary.requests).toBe(4); // failed, probe, two timed retries
+        expect(events).toEqual([
+          ['primary', false],
+          ['primary', true],
+        ]);
+        expect(pendingRetries(adapter)).toEqual([]);
+
+        // the recovered primary is available but not preferred
+        for (let i = 0; i < 2; i++) {
+          expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
+        }
+        expect(primary.requests).toBe(4);
+
+        // when the sticky secondary fails, the recovered primary is tried before the last one
+        secondary.responses.push('down');
+        expect(await speak(adapter, streamed, ...instances)).toBe('primary');
+        expect(last.requests).toBe(0);
+        expect(primary.requests).toBe(5);
+        // the primary's availability changed only once each way
+        expect(events.filter(([name]) => name === 'primary')).toEqual([
+          ['primary', false],
+          ['primary', true],
+        ]);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+});
