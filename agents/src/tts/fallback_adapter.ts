@@ -312,18 +312,29 @@ export class FallbackAdapter extends TTS {
       this._recoveryTimeouts.delete(index);
     }
     status.recoveringTask = Task.from(async (controller) => {
+      let testStream: ChunkedStream | SynthesizeStream | undefined;
+      const closeTestStream = () => testStream?.close();
       try {
-        const testStream = tts.synthesize(
-          'Hello world, this is a recovery test.',
-          {
-            maxRetry: 0,
-            timeoutMs: 10000,
-            retryIntervalMs: 1000,
-          },
-          controller.signal,
-        );
+        const text = 'Hello world, this is a recovery test.';
+        const connOptions: APIConnectOptions = {
+          maxRetry: 0,
+          timeoutMs: 10000,
+          retryIntervalMs: 1000,
+        };
+        // Probe the way a streaming instance serves: some (the inference TTS) don't
+        // implement chunked synthesis at all, and could otherwise never recover.
+        if (tts.capabilities.streaming) {
+          const stream = tts.stream({ connOptions });
+          testStream = stream;
+          controller.signal.addEventListener('abort', closeTestStream, { once: true });
+          stream.pushText(text);
+          stream.endInput();
+        } else {
+          testStream = tts.synthesize(text, connOptions, controller.signal);
+        }
         let audioReceived = false;
-        for await (const _ of testStream) {
+        for await (const audio of testStream) {
+          if (audio === SynthesizeStream.END_OF_STREAM) break;
           audioReceived = true;
         }
         if (testStream.error) {
@@ -354,6 +365,9 @@ export class FallbackAdapter extends TTS {
           this.tryRecovery(index);
         }, this.recoveryDelayMs);
         this._recoveryTimeouts.set(index, timeoutId);
+      } finally {
+        controller.signal.removeEventListener('abort', closeTestStream);
+        closeTestStream();
       }
     });
   }

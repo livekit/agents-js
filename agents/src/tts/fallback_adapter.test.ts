@@ -57,6 +57,7 @@ class MockSynthesizeStream extends SynthesizeStream {
     }
     this.markStarted();
     this.mockTts.lastMarkedTime = this.startedTime?.time;
+    this.mockTts.firstMarkedTime ??= this.startedTime?.time;
   }
 
   protected async run(): Promise<void> {
@@ -185,6 +186,8 @@ class MockTTS extends TTS {
   sendDelayMs = 0;
   /** The started time the stream recorded when it "sent" text to the provider. */
   lastMarkedTime?: number;
+  /** The started time the first stream recorded (a later recovery probe records its own). */
+  firstMarkedTime?: number;
 
   closeCount = 0;
 
@@ -509,6 +512,8 @@ describe('TTS FallbackAdapter', () => {
     const primary = new NotifyingTTS('primary');
     primary.shouldFail = true;
     const synthesize = vi.spyOn(primary, 'synthesize');
+    // a streaming instance is probed through its stream, which notifies like a served request
+    const stream = vi.spyOn(primary, 'stream');
     const adapter = new FallbackAdapter({
       ttsInstances: [primary, new MockTTS('secondary')],
       maxRetryPerTTS: 0,
@@ -518,10 +523,11 @@ describe('TTS FallbackAdapter', () => {
     adapter.on('fallback_activated', (event) => voices.push(event.voice));
 
     await drain(adapter.synthesize('served'));
-    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(adapter.status[0]!.recoveringTask).toBeNull());
     await delay(0);
 
-    expect(synthesize.mock.calls[1]![0]).toContain('recovery test');
+    expect(synthesize).toHaveBeenCalledTimes(1);
     expect(voices).toEqual(['served']);
     await adapter.close();
   });
@@ -740,12 +746,13 @@ describe('TTS FallbackAdapter', () => {
 
     // the fallback adapter is measured as a single TTS node: the anchor stays
     // on the first provider that received the text — even though it failed
-    // before emitting audio — so failover time counts towards TTFB
-    expect(primary.lastMarkedTime).toBeDefined();
+    // before emitting audio — so failover time counts towards TTFB. (The primary's recovery
+    // probe streams too and records its own started time later.)
+    expect(primary.firstMarkedTime).toBeDefined();
     expect(secondary.lastMarkedTime).toBeDefined();
     expect(startedTimes.size).toBe(1);
     const startedTime = [...startedTimes][0];
-    expect(startedTime).toBe(primary.lastMarkedTime);
+    expect(startedTime).toBe(primary.firstMarkedTime);
     expect(startedTime as number).toBeLessThan(secondary.lastMarkedTime!);
 
     stream.close();
@@ -2136,5 +2143,72 @@ describe('TTS FallbackAdapter sticky routing', () => {
         },
       );
     });
+  });
+});
+
+/** A streaming-only TTS, like the inference TTS: chunked synthesis is not supported. */
+class StreamOnlyTTS extends ScriptedTTS {
+  synthesizeCalls = 0;
+  override synthesize(): never {
+    this.synthesizeCalls++;
+    throw new Error('ChunkedStream is not implemented');
+  }
+}
+
+describe('TTS FallbackAdapter recovery probe', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  it.each([false, true])(
+    'recovers a streaming-only instance through its stream (sticky: %s)',
+    async (sticky) => {
+      // the user attempt and the first probe fail; the next probe (on the retry timer) recovers
+      const primary = new StreamOnlyTTS('primary', ['down', 'down']);
+      const fallback = new ScriptedTTS('fallback', []);
+      const adapter = new FallbackAdapter({
+        ttsInstances: [primary, fallback],
+        maxRetryPerTTS: 0,
+        recoveryDelayMs: 20,
+        sticky,
+      });
+      const events = recordAvailability(adapter);
+      try {
+        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+        await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true), {
+          timeout: 2000,
+        });
+        expect(primary.requests).toBe(3); // failed, probe failed, retry probe recovered
+        expect(primary.synthesizeCalls).toBe(0);
+        expect(events).toEqual([
+          ['primary', false],
+          ['primary', true],
+        ]);
+        expect(await speak(adapter, true, primary, fallback)).toBe(sticky ? 'fallback' : 'primary');
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it('still probes a non-streaming instance with chunked synthesis', async () => {
+    const primary = new MockTTS('primary', SAMPLE_RATE, false);
+    primary.shouldFail = true;
+    const synthesize = vi.spyOn(primary, 'synthesize');
+    const stream = vi.spyOn(primary, 'stream');
+    const adapter = new FallbackAdapter({
+      ttsInstances: [primary, new MockTTS('secondary')],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: 20,
+    });
+    try {
+      await drain(adapter.synthesize('hello'));
+      primary.shouldFail = false;
+      await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true), { timeout: 2000 });
+      expect(synthesize.mock.calls.at(-1)![0]).toContain('recovery test');
+      expect(stream).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
   });
 });
