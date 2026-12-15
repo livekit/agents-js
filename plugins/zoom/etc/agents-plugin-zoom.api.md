@@ -165,13 +165,11 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     interrupt(): Promise<void>;
     // (undocumented)
     pushAudio(frame: AudioFrame): void;
-    // @internal
-    static _replyTimeoutMs: number;
     // Warning: (ae-forgotten-export) The symbol "api_proto" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
     sendEvent(event: api_proto.ClientEvent): void;
-    sessionId?: string;
+    get sessionId(): string | undefined;
     // (undocumented)
     get tools(): llm.ToolContext;
     // (undocumented)

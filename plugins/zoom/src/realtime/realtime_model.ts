@@ -298,15 +298,10 @@ export class RealtimeModel extends EngineRealtimeModel {
  * @public
  */
 export class RealtimeSession extends EngineRealtimeSession {
-  /** @internal How long a sent reply request may wait for its `response.created`. */
-  static _replyTimeoutMs = REPLY_TIMEOUT;
-
-  /** Zoom's session ID, once Zoom has accepted the configuration. */
-  sessionId?: string;
-
   // The engine's constructor calls overridden methods before the fields below exist (reading a
   // #private field then throws); they check this plain property first.
   private zoomReady?: true;
+  #sessionId?: string;
   #model: RealtimeModel;
   #opts: ZoomOptions;
   #logger = log();
@@ -390,6 +385,11 @@ export class RealtimeSession extends EngineRealtimeSession {
     } else {
       this.#start();
     }
+  }
+
+  /** Zoom's session ID, once Zoom has accepted the configuration. */
+  get sessionId(): string | undefined {
+    return this.#sessionId;
   }
 
   override async updateInstructions(instructions: string): Promise<void> {
@@ -850,7 +850,7 @@ export class RealtimeSession extends EngineRealtimeSession {
 
   #startReplyTimer(eventId: string): void {
     this.#stopReplyTimer(eventId);
-    const timeoutMs = RealtimeSession._replyTimeoutMs;
+    const timeoutMs = REPLY_TIMEOUT;
     const timer = setTimeout(() => {
       this.#replyTimers.delete(eventId);
       const handle = this.responseCreatedFutures[eventId];
@@ -994,7 +994,7 @@ export class RealtimeSession extends EngineRealtimeSession {
         this.#awaitingConfigAck = false;
         this.#unconfiguredConns = 0;
         const session = event.session as Record<string, unknown> | undefined;
-        if (session && typeof session.id === 'string') this.sessionId = session.id;
+        if (session && typeof session.id === 'string') this.#sessionId = session.id;
         break;
       }
       case 'input_audio_buffer.speech_started':

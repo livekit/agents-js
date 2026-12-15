@@ -12,14 +12,25 @@ import { APIStatusError, initializeLogger, llm, type metrics } from '@livekit/ag
 import { AudioFrame } from '@livekit/rtc-node';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { RealtimeModel, type RealtimeModelOptions, RealtimeSession } from './realtime_model.js';
+import {
+  RealtimeModel,
+  type RealtimeModelOptions,
+  type RealtimeSession,
+} from './realtime_model.js';
 
 const API_KEY = 'test-key';
 const LONG_CALL_ID = 'call_7552bb1e87185342b467aa230c2ae072'; // Zoom's are 37 characters
 const FAST_RETRY = { maxRetry: 2, retryIntervalMs: 10, timeoutMs: 5000 };
 const NO_RETRY = { maxRetry: 0, retryIntervalMs: 10, timeoutMs: 5000 };
+const REPLY_TIMEOUT_MS = 10000; // how long a sent reply request waits for response.created
+
+// Fakes timeouts so a test can jump past the reply timeout; time still advances on its own, so
+// the WebSocket traffic and the waits in between keep working.
+function useFakeTimeouts(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+}
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -296,7 +307,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
   });
 
   afterEach(async () => {
-    RealtimeSession._replyTimeoutMs = 10000;
+    vi.useRealTimers();
     await Promise.all(sessions.splice(0).map((s) => s.close()));
     await fake.stop();
   });
@@ -785,7 +796,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
     });
 
     it('times out a queued reply only after it is sent', async () => {
-      RealtimeSession._replyTimeoutMs = 50;
+      useFakeTimeouts();
       const session = await start(makeModel());
       const conn = await fake.conn();
       const gens: llm.GenerationCreatedEvent[] = [];
@@ -796,7 +807,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       let settled = false;
       const fut = session.generateReply().finally(() => (settled = true));
       // the server's own response outlasts the reply timeout
-      await sleep(100);
+      await vi.advanceTimersByTimeAsync(REPLY_TIMEOUT_MS + 1000);
       expect(settled).toBe(false);
       expect(conn.ofType('response.create')).toHaveLength(0);
 
@@ -807,7 +818,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
     });
 
     it('reconnects when Zoom never answers a reply request', async () => {
-      RealtimeSession._replyTimeoutMs = 50;
+      useFakeTimeouts();
       const session = await start(makeModel({ connOptions: FAST_RETRY }));
       const errors = errorsOf(session);
       const conn = await fake.conn();
@@ -816,8 +827,11 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       const queued = session.generateReply();
       // Zoom never answers the first request: it times out, and the one queued behind it fails
       // with the reconnection instead of waiting forever
-      await expect(first).rejects.toThrow('timed out');
-      await expect(queued).rejects.toThrow('reconnected');
+      const firstFailed = expect(first).rejects.toThrow('timed out');
+      const queuedFailed = expect(queued).rejects.toThrow('reconnected');
+      await vi.advanceTimersByTimeAsync(REPLY_TIMEOUT_MS);
+      await firstFailed;
+      await queuedFailed;
       expect(conn.ofType('response.create')).toHaveLength(1);
       expect(errors).toHaveLength(1);
       expect(errors[0]!.recoverable).toBe(true);
@@ -833,7 +847,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
     });
 
     it("doesn't reconnect for a late response to an interrupted request", async () => {
-      RealtimeSession._replyTimeoutMs = 50;
+      useFakeTimeouts();
       const session = await start(makeModel({ connOptions: FAST_RETRY }));
       const errors = errorsOf(session);
       const gens: llm.GenerationCreatedEvent[] = [];
@@ -846,7 +860,7 @@ describe('Zoom Voice Agent RealtimeModel', () => {
       await expect(fut).rejects.toThrow();
       await waitFor(() => conn.ofType('response.cancel').length > 0);
       expect(conn.ofType('response.cancel')[0]!.response_id).toBe('resp_late');
-      await sleep(100); // past the timeout
+      await vi.advanceTimersByTimeAsync(REPLY_TIMEOUT_MS + 1000); // past the timeout
       expect(fake.conns).toHaveLength(1);
       expect(errors).toHaveLength(0);
       expect(gens).toHaveLength(0);
