@@ -4,6 +4,7 @@
 import { AudioResampler } from '@livekit/rtc-node';
 import { type Throws, ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { type Attributes, type Span, trace } from '@opentelemetry/api';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { APIConnectionError, APIError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { TTSMetrics } from '../metrics/base.js';
@@ -70,6 +71,13 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 };
 
 const FORWARD_POLL_MS = 10;
+
+/**
+ * Set inside a recovery probe. The probe's streams inherit it, so an event a child emits from
+ * one of them (its metrics, a fallback notice) can be told apart from one a user request
+ * caused, even while the same instance serves a request.
+ */
+const inRecoveryProbe = new AsyncLocalStorage<true>();
 
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
@@ -222,6 +230,8 @@ export class FallbackAdapter extends TTS {
   }
 
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
+    // a recovery probe's synthesis is not usage the caller asked for
+    if (inRecoveryProbe.getStore()) return;
     this.emit('metrics_collected', metrics);
   };
 
@@ -246,7 +256,7 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances.forEach((tts, i) => {
       const status = this._status[i]!;
       const forwardFallbackActivated = (event: FallbackActivatedEvent) => {
-        if (status.serving > 0) {
+        if (status.serving > 0 && !inRecoveryProbe.getStore()) {
           this.emit('fallback_activated', event);
         }
       };
@@ -311,65 +321,73 @@ export class FallbackAdapter extends TTS {
       clearTimeout(pendingRetry);
       this._recoveryTimeouts.delete(index);
     }
-    status.recoveringTask = Task.from(async (controller) => {
-      let testStream: ChunkedStream | SynthesizeStream | undefined;
-      const closeTestStream = () => testStream?.close();
-      try {
-        const text = 'Hello world, this is a recovery test.';
-        const connOptions: APIConnectOptions = {
-          maxRetry: 0,
-          timeoutMs: 10000,
-          retryIntervalMs: 1000,
-        };
-        // Probe the way a streaming instance serves: some (the inference TTS) don't
-        // implement chunked synthesis at all, and could otherwise never recover.
-        if (tts.capabilities.streaming) {
-          const stream = tts.stream({ connOptions });
-          testStream = stream;
-          controller.signal.addEventListener('abort', closeTestStream, { once: true });
-          stream.pushText(text);
-          stream.endInput();
-        } else {
-          testStream = tts.synthesize(text, connOptions, controller.signal);
-        }
-        let audioReceived = false;
-        for await (const audio of testStream) {
-          if (audio === SynthesizeStream.END_OF_STREAM) break;
-          audioReceived = true;
-        }
-        if (testStream.error) {
-          throw testStream.error;
-        }
-        if (!audioReceived) {
-          throw new Error('Recovery test completed but no audio was received');
-        }
+    status.recoveringTask = Task.from((controller) =>
+      inRecoveryProbe.run(true, async () => {
+        let testStream: ChunkedStream | SynthesizeStream | undefined;
+        const closeTestStream = () => testStream?.close();
+        try {
+          const text = 'Hello world, this is a recovery test.';
+          const connOptions: APIConnectOptions = {
+            maxRetry: 0,
+            timeoutMs: 10000,
+            retryIntervalMs: 1000,
+          };
+          // Probe the way a streaming instance serves: some (the inference TTS) don't
+          // implement chunked synthesis at all, and could otherwise never recover.
+          if (tts.capabilities.streaming) {
+            const stream = tts.stream({ connOptions });
+            testStream = stream;
+            controller.signal.addEventListener('abort', closeTestStream, { once: true });
+            stream.pushText(text);
+            stream.endInput();
+          } else {
+            testStream = tts.synthesize(text, connOptions, controller.signal);
+          }
+          let audioReceived = false;
+          for await (const audio of testStream) {
+            if (audio === SynthesizeStream.END_OF_STREAM) break;
+            audioReceived = true;
+          }
+          // closing the adapter ends the probe's stream; audio before that is not a recovery
+          if (controller.signal.aborted) {
+            status.recoveringTask = null;
+            return;
+          }
+          if (testStream.error) {
+            throw testStream.error;
+          }
+          if (!audioReceived) {
+            throw new Error('Recovery test completed but no audio was received');
+          }
 
-        status.recoveringTask = null;
-        // a sticky success may already have marked it available while the probe ran
-        if (!status.available) {
-          status.available = true;
-          this._logger.info({ tts: tts.label }, 'TTS recovered');
-          this.emitAvailabilityChanged(tts, true);
+          status.recoveringTask = null;
+          // a sticky success may already have marked it available while the probe ran
+          if (!status.available) {
+            status.available = true;
+            this._logger.info({ tts: tts.label }, 'TTS recovered');
+            // listeners run outside the probe: what they start is not part of it
+            inRecoveryProbe.exit(() => this.emitAvailabilityChanged(tts, true));
+          }
+        } catch (error) {
+          status.recoveringTask = null;
+          // Don't schedule retry if we're shutting down, or if a sticky success marked it
+          // available while the probe ran
+          if (controller.signal.aborted || status.available) {
+            return;
+          }
+          this._logger.debug({ tts: tts.label, error }, 'TTS recovery failed, will retry');
+          // Retry recovery after delay (matches Python's retry behavior)
+          const timeoutId = setTimeout(() => {
+            this._recoveryTimeouts.delete(index);
+            this.tryRecovery(index);
+          }, this.recoveryDelayMs);
+          this._recoveryTimeouts.set(index, timeoutId);
+        } finally {
+          controller.signal.removeEventListener('abort', closeTestStream);
+          closeTestStream();
         }
-      } catch (error) {
-        status.recoveringTask = null;
-        // Don't schedule retry if we're shutting down, or if a sticky success marked it
-        // available while the probe ran
-        if (controller.signal.aborted || status.available) {
-          return;
-        }
-        this._logger.debug({ tts: tts.label, error }, 'TTS recovery failed, will retry');
-        // Retry recovery after delay (matches Python's retry behavior)
-        const timeoutId = setTimeout(() => {
-          this._recoveryTimeouts.delete(index);
-          this.tryRecovery(index);
-        }, this.recoveryDelayMs);
-        this._recoveryTimeouts.set(index, timeoutId);
-      } finally {
-        controller.signal.removeEventListener('abort', closeTestStream);
-        closeTestStream();
-      }
-    });
+      }),
+    );
   }
 
   markUnAvailable(index: number): void {
