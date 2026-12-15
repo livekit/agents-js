@@ -1691,6 +1691,13 @@ describe('TTS FallbackAdapter sticky routing', () => {
         const events = recordAvailability(adapter);
         try {
           expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
+          if (sticky) {
+            // sticky requests while the primary is down: the fallback serves them, and they
+            // never try the primary (without sticky they would, and probe it themselves)
+            for (let i = 0; i < 2; i++) {
+              expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
+            }
+          }
           await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true), {
             timeout: 2000,
           });
@@ -2296,6 +2303,41 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       expect(voices).not.toContain(PROBE_TEXT);
     } finally {
       olderFinish.open();
+      await adapter.close();
+    }
+  });
+
+  it('forwards events of a request a listener starts from a recovery probe notice', async () => {
+    // a caller's own listener on the instance runs while the probe's stream emits; a request it
+    // starts through the adapter is a real request, whose metrics and notices are forwarded
+    const primary = new ScriptedTTS('primary', ['down']);
+    primary.notify = true;
+    const fallback = new ScriptedTTS('fallback', []);
+    fallback.notify = true;
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    const metrics: TTSMetrics[] = [];
+    adapter.on('metrics_collected', (m) => metrics.push(m));
+    const voices: string[] = [];
+    adapter.on('fallback_activated', (event) => voices.push(event.voice));
+    let follow: Promise<Name> | undefined;
+    primary.on('fallback_activated', (event) => {
+      if (event.voice === PROBE_TEXT) follow = speak(adapter, true, primary, fallback);
+    });
+    try {
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      await vi.waitFor(() => expect(follow).toBeDefined());
+      expect(await follow).toBe('fallback');
+      await delay(0);
+
+      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
+        ['fallback', 5],
+        ['fallback', 5],
+      ]);
+      // the failed attempt's notice, the original request's and the follow-up's; not the probe's
+      expect(voices).toEqual(['hello', 'hello', 'hello']);
+    } finally {
+      await follow?.catch(() => {});
       await adapter.close();
     }
   });

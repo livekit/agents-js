@@ -75,7 +75,9 @@ const FORWARD_POLL_MS = 10;
 /**
  * Set inside a recovery probe. The probe's streams inherit it, so an event a child emits from
  * one of them (its metrics, a fallback notice) can be told apart from one a user request
- * caused, even while the same instance serves a request.
+ * caused, even while the same instance serves a request. A child's listeners run inside it
+ * too, so every request made through the adapter starts outside it (see `synthesize` and
+ * `stream`): one a listener starts from a probe's event is a real request.
  */
 const inRecoveryProbe = new AsyncLocalStorage<true>();
 
@@ -412,11 +414,14 @@ export class FallbackAdapter extends TTS {
     connOptions?: APIConnectOptions,
     abortSignal?: AbortSignal,
   ): ChunkedStream {
-    return new FallbackChunkedStream(
-      this,
-      text,
-      connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
-      abortSignal,
+    return inRecoveryProbe.exit(
+      () =>
+        new FallbackChunkedStream(
+          this,
+          text,
+          connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+          abortSignal,
+        ),
     );
   }
 
@@ -426,9 +431,12 @@ export class FallbackAdapter extends TTS {
    * @param options - Optional configuration including connection options
    */
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream {
-    return new FallbackSynthesizeStream(
-      this,
-      options?.connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+    return inRecoveryProbe.exit(
+      () =>
+        new FallbackSynthesizeStream(
+          this,
+          options?.connOptions ?? DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
+        ),
     );
   }
 
