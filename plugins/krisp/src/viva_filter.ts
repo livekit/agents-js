@@ -54,11 +54,11 @@ export interface KrispVivaFilterOptions {
   /**
    * Authentication backend. When omitted, it is resolved from the environment:
    * the Krisp license path ({@link KrispLicenseAuthProvider}) is used when both
-   * `KRISP_VIVA_SDK_LICENSE_KEY` and `KRISP_VIVA_FILTER_MODEL_PATH` are set;
+   * `KRISP_VIVA_FILTER_MODEL_PATH` is set;
    * otherwise it falls back to LiveKit Cloud auth ({@link LiveKitCloudAuthProvider}).
    */
   authProvider: AuthProvider;
-  /** Noise suppression strength, 0..=100 where 100 is maximum suppression. Default 75. */
+  /** Noise suppression strength, 0..=100 where 100 is maximum suppression. Default 100. */
   noiseSuppressionLevel: number;
 }
 
@@ -71,11 +71,12 @@ const DEFAULT_FRAME_DURATION_MS = 10;
  * proprietary `@krisp/viva-node-sdk` installed); otherwise falls back to LiveKit
  * Cloud auth.
  */
-function resolveAuthProvider(explicit?: AuthProvider): AuthProvider {
+/** @internal */
+export function _resolveAuthProvider(explicit?: AuthProvider): AuthProvider {
   if (explicit) {
     return explicit;
   }
-  if (process.env.KRISP_VIVA_SDK_LICENSE_KEY && process.env.KRISP_VIVA_FILTER_MODEL_PATH) {
+  if (process.env.KRISP_VIVA_FILTER_MODEL_PATH) {
     log().debug('using Krisp license authentication');
     return new KrispLicenseAuthProvider();
   }
@@ -109,6 +110,7 @@ function buildBackend(
 
   // KrispLicenseAuthProvider
   return new KrispLicenseFrameProcessor({
+    licenseKey: provider.licenseKey,
     modelPath: provider.modelPath,
     noiseSuppressionLevel,
     frameDurationMs: DEFAULT_FRAME_DURATION_MS,
@@ -153,8 +155,8 @@ export class KrispVivaFilter extends FrameProcessor<AudioFrame> {
     mode: KrispInternal.VivaMode = 'voiceIsolation',
   ) {
     super();
-    const provider = resolveAuthProvider(opts.authProvider);
-    this.inner = buildBackend(mode, provider, opts.noiseSuppressionLevel ?? 75);
+    const provider = _resolveAuthProvider(opts.authProvider);
+    this.inner = buildBackend(mode, provider, opts.noiseSuppressionLevel ?? 100);
   }
 
   isEnabled(): boolean {

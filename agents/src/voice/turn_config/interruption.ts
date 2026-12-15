@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { InterruptionDetector } from '../../inference/interruption/interruption_detector.js';
+
 /**
  * Configuration for interruption handling.
  */
@@ -12,10 +14,10 @@ export interface InterruptionOptions {
   enabled: boolean;
   /**
    * Interruption handling strategy. `"adaptive"` for ML-based detection, `"vad"` for simple
-   * voice-activity detection. `undefined` means auto-detect.
+   * voice-activity detection, or a custom detector instance. `undefined` means auto-detect.
    * @defaultValue undefined
    */
-  mode: 'adaptive' | 'vad' | undefined;
+  mode: 'adaptive' | 'vad' | InterruptionDetector | undefined;
   /**
    * When `true`, buffered audio is dropped while the agent is speaking and cannot be interrupted.
    * @defaultValue true

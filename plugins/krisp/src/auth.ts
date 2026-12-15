@@ -70,9 +70,10 @@ export class KrispLicenseAuthProvider {
   /** @internal */
   readonly kind: typeof KRISP_LICENSE_KIND = KRISP_LICENSE_KIND;
   readonly modelPath: string;
+  readonly licenseKey: string;
 
-  constructor() {
-    const resolvedModelPath = process.env.KRISP_VIVA_FILTER_MODEL_PATH;
+  constructor(options: { modelPath?: string; licenseKey?: string } = {}) {
+    const resolvedModelPath = options.modelPath || process.env.KRISP_VIVA_FILTER_MODEL_PATH;
 
     if (!resolvedModelPath) {
       throw new Error('Krisp model path is required. Set KRISP_VIVA_FILTER_MODEL_PATH.');
@@ -85,6 +86,7 @@ export class KrispLicenseAuthProvider {
     }
 
     this.modelPath = resolvedModelPath;
+    this.licenseKey = options.licenseKey || process.env.KRISP_VIVA_SDK_LICENSE_KEY || '';
   }
 }
 
@@ -105,5 +107,6 @@ export type AuthProvider = LiveKitCloudAuthProvider | KrispLicenseAuthProvider;
  */
 export const auth = {
   livekitCloud: (): LiveKitCloudAuthProvider => new LiveKitCloudAuthProvider(),
-  krispLicense: (): KrispLicenseAuthProvider => new KrispLicenseAuthProvider(),
+  krispLicense: (options?: { modelPath?: string; licenseKey?: string }): KrispLicenseAuthProvider =>
+    new KrispLicenseAuthProvider(options),
 };

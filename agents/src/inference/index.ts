@@ -29,6 +29,23 @@ export {
 export { VAD, type VADOptions, type VADModels } from './vad.js';
 
 export {
+  AdaptiveInterruptionDetector,
+  InterruptionDetector,
+  type AdaptiveInterruptionDetectorOptions,
+  type InterruptionCallbacks,
+} from './interruption/interruption_detector.js';
+export { InterruptionDetectionError } from './interruption/errors.js';
+export {
+  type AgentSpeechEndedEvent,
+  type AgentSpeechStartedEvent,
+  type InterruptionDataFrameType,
+  type InterruptionStream,
+  type OverlapSpeechEndedEvent,
+  type OverlapSpeechStartedEvent,
+  type OverlappingSpeechEvent,
+} from './interruption/types.js';
+
+export {
   AvatarSession,
   parseAvatarModel,
   type AvatarModel,

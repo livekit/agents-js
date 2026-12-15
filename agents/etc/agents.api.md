@@ -85,6 +85,29 @@ export type Aborted<T> = {
 // @public (undocumented)
 function active(): boolean;
 
+// @public (undocumented)
+class AdaptiveInterruptionDetector extends InterruptionDetector {
+    constructor(options?: AdaptiveInterruptionDetectorOptions);
+    get label(): string;
+    get model(): string;
+    // Warning: (ae-forgotten-export) The symbol "InterruptionOptions_2" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    options: InterruptionOptions_2;
+    get provider(): string;
+    // @internal (undocumented)
+    _removeStream(stream: InterruptionStream): void;
+    get sampleRate(): number;
+    stream(options?: Partial<APIConnectOptions>): InterruptionStream;
+    updateOptions(options: {
+        threshold?: number;
+        minInterruptionDurationInS?: number;
+    }): Promise<void>;
+}
+
+// @public (undocumented)
+type AdaptiveInterruptionDetectorOptions = Partial<InterruptionOptions_2>;
+
 // @public
 export class AdaptiveNoiseGate implements AudioGate {
     constructor(options?: AdaptiveNoiseGateOptions);
@@ -273,8 +296,6 @@ export interface AgentDefinition<ProcessUserData = Record<string, unknown>> {
     prewarm?: (proc: JobProcess<ProcessUserData>) => unknown;
 }
 
-// Warning: (ae-forgotten-export) The symbol "OverlappingSpeechEvent" needs to be exported by the entry point index.d.ts
-//
 // @public (undocumented)
 export type AgentEvent = UserInputTranscribedEvent | UserTranscriptionTimeoutEvent | UserStateChangedEvent | AgentStateChangedEvent | MetricsCollectedEvent | SessionUsageUpdatedEvent | ConversationItemAddedEvent | FunctionToolsExecutedEvent | SpeechCreatedEvent | AgentFalseInterruptionEvent | OverlappingSpeechEvent | ErrorEvent_2 | CloseEvent_2;
 
@@ -553,7 +574,7 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
         force?: boolean;
     }): Future<void, Error>;
     // (undocumented)
-    get interruptionDetection(): "adaptive" | "vad" | undefined;
+    get interruptionDetection(): InterruptionDetector | "adaptive" | "vad" | undefined;
     // @internal (undocumented)
     readonly _keytermDetector: KeytermDetector;
     get keyterms(): string[];
@@ -779,6 +800,18 @@ export type AgentSessionUpdateOptions = {
 // @public (undocumented)
 export interface AgentSessionUsage {
     modelUsage: Array<Partial<ModelUsage>>;
+}
+
+// @public
+interface AgentSpeechEndedEvent {
+    // (undocumented)
+    type: 'agent-speech-ended';
+}
+
+// @public
+interface AgentSpeechStartedEvent {
+    // (undocumented)
+    type: 'agent-speech-started';
 }
 
 // @public (undocumented)
@@ -2875,7 +2908,7 @@ export const createEotPredictionEvent: (input: {
 }) => EotPredictionEvent;
 
 // @public (undocumented)
-export const createErrorEvent: (error: RealtimeModelError | STTError | TTSError | LLMError | InterruptionDetectionError, source?: LLM | STT | TTS | RealtimeModel, createdAt?: number) => ErrorEvent_2;
+export const createErrorEvent: (error: RealtimeModelError | STTError | TTSError | LLMError | InterruptionDetectionError, source?: LLM | STT | TTS | RealtimeModel | InterruptionDetector, createdAt?: number) => ErrorEvent_2;
 
 // @public (undocumented)
 export const createFunctionToolsExecutedEvent: (input: {
@@ -3736,7 +3769,7 @@ export type EOUMetrics = {
 type ErrorEvent_2 = {
     type: 'error';
     error: RealtimeModelError | STTError | TTSError | LLMError | InterruptionDetectionError;
-    source?: LLM | STT | TTS | RealtimeModel;
+    source?: LLM | STT | TTS | RealtimeModel | InterruptionDetector;
     createdAt: number;
 };
 export { ErrorEvent_2 as ErrorEvent }
@@ -4702,6 +4735,18 @@ declare namespace inference {
         VAD_2 as VAD,
         VADOptions,
         VADModels,
+        AdaptiveInterruptionDetector,
+        InterruptionDetector,
+        AdaptiveInterruptionDetectorOptions,
+        InterruptionCallbacks,
+        InterruptionDetectionError,
+        AgentSpeechEndedEvent,
+        AgentSpeechStartedEvent,
+        InterruptionDataFrameType,
+        InterruptionStream,
+        OverlapSpeechEndedEvent,
+        OverlapSpeechStartedEvent,
+        OverlappingSpeechEvent,
         AvatarSession_2 as AvatarSession,
         parseAvatarModel,
         AvatarModel,
@@ -5046,6 +5091,46 @@ export class Instructions {
 }
 
 // @public (undocumented)
+type InterruptionCallbacks = {
+    overlapping_speech: (event: OverlappingSpeechEvent) => void;
+    metrics_collected: (metrics: InterruptionMetrics) => void;
+    error: (error: InterruptionDetectionError) => void;
+};
+
+// @public
+type InterruptionDataFrameType = AudioFrame | AgentSpeechStartedEvent | AgentSpeechEndedEvent | OverlapSpeechStartedEvent | OverlapSpeechEndedEvent;
+
+// @public
+class InterruptionDetectionError extends Error {
+    constructor(message: string, timestamp: number, label: string, recoverable: boolean);
+    // (undocumented)
+    readonly label: string;
+    // (undocumented)
+    readonly recoverable: boolean;
+    // (undocumented)
+    readonly timestamp: number;
+    // (undocumented)
+    toString(): string;
+    // (undocumented)
+    readonly type: "interruption_detection_error";
+}
+
+// Warning: (ae-forgotten-export) The symbol "InterruptionDetector_base" needs to be exported by the entry point index.d.ts
+//
+// @public
+abstract class InterruptionDetector extends InterruptionDetector_base {
+    emitError(error: InterruptionDetectionError): void;
+    // (undocumented)
+    get label(): string;
+    // (undocumented)
+    abstract get model(): string;
+    // (undocumented)
+    abstract get provider(): string;
+    // (undocumented)
+    abstract stream(options?: Partial<APIConnectOptions>): InterruptionStream;
+}
+
+// @public (undocumented)
 export type InterruptionMetrics = {
     type: 'interruption_metrics';
     timestamp: number;
@@ -5068,6 +5153,20 @@ export type InterruptionModelUsage = {
 
 // @public
 export type InterruptionSource = 'audio_activity' | 'user_turn' | 'programmatic';
+
+// @public
+interface InterruptionStream {
+    // (undocumented)
+    close(): void | Promise<void>;
+    // (undocumented)
+    endInput(): void | Promise<void>;
+    // (undocumented)
+    flush(): void | Promise<void>;
+    // (undocumented)
+    pushFrame(frame: InterruptionDataFrameType): void | Promise<void>;
+    // (undocumented)
+    stream(): ReadableStream_2<OverlappingSpeechEvent>;
+}
 
 // Warning: (ae-internal-missing-underscore) The name "intervalForRetry" should be prefixed with an underscore because the declaration is marked as @internal
 //
@@ -6396,6 +6495,49 @@ interface OutputTranscript {
     isFinal: boolean;
     language?: string;
     text: string;
+}
+
+// @public (undocumented)
+interface OverlappingSpeechEvent {
+    agentEnded?: boolean;
+    // (undocumented)
+    detectedAt: number;
+    // (undocumented)
+    detectionDelayInS: number;
+    // (undocumented)
+    isInterruption: boolean;
+    // (undocumented)
+    numRequests: number;
+    // (undocumented)
+    overlapStartedAt?: number;
+    // (undocumented)
+    predictionDurationInS: number;
+    // (undocumented)
+    probabilities?: number[];
+    // (undocumented)
+    probability: number;
+    // (undocumented)
+    speechInput?: Int16Array;
+    // (undocumented)
+    totalDurationInS: number;
+    // (undocumented)
+    type: 'overlapping_speech';
+}
+
+// @public
+interface OverlapSpeechEndedEvent {
+    agentEnded?: boolean;
+    endedAt: number;
+    // (undocumented)
+    type: 'overlap-speech-ended';
+}
+
+// @public
+interface OverlapSpeechStartedEvent {
+    speechDuration: number;
+    startedAt: number;
+    // (undocumented)
+    type: 'overlap-speech-started';
 }
 
 // Warning: (ae-forgotten-export) The symbol "TextOutput" needs to be exported by the entry point index.d.ts
@@ -10102,7 +10244,7 @@ class TurnDetector extends BaseStreamingTurnDetector {
 }
 
 // @public
-type TurnDetectorModel = 'turn-detector-v1' | 'turn-detector-v1-mini';
+type TurnDetectorModel = 'turn-detector-v1' | 'turn-detector-v1-mini' | (string & Record<never, never>);
 
 // @public (undocumented)
 interface TurnDetectorOptions {
@@ -10878,7 +11020,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
@@ -10891,7 +11033,6 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
 // src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
 // src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
-// src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 

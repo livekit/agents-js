@@ -18,109 +18,13 @@
  *
  * The frame buffering / reframing logic is ported from the Python plugin.
  */
-import type { KrispEnumMember, KrispModule, KrispNcSession } from '@krisp/viva-node-sdk';
+import type { KrispModule, KrispNcSession } from '@krisp/viva-node-sdk';
 import { AudioFrame, FrameProcessor } from '@livekit/rtc-node';
-import { createRequire } from 'node:module';
+import { KrispLicenseSdkManager } from './_sdk.js';
 import { log } from './log.js';
-
-const require = createRequire(import.meta.url);
 
 const SUPPORTED_SAMPLE_RATES: Array<number> = [8000, 16000, 24000, 32000, 44100, 48000] as const;
 const SUPPORTED_FRAME_DURATIONS_MS: Array<number> = [10, 15, 20, 30, 32] as const;
-
-/** Map a sample rate (Hz) to the SDK's `enums.SamplingRate.Sr<rate>Hz` member. */
-function samplingRateEnum(mod: KrispModule, sampleRate: number): KrispEnumMember {
-  const value = mod.enums?.SamplingRate?.[`Sr${sampleRate}Hz`];
-  if (value === undefined) {
-    throw new Error(
-      `Unsupported sample rate: ${sampleRate} Hz. ` +
-        `Supported rates: ${SUPPORTED_SAMPLE_RATES.join(', ')} Hz`,
-    );
-  }
-  return value;
-}
-
-/** Map a frame duration (ms) to the SDK's `enums.FrameDuration.Fd<ms>ms` member. */
-function frameDurationEnum(mod: KrispModule, frameDurationMs: number): KrispEnumMember {
-  const value = mod.enums?.FrameDuration?.[`Fd${frameDurationMs}ms`];
-  if (value === undefined) {
-    throw new Error(
-      `Unsupported frame duration: ${frameDurationMs} ms. ` +
-        `Supported durations: ${SUPPORTED_FRAME_DURATIONS_MS.join(', ')} ms`,
-    );
-  }
-  return value;
-}
-
-/**
- * Process-singleton ref counter for the proprietary `@krisp/viva-node-sdk`.
- *
- * Krisp's `globalInit` / `globalDestroy` are process-global, so this manager
- * keeps a single SDK alive across multiple license-mode frame processors. The
- * module is lazy-required on first acquire — never loaded in cloud-only
- * deployments.
- */
-class KrispLicenseSdkManager {
-  private static module: KrispModule | null = null;
-  private static referenceCount = 0;
-
-  /** Acquire a reference, returning the loaded `@krisp/viva-node-sdk` module. */
-  static acquire(): KrispModule {
-    if (this.referenceCount === 0) {
-      let mod: KrispModule;
-      try {
-        mod = require('@krisp/viva-node-sdk');
-      } catch {
-        throw new Error(
-          '@krisp/viva-node-sdk is not installed. Install the proprietary Krisp Node SDK ' +
-            '(`pnpm add @krisp/viva-node-sdk`) and provide a .kef model, or use the ' +
-            'default LiveKit Cloud auth provider (auth.livekitCloud()).',
-        );
-      }
-
-      // Working dir '' uses the SDK default; the license key comes from the
-      // environment (KRISP_VIVA_SDK_LICENSE_KEY) and is passed to globalInit.
-      const licenseKey = process.env.KRISP_VIVA_SDK_LICENSE_KEY;
-      if (licenseKey) {
-        mod.globalInit('', licenseKey);
-      } else {
-        mod.globalInit('');
-      }
-
-      this.module = mod;
-      log().debug('Krisp Audio SDK (license) initialized');
-    }
-    this.referenceCount += 1;
-    log().debug(
-      { referenceCount: this.referenceCount },
-      'Krisp SDK license reference count changed',
-    );
-    // Non-null once refCount > 0: release() only nulls the module at refCount 0.
-    return this.module!;
-  }
-
-  /** Release a reference, destroying the SDK on the last release. */
-  static release(): void {
-    if (this.referenceCount === 0) {
-      return;
-    }
-    this.referenceCount -= 1;
-    log().debug(
-      { referenceCount: this.referenceCount },
-      'Krisp SDK license reference count changed',
-    );
-    if (this.referenceCount === 0 && this.module !== null) {
-      try {
-        this.module.globalDestroy();
-        log().debug('Krisp Audio SDK (license) destroyed');
-      } catch (e) {
-        log().error({ error: e }, 'failed to clean up Krisp SDK');
-      } finally {
-        this.module = null;
-      }
-    }
-  }
-}
 
 function concatInt16(a: Int16Array, b: Int16Array): Int16Array {
   const out = new Int16Array(a.length + b.length);
@@ -142,10 +46,11 @@ function bufferToInt16(buf: Buffer): Int16Array {
 }
 
 function clampLevel(value: number): number {
-  return Math.max(0, Math.min(100, Math.round(value)));
+  return Math.max(0, Math.min(100, value));
 }
 
 export interface KrispLicenseFrameProcessorOptions {
+  licenseKey: string;
   modelPath: string;
   noiseSuppressionLevel: number;
   frameDurationMs: number;
@@ -192,7 +97,7 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       );
     }
 
-    this.module = KrispLicenseSdkManager.acquire();
+    this.module = KrispLicenseSdkManager.acquire(opts.licenseKey);
     this.sdkAcquired = true;
 
     try {
@@ -233,10 +138,10 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
     // Int16 noise-cancellation session. Our AudioFrame samples are int16 PCM, so
     // NcInt16 avoids a float round-trip (the docs' Node example shows the NcFloat
     // sibling). Output sample rate is pinned to the input rate — we only filter.
-    const inputSampleRate = samplingRateEnum(this.module, sampleRate);
+    const inputSampleRate = KrispLicenseSdkManager.sampleRateEnum(sampleRate);
     const config = {
       inputSampleRate,
-      inputFrameDuration: frameDurationEnum(this.module, this.frameDurationMs),
+      inputFrameDuration: KrispLicenseSdkManager.frameDurationEnum(this.frameDurationMs),
       outputSampleRate: inputSampleRate,
       modelInfo: { path: this.modelPath },
     };

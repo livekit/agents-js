@@ -22,10 +22,13 @@ import {
 } from '../inference/eot/base.js';
 import { apiConnectDefaults, intervalForRetry } from '../inference/interruption/defaults.js';
 import { InterruptionDetectionError } from '../inference/interruption/errors.js';
-import type { AdaptiveInterruptionDetector } from '../inference/interruption/interruption_detector.js';
+import {
+  AdaptiveInterruptionDetector,
+  type InterruptionDetector,
+} from '../inference/interruption/interruption_detector.js';
 import { InterruptionStreamSentinel } from '../inference/interruption/interruption_stream.js';
 import {
-  type InterruptionSentinel,
+  type InterruptionDataFrameType,
   type OverlapSpeechEnded,
   type OverlapSpeechStarted,
   type OverlappingSpeechEvent,
@@ -162,6 +165,7 @@ export interface PreemptiveGenerationInfo {
 export interface RecognitionHooks {
   interruptionByAudioActivityEnabled: boolean;
   onOverlapSpeech: (ev: OverlappingSpeechEvent) => void;
+  onInterruptionError?: (error: InterruptionDetectionError) => void;
   onBackchannelConfirmed: () => void;
   onStartOfSpeech: (ev: VADEvent) => void;
   onVADInferenceDone: (ev: VADEvent) => void;
@@ -394,7 +398,7 @@ export interface AudioRecognitionOptions {
   turnDetector?: _TurnDetector | BaseStreamingTurnDetector;
   /** Turn detection mode. */
   turnDetectionMode?: TurnDetectionMode;
-  interruptionDetection?: AdaptiveInterruptionDetector;
+  interruptionDetection?: InterruptionDetector;
   /**
    * Backchannel boundary for adaptive interruption suppression, expressed in milliseconds.
    *
@@ -546,7 +550,7 @@ export class AudioRecognition {
   private interruptionTask?: Task<void>;
 
   // interruption detection
-  private interruptionDetection?: AdaptiveInterruptionDetector;
+  private interruptionDetection?: InterruptionDetector;
   private transcriptBuffer: TimedSpeechEvent[];
   private transcriptGateActive = false;
   private isInterruptionEnabled: boolean;
@@ -558,7 +562,7 @@ export class AudioRecognition {
   private turnBackchannelOverAgent = false;
   // An overlap is open right now, awaiting a verdict; several can occur within one turn.
   private overlapOpen = false;
-  private interruptionStreamChannel?: StreamChannel<InterruptionSentinel | AudioFrame>;
+  private interruptionStreamChannel?: StreamChannel<InterruptionDataFrameType>;
   private interruptionSentinelWrite: Promise<void> = Promise.resolve();
   private closed = false;
   private readonly closeWakeController = new AbortController();
@@ -1005,7 +1009,9 @@ export class AudioRecognition {
       );
     }
 
-    const sentinels: InterruptionSentinel[] = [InterruptionStreamSentinel.agentSpeechStarted()];
+    const sentinels: InterruptionDataFrameType[] = [
+      InterruptionStreamSentinel.agentSpeechStarted(),
+    ];
 
     if (this.speaking) {
       const overlapStarted = this.startOverlapInference(0, startedAt, this.activeUserSpeakingSpan);
@@ -1039,7 +1045,7 @@ export class AudioRecognition {
       return;
     }
 
-    const sentinels: InterruptionSentinel[] = [];
+    const sentinels: InterruptionDataFrameType[] = [];
     if (wasAgentSpeaking) {
       const overlapEnded = this.closeOverlap(endedAt, undefined, true);
       if (overlapEnded) {
@@ -1112,7 +1118,9 @@ export class AudioRecognition {
     return InterruptionStreamSentinel.overlapSpeechStarted(
       speechDuration,
       startedAt,
-      userSpeakingSpan,
+      this.interruptionDetection instanceof AdaptiveInterruptionDetector
+        ? userSpeakingSpan
+        : undefined,
     );
   }
 
@@ -1216,7 +1224,7 @@ export class AudioRecognition {
   }
 
   private async trySendInterruptionSentinel(
-    frame: AudioFrame | InterruptionSentinel | InterruptionSentinel[],
+    frame: InterruptionDataFrameType | InterruptionDataFrameType[],
   ): Promise<boolean> {
     const frames = Array.isArray(frame) ? frame : [frame];
     let sent = false;
@@ -2390,16 +2398,30 @@ export class AudioRecognition {
   }
 
   private async createInterruptionTask(
-    interruptionDetection: AdaptiveInterruptionDetector | undefined,
+    interruptionDetection: InterruptionDetector | undefined,
     signal: AbortSignal,
   ) {
     if (!interruptionDetection || !this.interruptionStreamChannel) return;
 
     let numRetries = 0;
-    const maxRetries = apiConnectDefaults.maxRetries;
+    const maxRetries =
+      interruptionDetection instanceof AdaptiveInterruptionDetector
+        ? apiConnectDefaults.maxRetries
+        : 0;
 
     while (!signal.aborted) {
-      const stream = interruptionDetection.createStream();
+      let stream;
+      try {
+        stream = interruptionDetection.stream();
+      } catch (error) {
+        if (!signal.aborted && this.interruptionDetection === interruptionDetection) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.hooks.onInterruptionError?.(
+            new InterruptionDetectionError(message, Date.now(), interruptionDetection.label, false),
+          );
+        }
+        return;
+      }
       const eventReader = stream.stream().getReader();
 
       const cleanup = async () => {

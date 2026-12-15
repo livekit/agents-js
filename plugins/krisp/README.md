@@ -8,6 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 
 Real-time noise reduction for LiveKit voice agents using [Krisp's VIVA SDK](https://krisp.ai), exposed as a LiveKit `FrameProcessor`.
 
+The plugin also provides `TurnDetector` for end-of-turn detection and
+`InterruptionDetector` for distinguishing interruptions from backchannels.
+
 See [https://docs.livekit.io/agents/integrations/](https://docs.livekit.io/agents/integrations/) for more information.
 
 ## Installation
@@ -67,9 +70,11 @@ export default async function entry(ctx: JobContext) {
 | Option                  | Type           | Default                    | Description                                                                                                |
 | ----------------------- | -------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `authProvider`          | `AuthProvider` | `LiveKitCloudAuthProvider` | Authentication backend. Defaults to LiveKit Cloud. See [the alternative](#alternative-krisp-license-auth). |
-| `noiseSuppressionLevel` | `number`       | `75`                       | Noise reduction intensity (0-100).                                                                         |
+| `noiseSuppressionLevel` | `number`       | `100`                      | Noise reduction intensity (0-100). Fractional values are preserved.                                        |
 
 Input frames of any size and sample rate are buffered and adapted automatically.
+
+Values below `100` can let background voices through and may cause them to interrupt the agent.
 
 ### Runtime control
 
@@ -102,18 +107,50 @@ This path uses the proprietary `@krisp/viva-node-sdk` together with a Krisp lice
 
 ### Usage
 
-Select the license backend by passing `authProvider`. Both the model path and
-the license key come from the environment variables above (read by the native
-SDK), so `krispLicense()` takes no arguments:
+Select the license backend by passing `authProvider`. `krispLicense()` accepts
+the model path and license key explicitly, or reads their environment variables:
 
 ```ts
 import * as krisp from '@livekit/agents-plugin-krisp';
 
 const noiseCancellation = krisp.voiceIsolation({
-  authProvider: krisp.auth.krispLicense(),
+  authProvider: krisp.auth.krispLicense({
+    modelPath: '/path/to/noise_model.kef', // or KRISP_VIVA_FILTER_MODEL_PATH
+    licenseKey: '...', // UAR builds only; or KRISP_VIVA_SDK_LICENSE_KEY
+  }),
   noiseSuppressionLevel: 100,
 });
 ```
+
+## Turn taking and interruption prediction
+
+These detectors use the optional proprietary `@krisp/viva-node-sdk` package and Krisp `.kef`
+models. Regular SDK builds need no key; UAR builds also require `KRISP_VIVA_SDK_LICENSE_KEY`.
+
+```bash
+export KRISP_VIVA_TT_MODEL_PATH=/path/to/tt.kef
+export KRISP_VIVA_IP_MODEL_PATH=/path/to/ip.kef
+export KRISP_VIVA_VAD_MODEL_PATH=/path/to/vad.kef
+```
+
+```ts
+const session = new voice.AgentSession({
+  // ...
+  turnHandling: {
+    turnDetection: new krisp.TurnDetector(),
+    interruption: { mode: new krisp.InterruptionDetector() },
+  },
+});
+```
+
+`TurnDetector` resolves a pause when its probability reaches `unlikelyThreshold` (default `0.5`),
+or after `maxPredictionDelay` worth of additional audio (default 800 ms). `InterruptionDetector`
+reports overlapping speech at or above `threshold` (default `0.5`) as an interruption and
+lower-scoring overlap as a backchannel when it ends. Both accept explicit `modelPath`,
+`vadModelPath`, `licenseKey`, `vadThreshold`, and `frameDurationMs` options.
+
+All Krisp components in one process share the SDK lifecycle. UAR components must use the same
+license key; a component configured with a different key fails without disturbing active sessions.
 
 ## Troubleshooting
 

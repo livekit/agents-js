@@ -6,14 +6,19 @@ import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import EventEmitter from 'events';
 import { log } from '../../log.js';
 import type { InterruptionMetrics } from '../../metrics/base.js';
-import { asError } from '../../utils.js';
+import type { APIConnectOptions } from '../../types.js';
 import { getDefaultInferenceUrl, inferenceTokenMode } from '../utils.js';
 import { FRAMES_PER_SECOND, SAMPLE_RATE, interruptionOptionDefaults } from './defaults.js';
-import { InterruptionDetectionError } from './errors.js';
+import type { InterruptionDetectionError } from './errors.js';
 import { InterruptionStreamBase } from './interruption_stream.js';
-import type { InterruptionOptions, OverlappingSpeechEvent } from './types.js';
+import type {
+  ApiConnectOptions as InterruptionApiConnectOptions,
+  InterruptionOptions,
+  InterruptionStream,
+  OverlappingSpeechEvent,
+} from './types.js';
 
-type InterruptionCallbacks = {
+export type InterruptionCallbacks = {
   overlapping_speech: (event: OverlappingSpeechEvent) => void;
   metrics_collected: (metrics: InterruptionMetrics) => void;
   error: (error: InterruptionDetectionError) => void;
@@ -21,7 +26,24 @@ type InterruptionCallbacks = {
 
 export type AdaptiveInterruptionDetectorOptions = Partial<InterruptionOptions>;
 
-export class AdaptiveInterruptionDetector extends (EventEmitter as new () => TypedEventEmitter<InterruptionCallbacks>) {
+/** Base class for detectors that classify overlapping user speech as an interruption or backchannel. */
+export abstract class InterruptionDetector extends (EventEmitter as new () => TypedEventEmitter<InterruptionCallbacks>) {
+  abstract get model(): string;
+  abstract get provider(): string;
+
+  get label(): string {
+    return this.constructor.name;
+  }
+
+  abstract stream(options?: Partial<APIConnectOptions>): InterruptionStream;
+
+  /** Report a stream failure to the owning session. */
+  emitError(error: InterruptionDetectionError): void {
+    this.emit('error', error);
+  }
+}
+
+export class AdaptiveInterruptionDetector extends InterruptionDetector {
   options: InterruptionOptions;
   private readonly _label: string;
   private logger = log();
@@ -125,34 +147,28 @@ export class AdaptiveInterruptionDetector extends (EventEmitter as new () => Typ
   }
 
   /**
-   * Emit an error event from the detector.
-   */
-  emitError(error: InterruptionDetectionError): void {
-    this.emit('error', error);
-  }
-
-  /**
    * Creates a new InterruptionStreamBase for internal use.
    * The stream can receive audio frames and sentinels via pushFrame().
    * Use this when you need direct access to the stream for pushing frames.
    */
-  createStream(): InterruptionStreamBase {
-    try {
-      const streamBase = new InterruptionStreamBase(this, {});
-      this.streams.add(streamBase);
-      return streamBase;
-    } catch (e) {
-      const cause = asError(e);
-      this.emitError(new InterruptionDetectionError(cause.message, Date.now(), this._label, false));
-      throw e;
+  stream(options: Partial<APIConnectOptions> = {}): InterruptionStream {
+    const streamOptions: Partial<InterruptionApiConnectOptions> = {};
+    if (options.maxRetry !== undefined) streamOptions.maxRetries = options.maxRetry;
+    if (options.retryIntervalMs !== undefined) {
+      streamOptions.retryInterval = options.retryIntervalMs;
     }
+    if (options.timeoutMs !== undefined) streamOptions.timeout = options.timeoutMs;
+    const streamBase = new InterruptionStreamBase(this, streamOptions);
+    this.streams.add(streamBase);
+    return streamBase;
   }
 
   /**
    * Remove a stream from tracking (called when stream is closed).
    */
-  removeStream(stream: InterruptionStreamBase): void {
-    this.streams.delete(stream);
+  /** @internal */
+  _removeStream(stream: InterruptionStream): void {
+    this.streams.delete(stream as InterruptionStreamBase);
   }
 
   /**

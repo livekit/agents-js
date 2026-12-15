@@ -14,7 +14,10 @@ import type { LanguageCode } from '../../language.js';
 import { _getLocalInferenceModule } from '../_warmup.js';
 
 /** Full model name (used for telemetry/billing via `detector.model`). */
-export type TurnDetectorModel = 'turn-detector-v1' | 'turn-detector-v1-mini';
+export type TurnDetectorModel =
+  | 'turn-detector-v1'
+  | 'turn-detector-v1-mini'
+  | (string & Record<never, never>);
 
 /** Public `version` constructor argument; maps to a {@link TurnDetectorModel}. */
 export type TurnDetectorVersion = 'v1' | 'v1-mini';

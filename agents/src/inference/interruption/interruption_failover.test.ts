@@ -381,7 +381,7 @@ describe('interruption failover error emission', () => {
     };
     const detector = {
       label: 'mock-detector',
-      createStream: () => detectorStream,
+      stream: () => detectorStream,
       emitError: vi.fn(),
     };
     const recognition = new AudioRecognition({
@@ -436,7 +436,7 @@ describe('interruption failover error emission', () => {
     };
     const mockDetector = {
       label: 'mock-detector',
-      createStream: () => erroringStream,
+      stream: () => erroringStream,
       emitError: (e: { recoverable: boolean }) => errors.push(e),
     };
 

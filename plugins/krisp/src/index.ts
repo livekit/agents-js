@@ -29,6 +29,17 @@ import { Plugin } from '@livekit/agents';
 import { KrispVivaFilter, type KrispVivaFilterOptions } from './viva_filter.js';
 
 export { type KrispVivaFilter, type KrispVivaFilterOptions };
+export {
+  InterruptionDetector,
+  InterruptionDetectorStream,
+  type KrispInterruptionDetectorOptions,
+} from './interruption.js';
+export {
+  type _KrispTurnTransport,
+  TurnDetector,
+  type KrispTurnDetectorOptions,
+  TurnDetectorStream,
+} from './turn_detector.js';
 
 export {
   type AuthProvider,

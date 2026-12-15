@@ -4,28 +4,155 @@
 
 ```ts
 
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AgentInference } from '@livekit/protocol';
+import { AgentSession as AgentSession_2 } from '@livekit/protocol';
+import { AudioFrame } from '@livekit/rtc-node';
+import { AudioResampler } from '@livekit/rtc-node';
+import { Context } from '@opentelemetry/api';
+import { EventEmitter } from 'events';
+import { EventEmitter as EventEmitter_2 } from 'node:events';
+import type { EventMap } from '@livekit/typed-emitter';
 import { FrameProcessor } from '@livekit/rtc-node';
 import type { FrameProcessorCredentials } from '@livekit/rtc-node';
 import type { FrameProcessorStreamInfo } from '@livekit/rtc-node';
+import { JsonObject } from '@bufbuild/protobuf';
+import type { JSONSchema7 } from 'json-schema';
 import type * as KrispInternal from '@livekit/plugins-krisp-viva-internal';
+import { Logger } from 'pino';
+import { NoiseCancellationOptions } from '@livekit/rtc-node';
+import OpenAI from 'openai';
+import { Participant } from '@livekit/rtc-node';
+import { ParticipantKind } from '@livekit/rtc-node';
+import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import type { Reasoning as Reasoning_2 } from 'openai/resources/shared.js';
+import { RemoteParticipant } from '@livekit/rtc-node';
+import { Room } from '@livekit/rtc-node';
+import { Span } from '@opentelemetry/api';
+import type { TextStreamInfo } from '@livekit/rtc-node';
+import { Throws } from '@livekit/throws-transformer/throws';
+import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TrackPublishOptions } from '@livekit/rtc-node';
+import { TransformStream as TransformStream_2 } from 'node:stream/web';
+import type { TypedEventEmitter } from '@livekit/typed-emitter';
+import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { WebSocket as WebSocket_2 } from 'ws';
+import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
+import { z } from 'zod';
 
 // @public
 export const auth: {
     livekitCloud: () => LiveKitCloudAuthProvider;
-    krispLicense: () => KrispLicenseAuthProvider;
+    krispLicense: (options?: {
+        modelPath?: string;
+        licenseKey?: string;
+    }) => KrispLicenseAuthProvider;
 };
 
 // @public (undocumented)
 export type AuthProvider = LiveKitCloudAuthProvider | KrispLicenseAuthProvider;
 
+// Warning: (ae-forgotten-export) The symbol "inference" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export class InterruptionDetector extends inference.InterruptionDetector {
+    constructor(options?: KrispInterruptionDetectorOptions);
+    // (undocumented)
+    get label(): string;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    stream(): InterruptionDetectorStream;
+}
+
+// @public (undocumented)
+export class InterruptionDetectorStream implements inference.InterruptionStream {
+    // @internal
+    constructor(detector: InterruptionDetector, options: Required<KrispInterruptionDetectorOptions>);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    endInput(): Promise<void>;
+    // (undocumented)
+    flush(): void;
+    // (undocumented)
+    pushFrame(frame: inference.InterruptionDataFrameType): Promise<void>;
+    // (undocumented)
+    stream(): ReadableStream_2<inference.OverlappingSpeechEvent>;
+}
+
+// @public (undocumented)
+export interface KrispInterruptionDetectorOptions {
+    // (undocumented)
+    frameDurationMs?: number;
+    // (undocumented)
+    licenseKey?: string;
+    // (undocumented)
+    modelPath?: string;
+    // (undocumented)
+    threshold?: number;
+    // (undocumented)
+    vadModelPath?: string;
+    // (undocumented)
+    vadThreshold?: number;
+}
+
 // @public
 export class KrispLicenseAuthProvider {
-    constructor();
+    constructor(options?: {
+        modelPath?: string;
+        licenseKey?: string;
+    });
     // @internal (undocumented)
     readonly kind: typeof KRISP_LICENSE_KIND;
     // (undocumented)
+    readonly licenseKey: string;
+    // (undocumented)
     readonly modelPath: string;
+}
+
+// @public (undocumented)
+export interface KrispTurnDetectorOptions {
+    // (undocumented)
+    frameDurationMs?: number;
+    // (undocumented)
+    licenseKey?: string;
+    // (undocumented)
+    maxPredictionDelay?: number;
+    // (undocumented)
+    modelPath?: string;
+    // (undocumented)
+    predictionTimeout?: number;
+    // (undocumented)
+    unlikelyThreshold?: number;
+    // (undocumented)
+    vadModelPath?: string;
+    // (undocumented)
+    vadThreshold?: number;
+}
+
+// @internal (undocumented)
+export class _KrispTurnTransport {
+    // Warning: (ae-forgotten-export) The symbol "ResolvedOptions" needs to be exported by the entry point index.d.ts
+    constructor(options: ResolvedOptions);
+    // (undocumented)
+    attach(stream: TurnDetectorStream): void;
+    // (undocumented)
+    detach(): void;
+    // (undocumented)
+    flush(): Promise<void>;
+    // (undocumented)
+    onStartOfTurn(_elapsed: number): void;
+    // (undocumented)
+    pushFrame(frame: AudioFrame): Promise<void>;
+    // (undocumented)
+    run(): Promise<void>;
+    // Warning: (ae-forgotten-export) The symbol "ChatContext" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    runInference(requestId: string, _chatCtx?: ChatContext): void;
 }
 
 // @public
@@ -58,6 +185,46 @@ export interface KrispVivaFilterOptions {
 export class LiveKitCloudAuthProvider {
     // @internal (undocumented)
     readonly kind: typeof LIVEKIT_CLOUD_KIND;
+}
+
+// @public (undocumented)
+export class TurnDetector extends inference.TurnDetector {
+    constructor(options?: KrispTurnDetectorOptions);
+    // (undocumented)
+    backchannelThreshold(_language: LanguageCode | undefined): Promise<undefined>;
+    // (undocumented)
+    get model(): inference.TurnDetectorModel;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    stream(): TurnDetectorStream;
+    // (undocumented)
+    supportsLanguage(_language: LanguageCode | undefined): Promise<boolean>;
+    // Warning: (ae-forgotten-export) The symbol "LanguageCode" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    unlikelyThreshold(_language: LanguageCode | undefined): Promise<number>;
+}
+
+// @public (undocumented)
+export class TurnDetectorStream extends inference.TurnDetectorStreamImpl {
+    // @internal
+    constructor(args: {
+        detector: TurnDetector;
+        opts: ConstructorParameters<typeof inference.TurnDetectorStreamImpl>[0]['opts'];
+        transport: _KrispTurnTransport;
+        predictionTimeout: number;
+    });
+    // (undocumented)
+    backchannelThreshold(language: LanguageCode | undefined): Promise<undefined>;
+    // (undocumented)
+    get predictionTimeout(): number;
+    // (undocumented)
+    protected _run(): Promise<void>;
+    // (undocumented)
+    supportsLanguage(language: LanguageCode | undefined): Promise<boolean>;
+    // (undocumented)
+    unlikelyThreshold(language: LanguageCode | undefined): Promise<number>;
 }
 
 // @public

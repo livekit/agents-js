@@ -21,7 +21,10 @@ import {
   type BaseStreamingTurnDetectorStream,
 } from '../inference/eot/base.js';
 import type { InterruptionDetectionError } from '../inference/interruption/errors.js';
-import { AdaptiveInterruptionDetector } from '../inference/interruption/interruption_detector.js';
+import {
+  AdaptiveInterruptionDetector,
+  InterruptionDetector,
+} from '../inference/interruption/interruption_detector.js';
 import type { OverlappingSpeechEvent } from '../inference/interruption/types.js';
 import { TTS as InferenceTTS } from '../inference/tts.js';
 import {
@@ -669,7 +672,7 @@ export class AgentActivity implements RecognitionHooks {
   // initial `AgentConfigUpdate` recorded in `_startSession`, so firing here would duplicate it.
   private _suppressToolsetConfigUpdate = false;
   private readonly closeAbort = new AbortController();
-  private interruptionDetector?: AdaptiveInterruptionDetector;
+  private interruptionDetector?: InterruptionDetector;
   private isInterruptionDetectionEnabled: boolean;
   private pendingInterruption?: OverlappingSpeechEvent;
   private audioActivityInterruptionInProgress = false;
@@ -722,7 +725,7 @@ export class AgentActivity implements RecognitionHooks {
     );
   };
 
-  private readonly onInterruptionError = (ev: InterruptionDetectionError): void => {
+  readonly onInterruptionError = (ev: InterruptionDetectionError): void => {
     if (!ev.recoverable) {
       this.fallbackToVadInterruption(ev);
     }
@@ -866,6 +869,8 @@ export class AgentActivity implements RecognitionHooks {
 
     this.interruptionDetector = this.resolveInterruptionDetector();
     this.isInterruptionDetectionEnabled = !!this.interruptionDetector;
+    this.interruptionDetector?.on('metrics_collected', this.onInterruptionMetricsCollected);
+    this.interruptionDetector?.on('error', this.onInterruptionError);
 
     // this allows taking over audio interruption temporarily until interruption is detected
     // by default is is ture unless turnDetection is manual or realtime_llm
@@ -6469,7 +6474,7 @@ export class AgentActivity implements RecognitionHooks {
     return turnDetection;
   }
 
-  private resolveInterruptionDetector(): AdaptiveInterruptionDetector | undefined {
+  private resolveInterruptionDetector(): InterruptionDetector | undefined {
     // Text simulations carry no audio to detect interruptions in.
     if (this.agentSession._textOnly) {
       return undefined;
@@ -6495,7 +6500,9 @@ export class AgentActivity implements RecognitionHooks {
     ) {
       if (
         agentInterruptionDetection === 'adaptive' ||
-        sessionInterruptionDetection === 'adaptive'
+        agentInterruptionDetection instanceof InterruptionDetector ||
+        sessionInterruptionDetection === 'adaptive' ||
+        sessionInterruptionDetection instanceof InterruptionDetector
       ) {
         this.logger.warn(
           "interruptionDetection is provided, but it's not compatible with the current configuration and will be disabled",
@@ -6508,29 +6515,18 @@ export class AgentActivity implements RecognitionHooks {
       return undefined;
     }
 
-    if (agentInterruptionDetection === 'vad') {
-      return undefined;
-    }
+    // Only the first explicit setting wins: agent first, then session.
+    const explicitMode = agentInterruptionDetection ?? sessionInterruptionDetection;
+    if (explicitMode instanceof InterruptionDetector) return explicitMode;
+    if (explicitMode === 'vad') return undefined;
 
-    if (sessionInterruptionDetection === 'vad') {
-      return undefined;
-    }
-
-    if (
-      agentInterruptionDetection === undefined &&
-      sessionInterruptionDetection === undefined &&
-      !isHosted() &&
-      !isDevMode()
-    ) {
+    if (explicitMode === undefined && !isHosted() && !isDevMode()) {
       this.logger.info('adaptive interruption is disabled by default in production mode');
       return undefined;
     }
 
     try {
       const detector = new AdaptiveInterruptionDetector();
-
-      detector.on('metrics_collected', this.onInterruptionMetricsCollected);
-      detector.on('error', this.onInterruptionError);
 
       return detector;
     } catch (error: unknown) {

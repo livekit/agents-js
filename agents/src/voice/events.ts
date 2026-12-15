@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { InterruptionDetectionError } from '../inference/interruption/errors.js';
+import type { InterruptionDetector } from '../inference/interruption/interruption_detector.js';
 import type { OverlappingSpeechEvent } from '../inference/interruption/types.js';
 import type { LanguageCode } from '../language.js';
 import type {
@@ -448,13 +449,13 @@ export const createUserTurnExceededEvent = ({
 export type ErrorEvent = {
   type: 'error';
   error: RealtimeModelError | STTError | TTSError | LLMError | InterruptionDetectionError;
-  source?: LLM | STT | TTS | RealtimeModel;
+  source?: LLM | STT | TTS | RealtimeModel | InterruptionDetector;
   createdAt: number;
 };
 
 export const createErrorEvent = (
   error: RealtimeModelError | STTError | TTSError | LLMError | InterruptionDetectionError,
-  source?: LLM | STT | TTS | RealtimeModel,
+  source?: LLM | STT | TTS | RealtimeModel | InterruptionDetector,
   createdAt: number = Date.now(),
 ): ErrorEvent => ({
   type: 'error',
