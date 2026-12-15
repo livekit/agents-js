@@ -81,24 +81,31 @@ const FORWARD_POLL_MS = 10;
  */
 const inRecoveryProbe = new AsyncLocalStorage<true>();
 
-/** Above 0 only while a probe itself calls an instance's `stream()` or `synthesize()`. */
-let probeCallDepth = 0;
+/**
+ * Above 0 only while an adapter itself calls an instance's `stream()` or `synthesize()`: for a
+ * probe, or for a request it is serving.
+ */
+let ownCallDepth = 0;
 
-function probeCall<T>(call: () => T): T {
-  probeCallDepth++;
+/**
+ * An adapter's own call to one of its instances, which stays in whatever scope it runs in: a
+ * probe's call, or one a request makes from inside a probe of an outer adapter, at any depth.
+ */
+function ownCall<T>(call: () => T): T {
+  ownCallDepth++;
   try {
     return call();
   } finally {
-    probeCallDepth--;
+    ownCallDepth--;
   }
 }
 
 /**
- * Starts an adapter request outside the probe scope, except when a probe itself makes the call:
- * an outer adapter probing this one as its instance, whose probe this request then is.
+ * Starts an adapter request outside the probe scope, unless an adapter's own call makes it: an
+ * outer adapter calling this one as its instance, whose probe, if any, this request is part of.
  */
 function startRequest<T>(create: () => T): T {
-  return probeCallDepth > 0 ? create() : inRecoveryProbe.exit(create);
+  return ownCallDepth > 0 ? create() : inRecoveryProbe.exit(create);
 }
 
 /**
@@ -357,13 +364,13 @@ export class FallbackAdapter extends TTS {
           // Probe the way a streaming instance serves: some (the inference TTS) don't
           // implement chunked synthesis at all, and could otherwise never recover.
           if (tts.capabilities.streaming) {
-            const stream = probeCall(() => tts.stream({ connOptions }));
+            const stream = ownCall(() => tts.stream({ connOptions }));
             testStream = stream;
             controller.signal.addEventListener('abort', closeTestStream, { once: true });
             stream.pushText(text);
             stream.endInput();
           } else {
-            testStream = probeCall(() => tts.synthesize(text, connOptions, controller.signal));
+            testStream = ownCall(() => tts.synthesize(text, connOptions, controller.signal));
           }
           let audioReceived = false;
           for await (const audio of testStream) {
@@ -608,7 +615,7 @@ class FallbackChunkedStream extends ChunkedStream {
           ...this.connOptions,
           maxRetry: this.adapter.maxRetryPerTTS,
         };
-        const stream = tts.synthesize(this.inputText, connOptions, this.abortSignal);
+        const stream = ownCall(() => tts.synthesize(this.inputText, connOptions, this.abortSignal));
         closeStream = () => stream.close();
         this.abortSignal.addEventListener('abort', closeStream, { once: true });
         if (this.abortSignal.aborted) return;
@@ -812,7 +819,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           maxRetry: this.adapter.maxRetryPerTTS,
         };
 
-        stream = tts.stream({ connOptions });
+        stream = ownCall(() => tts.stream({ connOptions }));
         if (this.abortSignal.aborted) return;
         let bufferIndex = 0;
         let streamOutputCompleted = false;

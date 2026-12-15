@@ -2353,28 +2353,42 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     },
   );
 
-  it.each([
-    ['stream', true],
-    ['chunked synthesis', false],
-  ] as const)(
-    'does not forward the metrics of a probe through a nested adapter (%s)',
-    async (_path, streaming) => {
-      // the outer adapter probes the inner one, whose own child synthesizes
+  it.each(
+    ([2, 3, 4] as const).flatMap((layers) =>
+      (
+        [
+          ['stream', true],
+          ['chunked synthesis', false],
+        ] as const
+      ).map(([path, streaming]) => [layers, path, streaming] as const),
+    ),
+  )(
+    'does not forward the metrics of a probe through %i nested adapters (%s)',
+    async (layers, _path, streaming) => {
+      // the outermost adapter probes the next one down, and so on to the child that synthesizes
       const primary = streaming
         ? new ScriptedTTS('primary', [])
         : new MockTTS('primary', SAMPLE_RATE, false);
-      const inner = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
-      const outer = new FallbackAdapter({ ttsInstances: [inner], ...NO_RETRY });
+      let outer: TTS = primary;
+      for (let i = 0; i < layers; i++) {
+        outer = new FallbackAdapter({ ttsInstances: [outer], ...NO_RETRY });
+      }
+      const adapter = outer as FallbackAdapter;
       const metrics: TTSMetrics[] = [];
-      outer.on('metrics_collected', (m) => metrics.push(m));
+      adapter.on('metrics_collected', (m) => metrics.push(m));
       try {
-        outer.markUnAvailable(0);
-        await waitForRecovery(outer);
+        adapter.markUnAvailable(0);
+        await waitForRecovery(adapter);
         await delay(0);
-        expect(outer.status[0]!.available).toBe(true);
+        expect(adapter.status[0]!.available).toBe(true);
         expect(metrics).toEqual([]);
+
+        // a real request through every layer is still forwarded
+        await drain(streaming ? streamText(adapter, 'hello') : adapter.synthesize('hello'));
+        await delay(0);
+        expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['primary', 5]]);
       } finally {
-        await outer.close();
+        await adapter.close();
       }
     },
   );
