@@ -20,7 +20,7 @@ import {
 } from '../types.js';
 import { AsyncIterableQueue, delay, mergeFrames, startSoon, toError } from '../utils.js';
 import type { TimedString } from '../voice/io.js';
-import { inRecoveryProbe } from './probe_scope.js';
+import { isProbeCall } from './probe_scope.js';
 import {
   type MarkupInfo,
   type SpeechSteeringOptions,
@@ -425,6 +425,8 @@ export abstract class SynthesizeStream
   #startedTime?: number;
   #startedHrTime?: bigint;
   #error?: Error;
+  /** Created by a fallback adapter's recovery probe (see `isProbeCall`); decided once, here. */
+  #probe = isProbeCall();
   #attemptAudioPushed = false;
   #inputBuffer: Array<string | typeof SynthesizeStream.FLUSH_SENTINEL> = [];
   #inputEnded = false;
@@ -575,7 +577,7 @@ export abstract class SynthesizeStream
     this.#error = error;
     // a fallback adapter's recovery probe is not the instance's caller's request: its failure
     // stays on the stream, and the adapter decides what it means
-    if (inRecoveryProbe.getStore()) return;
+    if (this.#probe) return;
     this.#tts.emit('error', {
       type: 'tts_error',
       timestamp: Date.now(),
@@ -930,6 +932,8 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
   #outputTokens = 0;
   #startedTime: number;
   #error?: Error;
+  /** Created by a fallback adapter's recovery probe (see `isProbeCall`); decided once, here. */
+  #probe = isProbeCall();
   #metricsQueue = new AsyncIterableQueue<SynthesizedAudio>();
 
   protected abortController = new AbortController();
@@ -1067,7 +1071,7 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
     this.#error = error;
     // a fallback adapter's recovery probe is not the instance's caller's request: its failure
     // stays on the stream, and the adapter decides what it means
-    if (inRecoveryProbe.getStore()) return;
+    if (this.#probe) return;
     this.#tts.emit('error', {
       type: 'tts_error',
       timestamp: Date.now(),

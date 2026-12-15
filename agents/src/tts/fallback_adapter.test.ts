@@ -2473,6 +2473,49 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     }
   });
 
+  it.each(PATHS)(
+    'emits the error of a request a listener makes directly on another TTS from a probe notice (%s)',
+    async (_path, streamed) => {
+      // not through an adapter: the caller's own request on a provider, which fails
+      const other = new ScriptedTTS('last', ['down']);
+      const otherErrors: TTSError[] = [];
+      other.on('error', (error) => otherErrors.push(error));
+      const connOptions = { maxRetry: 0, timeoutMs: 1000, retryIntervalMs: 0 };
+
+      const primary = new ScriptedTTS('primary', ['down']);
+      primary.notify = true;
+      const fallback = new ScriptedTTS('fallback', []);
+      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+      let follow: Promise<unknown> | undefined;
+      primary.on('fallback_activated', (event) => {
+        if (event.voice !== PROBE_TEXT) return;
+        follow = (async () => {
+          let stream: ChunkedStream | SynthesizeStream;
+          if (streamed) {
+            const s = other.stream({ connOptions });
+            s.pushText('hello');
+            s.endInput();
+            stream = s;
+          } else {
+            stream = other.synthesize('hello', connOptions);
+          }
+          await drain(stream);
+          return stream.error;
+        })();
+      });
+      try {
+        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+        await waitForRecovery(adapter);
+        await vi.waitFor(() => expect(follow).toBeDefined());
+        expect(await follow).toBeInstanceOf(APIConnectionError);
+        expect(otherErrors).toHaveLength(1);
+      } finally {
+        await follow?.catch(() => {});
+        await adapter.close();
+      }
+    },
+  );
+
   it('gives up on a probe that never answers and probes again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
     // the user attempt fails; the first probe connects but never answers; the next recovers

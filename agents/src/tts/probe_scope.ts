@@ -34,6 +34,17 @@ export function ownCall<T>(call: () => T): T {
 }
 
 /**
+ * Whether a stream created now belongs to a recovery probe: it is created inside a probe, by an
+ * adapter's own call (the probe's, or a nested adapter's or StreamAdapter's on its behalf). A
+ * request a caller makes directly on a provider, even from a listener running inside a probe,
+ * is not.
+ * @internal
+ */
+export function isProbeCall(): boolean {
+  return ownCallDepth > 0 && inRecoveryProbe.getStore() === true;
+}
+
+/**
  * Starts an adapter request outside the probe scope, unless an adapter's own call makes it: an
  * outer adapter calling this one as its instance, whose probe, if any, this request is part of.
  * @internal

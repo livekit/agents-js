@@ -406,6 +406,9 @@ export interface InferenceTTSOptions<TModel extends TTSModels> {
   connOptions?: APIConnectOptions;
 }
 
+/** What a stream does when it settles; set by the TTS that created it. */
+const onStreamSettled = new WeakMap<object, () => void>();
+
 /**
  * Livekit Cloud Inference TTS
  */
@@ -606,15 +609,9 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     const { connOptions = this.opts.connOptions ?? DEFAULT_API_CONNECT_OPTIONS } = options || {};
     const stream = new SynthesizeStream(this, { ...this.opts }, connOptions);
     this.streams.add(stream);
+    // forget it once it settles, so a finished stream isn't kept until the TTS closes
+    onStreamSettled.set(stream, () => this.streams.delete(stream));
     return stream;
-  }
-
-  /**
-   * Forgets a stream that has settled, so a finished one isn't kept until the TTS closes.
-   * @internal
-   */
-  forgetStream(stream: SynthesizeStream<TModel>): void {
-    this.streams.delete(stream);
   }
 
   async connectWs(timeout: number): Promise<WebSocket> {
@@ -747,7 +744,8 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
   }
 
   protected override onStreamDone(): void {
-    this.tts.forgetStream(this);
+    onStreamSettled.get(this)?.();
+    onStreamSettled.delete(this);
   }
 
   get label() {
