@@ -24,3 +24,9 @@ export type MP3Bitrate = 64 | 128 | 192;
  * @public
  */
 export type OpusBitrate = -1000 | 24000 | 32000 | 48000 | 64000;
+
+/** @public */
+export type RealtimeModels = 'realtime-1-mini';
+
+/** Controls what paces realtime reply audio. @public */
+export type RealtimeClock = 'wall' | 'input';
