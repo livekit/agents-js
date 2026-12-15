@@ -1,0 +1,31 @@
+.changeset/upgrade-onnx-runtime.md
+  s_eb0ad2c646684e::t_d9503a1bcc7bdb 1-6
+plugins/silero/package.json
+  s_eb0ad2c646684e::t_ff558abd34a981 57
+  s_eb0ad2c646684e::t_d815e3dc1287ad 45,50
+plugins/livekit/package.json
+  s_eb0ad2c646684e::t_ff558abd34a981 54
+  s_eb0ad2c646684e::t_551e39a62b1411 42,51-52
+.changeset/update-throws-transformer.md
+  s_eb0ad2c646684e::t_d4ebe1f9900aed 1-5
+agents/package.json
+  s_eb0ad2c646684e::t_743451c0bbe104 86
+pnpm-lock.yaml
+  s_eb0ad2c646684e::t_00654c166970ce 140-141,996-997,999-1000,1009-1010,1428-1429,1450-1451,2160-2161,2167-2168,2170-2171,2352-2354,2645-2646,2649,4438-4440,4446-4447,4898-4899,4945-4947,5066-5067,5069-5070,5072-5073,5076-5077,5137-5139,5440-5441,6350,6354,6356,6358-6361,6493-6494,6737,6739,8762,8764-8765,8776,8778-8779,8781,9203,9250,9252,9365,9367,9369,9372-9373,9375,9380,9437,9846,9848
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec32da872eb61e390bd8fe2a664304e0b3b1fcea",
+  "prompts": {},
+  "sessions": {
+    "s_eb0ad2c646684e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27416-b39b-7bc0-8565-df9701b05d24",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
