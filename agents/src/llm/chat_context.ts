@@ -6,7 +6,11 @@ import { createHash } from 'node:crypto';
 import { stripExprMarkup } from '../tts/provider_format.js';
 import { createImmutableArray, shortuuid } from '../utils.js';
 import type { LLM } from './llm.js';
-import { type ProviderFormat, toChatCtx } from './provider_format/index.js';
+import {
+  type ProviderFormat,
+  type ProviderFormatOptions,
+  toChatCtx,
+} from './provider_format/index.js';
 import type { JSONObject, JSONValue, ToolContext } from './tool_context.js';
 
 export type ChatRole = 'developer' | 'system' | 'user' | 'assistant';
@@ -1155,8 +1159,12 @@ export class ChatContext {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  async toProviderFormat(format: ProviderFormat, injectDummyUserMessage: boolean = true) {
-    return await toChatCtx(format, this, injectDummyUserMessage);
+  async toProviderFormat(
+    format: ProviderFormat,
+    injectDummyUserMessage: boolean = true,
+    options: ProviderFormatOptions = {},
+  ) {
+    return await toChatCtx(format, this, injectDummyUserMessage, options);
   }
 
   /**
