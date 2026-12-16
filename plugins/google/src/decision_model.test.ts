@@ -86,6 +86,11 @@ afterEach(() => {
 });
 
 describe('DecisionModel', () => {
+  it('preserves an explicit v1 model', () => {
+    const model = new DecisionModel({ client, model: 'gemini-decision-1' });
+    expect(model.model).toBe('gemini-decision-1');
+  });
+
   it('sends extra headers with the SDK credentials and content type', async () => {
     const handler = vi.fn((request: Request) => {
       expect(request.headers.get('x-trace-id')).toBe('trace');
@@ -135,7 +140,7 @@ describe('DecisionModel', () => {
 
     expect(requests).toEqual([
       {
-        model: 'gemini-decision-1',
+        model: 'gemini-decision-2',
         input: 'user: Please book a table.',
         questions: {
           human: { type: 'noul', instructions: 'The caller wants a human.' },
@@ -175,7 +180,7 @@ describe('DecisionModel', () => {
     expect([score.value, score.probabilities]).toEqual([1.4, { 0: 0.1, 1: 0.4, 2: 0.5 }]);
     expect(score.levels).toEqual(['Calm', 'Annoyed', 'Angry']);
     expect(response.errors).toEqual({});
-    expect([response.model, response.provider]).toEqual(['gemini-decision-1', 'google']);
+    expect([response.model, response.provider]).toEqual(['gemini-decision-2', 'google']);
     expect([response.inputTokens, response.outputTokens]).toEqual([50, 5]);
     expect(response.requestId).toBe('request-1');
     expect(metrics[0]!.requestId).toBe('request-1');

@@ -3216,7 +3216,7 @@ interface DecisionModelOptions {
 // Warning: (ae-forgotten-export) The symbol "AnyString" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-1' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
+type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-2' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
 
 // @public (undocumented)
 export class DecisionResponse {
