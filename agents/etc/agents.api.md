@@ -4231,6 +4231,18 @@ interface FishAudioOptions {
     volume?: number;
 }
 
+// @public (undocumented)
+type FishAudioSTTModels = 'fishaudio/transcribe-stream-2';
+
+// @public
+interface FishAudioSTTOptions {
+    eager_eot?: boolean;
+    keyterms?: string[];
+    silence_timeout_ms?: number;
+    tag_audio_events?: boolean;
+    turn_detection_mode?: 'auto' | 'vad';
+}
+
 // @public
 export class FixedGate implements AudioGate {
     constructor(silence: number, options?: AudioGateOptions);
@@ -8601,6 +8613,7 @@ declare namespace stt_2 {
         GoogleSTTModels,
         MetaSTTModels,
         MicrosoftSTTModels,
+        FishAudioSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -8610,6 +8623,7 @@ declare namespace stt_2 {
         InworldSTTOptions,
         GoogleSTTOptions,
         MetaSTTOptions,
+        FishAudioSTTOptions,
         STTLanguages,
         STTModels,
         ModelWithLanguage,
@@ -8687,7 +8701,7 @@ export type STTModelUsage = {
 };
 
 // @public (undocumented)
-type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : Record<string, unknown>;
+type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : TModel extends FishAudioSTTModels ? FishAudioSTTOptions : Record<string, unknown>;
 
 // @public
 function supportedNonverbals(provider: string): Partial<Record<NonverbalField, string[]>>;
@@ -10878,7 +10892,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
