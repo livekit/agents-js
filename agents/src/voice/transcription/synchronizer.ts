@@ -158,6 +158,7 @@ class SegmentSynchronizerImpl {
   private outputStream: IdentityTransform<string | TimedString>;
   private outputStreamWriter: WritableStreamDefaultWriter<string | TimedString>;
   private captureTask: Promise<void>;
+  private captionedText = '';
   private startWallTime?: number;
 
   private startFuture: Future = new Future();
@@ -250,12 +251,12 @@ class SegmentSynchronizerImpl {
 
   onPlaybackStarted(startTime: number): void {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.onPlaybackStarted called after close');
+      this.logger.warn('ignored playback start after transcription sync closed');
       return;
     }
 
     if (this.startFuture.done) {
-      this.logger.warn('SegmentSynchronizerImpl.onPlaybackStarted called after startFuture is set');
+      this.logger.warn('ignored duplicate playback start during transcription sync');
       return;
     }
 
@@ -265,7 +266,7 @@ class SegmentSynchronizerImpl {
 
   pushAudio(frame: AudioFrame) {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.pushAudio called after close');
+      this.logger.warn('ignored audio after transcription sync closed');
       return;
     }
     // TODO(AJS-102): use frame.durationMs once available in rtc-node
@@ -286,7 +287,7 @@ class SegmentSynchronizerImpl {
 
   endAudioInput() {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.endAudioInput called after close');
+      this.logger.warn('ignored audio input end after transcription sync closed');
       return;
     }
 
@@ -295,7 +296,7 @@ class SegmentSynchronizerImpl {
 
   pushText(text: string | TimedString) {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.pushText called after close');
+      this.logger.warn('ignored text after transcription sync closed');
       return;
     }
 
@@ -324,7 +325,7 @@ class SegmentSynchronizerImpl {
 
   endTextInput() {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.endTextInput called after close');
+      this.logger.warn('ignored text input end after transcription sync closed');
       return;
     }
 
@@ -338,7 +339,7 @@ class SegmentSynchronizerImpl {
 
   pause(): void {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.pause called after close');
+      this.logger.warn('ignored pause after transcription sync closed');
       return;
     }
     if (this.pausedWallTime === undefined) {
@@ -351,7 +352,7 @@ class SegmentSynchronizerImpl {
 
   resume(): void {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.resume called after close');
+      this.logger.warn('ignored resume after transcription sync closed');
       return;
     }
     if (this.pausedWallTime !== undefined) {
@@ -369,7 +370,7 @@ class SegmentSynchronizerImpl {
 
   markPlaybackFinished(_playbackPosition: number, interrupted: boolean) {
     if (this.closed) {
-      this.logger.warn('SegmentSynchronizerImpl.markPlaybackFinished called after close');
+      this.logger.warn('ignored playback finish after transcription sync closed');
       return;
     }
 
@@ -379,7 +380,7 @@ class SegmentSynchronizerImpl {
     if (!this.textData.done || !this.audioData.done) {
       this.logger.warn(
         { textDone: this.textData.done, audioDone: this.audioData.done },
-        'SegmentSynchronizerImpl.markPlaybackFinished called before text/audio input is done',
+        'playback finished before all audio and text arrived',
       );
       // This allows mainTask to flush remaining text even if audio wasn't formally ended
       if (!interrupted) {
@@ -397,19 +398,22 @@ class SegmentSynchronizerImpl {
     if (this.playbackCompleted) {
       return this.textData.pushedText;
     }
-    return this.textData.forwardedText;
+    // A caption can reach the sink before its pacing delay ends. A blocked sink can lag behind.
+    const pacedText = this.textData.forwardedText;
+    return this.captionedText.length > pacedText.length ? this.captionedText : pacedText;
   }
 
   private async captureTaskImpl() {
     // Don't use a for-await loop here, because exiting the loop will close the writer in the
     // outputStream, which will cause an error in the mainTask.then method.
-    // NOTE: forwardedText is updated in mainTask, NOT here
     const reader = this.outputStream.readable.getReader();
     while (true) {
       const { done, value: text } = await reader.read();
       if (done) {
         break;
       }
+      // The text output can trigger an interruption before the pacing delay ends.
+      this.captionedText += isTimedString(text) ? text.text : text;
       await this.nextInChain.captureText(text);
     }
     reader.releaseLock();
@@ -821,9 +825,8 @@ class SyncedAudioOutput extends AudioOutput {
       ) {
         this.synchronizer._warnedAsymmetricDetach = true;
         this.logger.warn(
-          'TranscriptSynchronizer text output was detached while audio output is ' +
-            'still active; transcription sync is disabled. This usually means ' +
-            'session.output.transcription was replaced after AgentSession.start().',
+          { hint: 'set session.output.transcription before AgentSession.start()' },
+          'transcription output detached while audio was active; transcript synchronization is disabled',
         );
       }
       return;
@@ -834,9 +837,7 @@ class SyncedAudioOutput extends AudioOutput {
     }
 
     if (this.synchronizer._impl.audioInputEnded) {
-      this.logger.warn(
-        'SegmentSynchronizerImpl audio marked as ended in capture audio, rotating segment',
-      );
+      this.logger.warn('audio input ended; starting a new transcription segment');
       this.synchronizer.rotateSegment();
       await this.synchronizer.barrier();
     }
@@ -1017,9 +1018,8 @@ class SyncedTextOutput extends TextOutput {
       ) {
         this.synchronizer._warnedAsymmetricDetach = true;
         this.logger.warn(
-          'TranscriptSynchronizer audio output was detached while text output is ' +
-            'still active; transcription sync is disabled. This usually means ' +
-            'session.output.audio was replaced after AgentSession.start().',
+          { hint: 'set session.output.audio before AgentSession.start()' },
+          'audio output detached while transcription was active; transcript synchronization is disabled',
         );
       }
       // pass through to the next in chain (extract string from TimedString if needed)
@@ -1029,9 +1029,7 @@ class SyncedTextOutput extends TextOutput {
 
     this.capturing = true;
     if (this.synchronizer._impl.textInputEnded) {
-      this.logger.warn(
-        'SegmentSynchronizerImpl text marked as ended in capture text, rotating segment',
-      );
+      this.logger.warn('text input ended; starting a new transcription segment');
       // This segment's text input already ended but its on_playback_finished hasn't arrived
       // yet (interrupt + fast next reply). Remember it so the still-pending playback_finished
       // settles *this* segment, not the new one we're about to rotate in.

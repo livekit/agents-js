@@ -128,6 +128,9 @@ describe('realtime server-side turn detection', () => {
 
     session.updateOptions({ turnHandling: { turnDetection: 'manual' } });
     current.updateOptions({ turnDetection: 'manual' });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('it stays enabled'));
+    expect(warn).toHaveBeenCalledWith(
+      { serverTurnDetectionEnabled: true },
+      'changing session turn detection does not change server-side realtime turn detection',
+    );
   });
 });

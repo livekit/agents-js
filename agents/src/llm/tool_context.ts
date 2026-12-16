@@ -16,6 +16,7 @@ const FUNCTION_TOOL_SYMBOL = Symbol('function_tool');
 const PROVIDER_TOOL_SYMBOL = Symbol('provider_tool');
 const TOOLSET_SYMBOL = Symbol('toolset');
 const TOOL_ERROR_SYMBOL = Symbol('tool_error');
+const TOOL_RESULT_SYMBOL = Symbol('tool_result');
 const HANDOFF_SYMBOL = Symbol('handoff');
 
 export type JSONValue = null | string | number | boolean | JSONObject | JSONArray;
@@ -90,6 +91,36 @@ const CONFIRM_DUPLICATE_DESCRIPTION =
   'Set this to true to confirm you want to run a duplicate. ' +
   'Only do this when user confirms the duplication is needed.';
 
+/**
+ * A function tool's output and whether it requests a follow-up reply.
+ *
+ * @example
+ * ```ts
+ * return new ToolResult('Successfully sent DTMF events: 1', { replyRequired: false });
+ * ```
+ */
+export class ToolResult {
+  /**
+   * The value to return to the model, such as a string, object, array, or `undefined`. For a
+   * handoff, return `handoff({ agent, returns: new ToolResult(...) })`.
+   */
+  output: unknown;
+
+  /**
+   * Whether this result requests a reply. Defaults to `true`. `false` keeps the output in chat
+   * history without requesting a reply. Other tool results can still request a reply, and
+   * interruption or `cancelToolReply()` can still prevent one.
+   */
+  replyRequired: boolean;
+
+  readonly [TOOL_RESULT_SYMBOL] = true as const;
+
+  constructor(output: unknown, options: { replyRequired?: boolean } = {}) {
+    this.output = output;
+    this.replyRequired = options.replyRequired ?? true;
+  }
+}
+
 export class ToolError extends Error {
   constructor(message: string) {
     super(message);
@@ -115,7 +146,7 @@ export interface AgentHandoff {
   agent: Agent;
 
   /**
-   * The return value of the tool.
+   * The return value of the tool. Use a {@link ToolResult} to also set `replyRequired`.
    */
   returns?: any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -203,6 +234,9 @@ export interface FunctionTool<
    */
   description: string;
 
+  /** Application metadata, including MCP tool `_meta`. Not sent to the language model. */
+  meta?: Record<string, unknown>;
+
   /**
    * The schema of the input that the tool expects. The language model will use this to generate the input.
    * It is also used to validate the output of the language model.
@@ -251,8 +285,9 @@ export interface ToolsetContext {
   /**
    * Replace the toolset's tools. Useful for dynamic sources
    * (e.g. an MCP server) whose tools are discovered after `setup` or change at runtime.
+   * Await the result to wait for tool changes to reach the active session.
    */
-  updateTools(tools: readonly ToolContextEntry[]): void;
+  updateTools(tools: readonly ToolContextEntry[]): void | Promise<void>;
 }
 
 /**
@@ -674,6 +709,7 @@ export function tool<
 >({
   name,
   description,
+  meta,
   parameters,
   execute,
   flags,
@@ -683,6 +719,8 @@ export function tool<
   name: string;
   /** Natural-language description that tells the model when to use this tool. */
   description: string;
+  /** Application metadata. Not included in provider tool schemas. */
+  meta?: Record<string, unknown>;
   /**
    * Input schema for the tool's arguments — either a Zod object schema (args
    * are type-inferred) or a raw JSON Schema. Omit for a tool that takes no
@@ -718,6 +756,7 @@ export function tool<
   Result = unknown,
 >({
   description,
+  meta,
   parameters,
   execute,
   flags,
@@ -727,6 +766,8 @@ export function tool<
   name?: never;
   /** Natural-language description that tells the model when to use this tool. */
   description: string;
+  /** Application metadata. Not included in provider tool schemas. */
+  meta?: Record<string, unknown>;
   /**
    * Input schema for the tool's arguments — either a Zod object schema (args
    * are type-inferred) or a raw JSON Schema. Omit for a tool that takes no
@@ -783,6 +824,7 @@ export function tool(tool: any): any {
   const functionTool = {
     type: 'function',
     description: tool.description,
+    ...(tool.meta !== undefined ? { meta: tool.meta } : {}),
     parameters,
     execute,
     flags: tool.flags ?? ToolFlag.NONE,
@@ -885,6 +927,11 @@ export function isToolset(value: any): value is Toolset {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function isToolError(error: any): error is ToolError {
   return !!error && error[TOOL_ERROR_SYMBOL] === true;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function isToolResult(value: any): value is ToolResult {
+  return !!value && value[TOOL_RESULT_SYMBOL] === true;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -6,19 +6,16 @@ import type { ChildProcess } from 'node:child_process';
 import { fork } from 'node:child_process';
 import { extname } from 'node:path';
 import { InferenceRunner } from '../inference_runner.js';
-import { log } from '../log.js';
 import { shortuuid } from '../utils.js';
 import type { InferenceExecutor } from './inference_executor.js';
-import type { IPCMessage } from './message.js';
+import type { IPCMessage, InferenceResponse } from './message.js';
 import { type ProcOpts, SupervisedProc } from './supervised_proc.js';
 
 class PendingInference {
-  promise = new ThrowsPromise<{ requestId: string; data: unknown; error?: Error }, never>(
-    (resolve) => {
-      this.resolve = resolve;
-    },
-  );
-  resolve(arg: { requestId: string; data: unknown; error?: Error }) {
+  promise = new ThrowsPromise<InferenceResponse, never>((resolve) => {
+    this.resolve = resolve;
+  });
+  resolve(arg: InferenceResponse) {
     arg;
   }
 }
@@ -28,7 +25,6 @@ const currentFileExtension = extname(import.meta.url);
 export class InferenceProcExecutor extends SupervisedProc implements InferenceExecutor {
   #runners: { [id: string]: string };
   #activeRequests: { [id: string]: PendingInference } = {};
-  #logger = log();
 
   constructor({
     runners,
@@ -88,9 +84,10 @@ export class InferenceProcExecutor extends SupervisedProc implements InferenceEx
           const res = this.#activeRequests[msg.value.requestId];
           delete this.#activeRequests[msg.value.requestId];
           if (!res) {
-            this.#logger
-              .child({ requestId: msg.value.requestId })
-              .warn('received unexpected inference response');
+            this.logger.warn(
+              { requestId: msg.value.requestId },
+              'received unexpected inference response',
+            );
             return;
           }
 
@@ -106,7 +103,7 @@ export class InferenceProcExecutor extends SupervisedProc implements InferenceEx
     this.#activeRequests[requestId] = fut;
 
     const res = await fut.promise;
-    if (res.error) {
+    if (res.error !== undefined) {
       throw new Error(`inference of ${method} failed: ${res.error}`);
     }
     return res.data;
