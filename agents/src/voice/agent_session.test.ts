@@ -1,14 +1,19 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { ParticipantKind, type RemoteParticipant } from '@livekit/rtc-node';
+import { type AudioFrame, ParticipantKind, type RemoteParticipant } from '@livekit/rtc-node';
 import { describe, expect, it, vi } from 'vitest';
 import { APIConnectionError } from '../_exceptions.js';
 import { type JobContext, runWithJobContext } from '../job.js';
+import { ChatContext } from '../llm/chat_context.js';
+import { type GenerationCreatedEvent, RealtimeModel, RealtimeSession } from '../llm/realtime.js';
+import { type ToolChoice, ToolContext } from '../llm/tool_context.js';
 import type { STTError } from '../stt/stt.js';
 import { Future } from '../utils.js';
+import { Agent } from './agent.js';
 import { AgentSession, jobLogFileIsExported, resolveRecordingOptions } from './agent_session.js';
 import { AgentSessionEventTypes, CloseReason, createUserInputTranscribedEvent } from './events.js';
+import { AudioInput } from './io.js';
 import { SpeechHandle } from './speech_handle.js';
 
 type AgentSessionInternals = AgentSession & {
@@ -25,7 +30,94 @@ type AgentSessionCloseInternals = {
   ownsSessionHost: boolean;
 };
 
+class FakeAudioInput extends AudioInput {}
+
+class FakeRealtimeSession extends RealtimeSession {
+  readonly chatCtx = ChatContext.empty();
+  readonly tools = ToolContext.empty();
+  closed = false;
+
+  async updateInstructions(_instructions: string): Promise<void> {}
+  async updateChatCtx(_chatCtx: ChatContext): Promise<void> {}
+  async updateTools(_tools: ToolContext): Promise<void> {}
+  updateOptions(_options: { toolChoice?: ToolChoice | null }): void {}
+  pushAudio(_frame: AudioFrame): void {}
+  async generateReply(): Promise<GenerationCreatedEvent> {
+    throw new Error('not implemented');
+  }
+  async commitAudio(): Promise<void> {}
+  async clearAudio(): Promise<void> {}
+  async interrupt(): Promise<void> {}
+  async truncate(): Promise<void> {}
+  override async close(): Promise<void> {
+    this.closed = true;
+    await super.close();
+  }
+}
+
+class FakeRealtimeModel extends RealtimeModel {
+  readonly activeSession = new FakeRealtimeSession(this);
+
+  constructor() {
+    super({
+      messageTruncation: true,
+      turnDetection: true,
+      userTranscription: true,
+      autoToolReplyGeneration: true,
+      audioOutput: true,
+      manualFunctionCalls: true,
+    });
+  }
+
+  get model(): string {
+    return 'fake-realtime';
+  }
+
+  session(): RealtimeSession {
+    return this.activeSession;
+  }
+
+  async close(): Promise<void> {}
+}
+
 describe('AgentSession close', () => {
+  it("closes what a failed start opened and keeps the caller's I/O", async () => {
+    const model = new FakeRealtimeModel();
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const internals = session as unknown as AgentSessionCloseInternals & {
+      sessionHost: {
+        attachedSession: AgentSession | undefined;
+        start: () => Promise<void>;
+        unregisterSession: () => void;
+        close: () => Promise<void>;
+      };
+    };
+    internals.sessionHost = {
+      attachedSession: session,
+      start: async () => {
+        throw new Error('cannot start');
+      },
+      unregisterSession() {
+        this.attachedSession = undefined;
+      },
+      close: async () => {},
+    };
+    internals.ownsSessionHost = true;
+    const audioInput = new FakeAudioInput();
+    session.input.audio = audioInput;
+
+    await expect(session.start({ agent: new Agent({ instructions: 'hi' }) })).rejects.toThrow(
+      'cannot start',
+    );
+
+    expect(model.activeSession.closed).toBe(true);
+    expect(session.input.audio).toBe(audioInput);
+  });
+
   it('waits for an internal close already in progress', async () => {
     const session = new AgentSession({ vad: null });
     const internals = session as unknown as AgentSessionCloseInternals;

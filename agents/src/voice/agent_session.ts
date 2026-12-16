@@ -123,7 +123,13 @@ import {
   createConversationItemAddedEvent,
   createUserStateChangedEvent,
 } from './events.js';
-import { AgentInput, AgentOutput } from './io.js';
+import {
+  AgentInput,
+  AgentOutput,
+  type AudioInput,
+  type AudioOutput,
+  type TextOutput,
+} from './io.js';
 import {
   KeytermDetector,
   type KeytermsOptions,
@@ -936,12 +942,18 @@ export class AgentSession<
     inputOptions,
     outputOptions,
     span,
+    keptIO,
   }: {
     agent: Agent;
     room?: Room;
     inputOptions?: Partial<RoomInputOptions>;
     outputOptions?: Partial<RoomOutputOptions>;
     span: Span;
+    keptIO: {
+      inputAudio: AudioInput | null;
+      outputAudio: AudioOutput | null;
+      outputTranscription: TextOutput | null;
+    };
   }): Promise<void> {
     span.setAttribute(traceTypes.ATTR_AGENT_LABEL, agent.id);
 
@@ -974,6 +986,9 @@ export class AgentSession<
       }
 
       consoleInst.acquireIo(this);
+      keptIO.inputAudio = this.input.audio;
+      keptIO.outputAudio = this.output.audio;
+      keptIO.outputTranscription = this.output.transcription;
 
       if (consoleInst.transport) {
         const transport = consoleInst.transport;
@@ -1198,6 +1213,12 @@ export class AgentSession<
 
     // retained inside the guarded start: a failure below schedules close(), which releases it
     retainTts(this.tts);
+    // A failed start restores caller-owned I/O, or console I/O once the process acquires it.
+    const keptIO = {
+      inputAudio: this.input.audio,
+      outputAudio: this.output.audio,
+      outputTranscription: this.output.transcription,
+    };
     try {
       await this._startImpl({
         agent,
@@ -1205,13 +1226,20 @@ export class AgentSession<
         inputOptions,
         outputOptions,
         span: this.sessionSpan,
+        keptIO,
       });
     } catch (error) {
       recordException(sessionStartSpan, error instanceof Error ? error : new Error(String(error)));
       sessionStartSpan.end();
       this.sessionStartContext = undefined;
       this._closeSoon({ reason: CloseReason.ERROR });
-      await this.closingTask;
+      try {
+        await this.closingTask;
+      } finally {
+        this.input.audio = keptIO.inputAudio;
+        this.output.audio = keptIO.outputAudio;
+        this.output.transcription = keptIO.outputTranscription;
+      }
       throw error;
     }
     sessionStartSpan.end();
