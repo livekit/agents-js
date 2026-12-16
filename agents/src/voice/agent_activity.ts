@@ -2013,7 +2013,14 @@ export class AgentActivity implements RecognitionHooks {
       | EOTInferenceMetrics,
   ) => {
     const speechHandle = speechHandleStorage.getStore();
-    if (speechHandle && (ev.type === 'llm_metrics' || ev.type === 'tts_metrics')) {
+    // a TTS recovery check may run in the context of the speech whose failure started it, but it
+    // produced none of that speech's audio
+    const recoveryCheck = ev.type === 'tts_metrics' && ev.recovery === true;
+    if (
+      speechHandle &&
+      !recoveryCheck &&
+      (ev.type === 'llm_metrics' || ev.type === 'tts_metrics')
+    ) {
       ev.speechId = speechHandle.id;
     }
 

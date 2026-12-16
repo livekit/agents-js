@@ -2342,6 +2342,11 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
 
       // the served request's metrics and the probe's, once each
       expect(usage(metrics)).toEqual(['fallback:5', probeUsage('primary')].sort());
+      // the probe's are marked as a recovery check, a real request's are not
+      const probe = metrics.find((m) => m.label === 'primary')!;
+      const served = metrics.find((m) => m.label === 'fallback')!;
+      expect(probe.recovery).toBe(true);
+      expect(served.recovery).toBeUndefined();
     } finally {
       await adapter.close();
     }

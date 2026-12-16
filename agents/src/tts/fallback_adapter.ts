@@ -235,11 +235,12 @@ export class FallbackAdapter extends TTS {
   }
 
   /**
-   * Every child's metrics are forwarded, a recovery probe's included: a successful probe is a
-   * real synthesis the provider bills, so usage reporting includes it.
+   * Every child's metrics are forwarded, a recovery probe's included: a probe is a real synthesis
+   * request, which the provider may bill, so reported usage includes it.
    */
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
-    this.emit('metrics_collected', metrics);
+    // marked, so consumers can tell a recovery check from speech
+    this.emit('metrics_collected', isProbeEvent() ? { ...metrics, recovery: true } : metrics);
   };
 
   /**
