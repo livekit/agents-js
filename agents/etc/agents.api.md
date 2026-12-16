@@ -4037,6 +4037,8 @@ class FallbackAdapter_3 extends TTS {
     // Warning: (ae-forgotten-export) The symbol "FallbackAdapterOptions_3" needs to be exported by the entry point index.d.ts
     constructor(opts: FallbackAdapterOptions_3);
     // @internal
+    attemptFailed(index: number, operation: 'synthesize' | 'stream'): void;
+    // @internal
     attemptSucceeded(index: number, attemptId: number): void;
     // @internal
     beginAttempt(index: number): number;
@@ -4056,13 +4058,9 @@ class FallbackAdapter_3 extends TTS {
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "model"
     get provider(): string;
     // @internal
-    recordSynthesizeFailure(index: number): void;
-    // @internal
     recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
     releaseIdleConnections(): Promise<void>;
-    // @internal
-    setUnavailable(index: number): void;
     // @internal
     startRecovery(index: number): void;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts

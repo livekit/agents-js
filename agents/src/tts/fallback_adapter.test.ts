@@ -1141,29 +1141,21 @@ describe('TTS FallbackAdapter', () => {
       expect(ended).toBe(true);
       expect(failure).toBeUndefined();
       expect(adapterErrors).toEqual([]);
-      expect(logWarn).toHaveBeenCalledWith(
+      // logged once, with what happened: an error for a streamed attempt, a warning for a
+      // chunked one; it does not claim to switch to the next instance
+      const failureLog = mode === 'stream' ? logError : logWarn;
+      expect(failureLog).toHaveBeenCalledWith(
         { tts: 'primary', error: dropped },
         mode === 'stream'
           ? 'TTS produced audio before failing; skipping fallback for this segment'
           : 'TTS produced audio before failing; skipping fallback',
       );
-      // the failure itself is logged first, as an error for a streamed attempt and a warning
-      // for a chunked one, then the partial-audio warning
-      const failureLog = mode === 'stream' ? logError : logWarn;
-      expect(failureLog).toHaveBeenCalledWith(
-        { tts: 'primary', error: dropped },
-        'TTS failed, switching to next instance',
-      );
-      const order = (spy: typeof logWarn, message: string) =>
-        spy.mock.invocationCallOrder[spy.mock.calls.findIndex((call) => call[1] === message)]!;
-      expect(order(failureLog, 'TTS failed, switching to next instance')).toBeLessThan(
-        order(
-          logWarn,
-          mode === 'stream'
-            ? 'TTS produced audio before failing; skipping fallback for this segment'
-            : 'TTS produced audio before failing; skipping fallback',
-        ),
-      );
+      for (const spy of [logWarn, logError]) {
+        expect(spy).not.toHaveBeenCalledWith(
+          expect.anything(),
+          'TTS failed, switching to next instance',
+        );
+      }
       // it failed, so the next request goes to the secondary
       expect(adapter.status[0]!.available).toBe(false);
 

@@ -517,20 +517,20 @@ export class FallbackAdapter extends TTS {
   }
 
   /**
-   * A chunked synthesis (`synthesize()`) request failed on an instance: its recovery checks use
-   * chunked synthesis until it is available again.
+   * A request's attempt on an instance failed (also after audio): it is no longer the sticky
+   * choice, a failed chunked synthesis makes its recovery checks use chunked synthesis until it
+   * is available again, and it is marked unavailable. The caller starts its recovery check (a
+   * chunked request at once, a streamed one when it ends).
    * @internal
    */
-  recordSynthesizeFailure(index: number): void {
-    this._status[index]!.synthesizeFailed = true;
+  attemptFailed(index: number, operation: 'synthesize' | 'stream'): void {
+    const status = this._status[index]!;
+    status.selectionId = 0;
+    if (operation === 'synthesize') status.synthesizeFailed = true;
+    this.setUnavailable(index);
   }
 
-  /**
-   * Marks an instance unavailable without starting its recovery check (a streamed request starts
-   * its checks when it ends).
-   * @internal
-   */
-  setUnavailable(index: number): void {
+  private setUnavailable(index: number): void {
     const status = this._status[index]!;
     // even while its check runs: a sticky success may have marked it available meanwhile
     if (status.available) {
@@ -708,7 +708,7 @@ class FallbackChunkedStream extends ChunkedStream {
         const tts = this.adapter.ttsInstances[i]!;
         const status = this.adapter.status[i]!;
         if (!status.available && !allTTSFailed) {
-          this.adapter.markUnAvailable(i);
+          this.adapter.startRecovery(i);
           continue;
         }
         const resampler = this.adapter.createResamplerForTTS(i);
@@ -799,17 +799,11 @@ class FallbackChunkedStream extends ChunkedStream {
           return;
         } catch (error) {
           if (this.abortSignal.aborted) return;
-          // a failed attempt, even after audio, is no longer the sticky choice
-          status.selectionId = 0;
-          // any failure, not only an API error (an unsupported method throws a plain one)
-          this._logger.warn(
-            { tts: tts.label, error: providerError ?? error },
-            'TTS failed, switching to next instance',
-          );
+          // any failure, not only an API error (an unsupported method throws a plain one),
+          // even after audio
+          this.adapter.attemptFailed(i, 'synthesize');
+          this.adapter.startRecovery(i);
           if (sawRawAudio) {
-            // it failed: no longer offered to the next request, and checked like any failure
-            this.adapter.recordSynthesizeFailure(i);
-            this.adapter.markUnAvailable(i);
             // another instance would replay what the caller already heard: the request ends
             // quietly with the audio it got
             this._logger.warn(
@@ -821,8 +815,10 @@ class FallbackChunkedStream extends ChunkedStream {
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
             return;
           }
-          this.adapter.recordSynthesizeFailure(i);
-          this.adapter.markUnAvailable(i);
+          this._logger.warn(
+            { tts: tts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
         } finally {
           if (this.abortSignal.aborted && audioPushed) {
             this.servedTts = tts;
@@ -914,10 +910,6 @@ class FallbackSynthesizeStream extends SynthesizeStream {
     };
     // instances this request found or made unavailable: checked when it ends, as Python does
     const pendingRecovery: number[] = [];
-    const setUnavailable = (index: number) => {
-      this.adapter.setUnavailable(index);
-      pendingRecovery.push(index);
-    };
 
     const order = this.adapter.ttsOrder();
     let reached = -1; // the last position in `order` this request reached
@@ -931,7 +923,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         let lastSegmentId: string = '';
 
         if (!status.available && !allTTSFailed) {
-          setUnavailable(i);
+          pendingRecovery.push(i);
           continue;
         }
         const tts = this.adapter.getStreamingInstance(i);
@@ -1115,20 +1107,15 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           return;
         } catch (error) {
           if (this.abortSignal.aborted) return;
-          // a failed attempt, even after audio, is no longer the sticky choice
-          status.selectionId = 0;
-          // any failure, not only an API error (an unsupported method throws a plain one); a
-          // streamed attempt's failure is logged as an error, a chunked one's as a warning
-          this._logger.error(
-            { tts: originalTts.label, error: providerError ?? error },
-            'TTS failed, switching to next instance',
-          );
+          // any failure, not only an API error (an unsupported method throws a plain one),
+          // even after audio; a streamed attempt's failure is logged as an error, a chunked
+          // one's as a warning
+          this.adapter.attemptFailed(i, 'stream');
+          pendingRecovery.push(i);
           if (this.audioPushed) {
-            // it failed: no longer offered to the next request, and checked like any failure
-            setUnavailable(i);
             // another instance would replay what the caller already heard: the stream ends
             // quietly with the audio it got, and the rest of its input is not synthesized
-            this._logger.warn(
+            this._logger.error(
               { tts: originalTts.label, error: providerError ?? error },
               'TTS produced audio before failing; skipping fallback for this segment',
             );
@@ -1139,7 +1126,10 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             await stopInput();
             return;
           }
-          setUnavailable(i);
+          this._logger.error(
+            { tts: originalTts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
         } finally {
           status.serving--;
           // closed by the caller after this instance spoke: it worked
