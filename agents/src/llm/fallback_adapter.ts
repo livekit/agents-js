@@ -286,12 +286,15 @@ class FallbackLLMStream extends LLMStream {
       extraKwargs: this.extraKwargs,
     });
 
-    // Listen for error events - child LLMs emit errors via their LLM instance, not the stream
-    let streamError: Error | undefined;
-    const errorHandler = (ev: { error: Error }) => {
-      streamError = ev.error;
-    };
-    llm.on('error', errorHandler);
+    // a reply that is closed no longer needs its request; a recovery probe outlives the reply
+    const closeOnAbort = () => stream.close();
+    if (!checkRecovery) {
+      if (this.abortController.signal.aborted) {
+        stream.close();
+      } else {
+        this.abortController.signal.addEventListener('abort', closeOnAbort, { once: true });
+      }
+    }
 
     try {
       let shouldSetCurrent = !checkRecovery;
@@ -303,9 +306,10 @@ class FallbackLLMStream extends LLMStream {
         yield chunk;
       }
 
-      // If an error was emitted but not thrown through iteration, throw it now
-      if (streamError) {
-        throw streamError;
+      // A failed child stream just ends, so ask it whether it failed. Listening for `error` on
+      // the LLM instead would also catch another request's failure on the same instance.
+      if (stream.error) {
+        throw stream.error;
       }
     } catch (error) {
       if (error instanceof APIError) {
@@ -335,7 +339,7 @@ class FallbackLLMStream extends LLMStream {
       }
       throw error;
     } finally {
-      llm.off('error', errorHandler);
+      this.abortController.signal.removeEventListener('abort', closeOnAbort);
     }
   }
 
@@ -387,6 +391,7 @@ class FallbackLLMStream extends LLMStream {
     }
 
     for (let i = 0; i < this.adapter.llms.length; i++) {
+      if (this.abortController.signal.aborted) return;
       const llm = this.adapter.llms[i]!;
       const status = this.adapter._status[i]!;
 
@@ -432,6 +437,9 @@ class FallbackLLMStream extends LLMStream {
           this.recordServed(llm, i);
           return;
         } catch (error) {
+          // a closed reply's request failing is not the provider's failure
+          if (this.abortController.signal.aborted) return;
+
           // Mark as unavailable if it was available before
           if (status.available) {
             status.available = false;
