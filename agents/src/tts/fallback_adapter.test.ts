@@ -2086,6 +2086,37 @@ describe('TTS FallbackAdapter sticky routing', () => {
       },
     );
 
+    it.each([false, true])(
+      'moves the next reply away from an instance that failed after audio (sticky: %s)',
+      async (sticky) => {
+        // the primary speaks the opening of every reply and then drops; the backup is healthy
+        const primary = new ScriptedTTS('primary', [], 'partial');
+        const fallback = new ScriptedTTS('fallback', []);
+        const adapter = new FallbackAdapter({
+          ttsInstances: [primary, fallback],
+          ...NO_RETRY,
+          sticky,
+        });
+        const events = recordAvailability(adapter);
+        try {
+          const first = await collect(request(adapter, streamed));
+          expect(servedBy(first.frames, primary, fallback)).toBe('primary');
+          expect(first.error).toBeInstanceOf(APIConnectionError);
+          expect(adapter.status[0]!.available).toBe(false);
+          await waitForRecovery(adapter);
+
+          // the next replies go to the backup instead of being cut short again
+          for (let i = 0; i < 2; i++) {
+            expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
+            await waitForRecovery(adapter);
+          }
+          expect(events.filter(([n]) => n === 'primary')).toEqual([['primary', false]]);
+        } finally {
+          await adapter.close();
+        }
+      },
+    );
+
     it('with sticky, a failure after partial audio clears the selection', async () => {
       const primary = new ScriptedTTS('primary', ['down', 'ok']);
       const fallback = new ScriptedTTS('fallback', ['ok', 'partial']);
@@ -2098,12 +2129,12 @@ describe('TTS FallbackAdapter sticky routing', () => {
         expect(adapter.status[0]!.available).toBe(true);
 
         // the caller already heard the fallback, so the request ends with its partial audio
-        // and an error rather than switching voices mid-reply; the fallback is no longer the
-        // sticky choice. (Node leaves an instance that failed after audio marked available.)
+        // and an error rather than switching voices mid-reply; the fallback is marked
+        // unavailable and is no longer the sticky choice
         const { frames, error } = await collect(request(adapter, streamed));
         expect(servedBy(frames, ...instances)).toBe('fallback');
         expect(error).toBeInstanceOf(APIConnectionError);
-        expect(adapter.status[1]!.available).toBe(true);
+        expect(adapter.status[1]!.available).toBe(false);
         expect(adapter.status[1]!.selectionId).toBe(0);
 
         expect(adapter.model).toBe('primary');
@@ -2909,6 +2940,47 @@ describe('TTS FallbackAdapter recovery backoff', () => {
     } finally {
       await adapter.close();
     }
+  });
+
+  it('closing stops a stalled check of a non-streaming instance at once', async () => {
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimer = vi.spyOn(globalThis, 'clearTimeout');
+    // a non-streaming instance whose synthesis never settles and ignores its abort signal
+    class StalledChunk extends ChunkedStream {
+      label = 'stalled.ChunkedStream';
+      protected run(): Promise<void> {
+        return new Promise(() => {});
+      }
+    }
+    class StalledTTS extends TTS {
+      label = 'stalled';
+      constructor() {
+        super(SAMPLE_RATE, 1, { streaming: false });
+      }
+      synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
+        return new StalledChunk(text, this, connOptions, abortSignal);
+      }
+      stream(): SynthesizeStream {
+        throw new Error('not streaming');
+      }
+    }
+    const adapter = new FallbackAdapter({ ttsInstances: [new StalledTTS()], ...NO_RETRY });
+    adapter.markUnAvailable(0);
+    const check = adapter.status[0]!.recoveringTask!;
+    await delay(10);
+    expect(check.done).toBe(false);
+    // the check's 10 s deadline
+    const deadlineCall = setTimer.mock.calls.findIndex(([, ms]) => ms === 10_000);
+    expect(deadlineCall).toBeGreaterThanOrEqual(0);
+    const deadline = setTimer.mock.results[deadlineCall]!.value;
+
+    const started = Date.now();
+    await adapter.close();
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(check.done).toBe(true);
+    expect(adapter.status[0]!.recoveringTask).toBeNull();
+    // its deadline is cleared with it
+    expect(clearTimer).toHaveBeenCalledWith(deadline);
   });
 
   it('starts no recovery check once closed', async () => {

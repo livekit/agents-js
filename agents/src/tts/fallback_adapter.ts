@@ -55,10 +55,11 @@ export interface FallbackAdapterOptions {
    * Base delay in milliseconds of the backoff between recovery checks of an unavailable TTS
    * instance. Defaults to 1000.
    *
-   * Recovery checks are only started by requests: when a request fails on an instance, or skips
-   * it because it is unavailable (with `sticky`, also when a request ends before reaching it),
-   * the adapter sends that instance a short test synthesis in the background to see whether it
-   * has recovered. An idle adapter sends none. The first check after a failure runs at once.
+   * Recovery checks are started by requests: when a request fails on an instance, or skips it
+   * because it is unavailable (with `sticky`, also when a request ends before reaching it), the
+   * adapter sends that instance a short test synthesis in the background to see whether it has
+   * recovered. That includes the attempts an outer adapter's recovery check makes through this
+   * adapter when it is nested. An idle adapter sends none. The first check after a failure runs at once.
    * After the n-th failed check in a row, a request may start the next check only once a backoff
    * window has passed: `recoveryDelayMs` doubled for each failed check after the first (1, 2,
    * 4, 8, ... times `recoveryDelayMs`), capped at `maxRecoveryDelayMs`, with equal jitter (a
@@ -396,12 +397,13 @@ export class FallbackAdapter extends TTS {
           if (tts.capabilities.streaming) {
             const stream = tts.stream({ connOptions });
             testStream = stream;
-            controller.signal.addEventListener('abort', closeTestStream, { once: true });
             stream.pushText(text);
             stream.endInput();
           } else {
             testStream = tts.synthesize(text, connOptions, controller.signal);
           }
+          // closing the adapter ends the check's stream, whichever kind, even one stuck waiting
+          controller.signal.addEventListener('abort', closeTestStream, { once: true });
           // a provider can connect and then never answer; give up (a later request may check again)
           deadline = setTimeout(() => {
             timedOut = true;
@@ -752,6 +754,8 @@ class FallbackChunkedStream extends ChunkedStream {
           // a failed attempt, even after audio, is no longer the sticky choice
           status.selectionId = 0;
           if (sawRawAudio) {
+            // it failed: no longer offered to the next request, and checked like any failure
+            this.adapter.markUnAvailable(i);
             this._logger.error(
               { tts: tts.label, error: providerError ?? error },
               'TTS failed after audio pushed, cannot fallback mid-utterance',
@@ -1059,6 +1063,8 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           // a failed attempt, even after audio, is no longer the sticky choice
           status.selectionId = 0;
           if (this.audioPushed) {
+            // it failed: no longer offered to the next request, and checked like any failure
+            this.adapter.markUnAvailable(i);
             this._logger.error(
               { tts: originalTts.label, error: providerError ?? error },
               'TTS failed after audio pushed, cannot fallback mid-utterance',
