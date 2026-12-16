@@ -4041,7 +4041,7 @@ class FallbackAdapter_3 extends TTS {
     // @internal
     beginAttempt(index: number): number;
     // @internal
-    checkUnreached(order: number[], reached: number, operation: 'synthesize' | 'stream'): void;
+    checkUnreached(order: number[], reached: number): void;
     close(): Promise<void>;
     // @internal
     createResamplerForTTS(index: number): AudioResampler | null;
@@ -4049,12 +4049,14 @@ class FallbackAdapter_3 extends TTS {
     getStreamingInstance(index: number): TTS;
     // (undocumented)
     label: string;
-    markUnAvailable(index: number, operation?: 'synthesize' | 'stream'): void;
+    markUnAvailable(index: number): void;
     readonly maxRecoveryDelayMs: number;
     readonly maxRetryPerTTS: number;
     get model(): string;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "model"
     get provider(): string;
+    // @internal
+    recordSynthesizeFailure(index: number): void;
     // @internal
     recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
@@ -4062,7 +4064,7 @@ class FallbackAdapter_3 extends TTS {
     // @internal
     setUnavailable(index: number): void;
     // @internal
-    startRecovery(index: number, operation?: 'synthesize' | 'stream'): void;
+    startRecovery(index: number): void;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
     readonly sticky: boolean;

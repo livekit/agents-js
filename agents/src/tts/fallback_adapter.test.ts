@@ -3530,6 +3530,35 @@ describe('TTS FallbackAdapter recovery check details', () => {
     }
   });
 
+  it('keeps checking the way an instance failed when other requests trigger the check', async () => {
+    // announcements use synthesize() and replies stream(); the provider's HTTP synthesis is down
+    // while its websocket stream works
+    const primary = new SplitTTS(
+      'primary',
+      () => true,
+      () => false,
+    );
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(adapter.status[0]!.available).toBe(false);
+
+      // a reply skips the primary and starts its check: still with synthesize(), which failed
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await vi.waitFor(() => expect(primary.synthesizeCalls).toBe(3));
+      await waitForRecovery(adapter);
+      expect(primary.streamCalls).toBe(0);
+      expect(adapter.status[0]!.available).toBe(false);
+
+      // so the next announcement is not sent to the broken endpoint
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it('does not count a check whose stream fails after its end marker as recovered', async () => {
     // audio, then the end-of-stream marker, then the provider fails
     class LateFailureTTS extends ScriptedTTS {

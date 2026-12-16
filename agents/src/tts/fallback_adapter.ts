@@ -41,6 +41,11 @@ interface TTSStatus {
   nextCheckAt: number;
   /** Counts restorations: a check started before the latest one has no say in the backoff. */
   recoveryGeneration: number;
+  /**
+   * Whether a chunked synthesis (`synthesize()`) request has failed on the instance since it was
+   * last available: its recovery checks then use chunked synthesis.
+   */
+  synthesizeFailed: boolean;
 }
 
 /**
@@ -59,10 +64,11 @@ export interface FallbackAdapterOptions {
    * because it is unavailable (with `sticky`, also when a request ends before reaching it), the
    * adapter sends that instance a short test synthesis in the background to see whether it has
    * recovered. That includes the attempts an outer adapter's recovery check makes through this
-   * adapter when it is nested. An idle adapter sends none. A check repeats the kind of request
-   * that found the instance failing, chunked (`synthesize()`) or streamed (`stream()`), since a
-   * provider's two paths can fail independently; a TTS that only streams is always checked
-   * through its stream.
+   * adapter when it is nested. An idle adapter sends none. Since a provider's chunked and
+   * streamed synthesis can fail independently, a check uses chunked synthesis (`synthesize()`)
+   * once a chunked request has failed on the instance since it became unavailable (unless it
+   * cannot do chunked synthesis), and otherwise its stream if it streams, whichever request
+   * starts the check.
    *
    * The first check after a failure runs at once. After the n-th failed check in a row, a
    * request may start the next check only once a backoff window has passed: `recoveryDelayMs`
@@ -103,9 +109,6 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 };
 
 const FORWARD_POLL_MS = 10;
-
-/** The kind of request a recovery check repeats: the one that found the instance failing. */
-type RecoveryOperation = 'synthesize' | 'stream';
 
 /** A recovery check is abandoned after this long without a complete answer. */
 const RECOVERY_CHECK_TIMEOUT_MS = 10_000;
@@ -266,6 +269,7 @@ export class FallbackAdapter extends TTS {
       failedChecks: 0,
       nextCheckAt: 0,
       recoveryGeneration: 0,
+      synthesizeFailed: false,
     }));
     this.setupEventForwarding();
   }
@@ -369,6 +373,7 @@ export class FallbackAdapter extends TTS {
     status.failedChecks = 0;
     status.nextCheckAt = 0;
     status.recoveryGeneration++;
+    status.synthesizeFailed = false;
     if (!status.available) {
       status.available = true;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
@@ -390,7 +395,7 @@ export class FallbackAdapter extends TTS {
   }
 
   /** Starts a recovery check of an unavailable instance unless one runs or its backoff holds. */
-  private tryRecovery(index: number, operation: RecoveryOperation): void {
+  private tryRecovery(index: number): void {
     const status = this._status[index]!;
     const tts = this.ttsInstances[index]!;
     if (this._closed) return;
@@ -412,12 +417,12 @@ export class FallbackAdapter extends TTS {
             timeoutMs: RECOVERY_CHECK_TIMEOUT_MS,
             retryIntervalMs: 1000,
           };
-          // Check the way the request that failed used it: a provider's chunked and streamed
-          // synthesis can fail independently (separate endpoints). A TTS that only streams is
-          // always checked through its stream; one that does not stream was streamed through a
-          // StreamAdapter, which synthesizes in chunks.
+          // A provider's chunked and streamed synthesis can fail independently (separate
+          // endpoints): once a synthesize() request has failed on the instance, its checks use
+          // chunked synthesis until it recovers, whichever request starts them. Otherwise it is
+          // checked through its stream if it streams (always, if it cannot synthesize at all).
           const useStream =
-            tts.capabilities.streaming && (operation === 'stream' || !tts._supportsSynthesize);
+            tts.capabilities.streaming && !(status.synthesizeFailed && tts._supportsSynthesize);
           if (useStream) {
             const stream = tts.stream({ connOptions });
             testStream = stream;
@@ -495,20 +500,26 @@ export class FallbackAdapter extends TTS {
    * backoff applies.
    * @internal
    */
-  checkUnreached(order: number[], reached: number, operation: 'synthesize' | 'stream'): void {
+  checkUnreached(order: number[], reached: number): void {
     if (!this.sticky) return;
     for (const i of order.slice(reached + 1)) {
-      if (!this._status[i]!.available) this.tryRecovery(i, operation);
+      if (!this._status[i]!.available) this.tryRecovery(i);
     }
   }
 
-  /**
-   * Marks an instance unavailable and starts its recovery check, with the kind of request that
-   * found it failing (by default its stream if it streams, else chunked synthesis).
-   */
-  markUnAvailable(index: number, operation?: 'synthesize' | 'stream'): void {
+  /** Marks an instance unavailable and starts its recovery check. */
+  markUnAvailable(index: number): void {
     this.setUnavailable(index);
-    this.startRecovery(index, operation);
+    this.startRecovery(index);
+  }
+
+  /**
+   * A chunked synthesis (`synthesize()`) request failed on an instance: its recovery checks use
+   * chunked synthesis until it is available again.
+   * @internal
+   */
+  recordSynthesizeFailure(index: number): void {
+    this._status[index]!.synthesizeFailed = true;
   }
 
   /**
@@ -529,9 +540,8 @@ export class FallbackAdapter extends TTS {
    * Starts a recovery check of an unavailable instance, unless one runs or its backoff holds.
    * @internal
    */
-  startRecovery(index: number, operation?: 'synthesize' | 'stream'): void {
-    const tts = this.ttsInstances[index]!;
-    this.tryRecovery(index, operation ?? (tts.capabilities.streaming ? 'stream' : 'synthesize'));
+  startRecovery(index: number): void {
+    this.tryRecovery(index);
   }
 
   /** Chunked synthesis works if any instance can do it. @internal */
@@ -697,7 +707,7 @@ class FallbackChunkedStream extends ChunkedStream {
         const tts = this.adapter.ttsInstances[i]!;
         const status = this.adapter.status[i]!;
         if (!status.available && !allTTSFailed) {
-          this.adapter.markUnAvailable(i, 'synthesize');
+          this.adapter.markUnAvailable(i);
           continue;
         }
         const resampler = this.adapter.createResamplerForTTS(i);
@@ -799,7 +809,8 @@ class FallbackChunkedStream extends ChunkedStream {
           );
           if (sawRawAudio) {
             // it failed: no longer offered to the next request, and checked like any failure
-            this.adapter.markUnAvailable(i, 'synthesize');
+            this.adapter.recordSynthesizeFailure(i);
+            this.adapter.markUnAvailable(i);
             // another instance would replay what the caller already heard: the request ends
             // quietly with the audio it got
             this._logger.warn(
@@ -811,7 +822,8 @@ class FallbackChunkedStream extends ChunkedStream {
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
             return;
           }
-          this.adapter.markUnAvailable(i, 'synthesize');
+          this.adapter.recordSynthesizeFailure(i);
+          this.adapter.markUnAvailable(i);
         } finally {
           if (this.abortSignal.aborted && audioPushed) {
             this.servedTts = tts;
@@ -830,7 +842,7 @@ class FallbackChunkedStream extends ChunkedStream {
         message: `all TTS instances failed (${labels})`,
       });
     } finally {
-      this.adapter.checkUnreached(order, reached, 'synthesize');
+      this.adapter.checkUnreached(order, reached);
     }
   }
 }
@@ -1164,8 +1176,8 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         message: `all TTS instances failed (${labels})`,
       });
     } finally {
-      for (const index of pendingRecovery) this.adapter.startRecovery(index, 'stream');
-      this.adapter.checkUnreached(order, reached, 'stream');
+      for (const index of pendingRecovery) this.adapter.startRecovery(index);
+      this.adapter.checkUnreached(order, reached);
     }
   }
 
