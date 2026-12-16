@@ -654,7 +654,7 @@ class FallbackChunkedStream extends ChunkedStream {
     let lastRequestId: string = '';
     let lastSegmentId: string = '';
     if (allTTSFailed) {
-      this._logger.warn('all fallback TTS instances failed, retrying from first');
+      this._logger.error('all fallback TTS instances failed, retrying from first');
     }
     const order = this.adapter.ttsOrder();
     let reached = -1; // the last position in `order` this request reached
@@ -845,7 +845,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
     this.audioPushed = false;
     const allTTSFailed = this.adapter.status.every((s) => !s.available);
     if (allTTSFailed) {
-      this._logger.warn('all fallback TTS instances failed, retrying from first');
+      this._logger.error('all fallback TTS instances failed, retrying from first');
     }
     let textReceived = false;
     let inputEnded = false;

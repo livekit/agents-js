@@ -1149,10 +1149,21 @@ describe('TTS FallbackAdapter', () => {
           : 'TTS produced audio before failing; skipping fallback',
       );
       // the failure itself is logged first, as an error for a streamed attempt and a warning
-      // for a chunked one
-      expect(mode === 'stream' ? logError : logWarn).toHaveBeenCalledWith(
+      // for a chunked one, then the partial-audio warning
+      const failureLog = mode === 'stream' ? logError : logWarn;
+      expect(failureLog).toHaveBeenCalledWith(
         { tts: 'primary', error: dropped },
         'TTS failed, switching to next instance',
+      );
+      const order = (spy: typeof logWarn, message: string) =>
+        spy.mock.invocationCallOrder[spy.mock.calls.findIndex((call) => call[1] === message)]!;
+      expect(order(failureLog, 'TTS failed, switching to next instance')).toBeLessThan(
+        order(
+          logWarn,
+          mode === 'stream'
+            ? 'TTS produced audio before failing; skipping fallback for this segment'
+            : 'TTS produced audio before failing; skipping fallback',
+        ),
       );
       // it failed, so the next request goes to the secondary
       expect(adapter.status[0]!.available).toBe(false);
@@ -3298,34 +3309,38 @@ describe('TTS FallbackAdapter outer retries', () => {
     initializeLogger({ pretty: false, level: 'silent' });
   });
 
-  /** The first stream fails after reading one token; later ones record all their input. */
-  class FirstFailsTTS extends TTS {
-    label = 'first-fails';
-    streams = 0;
-    received: string[][] = [];
+  /**
+   * A TTS whose first `failures` user attempts fail after reading one token; every attempt
+   * records the text it got. Recovery checks (which send the check sentence) always succeed.
+   */
+  class FailingAttemptsTTS extends TTS {
+    label = 'failing-attempts';
+    /** The text each user attempt received, in order (recovery checks left out). */
+    attempts: string[][] = [];
     failed = new Future();
-    constructor() {
+    constructor(private readonly failures: number) {
       super(SAMPLE_RATE, 1, { streaming: true });
     }
     synthesize(): ChunkedStream {
       throw new Error('not used');
     }
     stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream {
-      const index = this.streams++;
-      const { failed, received } = this;
+      const { attempts, failed, failures } = this;
       class Attempt extends SynthesizeStream {
-        label = 'first-fails.stream';
+        label = 'failing-attempts.stream';
         protected async run(): Promise<void> {
           const texts: string[] = [];
+          let check = false;
           for await (const input of this.input) {
             if (typeof input !== 'string') continue;
+            if (texts.length === 0 && input === PROBE_TEXT) check = true;
+            if (!check && texts.length === 0) attempts.push(texts);
             texts.push(input);
-            if (index === 0) {
+            if (!check && attempts.length <= failures) {
               failed.resolve();
               throw new APIConnectionError({ message: 'down' });
             }
           }
-          received.push(texts);
           this.queue.put({
             requestId: 'req',
             segmentId: 'seg',
@@ -3338,8 +3353,11 @@ describe('TTS FallbackAdapter outer retries', () => {
     }
   }
 
+  const buffered = (stream: SynthesizeStream) =>
+    (stream as unknown as { tokenBuffer: unknown[] }).tokenBuffer.length;
+
   it('gives a retried request the text pushed while it waited to retry', async () => {
-    const provider = new FirstFailsTTS();
+    const provider = new FailingAttemptsTTS(1);
     const adapter = new FallbackAdapter({ ttsInstances: [provider], ...NO_RETRY });
     // the caller's request retries once
     const stream = adapter.stream({
@@ -3360,8 +3378,35 @@ describe('TTS FallbackAdapter outer retries', () => {
       }
       expect(frames).toBe(1);
       expect(stream.error).toBeUndefined();
-      // the retry got the whole text
-      expect(provider.received.map((texts) => texts.join(''))).toContain('hello world');
+      // the first attempt got "hello ", the retry exactly the whole text
+      expect(provider.attempts).toEqual([['hello '], ['hello ', 'world']]);
+    } finally {
+      stream.close();
+      await adapter.close();
+    }
+  });
+
+  it('ends the input once the retries are exhausted', async () => {
+    const provider = new FailingAttemptsTTS(Infinity);
+    const adapter = new FallbackAdapter({ ttsInstances: [provider], ...NO_RETRY });
+    const stream = adapter.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 100, timeoutMs: 5000 },
+    });
+    try {
+      stream.pushText('hello '); // input left open
+      for await (const event of stream) {
+        if (event === SynthesizeStream.END_OF_STREAM) break;
+      }
+      // both attempts failed with the replayed text, and the request failed
+      expect(provider.attempts).toEqual([['hello '], ['hello ']]);
+      expect(stream.error).toBeInstanceOf(APIConnectionError);
+
+      // the stream is complete: its input has ended, so further text is not taken in
+      const before = buffered(stream);
+      stream.pushText('more text.');
+      await delay(20);
+      expect(buffered(stream)).toBe(before);
+      expect(provider.attempts).toHaveLength(2);
     } finally {
       stream.close();
       await adapter.close();
