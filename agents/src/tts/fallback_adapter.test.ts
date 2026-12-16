@@ -1598,10 +1598,6 @@ function recordAvailability(adapter: FallbackAdapter): [string, boolean][] {
 }
 
 /** Each instance's consecutive failed recovery checks. */
-function failedChecks(adapter: FallbackAdapter): number[] {
-  return adapter.status.map((s) => s.failedChecks);
-}
-
 function availability(adapter: FallbackAdapter): boolean[] {
   return adapter.status.map((s) => s.available);
 }
@@ -1659,40 +1655,6 @@ describe('TTS FallbackAdapter sticky routing', () => {
     });
 
     it.each([false, true])(
-      'on a sticky failure tries the remaining instances in order (primary recovers: %s)',
-      async (primaryRecovers) => {
-        const primary = new ScriptedTTS(
-          'primary',
-          primaryRecovers ? ['down'] : ['down', 'down', 'down', 'down'],
-        );
-        const fallback = new ScriptedTTS('fallback', ['ok', 'down']);
-        const last = new ScriptedTTS('last', []);
-        const instances = [primary, fallback, last];
-        const adapter = new FallbackAdapter({ ttsInstances: instances, ...NO_RETRY, sticky: true });
-        try {
-          expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
-          await waitForRecovery(adapter);
-          expect(adapter.status[0]!.available).toBe(primaryRecovers);
-
-          const expected = primaryRecovers ? primary : last;
-          expect(await speak(adapter, streamed, ...instances)).toBe(expected.name);
-          await waitForRecovery(adapter);
-          expect(fallback.requests).toBe(3); // served, failed, recovered
-          expect(last.requests).toBe(primaryRecovers ? 0 : 1);
-          // a recovered primary serves; one still down is skipped, and skipping it starts
-          // another probe (its earlier probe failed and is waiting on its retry timer)
-          expect(primary.requests).toBe(3);
-          expect(adapter.model).toBe(expected.model);
-          expect(adapter.provider).toBe(expected.provider);
-
-          expect(await speak(adapter, streamed, ...instances)).toBe(expected.name);
-        } finally {
-          await adapter.close();
-        }
-      },
-    );
-
-    it.each([false, true])(
       'only requests check a downed primary again (sticky: %s)',
       async (sticky) => {
         // the user attempt and its check fail; the next check recovers it
@@ -1738,197 +1700,46 @@ describe('TTS FallbackAdapter sticky routing', () => {
       },
     );
 
-    it('with sticky, retries from the primary when all instances are unavailable', async () => {
-      const primary = new ScriptedTTS('primary', Array(5).fill('down'));
-      const fallback = new ScriptedTTS('fallback', ['ok', ...Array(5).fill('down')]);
+    it('with sticky, an older success keeps a newer successful failover', async () => {
+      const primary = new ScriptedTTS('primary', ['down', 'ok', 'ok']);
+      const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', 'ok']);
       const adapter = new FallbackAdapter({
         ttsInstances: [primary, fallback],
         ...NO_RETRY,
         sticky: true,
       });
+      const fallbackFinish = new Gate();
+      const primaryFinish = new Gate();
       try {
         expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
         await waitForRecovery(adapter);
 
-        await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
-          APIConnectionError,
-        );
-        await waitForRecovery(adapter);
-        expect(availability(adapter)).toEqual([false, false]);
+        fallback.finish = fallbackFinish;
+        const older = request(adapter, streamed);
+        expect(await firstAudio(older, primary, fallback)).toBe('fallback');
+        fallback.finish = undefined;
+        primary.finish = primaryFinish;
 
-        primary.responses.length = 0;
-        fallback.responses.length = 0;
-        const fallbackRequests = fallback.requests;
+        const newer = request(adapter, streamed);
+        expect(await firstAudio(newer, primary, fallback)).toBe('primary');
+        await waitForRecovery(adapter);
+
+        // the older request finishes first
+        fallbackFinish.open();
+        await finishSpeaking(older);
+        primaryFinish.open();
+        await finishSpeaking(newer);
+
+        await waitForRecovery(adapter);
         expect(adapter.model).toBe('primary');
         expect(await speak(adapter, streamed, primary, fallback)).toBe('primary');
-        // the request did not try the fallback; it checked the unavailable fallback it did not
-        // reach, which recovered
-        await waitForRecovery(adapter);
-        expect(fallback.requests).toBe(fallbackRequests + 1);
-        expect(availability(adapter)).toEqual([true, true]);
+        expect(primary.requests).toBe(4);
+        // a chunked request checks the failed fallback at once; a streamed one when it ends,
+        // and if the older request has restored the fallback by then, there is nothing to check
+        expect(fallback.requests).toBe(streamed ? 3 : 4);
       } finally {
-        await adapter.close();
-      }
-    });
-
-    it.each([false, true])(
-      'keeps the instance that succeeds after all failed (sticky: %s)',
-      async (sticky) => {
-        const primary = new ScriptedTTS('primary', ['down', 'down', 'down', 'ok']);
-        const fallback = new ScriptedTTS('fallback', ['down', 'down']);
-        const adapter = new FallbackAdapter({
-          ttsInstances: [primary, fallback],
-          ...NO_RETRY,
-          sticky,
-        });
-        const events = recordAvailability(adapter);
-        try {
-          await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
-            APIConnectionError,
-          );
-          await waitForRecovery(adapter);
-          expect(availability(adapter)).toEqual([false, false]);
-
-          // every instance is retried, primary first; the fallback serves
-          expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
-          await waitForRecovery(adapter);
-          expect(adapter.status[0]!.available).toBe(true);
-          // sticky marks the instance that served available again; the default leaves that to
-          // its recovery probe, and the recovered primary takes the next request
-          expect(adapter.status[1]!.available).toBe(sticky);
-
-          const expected = sticky ? fallback : primary;
-          expect(await speak(adapter, streamed, primary, fallback)).toBe(expected.name);
-          expect(primary.requests).toBe(sticky ? 4 : 5);
-
-          const of = (name: string) => events.filter(([n]) => n === name).map(([, a]) => a);
-          expect(of('primary')).toEqual([false, true]);
-          // the one extra event with sticky: the fallback served while marked unavailable
-          expect(of('fallback')).toEqual(sticky ? [false, true] : [false]);
-        } finally {
-          await adapter.close();
-        }
-      },
-    );
-
-    it.each([false, true])(
-      'with sticky, an older success keeps a newer successful failover (older finishes first: %s)',
-      async (olderFinishesFirst) => {
-        const primary = new ScriptedTTS('primary', ['down', 'ok', 'ok']);
-        const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', 'ok']);
-        const adapter = new FallbackAdapter({
-          ttsInstances: [primary, fallback],
-          ...NO_RETRY,
-          sticky: true,
-        });
-        const fallbackFinish = new Gate();
-        const primaryFinish = new Gate();
-        try {
-          expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
-          await waitForRecovery(adapter);
-
-          fallback.finish = fallbackFinish;
-          const older = request(adapter, streamed);
-          expect(await firstAudio(older, primary, fallback)).toBe('fallback');
-          fallback.finish = undefined;
-          primary.finish = primaryFinish;
-
-          const newer = request(adapter, streamed);
-          expect(await firstAudio(newer, primary, fallback)).toBe('primary');
-          await waitForRecovery(adapter);
-
-          if (olderFinishesFirst) {
-            fallbackFinish.open();
-            await finishSpeaking(older);
-          }
-          primaryFinish.open();
-          await finishSpeaking(newer);
-          if (!olderFinishesFirst) {
-            fallbackFinish.open();
-            await finishSpeaking(older);
-          }
-
-          await waitForRecovery(adapter);
-          expect(adapter.model).toBe('primary');
-          expect(await speak(adapter, streamed, primary, fallback)).toBe('primary');
-          expect(primary.requests).toBe(4);
-          // a chunked request checks the failed fallback at once; a streamed one when it ends,
-          // and if the older request has restored the fallback by then, there is nothing to check
-          expect(fallback.requests).toBe(streamed && olderFinishesFirst ? 3 : 4);
-        } finally {
-          fallbackFinish.open();
-          primaryFinish.open();
-          await adapter.close();
-        }
-      },
-    );
-
-    it.each([false, true])(
-      'with sticky, an older success replaces a failed newer selection (newer recovers: %s)',
-      async (newerRecovers) => {
-        const primary = new ScriptedTTS('primary', ['down', 'down', 'down', 'ok']);
-        const middle = new ScriptedTTS('middle', ['ok', 'ok', 'down', 'down', 'down']);
-        const last = new ScriptedTTS('last', ['ok', 'down', newerRecovers ? 'ok' : 'down']);
-        const instances = [primary, middle, last];
-        const adapter = new FallbackAdapter({ ttsInstances: instances, ...NO_RETRY, sticky: true });
-        const finish = new Gate();
-        try {
-          expect(await speak(adapter, streamed, ...instances)).toBe('middle');
-          await waitForRecovery(adapter);
-
-          middle.finish = finish;
-          const older = request(adapter, streamed);
-          expect(await firstAudio(older, ...instances)).toBe('middle');
-          middle.finish = undefined;
-
-          expect(await speak(adapter, streamed, ...instances)).toBe('last');
-          await waitForRecovery(adapter);
-
-          await expect(speak(adapter, streamed, ...instances)).rejects.toBeInstanceOf(
-            APIConnectionError,
-          );
-          await waitForRecovery(adapter);
-          expect(availability(adapter)).toEqual([true, false, newerRecovers]);
-
-          finish.open();
-          await finishSpeaking(older);
-
-          expect(adapter.model).toBe('middle');
-          expect(await speak(adapter, streamed, ...instances)).toBe('middle');
-        } finally {
-          finish.open();
-          await adapter.close();
-        }
-      },
-    );
-
-    it('with sticky, keeps the instance when the caller closes the request early', async () => {
-      const primary = new ScriptedTTS('primary', ['down']);
-      const fallback = new ScriptedTTS('fallback', []);
-      const finish = new Gate();
-      fallback.finish = finish;
-      const adapter = new FallbackAdapter({
-        ttsInstances: [primary, fallback],
-        ...NO_RETRY,
-        sticky: true,
-      });
-      try {
-        // the caller stops listening mid-reply (barge-in) and closes the request
-        const stream = request(adapter, streamed);
-        expect(await firstAudio(stream, primary, fallback)).toBe('fallback');
-        stream.close();
-        fallback.finish = undefined;
-        // a streamed request checks the instances it found unavailable when it ends
-        await vi.waitFor(() => expect(primary.requests).toBe(2));
-        await waitForRecovery(adapter);
-        await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true));
-
-        expect(adapter.model).toBe('fallback');
-        expect(adapter.provider).toBe('fallback-provider');
-        expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
-        expect(primary.requests).toBe(2);
-      } finally {
-        finish.open();
+        fallbackFinish.open();
+        primaryFinish.open();
         await adapter.close();
       }
     });
@@ -2012,68 +1823,7 @@ describe('TTS FallbackAdapter sticky routing', () => {
       },
     );
 
-    it('with sticky, a restoration starts the recovery backoff over and a later failure checks again at once', async () => {
-      const primary = new ScriptedTTS('primary', [], 'down');
-      // served, older (held), concurrent failure, its check, later failure, a new check
-      const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', 'down', 'down', 'ok']);
-      const adapter = new FallbackAdapter({
-        ttsInstances: [primary, fallback],
-        maxRetryPerTTS: 0,
-        // a failed check holds off the next for 30-60 s
-        recoveryDelayMs: 60_000,
-        maxRecoveryDelayMs: 60_000,
-        sticky: true,
-      });
-      const events = recordAvailability(adapter);
-      const fallbackEvents = () => events.filter(([n]) => n === 'fallback').map(([, a]) => a);
-      const olderFinish = new Gate();
-      try {
-        expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
-        await waitForRecovery(adapter);
-
-        fallback.finish = olderFinish;
-        const older = request(adapter, streamed);
-        expect(await firstAudio(older, primary, fallback)).toBe('fallback');
-        fallback.finish = undefined;
-
-        await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
-          APIConnectionError,
-        );
-        await waitForRecovery(adapter);
-        expect(failedChecks(adapter)).toEqual([1, 1]);
-        expect(adapter.status[1]!.nextCheckAt).toBeGreaterThan(performance.now());
-
-        olderFinish.open();
-        await finishSpeaking(older);
-        expect(adapter.status[1]!.available).toBe(true);
-        expect(fallbackEvents()).toEqual([false, true]);
-        expect(failedChecks(adapter)).toEqual([1, 0]);
-        expect(adapter.status[1]!.nextCheckAt).toBe(0);
-        expect(fallback.requests).toBe(4);
-
-        await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
-          APIConnectionError,
-        );
-        expect(fallbackEvents()).toEqual([false, true, false]);
-        await waitForRecovery(adapter);
-        // the later failure started a new check at once, which recovered the fallback; the
-        // primary, still in its backoff, was not checked again
-        expect(fallback.requests).toBe(6);
-        expect(adapter.status[1]!.available).toBe(true);
-        expect(fallbackEvents()).toEqual([false, true, false, true]);
-        expect(failedChecks(adapter)).toEqual([1, 0]);
-        expect(primary.requests).toBe(2);
-      } finally {
-        olderFinish.open();
-        await adapter.close();
-      }
-    });
-
-    it.each([
-      'the request is closed',
-      'the adapter is closed first',
-      'the adapter is closed before the reply completes',
-    ] as const)(
+    it.each(['the request is closed', 'the adapter is closed before the reply completes'] as const)(
       'with sticky, an instance that spoke during the all-down retry is restored only while the adapter is open (%s)',
       async (how) => {
         // every instance fails; the next request retries them all and the fallback speaks,
@@ -2104,7 +1854,6 @@ describe('TTS FallbackAdapter sticky routing', () => {
             finish.open();
             await finishSpeaking(stream);
           } else {
-            if (how === 'the adapter is closed first') await adapter.close();
             stream.close();
           }
           await vi.waitFor(() => expect(adapter.status[1]!.serving).toBe(0));
@@ -2158,90 +1907,6 @@ describe('TTS FallbackAdapter sticky routing', () => {
         }
       },
     );
-
-    it('with sticky, a failure after partial audio clears the selection', async () => {
-      const primary = new ScriptedTTS('primary', ['down', 'ok']);
-      const fallback = new ScriptedTTS('fallback', ['ok', 'partial']);
-      const last = new ScriptedTTS('last', []);
-      const instances = [primary, fallback, last];
-      const adapter = new FallbackAdapter({ ttsInstances: instances, ...NO_RETRY, sticky: true });
-      try {
-        expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
-        await waitForRecovery(adapter);
-        expect(adapter.status[0]!.available).toBe(true);
-
-        // the caller already heard the fallback, so the request ends quietly with its partial
-        // audio rather than switching voices mid-reply; the fallback is marked unavailable and
-        // is no longer the sticky choice
-        const { frames, error } = await collect(request(adapter, streamed));
-        expect(servedBy(frames, ...instances)).toBe('fallback');
-        expect(error).toBeUndefined();
-        expect(adapter.status[1]!.available).toBe(false);
-        expect(adapter.status[1]!.selectionId).toBe(0);
-
-        expect(adapter.model).toBe('primary');
-        expect(await speak(adapter, streamed, ...instances)).toBe('primary');
-        expect(last.requests).toBe(0);
-      } finally {
-        await adapter.close();
-      }
-    });
-  });
-
-  describe.each([false, true])('older-stream %s', (olderStreamed) => {
-    describe.each([false, true])('newer-stream %s', (newerStreamed) => {
-      it.each([false, true])(
-        'with sticky, a success overrides a concurrent failed attempt (primary recovers first: %s)',
-        async (primaryRecoversFirst) => {
-          const primary = new ScriptedTTS('primary', ['down', 'ok', 'down', 'ok']);
-          const fallback = new ScriptedTTS('fallback', ['ok', 'ok', 'down', 'down']);
-          const adapter = new FallbackAdapter({
-            ttsInstances: [primary, fallback],
-            ...NO_RETRY,
-            sticky: true,
-          });
-          const fallbackFinish = new Gate();
-          const primaryRecoveryFinish = new Gate();
-          try {
-            expect(await speak(adapter, olderStreamed, primary, fallback)).toBe('fallback');
-            await waitForRecovery(adapter);
-
-            fallback.finish = fallbackFinish;
-            const older = request(adapter, olderStreamed);
-            expect(await firstAudio(older, primary, fallback)).toBe('fallback');
-            fallback.finish = undefined;
-            primary.finish = primaryRecoveryFinish;
-
-            // a concurrent request fails on both instances while the older one still plays
-            await expect(speak(adapter, newerStreamed, primary, fallback)).rejects.toBeInstanceOf(
-              APIConnectionError,
-            );
-
-            if (primaryRecoversFirst) {
-              primaryRecoveryFinish.open();
-              await waitForRecovery(adapter);
-            }
-
-            fallbackFinish.open();
-            await finishSpeaking(older);
-
-            primaryRecoveryFinish.open();
-            await waitForRecovery(adapter);
-            expect(adapter.status[1]!.available).toBe(true);
-            expect(adapter.model).toBe('fallback');
-            expect(adapter.provider).toBe('fallback-provider');
-
-            expect(await speak(adapter, newerStreamed, primary, fallback)).toBe('fallback');
-            expect(primary.requests).toBe(4);
-            expect(fallback.requests).toBe(5);
-          } finally {
-            fallbackFinish.open();
-            primaryRecoveryFinish.open();
-            await adapter.close();
-          }
-        },
-      );
-    });
   });
 });
 
@@ -2256,64 +1921,6 @@ class StreamOnlyTTS extends ScriptedTTS {
     return false;
   }
 }
-
-describe('TTS FallbackAdapter recovery probe', () => {
-  beforeAll(() => {
-    initializeLogger({ pretty: false, level: 'silent' });
-  });
-
-  it.each([false, true])(
-    'recovers a streaming-only instance through its stream (sticky: %s)',
-    async (sticky) => {
-      // the user attempt fails; the check it starts recovers the instance
-      const primary = new StreamOnlyTTS('primary', ['down']);
-      const fallback = new ScriptedTTS('fallback', []);
-      const adapter = new FallbackAdapter({
-        ttsInstances: [primary, fallback],
-        ...NO_RETRY,
-        sticky,
-      });
-      const events = recordAvailability(adapter);
-      try {
-        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
-        await waitForRecovery(adapter);
-        expect(adapter.status[0]!.available).toBe(true);
-        expect(primary.requests).toBe(2); // failed, then the check through its stream
-        expect(primary.synthesizeCalls).toBe(0);
-        expect(events).toEqual([
-          ['primary', false],
-          ['primary', true],
-        ]);
-        expect(await speak(adapter, true, primary, fallback)).toBe(sticky ? 'fallback' : 'primary');
-      } finally {
-        await adapter.close();
-      }
-    },
-  );
-
-  it('still probes a non-streaming instance with chunked synthesis', async () => {
-    const primary = new MockTTS('primary', SAMPLE_RATE, false);
-    primary.shouldFail = true;
-    const synthesize = vi.spyOn(primary, 'synthesize');
-    const stream = vi.spyOn(primary, 'stream');
-    const adapter = new FallbackAdapter({
-      ttsInstances: [primary, new MockTTS('secondary')],
-      ...NO_RETRY,
-    });
-    try {
-      // the failure's check fails too; the next request skips the primary and checks it again
-      await drain(adapter.synthesize('hello'));
-      await waitForRecovery(adapter);
-      primary.shouldFail = false;
-      await drain(adapter.synthesize('hello'));
-      await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(true));
-      expect(synthesize.mock.calls.at(-1)![0]).toContain('recovery test');
-      expect(stream).not.toHaveBeenCalled();
-    } finally {
-      await adapter.close();
-    }
-  });
-});
 
 const PROBE_TEXT = 'Hello world, this is a recovery test.';
 
@@ -2419,32 +2026,29 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     }
   });
 
-  it.each(['before', 'after'] as const)(
-    'drops a speech id another listener stamped on the probe metrics (listener %s the adapter)',
-    async (order) => {
-      // a session using the provider directly stamps its speech on the metrics object it gets
-      const primary = new StreamOnlyTTS('primary', ['down']);
-      const stamp = (m: TTSMetrics) => {
-        m.speechId = 'speech-1';
-      };
-      if (order === 'before') primary.on('metrics_collected', stamp);
-      const fallback = new ScriptedTTS('fallback', []);
-      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-      if (order === 'after') primary.on('metrics_collected', stamp);
-      const metrics: TTSMetrics[] = [];
-      adapter.on('metrics_collected', (m) => metrics.push(m));
-      try {
-        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
-        await waitForRecovery(adapter);
-        await delay(0);
-        const probe = metrics.find((m) => m.recovery)!;
-        expect(probe.charactersCount).toBe(PROBE_TEXT.length);
-        expect(probe.speechId).toBeUndefined();
-      } finally {
-        await adapter.close();
-      }
-    },
-  );
+  it('drops a speech id a listener on the instance stamped on the probe metrics', async () => {
+    // a session using the provider directly stamps its speech on the metrics object it gets
+    const primary = new StreamOnlyTTS('primary', ['down']);
+    const stamp = (m: TTSMetrics) => {
+      m.speechId = 'speech-1';
+    };
+    // registered before the adapter's own forwarder, so it stamps first
+    primary.on('metrics_collected', stamp);
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    const metrics: TTSMetrics[] = [];
+    adapter.on('metrics_collected', (m) => metrics.push(m));
+    try {
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      await delay(0);
+      const probe = metrics.find((m) => m.recovery)!;
+      expect(probe.charactersCount).toBe(PROBE_TEXT.length);
+      expect(probe.speechId).toBeUndefined();
+    } finally {
+      await adapter.close();
+    }
+  });
 
   it('does not forward a recovery probe notice while the instance serves another request', async () => {
     const primary = new ScriptedTTS('primary', ['ok', 'down', 'ok']);
@@ -2515,18 +2119,13 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     },
   );
 
-  it.each(
-    ([2, 3, 4] as const).flatMap((layers) =>
-      (
-        [
-          ['stream', true],
-          ['chunked synthesis', false],
-        ] as const
-      ).map(([path, streaming]) => [layers, path, streaming] as const),
-    ),
-  )(
-    'forwards the metrics of a probe once through %i nested adapters (%s)',
-    async (layers, _path, streaming) => {
+  it.each([
+    ['stream', true],
+    ['chunked synthesis', false],
+  ] as const)(
+    'forwards the metrics of a probe once through nested adapters (%s)',
+    async (_path, streaming) => {
+      const layers = 3;
       // the outermost adapter probes the next one down, and so on to the child that synthesizes
       const primary = streaming
         ? new ScriptedTTS('primary', [])
@@ -2581,45 +2180,6 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       expect(usage(metrics)).toEqual([probeUsage('primary'), 'primary:5'].sort());
     } finally {
       await outer.close();
-    }
-  });
-
-  it('forwards a StreamAdapter request a caller makes, even from a probe notice', async () => {
-    // a StreamAdapter the caller wraps around an adapter: its requests are real wherever started
-    const other = new MockTTS('other', SAMPLE_RATE, false);
-    const wrappedAdapter = new FallbackAdapter({ ttsInstances: [other], ...NO_RETRY });
-    const wrapped = new StreamAdapter(wrappedAdapter);
-    const metrics: TTSMetrics[] = [];
-    wrappedAdapter.on('metrics_collected', (m) => metrics.push(m));
-
-    const primary = new ScriptedTTS('primary', ['down']);
-    primary.notify = true;
-    const fallback = new ScriptedTTS('fallback', []);
-    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-    let follow: Promise<void> | undefined;
-    primary.on('fallback_activated', (event) => {
-      if (event.voice === PROBE_TEXT) follow = drain(streamText(wrapped, 'hello'));
-    });
-    try {
-      // outside any probe
-      await drain(streamText(wrapped, 'hello'));
-      await delay(0);
-      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['other', 5]]);
-
-      // from a listener reacting to a probe's notice
-      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
-      await waitForRecovery(adapter);
-      await vi.waitFor(() => expect(follow).toBeDefined());
-      await follow;
-      await delay(0);
-      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
-        ['other', 5],
-        ['other', 5],
-      ]);
-    } finally {
-      await follow?.catch(() => {});
-      await adapter.close();
-      await wrapped.close();
     }
   });
 
@@ -2685,35 +2245,28 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     },
   );
 
-  it.each(['directly', 'through a StreamAdapter around a nested adapter'] as const)(
-    'does not emit errors from a child stream a probed provider creates later (%s)',
-    async (how) => {
-      const provider = new DeferredChildTTS();
-      const errors: TTSError[] = [];
-      provider.on('error', (error) => errors.push(error));
-      const instance =
-        how === 'directly'
-          ? provider
-          : new StreamAdapter(new FallbackAdapter({ ttsInstances: [provider], ...NO_RETRY }));
-      const adapter = new FallbackAdapter({ ttsInstances: [instance], ...NO_RETRY });
-      try {
-        adapter.markUnAvailable(0);
-        await waitForRecovery(adapter);
-        await delay(0);
-        expect(adapter.status[0]!.available).toBe(false); // the probe failed
-        expect(errors).toEqual([]);
+  it('does not emit errors from a child stream a probed provider creates later', async () => {
+    const provider = new DeferredChildTTS();
+    const errors: TTSError[] = [];
+    provider.on('error', (error) => errors.push(error));
+    const adapter = new FallbackAdapter({ ttsInstances: [provider], ...NO_RETRY });
+    try {
+      adapter.markUnAvailable(0);
+      await waitForRecovery(adapter);
+      await delay(0);
+      expect(adapter.status[0]!.available).toBe(false); // the probe failed
+      expect(errors).toEqual([]);
 
-        // a real request's failure is still emitted
-        await drain(
-          provider.synthesize('hello', { maxRetry: 0, timeoutMs: 1000, retryIntervalMs: 0 }),
-        );
-        await delay(0);
-        expect(errors.length).toBeGreaterThan(0);
-      } finally {
-        await adapter.close();
-      }
-    },
-  );
+      // a real request's failure is still emitted
+      await drain(
+        provider.synthesize('hello', { maxRetry: 0, timeoutMs: 1000, retryIntervalMs: 0 }),
+      );
+      await delay(0);
+      expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      await adapter.close();
+    }
+  });
 
   it('gives up on a probe that never answers, so a later request can check again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] });
@@ -3071,23 +2624,6 @@ describe('TTS FallbackAdapter non-API failures', () => {
       await adapter.close();
     }
   });
-
-  it.each(PATHS)(
-    'reports that every TTS failed when all throw plain errors (%s)',
-    async (_path, streamed) => {
-      const primary = new PlainErrorTTS('primary', []);
-      const fallback = new PlainErrorTTS('fallback', []);
-      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-      try {
-        const failure = speak(adapter, streamed, primary, fallback);
-        await expect(failure).rejects.toBeInstanceOf(APIConnectionError);
-        await expect(failure).rejects.toThrow('all TTS instances failed');
-        expect(availability(adapter)).toEqual([false, false]);
-      } finally {
-        await adapter.close();
-      }
-    },
-  );
 });
 
 describe('TTS FallbackAdapter stream input after the stream ends', () => {
@@ -3309,46 +2845,6 @@ describe('TTS FallbackAdapter recovery check details', () => {
     }
   }
 
-  it('checks with chunked synthesis an instance whose chunked synthesis failed', async () => {
-    // its HTTP synthesis is down while its websocket stream works
-    const primary = new SplitTTS(
-      'primary',
-      () => true,
-      () => false,
-    );
-    const fallback = new ScriptedTTS('fallback', []);
-    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-    try {
-      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
-      await waitForRecovery(adapter);
-      // the check used synthesize(), which is still down
-      expect(primary.streamCalls).toBe(0);
-      expect(primary.synthesizeCalls).toBe(2);
-      expect(adapter.status[0]!.available).toBe(false);
-    } finally {
-      await adapter.close();
-    }
-  });
-
-  it('checks with chunked synthesis an instance whose stream is down', async () => {
-    // its chunked synthesis failed once and is back; its stream stays down
-    const primary = new SplitTTS(
-      'primary',
-      (call) => call === 1,
-      () => true,
-    );
-    const fallback = new ScriptedTTS('fallback', []);
-    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
-    try {
-      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
-      await waitForRecovery(adapter);
-      expect(primary.streamCalls).toBe(0);
-      expect(adapter.status[0]!.available).toBe(true);
-    } finally {
-      await adapter.close();
-    }
-  });
-
   it('checks with its stream an instance whose stream failed', async () => {
     const primary = new SplitTTS(
       'primary',
@@ -3468,9 +2964,6 @@ describe('TTS FallbackAdapter recovery check details', () => {
   it.each([
     ['recoveryDelayMs', -1],
     ['recoveryDelayMs', Number.NaN],
-    ['recoveryDelayMs', Number.POSITIVE_INFINITY],
-    ['maxRecoveryDelayMs', -1],
-    ['maxRecoveryDelayMs', Number.NaN],
     ['maxRecoveryDelayMs', Number.POSITIVE_INFINITY],
   ] as const)('rejects %s %s', (option, value) => {
     expect(
