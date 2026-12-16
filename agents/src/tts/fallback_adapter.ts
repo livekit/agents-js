@@ -57,27 +57,12 @@ export interface FallbackAdapterOptions {
   /** Number of internal retries per TTS instance before moving to the next one. Defaults to 2. */
   maxRetryPerTTS?: number;
   /**
-   * Base delay in milliseconds of the backoff between recovery checks of an unavailable TTS
-   * instance. Defaults to 1000; 0 means no backoff. Must be a finite number, 0 or more.
-   *
-   * Recovery checks are started by requests: when a request fails on an instance, or skips it
-   * because it is unavailable (with `sticky`, also when a request ends before reaching it), the
-   * adapter sends that instance a short test synthesis in the background to see whether it has
-   * recovered. That includes the attempts an outer adapter's recovery check makes through this
-   * adapter when it is nested. An idle adapter sends none. Since a provider's chunked and
-   * streamed synthesis can fail independently, a check uses chunked synthesis (`synthesize()`)
-   * once a chunked request has failed on the instance since it became unavailable (unless it
-   * cannot do chunked synthesis), and otherwise its stream if it streams, whichever request
-   * starts the check.
-   *
-   * The first check after a failure runs at once. After the n-th failed check in a row, a
-   * request may start the next check only once a backoff window has passed: `recoveryDelayMs`
-   * doubled for each failed check after the first (1, 2, 4, 8, ... times `recoveryDelayMs`),
-   * capped at `maxRecoveryDelayMs`, with equal jitter (a random 50-100% of that). With the
-   * defaults the windows are 1, 2, 4, 8, 16, 30, 30, ... seconds before jitter. One check runs
-   * at a time per instance, without retries, and is abandoned after 10 seconds without a
-   * complete answer. The backoff starts over once the instance recovers. Checks are real
-   * requests to the provider, which may bill them.
+   * Base delay in milliseconds between recovery checks of an unavailable TTS instance. When an
+   * instance fails, requests skip it, and the adapter checks in the background whether it has
+   * recovered with a short test synthesis. Checks are started by requests (an idle adapter sends
+   * none), run one at a time per instance, and may be billed by the provider. After each failed
+   * check the wait doubles (randomized to 50-100%), up to `maxRecoveryDelayMs`. Defaults to
+   * 1000; 0 means no backoff. Must be a finite number, 0 or more.
    */
   recoveryDelayMs?: number;
   /**
