@@ -2352,6 +2352,33 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     }
   });
 
+  it.each(['before', 'after'] as const)(
+    'drops a speech id another listener stamped on the probe metrics (listener %s the adapter)',
+    async (order) => {
+      // a session using the provider directly stamps its speech on the metrics object it gets
+      const primary = new StreamOnlyTTS('primary', ['down']);
+      const stamp = (m: TTSMetrics) => {
+        m.speechId = 'speech-1';
+      };
+      if (order === 'before') primary.on('metrics_collected', stamp);
+      const fallback = new ScriptedTTS('fallback', []);
+      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+      if (order === 'after') primary.on('metrics_collected', stamp);
+      const metrics: TTSMetrics[] = [];
+      adapter.on('metrics_collected', (m) => metrics.push(m));
+      try {
+        expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+        await waitForRecovery(adapter);
+        await delay(0);
+        const probe = metrics.find((m) => m.recovery)!;
+        expect(probe.charactersCount).toBe(PROBE_TEXT.length);
+        expect(probe.speechId).toBeUndefined();
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
   it('does not forward a recovery probe notice while the instance serves another request', async () => {
     const primary = new ScriptedTTS('primary', ['ok', 'down', 'ok']);
     primary.notify = true;

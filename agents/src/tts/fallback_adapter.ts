@@ -239,8 +239,14 @@ export class FallbackAdapter extends TTS {
    * request, which the provider may bill, so reported usage includes it.
    */
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
-    // marked, so consumers can tell a recovery check from speech
-    this.emit('metrics_collected', isProbeEvent() ? { ...metrics, recovery: true } : metrics);
+    if (!isProbeEvent()) {
+      this.emit('metrics_collected', metrics);
+      return;
+    }
+    // marked, so consumers can tell a recovery check from speech; without the speech id a
+    // listener on the instance itself may already have stamped on the shared object
+    const { speechId: _speechId, ...check } = metrics;
+    this.emit('metrics_collected', { ...check, recovery: true });
   };
 
   /**
