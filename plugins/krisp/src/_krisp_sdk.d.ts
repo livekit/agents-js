@@ -19,6 +19,10 @@ declare module '@krisp/viva-node-sdk' {
    */
   export type KrispEnumMember = unknown;
 
+  export interface KrispLicensingError {
+    name: string;
+  }
+
   /** Config passed to `NcInt16.create` for a noise-cancellation session. */
   export interface KrispSessionConfig {
     inputSampleRate: KrispEnumMember;
@@ -38,6 +42,22 @@ declare module '@krisp/viva-node-sdk' {
     destroy(): void;
   }
 
+  export interface KrispVadSession {
+    process(frame: Buffer): number;
+    destroy?(): void;
+  }
+
+  export interface KrispDetectorSession {
+    process(frame: Buffer, voiceDetected: boolean, botSpeaking: boolean): number;
+    destroy?(): void;
+  }
+
+  export interface KrispDetectorSessionConfig {
+    inputSampleRate: KrispEnumMember;
+    inputFrameDuration: KrispEnumMember;
+    modelInfo: { path: string };
+  }
+
   /** The subset of the module surface this plugin uses. */
   export interface KrispModule {
     enums: {
@@ -49,9 +69,14 @@ declare module '@krisp/viva-node-sdk' {
      * is the license key (the SDK also honors overloads with log callbacks, not
      * used here). Pass `''` for the working dir to use the SDK default.
      */
-    globalInit(workingDir: string, licenseKey?: string): void;
+    globalInit(workingDir: string, ...args: unknown[]): void;
     /** Process-global teardown. */
     globalDestroy(): void;
     NcInt16: { create(config: KrispSessionConfig): KrispNcSession };
+    VadFloat: { create(config: KrispDetectorSessionConfig): KrispVadSession };
+    TtFloat: { create(config: KrispDetectorSessionConfig): KrispDetectorSession };
+    IpFloat: { create(config: KrispDetectorSessionConfig): KrispDetectorSession };
+    LicensingError?: unknown;
+    LogLevel?: { Off: unknown };
   }
 }

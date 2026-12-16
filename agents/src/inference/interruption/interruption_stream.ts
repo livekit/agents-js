@@ -19,9 +19,11 @@ import {
   type Flush,
   type InterruptionOptions,
   type InterruptionSentinel,
+  type InterruptionStream,
   type OverlapSpeechEnded,
   type OverlapSpeechStarted,
   type OverlappingSpeechEvent,
+  type _TracedOverlapSpeechStartedEvent,
 } from './types.js';
 import { BoundedCache } from './utils.js';
 import { createWsTransport } from './ws_transport.js';
@@ -50,8 +52,10 @@ export class InterruptionStreamSentinel {
     speechDuration: number,
     startedAt: number,
     userSpeakingSpan?: Span,
-  ): OverlapSpeechStarted {
-    return { type: 'overlap-speech-started', speechDuration, startedAt, userSpeakingSpan };
+  ): OverlapSpeechStarted | _TracedOverlapSpeechStartedEvent {
+    return userSpeakingSpan
+      ? { type: 'overlap-speech-started', speechDuration, startedAt, userSpeakingSpan }
+      : { type: 'overlap-speech-started', speechDuration, startedAt };
   }
 
   static overlapSpeechEnded(endedAt: number, agentEnded = false): OverlapSpeechEnded {
@@ -74,7 +78,7 @@ function updateUserSpeakingSpan(span: Span, entry: InterruptionCacheEntry) {
   span.setAttribute(traceTypes.ATTR_INTERRUPTION_DETECTION_DELAY, entry.detectionDelayInS);
 }
 
-export class InterruptionStreamBase {
+export class InterruptionStreamBase implements InterruptionStream {
   private inputStream: StreamChannel<InterruptionSentinel | AudioFrame, InterruptionDetectionError>;
 
   private eventStream: ReadableStream<OverlappingSpeechEvent>;
@@ -257,7 +261,10 @@ export class InterruptionStreamBase {
             cache.clear();
           } else if (chunk.type === 'overlap-speech-started' && agentSpeechStarted) {
             this.overlapSpeechStartedAt = chunk.startedAt;
-            this.userSpeakingSpan = chunk.userSpeakingSpan;
+            this.userSpeakingSpan =
+              'userSpeakingSpan' in chunk
+                ? (chunk as _TracedOverlapSpeechStartedEvent).userSpeakingSpan
+                : undefined;
             this.logger.debug('overlap speech started, starting interruption inference');
             overlapSpeechStarted = true;
             accumulatedSamples = 0;
@@ -420,7 +427,7 @@ export class InterruptionStreamBase {
     } finally {
       this.wsClose?.();
       this.resampler?.close();
-      this.model.removeStream(this);
+      this.model._removeStream(this);
     }
   }
 }
