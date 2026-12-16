@@ -1616,6 +1616,21 @@ describe('TTS FallbackAdapter sticky routing', () => {
     initializeLogger({ pretty: false, level: 'silent' });
   });
 
+  it('with sticky, an older success does not replace a newer selection', async () => {
+    const adapter = new FallbackAdapter({
+      ttsInstances: [new ScriptedTTS('primary', []), new ScriptedTTS('fallback', [])],
+      sticky: true,
+    });
+    const older = adapter.beginAttempt(1); // an older request selects the fallback
+    adapter.beginAttempt(0); // then another selects the primary
+    const newer = adapter.beginAttempt(1); // then a newer one the fallback again
+    adapter.attemptSucceeded(1, newer);
+    adapter.attemptSucceeded(1, older); // lands last
+    // the fallback keeps its newest selection, which outranks the primary's
+    expect(adapter.ttsOrder()[0]).toBe(1);
+    await adapter.close();
+  });
+
   describe.each(PATHS)('%s', (_path, streamed) => {
     it.each([
       ['default', undefined],
@@ -2045,6 +2060,27 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       const probe = metrics.find((m) => m.recovery)!;
       expect(probe.charactersCount).toBe(PROBE_TEXT.length);
       expect(probe.speechId).toBeUndefined();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('marks the probe metrics a StreamAdapter around a TTS re-emits', async () => {
+    // the StreamAdapter forwards its TTS's metrics with its own emit: still the probe's
+    const primary = new MockTTS('primary', SAMPLE_RATE, false);
+    const adapter = new FallbackAdapter({
+      ttsInstances: [new StreamAdapter(primary)],
+      ...NO_RETRY,
+    });
+    const metrics: TTSMetrics[] = [];
+    adapter.on('metrics_collected', (m) => metrics.push(m));
+    try {
+      adapter.markUnAvailable(0);
+      await waitForRecovery(adapter);
+      await delay(0);
+      expect(adapter.status[0]!.available).toBe(true);
+      expect(metrics.length).toBeGreaterThan(0);
+      expect(metrics.every((m) => m.recovery === true)).toBe(true);
     } finally {
       await adapter.close();
     }
