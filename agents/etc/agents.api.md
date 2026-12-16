@@ -4231,6 +4231,9 @@ interface FishAudioOptions {
     volume?: number;
 }
 
+// @public (undocumented)
+type FishAudioRealtimeModels = 'fishaudio/realtime-1-mini';
+
 // @public
 export class FixedGate implements AudioGate {
     constructor(silence: number, options?: AudioGateOptions);
@@ -4721,6 +4724,7 @@ declare namespace inference {
         RealtimeModel_2 as RealtimeModel,
         RealtimeSession_3 as RealtimeSession,
         isRealtimeModel,
+        FishAudioRealtimeModels,
         OpenAIRealtimeModels,
         RealtimeModelOptions,
         RealtimeModels,
@@ -6764,6 +6768,7 @@ declare namespace realtime {
         OpenAIRealtimeModels,
         GoogleRealtimeModels,
         XAIRealtimeModels,
+        FishAudioRealtimeModels,
         RealtimeModels,
         RealtimeModelOptions,
         RealtimeModel_2 as RealtimeModel,
@@ -6947,7 +6952,7 @@ interface RealtimeModelOptions {
 }
 
 // @public (undocumented)
-type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels;
+type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels | FishAudioRealtimeModels;
 
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
@@ -7029,6 +7034,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     protected handleResponseCreated(event: api_proto.ResponseCreatedEvent): void;
     // (undocumented)
     protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void;
+    // (undocumented)
+    protected handoffQuiet(): boolean;
     // (undocumented)
     interrupt(): Promise<void>;
     // (undocumented)
@@ -10878,7 +10885,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector

@@ -110,61 +110,16 @@ interface RealtimeModelOptions {
 // @public (undocumented)
 export type RealtimeModels = 'realtime-1-mini';
 
+// Warning: (ae-forgotten-export) The symbol "FishRealtimeSession" needs to be exported by the entry point index.d.ts
+//
 // @public
-class RealtimeSession_2 extends realtime_2.RealtimeSession {
-    // (undocumented)
-    protected createChatCtxUpdateEvents(chatCtx: llm.ChatContext, addMockAudio?: boolean): Promise<(realtime_2.ConversationItemCreateEvent | realtime_2.ConversationItemDeleteEvent)[]>;
-    // (undocumented)
-    protected createSessionUpdateEvent(): realtime_2.SessionUpdateEvent;
-    // (undocumented)
-    protected createToolsUpdateEvent(tools: llm.ToolContext): realtime_2.SessionUpdateEvent;
+class RealtimeSession_2 extends FishRealtimeSession {
     // (undocumented)
     protected createWsConn(): Promise<WebSocket_2>;
     // (undocumented)
-    protected handleConversationItemCreated(event: realtime_2.ConversationItemCreatedEvent): void;
+    protected get fishClock(): RealtimeClock;
     // (undocumented)
-    protected handleResponseAudioDelta(event: realtime_2.ResponseAudioDeltaEvent): void;
-    // (undocumented)
-    protected handleResponseAudioDone(event: realtime_2.ResponseAudioDoneEvent): void;
-    // (undocumented)
-    protected handleResponseAudioTranscriptDelta(event: realtime_2.ResponseAudioTranscriptDeltaEvent): void;
-    // (undocumented)
-    protected handleResponseAudioTranscriptDone(event: realtime_2.ResponseAudioTranscriptDoneEvent): void;
-    // (undocumented)
-    protected handleResponseContentPartAdded(event: realtime_2.ResponseContentPartAddedEvent): void;
-    // (undocumented)
-    protected handleResponseContentPartDone(event: realtime_2.ResponseContentPartDoneEvent): void;
-    // (undocumented)
-    protected handleResponseCreated(event: realtime_2.ResponseCreatedEvent): void;
-    // (undocumented)
-    protected handleResponseDone(event: realtime_2.ResponseDoneEvent): void;
-    // (undocumented)
-    protected handleResponseOutputItemAdded(event: realtime_2.ResponseOutputItemAddedEvent): void;
-    // (undocumented)
-    protected handleResponseOutputItemDone(event: realtime_2.ResponseOutputItemDoneEvent): void;
-    // (undocumented)
-    protected handleResponseTextDelta(event: realtime_2.ResponseTextDeltaEvent): void;
-    // (undocumented)
-    protected handleResponseTextDone(event: realtime_2.ResponseTextDoneEvent): void;
-    // (undocumented)
-    protected hasInflightResponse(): boolean;
-    // (undocumented)
-    interrupt(): Promise<void>;
-    // (undocumented)
-    protected resetInputTurnState(): void;
-    // (undocumented)
-    sendEvent(event: realtime_2.ClientEvent): void;
-    // (undocumented)
-    truncate(options: {
-        messageId: string;
-        audioEndMs: number;
-        modalities?: realtime_2.Modality[];
-        audioTranscript?: string;
-    }): Promise<void>;
-    // (undocumented)
-    updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
-    // (undocumented)
-    updateInstructions(instructions: string): Promise<void>;
+    protected get fishLanguage(): string | undefined;
 }
 
 // @public (undocumented)

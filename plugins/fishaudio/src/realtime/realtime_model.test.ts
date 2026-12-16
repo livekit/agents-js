@@ -357,6 +357,7 @@ describe('Fish Audio realtime', () => {
       type: 'session.update',
       session: {
         type: 'realtime',
+        output_modalities: ['audio'],
         audio: {
           input: {
             format: { type: 'audio/pcm', rate: 24000 },
