@@ -4037,6 +4037,8 @@ class FallbackAdapter_3 extends TTS {
     // Warning: (ae-forgotten-export) The symbol "FallbackAdapterOptions_3" needs to be exported by the entry point index.d.ts
     constructor(opts: FallbackAdapterOptions_3);
     // @internal
+    attemptClosedAfterAudio(index: number, attemptId: number): void;
+    // @internal
     attemptSucceeded(index: number, attemptId: number): void;
     // @internal
     beginAttempt(index: number): number;

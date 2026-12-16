@@ -449,6 +449,17 @@ export class FallbackAdapter extends TTS {
   }
 
   /**
+   * The caller closed a request (barge-in) after this attempt's instance had produced audio: it
+   * worked, so the attempt counts as served for sticky selection (see `attemptSucceeded`). A
+   * closed adapter restores nothing.
+   * @internal
+   */
+  attemptClosedAfterAudio(index: number, attemptId: number): void {
+    if (this._closed) return;
+    this.attemptSucceeded(index, attemptId);
+  }
+
+  /**
    * With `sticky`, the unavailable instances a request did not reach (it ended at `reached` in
    * `order`, served, failed after audio or closed early) are checked too: they come after the
    * sticky instance, so no request would otherwise reach them, and a recovered higher-priority
@@ -750,6 +761,7 @@ class FallbackChunkedStream extends ChunkedStream {
           if (this.abortSignal.aborted && audioPushed) {
             this.servedTts = tts;
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
+            this.adapter.attemptClosedAfterAudio(i, attemptId);
           }
           this.abortSignal.removeEventListener('abort', closeStream);
           closeStream();
@@ -1053,6 +1065,10 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           }
         } finally {
           status.serving--;
+          // closed by the caller after this instance spoke: it worked
+          if (this.abortSignal.aborted && this.audioPushed) {
+            this.adapter.attemptClosedAfterAudio(i, attemptId);
+          }
           // the stream may have received text and failed before emitting audio;
           // its started time must still anchor the fallback's ttfb
           captureStartedTime();

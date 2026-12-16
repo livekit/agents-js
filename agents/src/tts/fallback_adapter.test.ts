@@ -2032,6 +2032,53 @@ describe('TTS FallbackAdapter sticky routing', () => {
       }
     });
 
+    it.each(['the request is closed', 'the adapter is closed first'] as const)(
+      'with sticky, an instance that spoke during the all-down retry is kept when %s',
+      async (how) => {
+        // every instance fails; the next request retries them all and the fallback speaks,
+        // then the caller stops listening (barge-in) and closes the request
+        const primary = new ScriptedTTS('primary', [], 'down');
+        const fallback = new ScriptedTTS('fallback', ['down', 'down']);
+        const adapter = new FallbackAdapter({
+          ttsInstances: [primary, fallback],
+          ...NO_RETRY,
+          sticky: true,
+        });
+        const events = recordAvailability(adapter);
+        const finish = new Gate();
+        try {
+          await expect(speak(adapter, streamed, primary, fallback)).rejects.toBeInstanceOf(
+            APIConnectionError,
+          );
+          await waitForRecovery(adapter);
+          expect(availability(adapter)).toEqual([false, false]);
+
+          fallback.finish = finish;
+          const stream = request(adapter, streamed);
+          expect(await firstAudio(stream, primary, fallback)).toBe('fallback');
+          fallback.finish = undefined;
+          if (how === 'the adapter is closed first') await adapter.close();
+          stream.close();
+          await vi.waitFor(() => expect(adapter.status[1]!.serving).toBe(0));
+
+          const fallbackEvents = events.filter(([n]) => n === 'fallback').map(([, a]) => a);
+          if (how === 'the request is closed') {
+            // the fallback worked: it is available again and the sticky choice
+            expect(adapter.status[1]!.available).toBe(true);
+            expect(fallbackEvents).toEqual([false, true]);
+            expect(adapter.model).toBe('fallback');
+          } else {
+            // a closed adapter marks nothing available
+            expect(adapter.status[1]!.available).toBe(false);
+            expect(fallbackEvents).toEqual([false]);
+          }
+        } finally {
+          finish.open();
+          await adapter.close();
+        }
+      },
+    );
+
     it('with sticky, a failure after partial audio clears the selection', async () => {
       const primary = new ScriptedTTS('primary', ['down', 'ok']);
       const fallback = new ScriptedTTS('fallback', ['ok', 'partial']);
