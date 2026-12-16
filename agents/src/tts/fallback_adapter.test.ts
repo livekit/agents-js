@@ -1088,9 +1088,9 @@ describe('TTS FallbackAdapter', () => {
     ['stream', false],
     ['synthesize', true],
   ] as const)(
-    'reports a provider failure that cuts off delivered audio, without replaying it (%s, streaming: %s)',
+    'ends quietly when a provider failure cuts off delivered audio, without replaying it (%s, streaming: %s)',
     async (mode, streaming) => {
-      const logError = vi.spyOn(log(), 'error');
+      const logWarn = vi.spyOn(log(), 'warn');
       const dropped = new APIConnectionError({ message: 'socket closed mid-utterance' });
       const primary = new MockTTS('primary', SAMPLE_RATE, streaming);
       primary.shouldFail = true;
@@ -1105,6 +1105,8 @@ describe('TTS FallbackAdapter', () => {
       adapter.on('error', (error) => adapterErrors.push(error));
 
       let frameCount = 0;
+      let ended = false;
+      let failure: Error | undefined;
       if (mode === 'stream') {
         const stream = adapter.stream();
         stream.updateInputStream(
@@ -1116,22 +1118,36 @@ describe('TTS FallbackAdapter', () => {
           }),
         );
         for await (const event of stream) {
-          if (event === SynthesizeStream.END_OF_STREAM) break;
+          if (event === SynthesizeStream.END_OF_STREAM) {
+            ended = true;
+            break;
+          }
           frameCount++;
         }
+        failure = stream.error;
       } else {
-        for await (const _event of adapter.synthesize('hello world.')) {
+        const stream = adapter.synthesize('hello world.');
+        for await (const _event of stream) {
           frameCount++;
         }
+        ended = true;
+        failure = stream.error;
       }
 
-      // only the primary's frame: the secondary must not replay the utterance
+      // only the primary's frame: the secondary must not replay the utterance, and the
+      // request ends normally, with no error for the caller or the session
       expect(frameCount).toBe(1);
-      expect(logError).toHaveBeenCalledWith(
+      expect(ended).toBe(true);
+      expect(failure).toBeUndefined();
+      expect(adapterErrors).toEqual([]);
+      expect(logWarn).toHaveBeenCalledWith(
         { tts: 'primary', error: dropped },
-        'TTS failed after audio pushed, cannot fallback mid-utterance',
+        mode === 'stream'
+          ? 'TTS produced audio before failing; skipping fallback for this segment'
+          : 'TTS produced audio before failing; skipping fallback',
       );
-      expect(adapterErrors.map((e) => e.recoverable)).toEqual([false]);
+      // it failed, so the next request goes to the secondary
+      expect(adapter.status[0]!.available).toBe(false);
 
       await adapter.close();
     },
@@ -2099,9 +2115,10 @@ describe('TTS FallbackAdapter sticky routing', () => {
         });
         const events = recordAvailability(adapter);
         try {
+          // the first reply ends quietly with the primary's partial audio
           const first = await collect(request(adapter, streamed));
           expect(servedBy(first.frames, primary, fallback)).toBe('primary');
-          expect(first.error).toBeInstanceOf(APIConnectionError);
+          expect(first.error).toBeUndefined();
           expect(adapter.status[0]!.available).toBe(false);
           await waitForRecovery(adapter);
 
@@ -2128,12 +2145,12 @@ describe('TTS FallbackAdapter sticky routing', () => {
         await waitForRecovery(adapter);
         expect(adapter.status[0]!.available).toBe(true);
 
-        // the caller already heard the fallback, so the request ends with its partial audio
-        // and an error rather than switching voices mid-reply; the fallback is marked
-        // unavailable and is no longer the sticky choice
+        // the caller already heard the fallback, so the request ends quietly with its partial
+        // audio rather than switching voices mid-reply; the fallback is marked unavailable and
+        // is no longer the sticky choice
         const { frames, error } = await collect(request(adapter, streamed));
         expect(servedBy(frames, ...instances)).toBe('fallback');
-        expect(error).toBeInstanceOf(APIConnectionError);
+        expect(error).toBeUndefined();
         expect(adapter.status[1]!.available).toBe(false);
         expect(adapter.status[1]!.selectionId).toBe(0);
 

@@ -734,8 +734,8 @@ class FallbackChunkedStream extends ChunkedStream {
             });
           }
 
-          // Audio already went out, so another instance would replay it: fail
-          // without retrying instead, so the session learns speech was lost.
+          // Audio already went out, so another instance would replay it: a
+          // failure after audio, handled below (the request ends quietly).
           if (stream.error) {
             providerError = stream.error;
             throw new APIConnectionError({
@@ -756,14 +756,16 @@ class FallbackChunkedStream extends ChunkedStream {
           if (sawRawAudio) {
             // it failed: no longer offered to the next request, and checked like any failure
             this.adapter.markUnAvailable(i);
-            this._logger.error(
+            // another instance would replay what the caller already heard: the request ends
+            // quietly with the audio it got
+            this._logger.warn(
               { tts: tts.label, error: providerError ?? error },
-              'TTS failed after audio pushed, cannot fallback mid-utterance',
+              'TTS produced audio before failing; skipping fallback',
             );
             // the caller heard this instance's audio: it served, partially
             this.servedTts = tts;
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
-            throw error;
+            return;
           }
 
           // any failure, not only an API error (an unsupported method throws a plain one)
@@ -1038,8 +1040,8 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             });
           }
 
-          // Audio already went out, so another instance would replay it: fail
-          // without retrying instead, so the session learns speech was lost.
+          // Audio already went out, so another instance would replay it: a
+          // failure after audio, handled below (the request ends quietly).
           if (stream.error) {
             providerError = stream.error;
             throw new APIConnectionError({
@@ -1062,14 +1064,18 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           if (this.audioPushed) {
             // it failed: no longer offered to the next request, and checked like any failure
             this.adapter.markUnAvailable(i);
-            this._logger.error(
+            // another instance would replay what the caller already heard: the stream ends
+            // quietly with the audio it got, and the rest of its input is not synthesized
+            this._logger.warn(
               { tts: originalTts.label, error: providerError ?? error },
-              'TTS failed after audio pushed, cannot fallback mid-utterance',
+              'TTS produced audio before failing; skipping fallback for this segment',
             );
             // the caller heard this instance's audio: it served, partially
             this.servedTts = originalTts;
             recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
-            throw error;
+            this.queue.put(SynthesizeStream.END_OF_STREAM);
+            void readInputLLMStream.catch(() => {});
+            return;
           }
 
           // any failure, not only an API error (an unsupported method throws a plain one)
