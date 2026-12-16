@@ -129,7 +129,7 @@ export class ChunkedStream extends tts.ChunkedStream {
   private opts: TTSOptions;
   private requestOptions: APIConnectOptions;
   constructor(
-    private parent: TTS,
+    parent: TTS,
     private text: string,
     opts: TTSOptions,
     connOptions?: APIConnectOptions,
