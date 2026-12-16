@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Plugin } from '@livekit/agents';
 
-export * from './models.js';
-export * from './tts.js';
+export * from './decision_model.js';
 
 class HumePlugin extends Plugin {
   constructor() {
