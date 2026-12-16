@@ -45,7 +45,16 @@ export interface FallbackAdapterOptions {
   ttsInstances: TTS[];
   /** Number of internal retries per TTS instance before moving to the next one. Defaults to 2. */
   maxRetryPerTTS?: number;
-  /** Delay in milliseconds before attempting to recover a failed TTS instance. Defaults to 1000. */
+  /**
+   * Delay in milliseconds between recovery checks of an unavailable TTS instance. Defaults to
+   * 1000.
+   *
+   * While an instance is unavailable, the adapter checks whether it has recovered by sending it
+   * a short test synthesis: once as soon as it fails, then again `recoveryDelayMs` after each
+   * failed check, until one succeeds. A check that gets no complete answer is abandoned after 10
+   * seconds, and a request that skips the unavailable instance may start a check sooner. These
+   * are real requests to the provider, which may bill them.
+   */
   recoveryDelayMs?: number;
   /**
    * Keep using the current TTS until it fails, even if a higher-priority TTS recovers. On
@@ -106,7 +115,10 @@ export class FallbackAdapter extends TTS {
   readonly ttsInstances: TTS[];
   /** Number of retries per TTS instance before falling back to the next one. */
   readonly maxRetryPerTTS: number;
-  /** Delay in milliseconds before attempting to recover a failed TTS instance. */
+  /**
+   * Delay in milliseconds between recovery checks of an unavailable TTS instance; each check is
+   * a short test synthesis the provider may bill (see `FallbackAdapterOptions.recoveryDelayMs`).
+   */
   readonly recoveryDelayMs: number;
   /** Keep using the current TTS until it fails, even if a higher-priority TTS recovers. */
   readonly sticky: boolean;
