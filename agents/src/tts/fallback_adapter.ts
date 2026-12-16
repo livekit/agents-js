@@ -4,7 +4,7 @@
 import { AudioResampler } from '@livekit/rtc-node';
 import { type Throws, ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { type Attributes, type Span, trace } from '@opentelemetry/api';
-import { APIConnectionError, APIError } from '../_exceptions.js';
+import { APIConnectionError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { TTSMetrics } from '../metrics/base.js';
 import * as traceTypes from '../telemetry/trace_types.js';
@@ -766,15 +766,12 @@ class FallbackChunkedStream extends ChunkedStream {
             throw error;
           }
 
-          if (error instanceof APIError || error instanceof APIConnectionError) {
-            this._logger.warn(
-              { tts: tts.label, error: providerError ?? error },
-              'TTS failed, switching to next instance',
-            );
-            this.adapter.markUnAvailable(i);
-          } else {
-            throw error;
-          }
+          // any failure, not only an API error (an unsupported method throws a plain one)
+          this._logger.warn(
+            { tts: tts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
+          this.adapter.markUnAvailable(i);
         } finally {
           if (this.abortSignal.aborted && audioPushed) {
             this.servedTts = tts;
@@ -1075,15 +1072,12 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             throw error;
           }
 
-          if (error instanceof APIError || error instanceof APIConnectionError) {
-            this._logger.warn(
-              { tts: originalTts.label, error: providerError ?? error },
-              'TTS failed, switching to next instance',
-            );
-            this.adapter.markUnAvailable(i);
-          } else {
-            throw error;
-          }
+          // any failure, not only an API error (an unsupported method throws a plain one)
+          this._logger.warn(
+            { tts: originalTts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
+          this.adapter.markUnAvailable(i);
         } finally {
           status.serving--;
           // closed by the caller after this instance spoke: it worked

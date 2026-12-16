@@ -3087,3 +3087,70 @@ describe('TTS FallbackAdapter recovery check text', () => {
     },
   );
 });
+
+describe('TTS FallbackAdapter non-API failures', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  /** A TTS whose synthesize() and stream() throw a plain Error, as an unsupported method does. */
+  class PlainErrorTTS extends ScriptedTTS {
+    override synthesize(): never {
+      this.requests++;
+      throw new Error('ChunkedStream is not implemented');
+    }
+    override stream(): never {
+      this.requests++;
+      throw new Error('stream is not implemented');
+    }
+  }
+
+  it.each(PATHS)(
+    'fails over from a TTS that throws a plain error (%s)',
+    async (_path, streamed) => {
+      const primary = new PlainErrorTTS('primary', []);
+      const fallback = new ScriptedTTS('fallback', []);
+      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+      const events = recordAvailability(adapter);
+      try {
+        expect(await speak(adapter, streamed, primary, fallback)).toBe('fallback');
+        expect(adapter.status[0]!.available).toBe(false);
+        expect(events.filter(([n]) => n === 'primary')).toEqual([['primary', false]]);
+        await waitForRecovery(adapter);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it('fails over from a streaming-only TTS on a chunked request', async () => {
+    // the inference TTS streams only: its synthesize() throws a plain Error
+    const primary = new StreamOnlyTTS('primary', []);
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+      expect(primary.synthesizeCalls).toBe(1);
+      expect(adapter.status[0]!.available).toBe(false);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each(PATHS)(
+    'reports that every TTS failed when all throw plain errors (%s)',
+    async (_path, streamed) => {
+      const primary = new PlainErrorTTS('primary', []);
+      const fallback = new PlainErrorTTS('fallback', []);
+      const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+      try {
+        const failure = speak(adapter, streamed, primary, fallback);
+        await expect(failure).rejects.toBeInstanceOf(APIConnectionError);
+        await expect(failure).rejects.toThrow('all TTS instances failed');
+        expect(availability(adapter)).toEqual([false, false]);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+});
