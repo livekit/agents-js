@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { llm, log } from '@livekit/agents';
 import { realtime } from '@livekit/agents-plugin-openai';
+import {
+  XaiInputTurnTracker,
+  type XaiServerEventLike,
+} from '@livekit/agents/llm/openai_realtime/xai_turn_tracker';
 
 const {
   DiscardedGeneration,
@@ -101,17 +105,57 @@ export class RealtimeModel extends OpenAIRealtimeModel {
 }
 
 export class RealtimeSession extends OpenAIRealtimeSession {
-  private pendingTranscription?: realtime.ConversationItemInputAudioTranscriptionCompletedEvent;
+  private readonly tracksInputTurns: boolean;
+  private readonly inputTurns: XaiInputTurnTracker;
   private responseSpoke = false;
 
+  constructor(realtimeModel: realtime.RealtimeModel, options?: llm.RealtimeSessionOptions) {
+    super(realtimeModel, options);
+    this.tracksInputTurns = realtimeModel.capabilities.userTranscription;
+    this.inputTurns = new XaiInputTurnTracker({
+      tracksInputTurns: this.tracksInputTurns,
+      hasRemoteItem: (itemId) => this.remoteChatCtx.get(itemId) !== null,
+      resolveDeletedItemId: (itemId) => this.resolveDeletedItemId(itemId),
+      onFlush: (event) => {
+        const remoteItem = this.remoteChatCtx.get(event.item_id)?.item;
+        if (remoteItem instanceof llm.ChatMessage) {
+          remoteItem.content = remoteItem.content.filter((content) => typeof content !== 'string');
+        }
+        super.handleConversationItemInputAudioTranscriptionCompleted(event);
+      },
+    });
+    this.on('openai_server_event_received', this.onServerEvent);
+    if (this.tracksInputTurns) {
+      this.on('openai_client_event_queued', this.onClientEvent);
+    }
+  }
+
+  private get pendingTranscription():
+    | realtime.ConversationItemInputAudioTranscriptionCompletedEvent
+    | undefined {
+    return this.inputTurns.pending;
+  }
+
+  private readonly onClientEvent = (command: realtime.ClientEvent): void => {
+    this.inputTurns.onClientEvent(command);
+  };
+
+  private readonly onServerEvent = (event: XaiServerEventLike): void => {
+    this.inputTurns.onServerEvent(event);
+  };
+
   protected override resetInputTurnState(): void {
-    this.flushInputTranscription();
+    this.inputTurns.reset();
     super.resetInputTurnState();
     this.responseSpoke = false;
   }
 
   override async close(): Promise<void> {
-    this.flushInputTranscription();
+    this.off('openai_server_event_received', this.onServerEvent);
+    if (this.tracksInputTurns) {
+      this.off('openai_client_event_queued', this.onClientEvent);
+    }
+    this.inputTurns.reset();
     await super.close();
   }
 
@@ -139,7 +183,7 @@ export class RealtimeSession extends OpenAIRealtimeSession {
     return super.createChatCtxUpdateEvents(chatCtx, addMockAudio);
   }
 
-  private discardAbandonedResponse(): void {
+  private discardAbandonedResponse(flushHeldTurn: boolean): void {
     if (
       !this.currentGeneration ||
       this.responseSpoke ||
@@ -151,32 +195,38 @@ export class RealtimeSession extends OpenAIRealtimeSession {
     log().debug('discarding the response xAI left in flight');
     this.closeCurrentGeneration();
     this.currentGeneration = new DiscardedGeneration();
+    try {
+      this.inputTurns.onResponseAbandoned(flushHeldTurn);
+    } catch (error) {
+      log().error({ error }, 'failed to flush pending xAI input transcription on interrupt');
+    }
   }
 
   override async interrupt(): Promise<void> {
     await super.interrupt();
-    this.discardAbandonedResponse();
+    this.discardAbandonedResponse(true);
   }
 
   protected override handleResponseCreated(event: realtime.ResponseCreatedEvent): void {
-    this.discardAbandonedResponse();
+    this.discardAbandonedResponse(false);
     this.closeCurrentGeneration();
     this.responseSpoke = false;
     super.handleResponseCreated(event);
+    this.inputTurns.onResponseCreated(event, this.currentGeneration instanceof DiscardedGeneration);
   }
 
   protected override handleInputAudioBufferSpeechStarted(
     event: realtime.InputAudioBufferSpeechStartedEvent,
   ): void {
-    if (this.pendingTranscription && this.pendingTranscription.item_id !== event.item_id) {
-      this.flushInputTranscription();
-    }
+    this.inputTurns.onSpeechStarted(event.item_id);
     super.handleInputAudioBufferSpeechStarted(event);
   }
 
   protected override handleConversationItemCreated(
     event: realtime.ConversationItemCreatedEvent,
   ): void {
+    this.inputTurns.onConversationItemCreated(event);
+
     let previousItemId = event.previous_item_id;
     if (previousItemId && !this.remoteChatCtx.get(previousItemId)) {
       log().warn(
@@ -190,46 +240,89 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       previousItemId = this.remoteChatCtx.toChatCtx().items.at(-1)?.id ?? '';
     }
     super.handleConversationItemCreated({ ...event, previous_item_id: previousItemId });
+
+    if (event.item.id) {
+      const deferredTranscript = this.inputTurns.consumePendingRemoteTranscript(event.item.id);
+      if (deferredTranscript !== undefined) {
+        this.applyRemoteTranscript(event.item.id, deferredTranscript);
+      }
+    }
   }
 
   protected override handleConversationItemInputAudioTranscriptionCompleted(
     event: realtime.ConversationItemInputAudioTranscriptionCompletedEvent,
   ): void {
     if (event.status !== 'in_progress') {
-      if (this.pendingTranscription && this.pendingTranscription.item_id !== event.item_id) {
-        this.flushInputTranscription();
-      }
-      this.pendingTranscription = event;
+      this.clearAccumulator(event.item_id, event.content_index ?? 0);
     }
-
-    this.emit('input_audio_transcription_completed', {
-      itemId: event.item_id,
-      transcript: event.transcript,
-      isFinal: false,
+    this.inputTurns.onTranscriptionCompleted(event, () => {
+      this.emit('input_audio_transcription_completed', {
+        itemId: event.item_id,
+        transcript: event.transcript,
+        isFinal: false,
+      });
     });
   }
 
-  private flushInputTranscription(): void {
-    const event = this.pendingTranscription;
-    if (!event) return;
-    this.pendingTranscription = undefined;
-
-    const remoteItem = this.remoteChatCtx.get(event.item_id)?.item;
-    if (remoteItem instanceof llm.ChatMessage) {
-      remoteItem.content = remoteItem.content.filter((content) => typeof content !== 'string');
+  /** @internal */
+  protected override handleConversationItemInputAudioTranscriptionFailed(
+    event: realtime.ConversationItemInputAudioTranscriptionFailedEvent,
+  ): void {
+    const partial = this.clearAccumulator(event.item_id, event.content_index ?? 0);
+    const shouldFlushFallback = this.inputTurns.beforeTranscriptionFailed(
+      event.item_id,
+      partial !== undefined,
+    );
+    super.handleConversationItemInputAudioTranscriptionFailed(event);
+    if (partial !== undefined) {
+      this.applyRemoteTranscript(event.item_id, partial);
+      this.emit('input_audio_transcription_completed', {
+        itemId: event.item_id,
+        transcript: partial,
+        isFinal: true,
+        replacesExisting: true,
+      });
+    } else if (shouldFlushFallback) {
+      this.inputTurns.flush();
     }
-    super.handleConversationItemInputAudioTranscriptionCompleted(event);
+  }
+
+  private applyRemoteTranscript(itemId: string, transcript: string): void {
+    const remoteItem = this.remoteChatCtx.get(itemId)?.item;
+    if (remoteItem instanceof llm.ChatMessage) {
+      remoteItem.content = [
+        ...remoteItem.content.filter((content) => typeof content !== 'string'),
+        transcript,
+      ];
+    } else if (!remoteItem) {
+      this.inputTurns.recordPendingRemoteTranscript(itemId, transcript);
+    }
+  }
+
+  private flushInputTranscription(): void {
+    this.inputTurns.flush();
   }
 
   protected override handleResponseAudioDelta(event: realtime.ResponseAudioDeltaEvent): void {
+    if (!this.inputTurns.shouldAcceptResponseDelta(event.response_id)) {
+      return;
+    }
     this.responseSpoke = true;
     this.flushInputTranscription();
     super.handleResponseAudioDelta(event);
   }
 
   protected override handleResponseTextDelta(event: realtime.ResponseTextDeltaEvent): void {
+    if (!this.inputTurns.shouldAcceptResponseDelta(event.response_id)) {
+      return;
+    }
     this.responseSpoke = true;
     this.flushInputTranscription();
     super.handleResponseTextDelta(event);
+  }
+
+  /** @internal */
+  protected override get replacesInputTranscriptOnComplete(): boolean {
+    return true;
   }
 }

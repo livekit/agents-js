@@ -104,16 +104,18 @@ interface RealtimeModelOptions extends Omit<OpenAIRealtimeModelOptions, 'model'>
 //
 // @public (undocumented)
 class RealtimeSession_4 extends OpenAIRealtimeSession {
+    // Warning: (ae-forgotten-export) The symbol "realtime_2" needs to be exported by the entry point index.d.ts
+    constructor(realtimeModel: realtime_2.RealtimeModel, options?: llm_3.RealtimeSessionOptions);
     // (undocumented)
     close(): Promise<void>;
-    // Warning: (ae-forgotten-export) The symbol "realtime_2" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
     protected createChatCtxUpdateEvents(chatCtx: llm_3.ChatContext, addMockAudio?: boolean): Promise<(realtime_2.ConversationItemCreateEvent | realtime_2.ConversationItemDeleteEvent)[]>;
     // (undocumented)
     protected handleConversationItemCreated(event: realtime_2.ConversationItemCreatedEvent): void;
     // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: realtime_2.ConversationItemInputAudioTranscriptionCompletedEvent): void;
+    // @internal (undocumented)
+    protected handleConversationItemInputAudioTranscriptionFailed(event: realtime_2.ConversationItemInputAudioTranscriptionFailedEvent): void;
     // (undocumented)
     protected handleInputAudioBufferSpeechStarted(event: realtime_2.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
@@ -124,6 +126,8 @@ class RealtimeSession_4 extends OpenAIRealtimeSession {
     protected handleResponseTextDelta(event: realtime_2.ResponseTextDeltaEvent): void;
     // (undocumented)
     interrupt(): Promise<void>;
+    // @internal (undocumented)
+    protected get replacesInputTranscriptOnComplete(): boolean;
     // (undocumented)
     protected resetInputTurnState(): void;
 }

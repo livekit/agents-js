@@ -101,6 +101,12 @@ export interface InputTranscriptionCompleted {
    * timeline where the turn happened rather than where the transcript arrived.
    */
   turnStartedAt?: number;
+  /**
+   * When true, this final transcript replaces an existing user transcript for
+   * the same `itemId` rather than adding another entry.
+   * @internal
+   */
+  replacesExisting?: boolean;
 }
 
 export interface RealtimeSessionReconnectedEvent {}

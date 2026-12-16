@@ -1430,6 +1430,11 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   /** @internal */
+  protected get replacesInputTranscriptOnComplete(): boolean {
+    return false;
+  }
+
+  /** @internal */
   protected waitForSocketRecycle?(ws: WebSocket, signal: AbortSignal): Promise<void>;
 
   /** @internal */
@@ -1904,7 +1909,8 @@ export class RealtimeSession extends llm.RealtimeSession {
     });
   }
 
-  private clearAccumulator(itemId: string, contentIndex: number): string | undefined {
+  /** @internal */
+  protected clearAccumulator(itemId: string, contentIndex: number): string | undefined {
     const byIndex = this.inputTranscriptAccumulators.get(itemId);
     if (!byIndex) return undefined;
     const partial = byIndex.get(contentIndex);
@@ -1941,10 +1947,12 @@ export class RealtimeSession extends llm.RealtimeSession {
       itemId: event.item_id,
       transcript: event.transcript,
       isFinal: true,
+      ...(this.replacesInputTranscriptOnComplete ? { replacesExisting: true } : {}),
     });
   }
 
-  private handleConversationItemInputAudioTranscriptionFailed(
+  /** @internal */
+  protected handleConversationItemInputAudioTranscriptionFailed(
     event: api_proto.ConversationItemInputAudioTranscriptionFailedEvent,
   ): void {
     this.#logger.error(
@@ -1966,6 +1974,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       itemId,
       transcript: partial,
       isFinal: true,
+      ...(this.replacesInputTranscriptOnComplete ? { replacesExisting: true } : {}),
     });
   }
 

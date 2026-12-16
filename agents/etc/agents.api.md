@@ -509,7 +509,9 @@ export class AgentSession<UserData = UnknownUserData> extends AgentSession_base 
     // Warning: (ae-incompatible-release-tags) The symbol "connOptions" is marked as @public, but its signature references "ResolvedSessionConnectOptions" which is marked as @internal
     get connOptions(): ResolvedSessionConnectOptions;
     // @internal (undocumented)
-    _conversationItemAdded(item: ChatMessage | AgentHandoffItem): void;
+    _conversationItemAdded(item: ChatMessage | AgentHandoffItem, options?: {
+        replaceExistingUserMessage?: boolean;
+    }): void;
     // (undocumented)
     get currentAgent(): Agent;
     // Warning: (ae-forgotten-export) The symbol "AgentSessionCallbacks" needs to be exported by the entry point index.d.ts
@@ -4998,6 +5000,8 @@ export interface InputTranscriptionCompleted {
     isFinal: boolean;
     // (undocumented)
     itemId: string;
+    // @internal
+    replacesExisting?: boolean;
     // (undocumented)
     transcript: string;
     turnStartedAt?: number;
@@ -7021,6 +7025,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void;
     // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: api_proto.ConversationItemInputAudioTranscriptionCompletedEvent): void;
+    // @internal (undocumented)
+    protected handleConversationItemInputAudioTranscriptionFailed(event: api_proto.ConversationItemInputAudioTranscriptionFailedEvent): void;
     // (undocumented)
     protected handleInputAudioBufferSpeechStarted(event: api_proto.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
@@ -7033,6 +7039,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     interrupt(): Promise<void>;
     // (undocumented)
     protected isFatalError(error: unknown): boolean;
+    // @internal (undocumented)
+    protected get replacesInputTranscriptOnComplete(): boolean;
     // (undocumented)
     protected resetInputTurnState(): void;
     // @internal (undocumented)

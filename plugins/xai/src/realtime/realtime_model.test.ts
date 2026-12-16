@@ -5,16 +5,20 @@ import { Future, Task, type TimedString, llm, stream } from '@livekit/agents';
 import { realtime } from '@livekit/agents-plugin-openai';
 import type { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RealtimeModel } from './realtime_model.js';
+import { RealtimeModel, RealtimeSession } from './realtime_model.js';
 
 type SessionInternals = {
   createChatCtxUpdateEvents: (
     chatCtx: llm.ChatContext,
   ) => Promise<(realtime.ConversationItemCreateEvent | realtime.ConversationItemDeleteEvent)[]>;
   currentGeneration?: realtime.ResponseGeneration | realtime.DiscardedGeneration;
+  discardedEventIds: Set<string>;
   handleConversationItemCreated: (event: realtime.ConversationItemCreatedEvent) => void;
   handleConversationItemInputAudioTranscriptionCompleted: (
     event: realtime.ConversationItemInputAudioTranscriptionCompletedEvent,
+  ) => void;
+  handleConversationItemInputAudioTranscriptionFailed: (
+    event: realtime.ConversationItemInputAudioTranscriptionFailedEvent,
   ) => void;
   handleInputAudioBufferSpeechStarted: (event: realtime.InputAudioBufferSpeechStartedEvent) => void;
   handleResponseAudioDelta: (event: realtime.ResponseAudioDeltaEvent) => void;
@@ -25,6 +29,7 @@ type SessionInternals = {
   remoteChatCtx: llm.RemoteChatContext;
   resetInputTurnState: () => void;
   responseSpoke: boolean;
+  sendEvent: (event: realtime.ClientEvent) => void;
 };
 
 type EmittedTranscript = llm.InputTranscriptionCompleted;
@@ -34,6 +39,20 @@ describe('xAI realtime capabilities', () => {
     expect(new RealtimeModel({ apiKey: 'test-key' }).capabilities.perResponseToolChoice).toBe(
       false,
     );
+  });
+
+  it('constructs RealtimeSession from a base OpenAI RealtimeModel', () => {
+    vi.spyOn(Task, 'from').mockReturnValue({
+      cancel: vi.fn(),
+      done: true,
+      result: Promise.resolve(undefined),
+    } as unknown as Task<void>);
+    try {
+      const baseModel = new realtime.RealtimeModel({ apiKey: 'test-key' });
+      expect(() => new RealtimeSession(baseModel)).not.toThrow();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 
@@ -50,13 +69,17 @@ describe('xAI realtime turn state', () => {
     vi.restoreAllMocks();
   });
 
-  function makeSession(): { session: SessionInternals; emitted: EmittedTranscript[] } {
+  function makeSession(): {
+    realtimeSession: RealtimeSession;
+    session: SessionInternals;
+    emitted: EmittedTranscript[];
+  } {
     const realtimeSession = new RealtimeModel({ apiKey: 'test-key' }).session();
     const session = realtimeSession as unknown as SessionInternals;
     session.currentGeneration = new realtime.DiscardedGeneration();
     const emitted: EmittedTranscript[] = [];
     realtimeSession.on('input_audio_transcription_completed', (event) => emitted.push(event));
-    return { session, emitted };
+    return { realtimeSession, session, emitted };
   }
 
   function finals(emitted: EmittedTranscript[]): [string, string][] {
@@ -94,12 +117,12 @@ describe('xAI realtime turn state', () => {
     });
   }
 
-  function agentSpeaks(session: SessionInternals): void {
+  function agentSpeaks(session: SessionInternals, responseId = 'resp'): void {
     session.handleResponseAudioDelta({
       type: 'response.audio.delta',
       event_id: 'evt',
       item_id: 'reply',
-      response_id: 'resp',
+      response_id: responseId,
       output_index: 0,
       content_index: 0,
       delta: '',
@@ -144,18 +167,55 @@ describe('xAI realtime turn state', () => {
     } as unknown as realtime.ConversationItemCreatedEvent);
   }
 
-  function responseCreated(session: SessionInternals): void {
+  function responseCreated(
+    session: SessionInternals,
+    discardedEventId?: string,
+    responseId = 'resp',
+    discard = true,
+  ): void {
+    if (discardedEventId && discard) session.discardedEventIds.add(discardedEventId);
     session.handleResponseCreated({
       type: 'response.created',
       event_id: 'evt',
       response: {
-        id: 'resp',
+        id: responseId,
         object: 'realtime.response',
         status: 'in_progress',
         status_details: 'in_progress',
         output: [],
+        ...(discardedEventId ? { metadata: { client_event_id: discardedEventId } } : {}),
       },
     });
+  }
+
+  function requestResponse(realtimeSession: RealtimeSession, clientEventId: string): void {
+    realtimeSession.emit('openai_client_event_queued', {
+      type: 'response.create',
+      event_id: clientEventId,
+      response: { metadata: { client_event_id: clientEventId } },
+    });
+  }
+
+  function commitAudio(realtimeSession: RealtimeSession, eventId?: string): void {
+    realtimeSession.emit('openai_client_event_queued', {
+      type: 'input_audio_buffer.commit',
+      ...(eventId ? { event_id: eventId } : {}),
+    });
+  }
+
+  function userAudioItemCreated(session: SessionInternals, itemId: string): void {
+    session.handleConversationItemCreated({
+      type: 'conversation.item.created',
+      event_id: 'evt',
+      previous_item_id: '',
+      item: {
+        id: itemId,
+        object: 'realtime.item',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_audio', audio: '' }],
+      },
+    } as unknown as realtime.ConversationItemCreatedEvent);
   }
 
   function replyItemAnnounced(session: SessionInternals, itemId: string, after: string): void {
@@ -243,6 +303,218 @@ describe('xAI realtime turn state', () => {
     agentSpeaks(session);
 
     expect(finals(emitted)).toEqual([['item_1', 'hello and one more thing']]);
+  });
+
+  it('finalizes a held transcript when its response is discarded and ignores stale deltas', () => {
+    const { session, emitted } = makeSession();
+    mirror(session, ['item_1', 'user', '']);
+
+    commit(session, 'item_1', 'hello there');
+    expect(finals(emitted)).toEqual([]);
+
+    responseCreated(session, 'discarded_reply', 'resp_1');
+    expect(finals(emitted)).toEqual([['item_1', 'hello there']]);
+    expect(remoteMessage(session, 'item_1').content).toEqual(['hello there']);
+
+    // Stale delta from discarded reply must not flush a newer held turn.
+    speechStarted(session, 'item_2');
+    commit(session, 'item_2', 'second turn');
+    agentSpeaks(session, 'resp_1');
+    expect(finals(emitted)).toEqual([['item_1', 'hello there']]);
+  });
+
+  it('finalizes a stable held turn when interrupting an already-created silent response', async () => {
+    const { realtimeSession, session, emitted } = makeSession();
+    speechStarted(session, 'item_1');
+    commit(session, 'item_1', 'hang on');
+    responseCreated(session, undefined, 'resp_1', false);
+
+    await realtimeSession.interrupt();
+    expect(finals(emitted)).toEqual([['item_1', 'hang on']]);
+
+    speechStarted(session, 'item_2');
+    commit(session, 'item_2', 'later turn');
+    agentSpeaks(session, 'resp_1');
+    expect(finals(emitted)).toEqual([['item_1', 'hang on']]);
+
+    // A throwing listener during interrupt() still cleans up the generation.
+    const throwing = makeSession();
+    speechStarted(throwing.session, 'item_1');
+    commit(throwing.session, 'item_1', 'hang on');
+    responseCreated(throwing.session, undefined, 'resp_1', false);
+    const genBefore = throwing.session.currentGeneration as realtime.ResponseGeneration;
+    throwing.realtimeSession.on('input_audio_transcription_completed', (ev) => {
+      if (ev.isFinal) throw new Error('listener boom');
+    });
+    await expect(throwing.realtimeSession.interrupt()).resolves.toBeUndefined();
+    expect(genBefore._doneFut.done).toBe(true);
+    expect(throwing.session.currentGeneration).toBeInstanceOf(realtime.DiscardedGeneration);
+  });
+
+  it('flushes fallback completion when a resumed revision fails without a newer delta', () => {
+    const { realtimeSession, session, emitted } = makeSession();
+    commit(session, 'item_1', 'hello');
+    speechStarted(session, 'item_1');
+    realtimeSession.emit('openai_server_event_received', {
+      type: 'conversation.item.input_audio_transcription.updated',
+      item_id: 'item_1',
+      transcript: 'hello more',
+    });
+    requestResponse(realtimeSession, 'req_1');
+    responseCreated(session, 'req_1', 'resp_1');
+    expect(finals(emitted)).toEqual([]);
+
+    session.handleConversationItemInputAudioTranscriptionFailed({
+      type: 'conversation.item.input_audio_transcription.failed',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      error: { type: 'server_error', code: 'failed', message: 'boom', param: null },
+    });
+    expect(finals(emitted)).toEqual([['item_1', 'hello']]);
+  });
+
+  it('retains an early finalized transcript until the realtime item arrives and updates remote history on partial failure', () => {
+    const early = makeSession();
+    commit(early.session, 'item_a', 'I need help');
+    requestResponse(early.realtimeSession, 'req_a');
+    responseCreated(early.session, 'req_a', 'resp_a');
+    expect(finals(early.emitted)).toEqual([['item_a', 'I need help']]);
+    expect(early.session.remoteChatCtx.get('item_a')).toBeNull();
+
+    userAudioItemCreated(early.session, 'item_a');
+    expect(finals(early.emitted)).toEqual([['item_a', 'I need help']]);
+    expect(remoteMessage(early.session, 'item_a').content).toEqual(['I need help']);
+
+    // Failed revision after a fresh delta updates remoteChatCtx with replacement semantics.
+    const partial = makeSession();
+    userAudioItemCreated(partial.session, 'item_1');
+    commit(partial.session, 'item_1', 'hello');
+    speechStarted(partial.session, 'item_1');
+    (
+      partial.session as unknown as {
+        handleConversationItemInputAudioTranscriptionDelta: (ev: {
+          type: 'conversation.item.input_audio_transcription.delta';
+          event_id: string;
+          item_id: string;
+          content_index: number;
+          delta: string;
+        }) => void;
+      }
+    ).handleConversationItemInputAudioTranscriptionDelta({
+      type: 'conversation.item.input_audio_transcription.delta',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      delta: 'hello world',
+    });
+    partial.session.handleConversationItemInputAudioTranscriptionFailed({
+      type: 'conversation.item.input_audio_transcription.failed',
+      event_id: 'evt',
+      item_id: 'item_1',
+      content_index: 0,
+      error: { type: 'server_error', code: 'failed', message: 'boom', param: null },
+    });
+    expect(finals(partial.emitted)).toEqual([['item_1', 'hello world']]);
+    expect(remoteMessage(partial.session, 'item_1').content).toEqual(['hello world']);
+  });
+
+  it('reconciles interim transcription before manual commit without corrupting the next turn', () => {
+    const { realtimeSession, session, emitted } = makeSession();
+    realtimeSession.emit('openai_server_event_received', {
+      type: 'conversation.item.input_audio_transcription.updated',
+      item_id: 'item_1',
+      transcript: 'hel',
+    });
+    commitAudio(realtimeSession);
+    realtimeSession.emit('openai_server_event_received', {
+      type: 'input_audio_buffer.committed',
+      item_id: 'item_1',
+    });
+    commit(session, 'item_1', 'hello');
+    requestResponse(realtimeSession, 'req_1');
+    responseCreated(session, 'req_1', 'resp_1');
+    expect(finals(emitted)).toEqual([['item_1', 'hello']]);
+
+    commitAudio(realtimeSession);
+    realtimeSession.emit('openai_server_event_received', {
+      type: 'input_audio_buffer.committed',
+      item_id: 'item_2',
+    });
+    commit(session, 'item_2', 'second turn');
+    expect(finals(emitted)).toEqual([['item_1', 'hello']]);
+  });
+
+  it('keeps a turn open when speech or an interim resumes before a discard', () => {
+    const resumed = makeSession();
+    commit(resumed.session, 'item_1', 'hello');
+    requestResponse(resumed.realtimeSession, 'reply_1');
+    speechStarted(resumed.session, 'item_1');
+    responseCreated(resumed.session, 'reply_1');
+    expect(finals(resumed.emitted)).toEqual([]);
+    commit(resumed.session, 'item_1', 'hello and more');
+    requestResponse(resumed.realtimeSession, 'reply_2');
+    responseCreated(resumed.session, 'reply_2');
+    expect(finals(resumed.emitted)).toEqual([['item_1', 'hello and more']]);
+
+    const viaInterim = makeSession();
+    commit(viaInterim.session, 'item_1', 'hello');
+    requestResponse(viaInterim.realtimeSession, 'reply_1');
+    transcript(viaInterim.session, 'item_1', 'hello and', 'in_progress');
+    responseCreated(viaInterim.session, 'reply_1');
+    expect(finals(viaInterim.emitted)).toEqual([]);
+    commit(viaInterim.session, 'item_1', 'hello and more');
+    viaInterim.session.resetInputTurnState();
+    expect(finals(viaInterim.emitted)).toEqual([['item_1', 'hello and more']]);
+  });
+
+  it('ignores delayed discarded replies from greetings or earlier turns', () => {
+    const greeting = makeSession();
+    requestResponse(greeting.realtimeSession, 'greeting_reply');
+    commit(greeting.session, 'item_1', 'hello');
+    responseCreated(greeting.session, 'greeting_reply');
+    expect(finals(greeting.emitted)).toEqual([]);
+
+    const earlier = makeSession();
+    commit(earlier.session, 'item_1', 'first');
+    requestResponse(earlier.realtimeSession, 'turn_1_reply');
+    speechStarted(earlier.session, 'item_2');
+    commit(earlier.session, 'item_2', 'second');
+    responseCreated(earlier.session, 'turn_1_reply');
+    expect(finals(earlier.emitted)).toEqual([['item_1', 'first']]);
+  });
+
+  it('finalizes a manually committed turn whether discard arrives before or after transcription', () => {
+    const after = makeSession();
+    commitAudio(after.realtimeSession, 'c1');
+    requestResponse(after.realtimeSession, 'manual_reply');
+    userAudioItemCreated(after.session, 'item_1');
+    commit(after.session, 'item_1', 'manual turn');
+    responseCreated(after.session, 'manual_reply');
+    expect(finals(after.emitted)).toEqual([['item_1', 'manual turn']]);
+
+    const before = makeSession();
+    commitAudio(before.realtimeSession, 'c1');
+    userAudioItemCreated(before.session, 'item_1');
+    requestResponse(before.realtimeSession, 'early_discard');
+    responseCreated(before.session, 'early_discard');
+    expect(finals(before.emitted)).toEqual([]);
+    commit(before.session, 'item_1', 'late transcript');
+    expect(finals(before.emitted)).toEqual([['item_1', 'late transcript']]);
+  });
+
+  it('drops deleted pending items without flushing them', () => {
+    const { realtimeSession, session, emitted } = makeSession();
+    userAudioItemCreated(session, 'item_1');
+    commit(session, 'item_1', 'deleted turn');
+    realtimeSession.emit('openai_server_event_received', {
+      type: 'conversation.item.deleted',
+      item_id: 'item_1',
+    });
+    session.remoteChatCtx.delete('item_1');
+    requestResponse(realtimeSession, 'reply_1');
+    responseCreated(session, 'reply_1');
+    expect(finals(emitted)).toEqual([]);
   });
 
   it('finalizes an unanswered turn when the next turn starts', () => {
