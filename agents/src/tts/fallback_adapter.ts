@@ -723,6 +723,7 @@ class FallbackChunkedStream extends ChunkedStream {
 
         status.serving++;
         const attemptId = this.adapter.beginAttempt(i);
+        let failed = false; // a failed attempt never counts as served when the caller closes
         try {
           this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
           const connOptions: APIConnectOptions = {
@@ -801,6 +802,7 @@ class FallbackChunkedStream extends ChunkedStream {
           if (this.abortSignal.aborted) return;
           // any failure, not only an API error (an unsupported method throws a plain one),
           // even after audio
+          failed = true;
           this.adapter.attemptFailed(i, 'synthesize');
           this.adapter.startRecovery(i);
           if (sawRawAudio) {
@@ -820,7 +822,7 @@ class FallbackChunkedStream extends ChunkedStream {
             'TTS failed, switching to next instance',
           );
         } finally {
-          if (this.abortSignal.aborted && audioPushed) {
+          if (this.abortSignal.aborted && audioPushed && !failed) {
             this.servedTts = tts;
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
             this.adapter.attemptSucceeded(i, attemptId);
@@ -942,6 +944,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
 
         status.serving++;
         const attemptId = this.adapter.beginAttempt(i);
+        let failed = false; // a failed attempt never counts as served when the caller closes
         try {
           resampler = this.adapter.createResamplerForTTS(i);
           this._logger.debug({ tts: originalTts.label }, 'attempting TTS stream');
@@ -1110,6 +1113,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           // any failure, not only an API error (an unsupported method throws a plain one),
           // even after audio; a streamed attempt's failure is logged as an error, a chunked
           // one's as a warning
+          failed = true;
           this.adapter.attemptFailed(i, 'stream');
           pendingRecovery.push(i);
           if (this.audioPushed) {
@@ -1133,7 +1137,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         } finally {
           status.serving--;
           // closed by the caller after this instance spoke: it worked
-          if (this.abortSignal.aborted && this.audioPushed) {
+          if (this.abortSignal.aborted && this.audioPushed && !failed) {
             this.adapter.attemptSucceeded(i, attemptId);
           }
           // the stream may have received text and failed before emitting audio;
