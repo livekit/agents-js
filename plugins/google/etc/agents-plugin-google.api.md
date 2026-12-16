@@ -223,7 +223,7 @@ export interface DecisionModelOptions {
 }
 
 // @public
-export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-2';
 
 // Warning: (ae-missing-release-tag) "FileSearch" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //

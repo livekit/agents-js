@@ -36,7 +36,7 @@ export class DecisionModel extends llm.DecisionModel {
   readonly #model: string;
   readonly #client: GoogleGenAI;
 
-  constructor({ model = 'gemini-decision-1', apiKey, client }: DecisionModelOptions = {}) {
+  constructor({ model = 'gemini-decision-2', apiKey, client }: DecisionModelOptions = {}) {
     super({ capabilities: { decisionKinds: ['probability', 'choice', 'score'] } });
     this.#model = model;
 
