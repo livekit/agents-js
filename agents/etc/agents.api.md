@@ -3532,6 +3532,7 @@ export abstract class DuplexSession<Events extends EventMap = Record<never, neve
     duplexModel: DuplexModel);
     abstract _appendItems(items: ChatItem[]): Promise<void>;
     abstract get audioStream(): ReadableStream_2<DuplexAudioFrame>;
+    get backgroundWorkRunning(): boolean;
     get capabilities(): DuplexCapabilities;
     close(): Promise<void>;
     protected abstract closeConnection(): Promise<void>;
@@ -6952,6 +6953,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
+    get backgroundWorkRunning(): boolean;
     get capabilities(): RealtimeCapabilities;
     // (undocumented)
     abstract get chatCtx(): ChatContext;
@@ -10878,7 +10880,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:432:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector

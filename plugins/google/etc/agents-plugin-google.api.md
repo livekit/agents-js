@@ -245,6 +245,108 @@ export interface FileSearchOptions extends types.FileSearch {
 }
 
 // @public
+interface GeminiLiveDuplexClientEvent {
+    // (undocumented)
+    [key: string]: unknown;
+    // (undocumented)
+    data?: unknown;
+    // (undocumented)
+    event_type: string;
+    // (undocumented)
+    mime_type?: unknown;
+}
+
+// @public
+interface GeminiLiveDuplexImageEncodeOptions {
+    // (undocumented)
+    format?: 'JPEG';
+    // (undocumented)
+    quality?: number;
+    // (undocumented)
+    resizeOptions?: {
+        width: number;
+        height: number;
+        strategy?: 'scale_aspect_fit';
+    };
+}
+
+// @public
+class GeminiLiveDuplexModel extends llm.DuplexModel {
+    constructor(options?: GeminiLiveDuplexModelOptions);
+    // (undocumented)
+    audioGate(): llm.AudioGate;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    get model(): string;
+    // Warning: (ae-forgotten-export) The symbol "DuplexOptions_2" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    readonly _opts: DuplexOptions_2;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(): GeminiLiveDuplexSession;
+}
+
+// @public
+interface GeminiLiveDuplexModelOptions {
+    apiKey?: string;
+    // (undocumented)
+    baseURL?: string;
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    imageEncodeOptions?: GeminiLiveDuplexImageEncodeOptions;
+    language?: string;
+    // (undocumented)
+    model?: GeminiLiveDuplexModels | (string & NonNullable<unknown>);
+    // (undocumented)
+    thinkingLevel?: ThinkingLevel | (string & NonNullable<unknown>);
+    // (undocumented)
+    voice?: string;
+}
+
+// @public
+type GeminiLiveDuplexModels = 'gemini-live-duplex-1';
+
+// @public
+type GeminiLiveDuplexServerEvent = {
+    event_type: string;
+} & Record<string, unknown>;
+
+// @public
+class GeminiLiveDuplexSession extends llm.DuplexSession<{
+    gemini_server_event_received: (event: GeminiLiveDuplexServerEvent) => void;
+    gemini_client_event_queued: (event: GeminiLiveDuplexClientEvent) => void;
+}> {
+    constructor(model: GeminiLiveDuplexModel);
+    // (undocumented)
+    _appendItems(items: llm.ChatItem[]): Promise<void>;
+    // (undocumented)
+    get audioStream(): ReadableStream_2<llm.DuplexAudioFrame>;
+    get backgroundWorkRunning(): boolean;
+    // (undocumented)
+    protected closeConnection(): Promise<void>;
+    get interactionId(): string | undefined;
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // (undocumented)
+    pushVideo(frame: VideoFrame_2): void;
+    sendEvent(event: GeminiLiveDuplexClientEvent): void;
+    // (undocumented)
+    get tools(): llm.ToolContext;
+    // (undocumented)
+    _updateInstructions(instructions: string): Promise<void>;
+    // (undocumented)
+    _updateOptions(options: {
+        toolChoice?: llm.ToolChoice | null;
+    }): void;
+    // (undocumented)
+    _updateTools(tools: llm.ToolContext): Promise<void>;
+}
+
+// @public
 type GeminiSTTModels = 'gemini-transcribe-live-1' | 'gemini-transcribe-1' | 'gemini-3.5-transcribe-live';
 
 // Warning: (ae-missing-release-tag) "GeminiTool" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -482,6 +584,14 @@ declare namespace realtime {
         ClientEvents,
         LiveAPIModels,
         Voice_2 as Voice,
+        GeminiLiveDuplexModel,
+        GeminiLiveDuplexSession,
+        GeminiLiveDuplexClientEvent,
+        GeminiLiveDuplexImageEncodeOptions,
+        GeminiLiveDuplexModelOptions,
+        GeminiLiveDuplexModels,
+        GeminiLiveDuplexServerEvent,
+        ThinkingLevel,
         RealtimeModel_4 as RealtimeModel,
         Behavior,
         FunctionResponseScheduling
@@ -617,6 +727,9 @@ interface STTOptions_2 {
     // (undocumented)
     wordTimestamps: boolean;
 }
+
+// @public
+type ThinkingLevel = 'low' | 'medium' | 'high';
 
 // Warning: (ae-missing-release-tag) "ToolCodeExecution" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //

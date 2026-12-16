@@ -816,6 +816,12 @@ importers:
       openai:
         specifier: ^6.8.1
         version: 6.8.1(ws@8.21.3)(zod@4.3.6)
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@25.6.0)
+      ws:
+        specifier: 'catalog:'
+        version: 8.21.3
     devDependencies:
       '@livekit/agents':
         specifier: workspace:*
@@ -832,6 +838,9 @@ importers:
       '@microsoft/api-extractor':
         specifier: ^7.58.12
         version: 7.58.12(@types/node@25.6.0)
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.1
       tsup:
         specifier: ^8.3.5
         version: 8.4.0(@microsoft/api-extractor@7.58.12(@types/node@25.6.0))(postcss@8.5.32)(tsx@4.23.1)(typescript@5.9.3)
