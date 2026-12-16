@@ -2650,7 +2650,7 @@ describe('TTS FallbackAdapter recovery backoff', () => {
     vi.restoreAllMocks();
   });
 
-  it('follows Fibonacci windows of recoveryDelayMs, capped at maxRecoveryDelayMs', async () => {
+  it('doubles the window from recoveryDelayMs, capped at maxRecoveryDelayMs', async () => {
     const adapter = new FallbackAdapter({
       ttsInstances: [new ScriptedTTS('primary', [])],
       recoveryDelayMs: 1000,
@@ -2660,8 +2660,11 @@ describe('TTS FallbackAdapter recovery backoff', () => {
       // the top of the jitter range is the window itself
       vi.spyOn(Math, 'random').mockReturnValue(1);
       expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => adapter.recoveryBackoffMs(n))).toEqual([
-        1000, 1000, 2000, 3000, 5000, 8000, 10_000, 10_000,
+        1000, 2000, 4000, 8000, 10_000, 10_000, 10_000, 10_000,
       ]);
+      // a long outage stays at the cap rather than overflowing
+      expect(adapter.recoveryBackoffMs(10_000)).toBe(10_000);
+      expect(adapter.recoveryBackoffMs(Number.MAX_SAFE_INTEGER)).toBe(10_000);
     } finally {
       await adapter.close();
     }
@@ -2675,15 +2678,16 @@ describe('TTS FallbackAdapter recovery backoff', () => {
     });
     try {
       const random = vi.spyOn(Math, 'random');
+      // window 5 is 16 s
       random.mockReturnValue(0);
-      expect(adapter.recoveryBackoffMs(5)).toBe(2500);
+      expect(adapter.recoveryBackoffMs(5)).toBe(8000);
       random.mockReturnValue(0.5);
-      expect(adapter.recoveryBackoffMs(5)).toBe(3750);
+      expect(adapter.recoveryBackoffMs(5)).toBe(12_000);
       random.mockRestore();
       for (let i = 0; i < 100; i++) {
         const ms = adapter.recoveryBackoffMs(5);
-        expect(ms).toBeGreaterThanOrEqual(2500);
-        expect(ms).toBeLessThanOrEqual(5000);
+        expect(ms).toBeGreaterThanOrEqual(8000);
+        expect(ms).toBeLessThanOrEqual(16_000);
       }
     } finally {
       await adapter.close();
@@ -2730,20 +2734,20 @@ describe('TTS FallbackAdapter recovery backoff', () => {
       expect(primary.requests).toBe(2);
       await speakAt(1000);
       expect(primary.requests).toBe(3);
-      expect(adapter.status[0]!.nextCheckAt).toBe(1_000_000 + 1000 + 1000);
+      expect(adapter.status[0]!.nextCheckAt).toBe(1_000_000 + 1000 + 2000);
 
-      // window 2 (1 x 1 s), then window 3 (2 x 1 s)
-      await speakAt(1999);
+      // window 2 (2 x 1 s), then window 3 (4 x 1 s)
+      await speakAt(2999);
       expect(primary.requests).toBe(3);
-      await speakAt(2000);
+      await speakAt(3000);
       expect(primary.requests).toBe(4);
       expect(adapter.status[0]!.failedChecks).toBe(3);
-      expect(adapter.status[0]!.nextCheckAt).toBe(1_000_000 + 2000 + 2000);
-      await speakAt(3999);
+      expect(adapter.status[0]!.nextCheckAt).toBe(1_000_000 + 3000 + 4000);
+      await speakAt(6999);
       expect(primary.requests).toBe(4);
 
       // the next check recovers it, and the backoff starts over
-      await speakAt(4000);
+      await speakAt(7000);
       expect(primary.requests).toBe(5);
       expect(adapter.status[0]!.available).toBe(true);
       expect(adapter.status[0]!.failedChecks).toBe(0);
@@ -2751,7 +2755,7 @@ describe('TTS FallbackAdapter recovery backoff', () => {
 
       // a new failure is checked at once again
       primary.responses.push('down', 'down');
-      at(4001);
+      at(7001);
       expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
       await waitForRecovery(adapter);
       expect(primary.requests).toBe(7);
@@ -2794,8 +2798,8 @@ describe('TTS FallbackAdapter recovery backoff', () => {
       await waitForRecovery(adapter);
       expect(primary.requests).toBe(3);
 
-      // a request closed early (barge-in) checks it too: window 2 is 1 s
-      at(2000);
+      // a request closed early (barge-in) checks it too: window 2 is 2 s
+      at(3000);
       fallback.finish = new Gate();
       const stream = request(adapter, true);
       expect(await firstAudio(stream, primary, fallback)).toBe('fallback');

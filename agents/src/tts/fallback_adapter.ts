@@ -58,8 +58,10 @@ export interface FallbackAdapterOptions {
    * the adapter sends that instance a short test synthesis in the background to see whether it
    * has recovered. An idle adapter sends none. The first check after a failure runs at once.
    * After the n-th failed check in a row, a request may start the next check only once a backoff
-   * window has passed: `recoveryDelayMs` times the n-th Fibonacci number (1, 1, 2, 3, 5, 8, ...),
-   * capped at `maxRecoveryDelayMs`, with equal jitter (a random 50-100% of that). One check runs at a time per instance, without retries, and is abandoned
+   * window has passed: `recoveryDelayMs` doubled for each failed check after the first (1, 2,
+   * 4, 8, ... times `recoveryDelayMs`), capped at `maxRecoveryDelayMs`, with equal jitter (a
+   * random 50-100% of that). With the defaults the windows are 1, 2, 4, 8, 16, 30, 30, ...
+   * seconds before jitter. One check runs at a time per instance, without retries, and is abandoned
    * after 10 seconds without a complete answer. The backoff starts over once the instance
    * recovers. Checks are real requests to the provider, which may bill them.
    */
@@ -97,12 +99,8 @@ const FORWARD_POLL_MS = 10;
 /** A recovery check is abandoned after this long without a complete answer. */
 const RECOVERY_CHECK_TIMEOUT_MS = 10_000;
 
-/** The n-th Fibonacci number, n >= 1: 1, 1, 2, 3, 5, 8, ... */
-function fibonacci(n: number): number {
-  let [a, b] = [1, 1];
-  for (let i = 2; i < n; i++) [a, b] = [b, a + b];
-  return n <= 2 ? 1 : b;
-}
+/** Doubling stops growing here: past it, the window is at its cap for any sane delays. */
+const MAX_BACKOFF_DOUBLINGS = 30;
 
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
@@ -128,7 +126,7 @@ function fibonacci(n: number): number {
  *     new ElevenLabsTTS(),  // Fallback
  *   ],
  *   maxRetryPerTTS: 2,      // Retry each TTS twice before moving to next
- *   recoveryDelayMs: 1000,  // Backoff between recovery checks starts at 1 second
+ *   recoveryDelayMs: 1000,  // Backoff between recovery checks: 1 s, doubling up to 30 s
  * });
  *
  * ```
@@ -356,14 +354,14 @@ export class FallbackAdapter extends TTS {
 
   /**
    * How long after the n-th failed recovery check in a row a request may start the next one:
-   * `recoveryDelayMs` times the n-th Fibonacci number, capped at `maxRecoveryDelayMs`, with
-   * equal jitter (a random 50-100% of that).
+   * `recoveryDelayMs` × 2^(n-1), capped at `maxRecoveryDelayMs`, with equal jitter (a random
+   * 50-100% of that). The exponent is bounded, so a long outage cannot overflow it.
    * @internal
    */
   recoveryBackoffMs(failedChecks: number): number {
     const window = Math.min(
       this.maxRecoveryDelayMs,
-      this.recoveryDelayMs * fibonacci(failedChecks),
+      this.recoveryDelayMs * 2 ** Math.min(Math.max(failedChecks - 1, 0), MAX_BACKOFF_DOUBLINGS),
     );
     return window * (0.5 + Math.random() / 2);
   }
