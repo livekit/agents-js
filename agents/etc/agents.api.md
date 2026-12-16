@@ -4037,8 +4037,6 @@ class FallbackAdapter_3 extends TTS {
     // Warning: (ae-forgotten-export) The symbol "FallbackAdapterOptions_3" needs to be exported by the entry point index.d.ts
     constructor(opts: FallbackAdapterOptions_3);
     // @internal
-    attemptClosedAfterAudio(index: number, attemptId: number): void;
-    // @internal
     attemptSucceeded(index: number, attemptId: number): void;
     // @internal
     beginAttempt(index: number): number;
@@ -4062,6 +4060,10 @@ class FallbackAdapter_3 extends TTS {
     recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
     releaseIdleConnections(): Promise<void>;
+    // @internal
+    setUnavailable(index: number): void;
+    // @internal
+    startRecovery(index: number): void;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
     readonly sticky: boolean;

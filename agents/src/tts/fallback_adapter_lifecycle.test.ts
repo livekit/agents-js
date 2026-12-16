@@ -324,13 +324,15 @@ describe('TTS fallback lifecycle', () => {
       const frame = await stream.next();
       expect(frame.done).toBe(false);
       expect(frame.value).not.toBe(SynthesizeStream.END_OF_STREAM);
-      // the user attempt, and the recovery probe started when it fell silent
-      expect(primary.streams).toHaveLength(2);
+      // the user attempt only: a streamed request checks the instance it found unavailable
+      // when it ends
+      expect(primary.streams).toHaveLength(1);
       expect(secondary.streams).toHaveLength(1);
       expect(adapter.status.map((status) => status.available)).toEqual([false, true]);
       expect(errors).toEqual([]);
       stream.endInput();
       await settled();
+      expect(primary.streams).toHaveLength(2);
       expect(getEventListeners(stream.abortSignal, 'abort')).toHaveLength(abortListeners);
     } finally {
       stream.close();

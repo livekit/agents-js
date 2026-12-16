@@ -205,7 +205,8 @@ export class FallbackAdapter extends TTS {
   attemptSucceeded(index: number, attemptId: number): void {
     const status = this._status[index]!;
     status.selectionId = Math.max(status.selectionId, attemptId);
-    if (this.sticky && !status.available) {
+    // a closed adapter restores nothing
+    if (this.sticky && !status.available && !this._closed) {
       this.markAvailable(index);
     }
   }
@@ -451,7 +452,7 @@ export class FallbackAdapter extends TTS {
           status.failedChecks++;
           const backoffMs = this.recoveryBackoffMs(status.failedChecks);
           status.nextCheckAt = performance.now() + backoffMs;
-          this._logger.debug(
+          this._logger.warn(
             { tts: tts.label, error, failedChecks: status.failedChecks, backoffMs },
             'TTS recovery check failed',
           );
@@ -462,17 +463,6 @@ export class FallbackAdapter extends TTS {
         }
       }),
     );
-  }
-
-  /**
-   * The caller closed a request (barge-in) after this attempt's instance had produced audio: it
-   * worked, so the attempt counts as served for sticky selection (see `attemptSucceeded`). A
-   * closed adapter restores nothing.
-   * @internal
-   */
-  attemptClosedAfterAudio(index: number, attemptId: number): void {
-    if (this._closed) return;
-    this.attemptSucceeded(index, attemptId);
   }
 
   /**
@@ -491,13 +481,29 @@ export class FallbackAdapter extends TTS {
   }
 
   markUnAvailable(index: number): void {
+    this.setUnavailable(index);
+    this.startRecovery(index);
+  }
+
+  /**
+   * Marks an instance unavailable without starting its recovery check (a streamed request starts
+   * its checks when it ends).
+   * @internal
+   */
+  setUnavailable(index: number): void {
     const status = this._status[index]!;
-    // before the probe check: a sticky success may have marked it available while its probe runs
+    // even while its check runs: a sticky success may have marked it available meanwhile
     if (status.available) {
       status.available = false;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, false);
     }
-    // a check already running decides recovery, and a failed one holds off the next for a while
+  }
+
+  /**
+   * Starts a recovery check of an unavailable instance, unless one runs or its backoff holds.
+   * @internal
+   */
+  startRecovery(index: number): void {
     this.tryRecovery(index);
   }
 
@@ -754,6 +760,11 @@ class FallbackChunkedStream extends ChunkedStream {
           if (this.abortSignal.aborted) return;
           // a failed attempt, even after audio, is no longer the sticky choice
           status.selectionId = 0;
+          // any failure, not only an API error (an unsupported method throws a plain one)
+          this._logger.warn(
+            { tts: tts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
           if (sawRawAudio) {
             // it failed: no longer offered to the next request, and checked like any failure
             this.adapter.markUnAvailable(i);
@@ -768,18 +779,12 @@ class FallbackChunkedStream extends ChunkedStream {
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
             return;
           }
-
-          // any failure, not only an API error (an unsupported method throws a plain one)
-          this._logger.warn(
-            { tts: tts.label, error: providerError ?? error },
-            'TTS failed, switching to next instance',
-          );
           this.adapter.markUnAvailable(i);
         } finally {
           if (this.abortSignal.aborted && audioPushed) {
             this.servedTts = tts;
             recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
-            this.adapter.attemptClosedAfterAudio(i, attemptId);
+            this.adapter.attemptSucceeded(i, attemptId);
           }
           this.abortSignal.removeEventListener('abort', closeStream);
           closeStream();
@@ -835,6 +840,9 @@ class FallbackSynthesizeStream extends SynthesizeStream {
    */
   protected async run(): Promise<Throws<void, APIConnectionError>> {
     if (this.abortSignal.aborted) return;
+    // an outer retry runs this again: start from the replayed input, with no audio sent
+    this.tokenBuffer = [];
+    this.audioPushed = false;
     const allTTSFailed = this.adapter.status.every((s) => !s.available);
     if (allTTSFailed) {
       this._logger.warn('all fallback TTS instances failed, retrying from first');
@@ -856,10 +864,18 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         inputEnded = true;
       }
     })();
-    // the stream is done with its input: take no more, and let the reader finish
+    // this attempt is done with its input: stop its reader and let it finish. The stream's
+    // input itself stays open, so an outer retry still gets text pushed meanwhile; it ends when
+    // the stream completes (see onStreamDone)
     const stopInput = async () => {
-      this.closeInput();
+      if (!this.input.closed) this.input.close();
       await readInputLLMStream.catch(() => {});
+    };
+    // instances this request found or made unavailable: checked when it ends, as Python does
+    const pendingRecovery: number[] = [];
+    const setUnavailable = (index: number) => {
+      this.adapter.setUnavailable(index);
+      pendingRecovery.push(index);
     };
 
     const order = this.adapter.ttsOrder();
@@ -874,7 +890,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         let lastSegmentId: string = '';
 
         if (!status.available && !allTTSFailed) {
-          this.adapter.markUnAvailable(i);
+          setUnavailable(i);
           continue;
         }
         const tts = this.adapter.getStreamingInstance(i);
@@ -1067,9 +1083,15 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           if (this.abortSignal.aborted) return;
           // a failed attempt, even after audio, is no longer the sticky choice
           status.selectionId = 0;
+          // any failure, not only an API error (an unsupported method throws a plain one); a
+          // streamed attempt's failure is logged as an error, a chunked one's as a warning
+          this._logger.error(
+            { tts: originalTts.label, error: providerError ?? error },
+            'TTS failed, switching to next instance',
+          );
           if (this.audioPushed) {
             // it failed: no longer offered to the next request, and checked like any failure
-            this.adapter.markUnAvailable(i);
+            setUnavailable(i);
             // another instance would replay what the caller already heard: the stream ends
             // quietly with the audio it got, and the rest of its input is not synthesized
             this._logger.warn(
@@ -1083,19 +1105,12 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             await stopInput();
             return;
           }
-
-          // any failure, not only an API error (an unsupported method throws a plain one); a
-          // streamed attempt's failure is logged as an error, a chunked one's as a warning
-          this._logger.error(
-            { tts: originalTts.label, error: providerError ?? error },
-            'TTS failed, switching to next instance',
-          );
-          this.adapter.markUnAvailable(i);
+          setUnavailable(i);
         } finally {
           status.serving--;
           // closed by the caller after this instance spoke: it worked
           if (this.abortSignal.aborted && this.audioPushed) {
-            this.adapter.attemptClosedAfterAudio(i, attemptId);
+            this.adapter.attemptSucceeded(i, attemptId);
           }
           // the stream may have received text and failed before emitting audio;
           // its started time must still anchor the fallback's ttfb
@@ -1117,7 +1132,13 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         message: `all TTS instances failed (${labels})`,
       });
     } finally {
+      for (const index of pendingRecovery) this.adapter.startRecovery(index);
       this.adapter.checkUnreached(order, reached);
     }
+  }
+
+  /** The stream is complete, after any outer retries: it takes no more input. */
+  protected override onStreamDone(): void {
+    this.closeInput();
   }
 }
