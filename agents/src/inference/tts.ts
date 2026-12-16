@@ -605,6 +605,11 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     throw new Error('ChunkedStream is not implemented');
   }
 
+  /** Synthesis is streamed only. @internal */
+  override get _supportsSynthesize(): boolean {
+    return false;
+  }
+
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream<TModel> {
     const { connOptions = this.opts.connOptions ?? DEFAULT_API_CONNECT_OPTIONS } = options || {};
     const stream = new SynthesizeStream(this, { ...this.opts }, connOptions);

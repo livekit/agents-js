@@ -511,9 +511,8 @@ describe('TTS FallbackAdapter', () => {
   it('does not forward fallback activation events from recovery probes', async () => {
     const primary = new NotifyingTTS('primary');
     primary.shouldFail = true;
+    // the probe repeats the failed chunked request, which notifies like a served one
     const synthesize = vi.spyOn(primary, 'synthesize');
-    // a streaming instance is probed through its stream, which notifies like a served request
-    const stream = vi.spyOn(primary, 'stream');
     const adapter = new FallbackAdapter({
       ttsInstances: [primary, new MockTTS('secondary')],
       maxRetryPerTTS: 0,
@@ -523,11 +522,11 @@ describe('TTS FallbackAdapter', () => {
     adapter.on('fallback_activated', (event) => voices.push(event.voice));
 
     await drain(adapter.synthesize('served'));
-    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(adapter.status[0]!.recoveringTask).toBeNull());
     await delay(0);
 
-    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(synthesize.mock.calls[1]![0]).toContain('recovery test');
     expect(voices).toEqual(['served']);
     await adapter.close();
   });
@@ -1861,7 +1860,9 @@ describe('TTS FallbackAdapter sticky routing', () => {
           expect(adapter.model).toBe('primary');
           expect(await speak(adapter, streamed, primary, fallback)).toBe('primary');
           expect(primary.requests).toBe(4);
-          expect(fallback.requests).toBe(4);
+          // a chunked request checks the failed fallback at once; a streamed one when it ends,
+          // and if the older request has restored the fallback by then, there is nothing to check
+          expect(fallback.requests).toBe(streamed && olderFinishesFirst ? 3 : 4);
         } finally {
           fallbackFinish.open();
           primaryFinish.open();
@@ -2258,6 +2259,9 @@ class StreamOnlyTTS extends ScriptedTTS {
   override synthesize(): never {
     this.synthesizeCalls++;
     throw new Error('ChunkedStream is not implemented');
+  }
+  override get _supportsSynthesize(): boolean {
+    return false;
   }
 }
 
@@ -3411,5 +3415,194 @@ describe('TTS FallbackAdapter outer retries', () => {
       stream.close();
       await adapter.close();
     }
+  });
+});
+
+describe('TTS FallbackAdapter recovery check details', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  /** A streaming TTS whose chunked and streamed synthesis fail independently. */
+  class SplitTTS extends ScriptedTTS {
+    synthesizeCalls = 0;
+    streamCalls = 0;
+    constructor(
+      name: Name,
+      private readonly synthesizeFails: (call: number) => boolean,
+      private readonly streamFails: (call: number) => boolean,
+    ) {
+      super(name, []);
+    }
+    override synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal) {
+      const call = ++this.synthesizeCalls;
+      this.requests++;
+      const response = this.synthesizeFails(call) ? 'down' : 'ok';
+      return new ScriptedTTSChunkedStream(
+        this,
+        text,
+        response,
+        undefined,
+        connOptions,
+        abortSignal,
+      );
+    }
+    override stream(options?: { connOptions?: APIConnectOptions }) {
+      const call = ++this.streamCalls;
+      this.requests++;
+      const response = this.streamFails(call) ? 'down' : 'ok';
+      return new ScriptedTTSStream(this, response, undefined, options?.connOptions);
+    }
+  }
+
+  it('checks with chunked synthesis an instance whose chunked synthesis failed', async () => {
+    // its HTTP synthesis is down while its websocket stream works
+    const primary = new SplitTTS(
+      'primary',
+      () => true,
+      () => false,
+    );
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      // the check used synthesize(), which is still down
+      expect(primary.streamCalls).toBe(0);
+      expect(primary.synthesizeCalls).toBe(2);
+      expect(adapter.status[0]!.available).toBe(false);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('checks with chunked synthesis an instance whose stream is down', async () => {
+    // its chunked synthesis failed once and is back; its stream stays down
+    const primary = new SplitTTS(
+      'primary',
+      (call) => call === 1,
+      () => true,
+    );
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.streamCalls).toBe(0);
+      expect(adapter.status[0]!.available).toBe(true);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('checks with its stream an instance whose stream failed', async () => {
+    const primary = new SplitTTS(
+      'primary',
+      () => false,
+      () => true,
+    );
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.synthesizeCalls).toBe(0);
+      expect(primary.streamCalls).toBe(2);
+      expect(adapter.status[0]!.available).toBe(false);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('checks a streaming-only instance with its stream after a chunked request', async () => {
+    // like the inference TTS: chunked synthesis is not supported at all
+    const primary = new StreamOnlyTTS('primary', []);
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      expect(await speak(adapter, false, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.synthesizeCalls).toBe(1); // the request only
+      expect(primary.requests).toBe(1); // the check, through its stream
+      expect(adapter.status[0]!.available).toBe(true);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('does not count a check whose stream fails after its end marker as recovered', async () => {
+    // audio, then the end-of-stream marker, then the provider fails
+    class LateFailureTTS extends ScriptedTTS {
+      override stream(options?: { connOptions?: APIConnectOptions }) {
+        this.requests++;
+        const tag = this.tag;
+        class LateFailure extends SynthesizeStream {
+          label = 'late-failure.stream';
+          protected async run(): Promise<void> {
+            for await (const _ of this.input) {
+              // read the check text
+            }
+            this.queue.put({
+              requestId: 'req',
+              segmentId: 'seg',
+              frame: new AudioFrame(new Int16Array(240).fill(tag), SAMPLE_RATE, 1, 240),
+              final: true,
+            });
+            this.queue.put(SynthesizeStream.END_OF_STREAM);
+            await delay(12);
+            throw new APIConnectionError({ message: 'failed after the end marker' });
+          }
+        }
+        return new LateFailure(this, options?.connOptions);
+      }
+    }
+    const primary = new LateFailureTTS('primary', []);
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
+    try {
+      adapter.markUnAvailable(0);
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(1);
+      expect(adapter.status[0]!.available).toBe(false);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('starts no check of an instance that is already available', async () => {
+    const primary = new ScriptedTTS('primary', []);
+    const adapter = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
+    try {
+      adapter.startRecovery(0);
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(0);
+      expect(adapter.status[0]!.recoveringTask).toBeNull();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it.each([
+    ['recoveryDelayMs', -1],
+    ['recoveryDelayMs', Number.NaN],
+    ['recoveryDelayMs', Number.POSITIVE_INFINITY],
+    ['maxRecoveryDelayMs', -1],
+    ['maxRecoveryDelayMs', Number.NaN],
+    ['maxRecoveryDelayMs', Number.POSITIVE_INFINITY],
+  ] as const)('rejects %s %s', (option, value) => {
+    expect(
+      () =>
+        new FallbackAdapter({ ttsInstances: [new ScriptedTTS('primary', [])], [option]: value }),
+    ).toThrow(option);
+  });
+
+  it('accepts 0 delays: no backoff', async () => {
+    const adapter = new FallbackAdapter({
+      ttsInstances: [new ScriptedTTS('primary', [])],
+      recoveryDelayMs: 0,
+      maxRecoveryDelayMs: 0,
+    });
+    expect(adapter.recoveryBackoffMs(5)).toBe(0);
+    await adapter.close();
   });
 });

@@ -94,6 +94,11 @@ export class TTS extends tts.TTS {
     if (!this.isClosed) await this.replacePool();
   }
 
+  /** In websocket mode, synthesis is streamed only. @internal */
+  override get _supportsSynthesize(): boolean {
+    return !this.opts.useWebsocket;
+  }
+
   synthesize(
     text: string,
     connOptions?: APIConnectOptions,

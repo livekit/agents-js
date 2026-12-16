@@ -232,6 +232,15 @@ export abstract class TTS extends (EventEmitter as new () => TypedEmitter<TTSCal
     return DEFAULT_RECOVERY_TEXT;
   }
 
+  /**
+   * Whether this TTS can do chunked synthesis (`synthesize()`). A TTS that only streams returns
+   * false, so a TTS `FallbackAdapter` checks it through its stream.
+   * @internal
+   */
+  get _supportsSynthesize(): boolean {
+    return true;
+  }
+
   constructor(sampleRate: number, numChannels: number, capabilities: TTSCapabilities) {
     super();
     this.#capabilities = capabilities;

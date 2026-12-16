@@ -4041,7 +4041,7 @@ class FallbackAdapter_3 extends TTS {
     // @internal
     beginAttempt(index: number): number;
     // @internal
-    checkUnreached(order: number[], reached: number): void;
+    checkUnreached(order: number[], reached: number, operation: 'synthesize' | 'stream'): void;
     close(): Promise<void>;
     // @internal
     createResamplerForTTS(index: number): AudioResampler | null;
@@ -4049,8 +4049,7 @@ class FallbackAdapter_3 extends TTS {
     getStreamingInstance(index: number): TTS;
     // (undocumented)
     label: string;
-    // (undocumented)
-    markUnAvailable(index: number): void;
+    markUnAvailable(index: number, operation?: 'synthesize' | 'stream'): void;
     readonly maxRecoveryDelayMs: number;
     readonly maxRetryPerTTS: number;
     get model(): string;
@@ -4063,7 +4062,7 @@ class FallbackAdapter_3 extends TTS {
     // @internal
     setUnavailable(index: number): void;
     // @internal
-    startRecovery(index: number): void;
+    startRecovery(index: number, operation?: 'synthesize' | 'stream'): void;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
     readonly sticky: boolean;
@@ -4071,6 +4070,8 @@ class FallbackAdapter_3 extends TTS {
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "ChunkedStream"
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     readonly ttsInstances: TTS[];
@@ -9736,6 +9737,8 @@ abstract class TTS extends TTS_base {
     abstract stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "ChunkedStream"
     abstract synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     // @internal
@@ -9827,6 +9830,8 @@ class TTS_2<TModel extends TTSModels> extends TTS {
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream_2<TModel>;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // (undocumented)
     synthesize(_: string): ChunkedStream;
     // (undocumented)
