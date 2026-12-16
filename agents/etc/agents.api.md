@@ -4040,6 +4040,8 @@ class FallbackAdapter_3 extends TTS {
     attemptSucceeded(index: number, attemptId: number): void;
     // @internal
     beginAttempt(index: number): number;
+    // @internal
+    checkUnreached(order: number[], reached: number): void;
     close(): Promise<void>;
     // @internal
     createResamplerForTTS(index: number): AudioResampler | null;
@@ -4057,8 +4059,6 @@ class FallbackAdapter_3 extends TTS {
     // @internal
     recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
-    // @internal
-    _recoveryText(): string;
     releaseIdleConnections(): Promise<void>;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];

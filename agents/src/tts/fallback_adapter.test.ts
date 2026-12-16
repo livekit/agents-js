@@ -1667,7 +1667,7 @@ describe('TTS FallbackAdapter sticky routing', () => {
     );
 
     it.each([false, true])(
-      'only requests that reach a downed primary check it again (sticky: %s)',
+      'only requests check a downed primary again (sticky: %s)',
       async (sticky) => {
         // the user attempt and its check fail; the next check recovers it
         const primary = new ScriptedTTS('primary', ['down', 'down']);
@@ -1686,27 +1686,22 @@ describe('TTS FallbackAdapter sticky routing', () => {
           await delay(50);
           expect(primary.requests).toBe(2);
 
-          // the next request: without sticky it tries the primary first, skips it and checks it;
-          // with sticky the fallback serves it and the primary is not reached
+          // the next request checks the primary: without sticky it tries the primary first and
+          // skips it; with sticky the fallback serves it first, and the request then checks the
+          // unavailable primary it did not reach
           expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
           await waitForRecovery(adapter);
-          expect(primary.requests).toBe(sticky ? 2 : 3);
-          expect(adapter.status[0]!.available).toBe(!sticky);
+          expect(primary.requests).toBe(3);
+          expect(adapter.status[0]!.available).toBe(true);
 
           if (sticky) {
-            // when the sticky fallback fails, the request reaches the downed primary, skips it
-            // (starting its check) and the last instance serves
+            // the recovered primary is available but not preferred over the sticky fallback;
+            // when the fallback fails, it is tried before the last instance
+            expect(await speak(adapter, streamed, ...instances)).toBe('fallback');
             fallback.responses.push('down');
-            expect(await speak(adapter, streamed, ...instances)).toBe('last');
-            await waitForRecovery(adapter);
-            expect(primary.requests).toBe(3);
-            expect(adapter.status[0]!.available).toBe(true);
-            // the recovered primary is available but not preferred over the sticky last instance
-            expect(await speak(adapter, streamed, ...instances)).toBe('last');
-          } else {
-            expect(await speak(adapter, streamed, ...instances)).toBe('primary');
-            expect(last.requests).toBe(0);
           }
+          expect(await speak(adapter, streamed, ...instances)).toBe('primary');
+          expect(last.requests).toBe(0);
           expect(events.filter(([name]) => name === 'primary')).toEqual([
             ['primary', false],
             ['primary', true],
@@ -1740,7 +1735,11 @@ describe('TTS FallbackAdapter sticky routing', () => {
         const fallbackRequests = fallback.requests;
         expect(adapter.model).toBe('primary');
         expect(await speak(adapter, streamed, primary, fallback)).toBe('primary');
-        expect(fallback.requests).toBe(fallbackRequests);
+        // the request did not try the fallback; it checked the unavailable fallback it did not
+        // reach, which recovered
+        await waitForRecovery(adapter);
+        expect(fallback.requests).toBe(fallbackRequests + 1);
+        expect(availability(adapter)).toEqual([true, true]);
       } finally {
         await adapter.close();
       }
@@ -2005,7 +2004,7 @@ describe('TTS FallbackAdapter sticky routing', () => {
         );
         await waitForRecovery(adapter);
         expect(failedChecks(adapter)).toEqual([1, 1]);
-        expect(adapter.status[1]!.nextCheckAt).toBeGreaterThan(Date.now());
+        expect(adapter.status[1]!.nextCheckAt).toBeGreaterThan(performance.now());
 
         olderFinish.open();
         await finishSpeaking(older);
@@ -2692,8 +2691,9 @@ describe('TTS FallbackAdapter recovery backoff', () => {
   });
 
   it('checks at once after a failure, sends nothing while idle, and starts over on recovery', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(1_000_000);
+    // the backoff runs on the monotonic clock
+    let now = 1_000_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
     vi.spyOn(Math, 'random').mockReturnValue(1); // jitter at the top: the window itself
     // the user attempt and three checks fail; the fourth check recovers it
     const primary = new ScriptedTTS('primary', ['down', 'down', 'down', 'down']);
@@ -2704,7 +2704,9 @@ describe('TTS FallbackAdapter recovery backoff', () => {
       recoveryDelayMs: 1000,
       maxRecoveryDelayMs: 30_000,
     });
-    const at = (ms: number) => vi.setSystemTime(1_000_000 + ms);
+    const at = (ms: number) => {
+      now = 1_000_000 + ms;
+    };
     const speakAt = async (ms: number) => {
       at(ms);
       expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
@@ -2759,6 +2761,54 @@ describe('TTS FallbackAdapter recovery backoff', () => {
     }
   });
 
+  it('with sticky, a request checks the unavailable instances it did not reach, within the backoff', async () => {
+    let now = 1_000_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(Math, 'random').mockReturnValue(1); // jitter at the top: the window itself
+    const at = (ms: number) => {
+      now = 1_000_000 + ms;
+    };
+    const primary = new ScriptedTTS('primary', [], 'down');
+    const fallback = new ScriptedTTS('fallback', []);
+    const adapter = new FallbackAdapter({
+      ttsInstances: [primary, fallback],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: 1000,
+      maxRecoveryDelayMs: 30_000,
+      sticky: true,
+    });
+    try {
+      // the primary fails and its check fails: window 1 s
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(2);
+
+      // the sticky fallback serves every request; each then checks the unreached primary once
+      // its window has passed
+      at(500);
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(2);
+      at(1000);
+      expect(await speak(adapter, true, primary, fallback)).toBe('fallback');
+      await waitForRecovery(adapter);
+      expect(primary.requests).toBe(3);
+
+      // a request closed early (barge-in) checks it too: window 2 is 1 s
+      at(2000);
+      fallback.finish = new Gate();
+      const stream = request(adapter, true);
+      expect(await firstAudio(stream, primary, fallback)).toBe('fallback');
+      stream.close();
+      fallback.finish = undefined;
+      await vi.waitFor(() => expect(primary.requests).toBe(4));
+      await waitForRecovery(adapter);
+      expect(adapter.status[0]!.failedChecks).toBe(3);
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it('starts no recovery check once closed', async () => {
     const primary = new ScriptedTTS('primary', []);
     const adapter = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
@@ -2798,4 +2848,68 @@ describe('TTS FallbackAdapter recovery backoff', () => {
       await adapter.close();
     }
   });
+});
+
+describe('TTS FallbackAdapter recovery check text', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  /** A TTS with its own check sentence; it records the text of every request it gets. */
+  class CustomTextTTS extends ScriptedTTS {
+    override _recoveryText(): string {
+      return 'Custom check sentence.';
+    }
+  }
+
+  it.each(PATHS)(
+    'gives each instance an inner adapter tries during a check its own text (%s)',
+    async (_path, streaming) => {
+      // the outer adapter checks the inner one; the inner tries a TTS with its own check
+      // sentence, which fails, then a plain TTS
+      const texts: Record<string, string[]> = { custom: [], plain: [] };
+      let custom: TTS;
+      let plain: TTS;
+      if (streaming) {
+        const c = new CustomTextTTS('primary', ['down', 'down']);
+        const p = new ScriptedTTS('fallback', []);
+        c.notify = p.notify = true;
+        c.on('fallback_activated', (e) => texts.custom!.push(e.voice));
+        p.on('fallback_activated', (e) => texts.plain!.push(e.voice));
+        [custom, plain] = [c, p];
+      } else {
+        class CustomMock extends MockTTS {
+          override _recoveryText(): string {
+            return 'Custom check sentence.';
+          }
+        }
+        const c = new CustomMock('custom', SAMPLE_RATE, false);
+        c.shouldFail = true;
+        const p = new MockTTS('plain', SAMPLE_RATE, false);
+        const cs = vi.spyOn(c, 'synthesize');
+        const ps = vi.spyOn(p, 'synthesize');
+        [custom, plain] = [c, p];
+        texts.custom = cs.mock.calls as unknown as string[];
+        texts.plain = ps.mock.calls as unknown as string[];
+      }
+      const inner = new FallbackAdapter({ ttsInstances: [custom, plain], ...NO_RETRY });
+      const outer = new FallbackAdapter({ ttsInstances: [inner], ...NO_RETRY });
+      try {
+        outer.markUnAvailable(0);
+        await waitForRecovery(outer);
+        await waitForRecovery(inner);
+        await delay(0);
+        expect(outer.status[0]!.available).toBe(true);
+        const sent = (key: 'custom' | 'plain') =>
+          streaming ? texts[key]! : (texts[key] as unknown as string[][]).map((call) => call[0]);
+        // the custom TTS got its own sentence (from the outer check, and from the inner
+        // adapter's own check after it failed); the plain one got the default
+        expect(sent('custom').length).toBeGreaterThan(0);
+        expect(new Set(sent('custom'))).toEqual(new Set(['Custom check sentence.']));
+        expect(sent('plain')).toEqual([PROBE_TEXT]);
+      } finally {
+        await outer.close();
+      }
+    },
+  );
 });
