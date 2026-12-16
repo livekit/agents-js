@@ -39,6 +39,8 @@ interface TTSStatus {
   failedChecks: number;
   /** When (`performance.now()`, ms) a request may next start a recovery check; 0: at once. */
   nextCheckAt: number;
+  /** Counts restorations: a check started before the latest one has no say in the backoff. */
+  recoveryGeneration: number;
 }
 
 /**
@@ -245,6 +247,7 @@ export class FallbackAdapter extends TTS {
       selectionId: 0,
       failedChecks: 0,
       nextCheckAt: 0,
+      recoveryGeneration: 0,
     }));
     this.setupEventForwarding();
   }
@@ -346,6 +349,7 @@ export class FallbackAdapter extends TTS {
     const status = this._status[index]!;
     status.failedChecks = 0;
     status.nextCheckAt = 0;
+    status.recoveryGeneration++;
     if (!status.available) {
       status.available = true;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
@@ -373,6 +377,7 @@ export class FallbackAdapter extends TTS {
     if (this._closed) return;
     if (status.recoveringTask && !status.recoveringTask.done) return;
     if (performance.now() < status.nextCheckAt) return;
+    const generation = status.recoveryGeneration;
     status.recoveringTask = Task.from((controller) =>
       inRecoveryProbe.run(true, async () => {
         let testStream: ChunkedStream | SynthesizeStream | undefined;
@@ -428,8 +433,14 @@ export class FallbackAdapter extends TTS {
           this.markAvailable(index);
         } catch (error) {
           status.recoveringTask = null;
-          // closing the adapter is not a failed check; nor is one a sticky success outran
-          if (controller.signal.aborted || status.available) {
+          // closing the adapter is not a failed check; nor is one a sticky success outran: if
+          // the instance has failed again since, that is a new episode this result says
+          // nothing about
+          if (
+            controller.signal.aborted ||
+            status.available ||
+            status.recoveryGeneration !== generation
+          ) {
             return;
           }
           status.failedChecks++;
@@ -662,7 +673,8 @@ class FallbackChunkedStream extends ChunkedStream {
           this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
           const connOptions: APIConnectOptions = {
             ...this.connOptions,
-            maxRetry: this.adapter.maxRetryPerTTS,
+            // a recovery check (of an outer adapter) retries nothing, at any depth
+            maxRetry: this.recoveryCheck ? 0 : this.adapter.maxRetryPerTTS,
           };
           const text = this.recoveryCheck ? tts._recoveryText() : this.inputText;
           const stream = tts.synthesize(text, connOptions, this.abortSignal);
@@ -876,7 +888,8 @@ class FallbackSynthesizeStream extends SynthesizeStream {
 
           const connOptions: APIConnectOptions = {
             ...this.connOptions,
-            maxRetry: this.adapter.maxRetryPerTTS,
+            // a recovery check (of an outer adapter) retries nothing, at any depth
+            maxRetry: this.recoveryCheck ? 0 : this.adapter.maxRetryPerTTS,
           };
 
           stream = tts.stream({ connOptions });

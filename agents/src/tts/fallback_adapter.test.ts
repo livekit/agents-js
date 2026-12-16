@@ -1964,8 +1964,10 @@ describe('TTS FallbackAdapter sticky routing', () => {
             recovered ? [false, true, false, true] : [false, true, false],
           );
           // a failed probe retries on its timer; a successful one leaves nothing pending
-          // a failed check counts towards the backoff; a successful one starts it over
-          expect(adapter.status[1]!.failedChecks).toBe(recovered ? 0 : 1);
+          // the check began before the sticky restoration, so its failure belongs to an episode
+          // that has ended and imposes no backoff; a success starts the backoff over as usual
+          expect(adapter.status[1]!.failedChecks).toBe(0);
+          expect(adapter.status[1]!.nextCheckAt).toBe(0);
           expect(fallback.requests).toBe(5);
         } finally {
           olderFinish.open();
@@ -2660,6 +2662,50 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       stall.open();
       await adapter.close();
       vi.useRealTimers();
+    }
+  });
+
+  it.each(
+    ([2, 3] as const).flatMap((layers) =>
+      (
+        [
+          ['stream', true],
+          ['chunked synthesis', false],
+        ] as const
+      ).map(([path, streaming]) => [layers, path, streaming] as const),
+    ),
+  )('checks through %i nested adapters without retries (%s)', async (layers, _path, streaming) => {
+    // every adapter retries its instances twice on a real request; a check retries nothing
+    const leaf = streaming
+      ? new ScriptedTTS('primary', [])
+      : new MockTTS('primary', SAMPLE_RATE, false);
+    const retries: number[] = [];
+    if (streaming) {
+      const stream = leaf.stream.bind(leaf);
+      vi.spyOn(leaf, 'stream').mockImplementation((options) => {
+        retries.push(options!.connOptions!.maxRetry);
+        return stream(options);
+      });
+    } else {
+      const synthesize = leaf.synthesize.bind(leaf);
+      vi.spyOn(leaf, 'synthesize').mockImplementation((text, connOptions, signal) => {
+        retries.push(connOptions!.maxRetry);
+        return synthesize(text, connOptions, signal);
+      });
+    }
+    let outer: TTS = leaf;
+    for (let i = 0; i < layers; i++) {
+      outer = new FallbackAdapter({ ttsInstances: [outer], ...NO_RETRY, maxRetryPerTTS: 2 });
+    }
+    const adapter = outer as FallbackAdapter;
+    try {
+      adapter.markUnAvailable(0);
+      await waitForRecovery(adapter);
+      expect(adapter.status[0]!.available).toBe(true);
+      expect(retries.length).toBeGreaterThan(0);
+      expect(retries.every((n) => n === 0)).toBe(true);
+    } finally {
+      await adapter.close();
     }
   });
 
