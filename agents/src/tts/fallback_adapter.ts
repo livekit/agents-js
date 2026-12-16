@@ -428,6 +428,8 @@ export class FallbackAdapter extends TTS {
           }
 
           status.recoveringTask = null;
+          // restored and then failed again while this check ran: the newer failure stands
+          if (status.recoveryGeneration !== generation && !status.available) return;
           // a sticky success may already have marked it available while the probe ran
           if (!status.available) this._logger.info({ tts: tts.label }, 'TTS recovered');
           this.markAvailable(index);

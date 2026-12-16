@@ -1958,17 +1958,22 @@ describe('TTS FallbackAdapter sticky routing', () => {
 
           probeFinish.open();
           await waitForRecovery(adapter);
-          const recovered = probe === 'ok';
-          expect(adapter.status[1]!.available).toBe(recovered);
-          expect(fallbackEvents()).toEqual(
-            recovered ? [false, true, false, true] : [false, true, false],
-          );
-          // a failed probe retries on its timer; a successful one leaves nothing pending
-          // the check began before the sticky restoration, so its failure belongs to an episode
-          // that has ended and imposes no backoff; a success starts the backoff over as usual
+          // the check began before the sticky restoration, and the instance has failed again
+          // since: its result, success or failure, says nothing about this episode. The newer
+          // failure stands, and no backoff is imposed
+          expect(adapter.status[1]!.available).toBe(false);
+          expect(fallbackEvents()).toEqual([false, true, false]);
           expect(adapter.status[1]!.failedChecks).toBe(0);
           expect(adapter.status[1]!.nextCheckAt).toBe(0);
           expect(fallback.requests).toBe(5);
+
+          // so the next request that finds it unavailable checks it at once, and that decides
+          adapter.markUnAvailable(1);
+          expect(adapter.status[1]!.recoveringTask).not.toBe(probeTask);
+          await waitForRecovery(adapter);
+          expect(fallback.requests).toBe(6);
+          expect(adapter.status[1]!.available).toBe(true);
+          expect(fallbackEvents()).toEqual([false, true, false, true]);
         } finally {
           olderFinish.open();
           probeFinish.open();
