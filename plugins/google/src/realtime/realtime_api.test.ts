@@ -4,7 +4,7 @@
 import type { LiveServerContent, UsageMetadata } from '@google/genai';
 import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
 import { llm, log } from '@livekit/agents';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   RealtimeModel,
   RealtimeSession,
@@ -112,6 +112,69 @@ describe('Google Realtime model API compatibility', () => {
 
     expect(model.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     vi.unstubAllEnvs();
+  });
+});
+
+describe('Google Realtime Vertex AI authentication', () => {
+  type ClientInternals = {
+    client: {
+      live: {
+        apiClient: {
+          clientOptions: { apiKey?: string };
+          getWebsocketBaseUrl(): string;
+        };
+      };
+    };
+  };
+
+  async function clientOf(options: ConstructorParameters<typeof RealtimeModel>[0]) {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const session = new RealtimeModel({ model: 'gemini-4-live', ...options }).session();
+    closeActiveSession.mockRestore();
+    const { apiClient } = (session as unknown as ClientInternals).client.live;
+    await session.close();
+    return apiClient;
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('passes an explicit API key to Vertex AI and keeps the regional endpoint', async () => {
+    const apiClient = await clientOf({
+      vertexai: true,
+      project: 'test-project',
+      location: 'eu',
+      apiKey: 'vertex-key',
+    });
+
+    expect(apiClient.clientOptions.apiKey).toBe('vertex-key');
+    expect(apiClient.getWebsocketBaseUrl()).toBe('wss://aiplatform.eu.rep.googleapis.com/');
+  });
+
+  it('never sends GOOGLE_API_KEY to Vertex AI', async () => {
+    vi.stubEnv('GOOGLE_API_KEY', 'gemini-key');
+
+    const apiClient = await clientOf({
+      vertexai: true,
+      project: 'test-project',
+      location: 'us-central1',
+    });
+
+    expect(apiClient.clientOptions.apiKey).toBeUndefined();
+  });
+
+  it('still reads GOOGLE_API_KEY for the Gemini API', async () => {
+    vi.stubEnv('GOOGLE_API_KEY', 'gemini-key');
+
+    const apiClient = await clientOf({});
+
+    expect(apiClient.clientOptions.apiKey).toBe('gemini-key');
   });
 });
 
