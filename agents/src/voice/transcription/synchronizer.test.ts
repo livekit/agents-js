@@ -619,6 +619,22 @@ describe('TranscriptionSynchronizer captions follow the audio', () => {
     expect(transcript).toBe(shown());
   });
 
+  it('keeps pace with a quicker piece after a slow opener and a pause', async () => {
+    const { say, shown, finish } = captioning();
+    await say({ text: 'Yes. ', seconds: 1.25 });
+    await play(1_250);
+    await say({
+      text: 'I can help you find a room near the park. ',
+      seconds: 3,
+      complete: false,
+    });
+    await play(1_500);
+    const transcript = await finish({ playbackPosition: 2.75, interrupted: true });
+
+    expect(shown()).toMatch(/^Yes\. I can help you find/);
+    expect(transcript).toBe(shown());
+  });
+
   it('keeps the word shown just before an interruption', async () => {
     const { say, audio, shown, finish } = captioning();
     await say({ text: 'Yes, I can help.', seconds: 0.1, complete: false });

@@ -324,12 +324,13 @@ class SegmentSynchronizerImpl {
 
       const annotated = this.audioData.annotatedRate;
       annotated.addByAnnotation(textStr, startTime, endTime);
-      if (startTime !== undefined && startTime > 0 && endTime === undefined && textStr) {
-        // Until this span's end arrives, pace it at the slower of the rate measured so far and
-        // the estimate for its own text. Otherwise a brisk opener sets the pace for the rest.
-        const measured = annotated.accumulateTo(startTime) / startTime;
-        const estimated = (textStr.length * this.speed) / this.calcHyphens(textStr).length;
-        annotated.addByRate(startTime, Math.min(measured, estimated));
+      if (startTime !== undefined && endTime === undefined && textStr.trim()) {
+        // Until this span's end arrives, pace it by the estimate for its own text. The rate
+        // measured so far would carry an earlier span's pace (and pauses) into this one.
+        const hyphens = this.calcHyphens(textStr).length;
+        if (hyphens > 0) {
+          annotated.addByRate(startTime, (textStr.length * this.speed) / hyphens);
+        }
       }
     }
 
