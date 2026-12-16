@@ -11,7 +11,7 @@ import * as traceTypes from '../telemetry/trace_types.js';
 import { blingfire } from '../tokenize/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Task, cancelAndWait } from '../utils.js';
-import { inProbe, inRecoveryProbe, isProbeEvent } from './probe_scope.js';
+import { inRecoveryProbe, isProbeEvent } from './probe_scope.js';
 import { StreamAdapter } from './stream_adapter.js';
 import {
   ChunkedStream,
@@ -109,6 +109,9 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 };
 
 const FORWARD_POLL_MS = 10;
+
+/** The text a recovery check synthesizes. */
+const RECOVERY_CHECK_TEXT = 'Hello world, this is a recovery test.';
 
 /** A recovery check is abandoned after this long without a complete answer. */
 const RECOVERY_CHECK_TIMEOUT_MS = 10_000;
@@ -411,7 +414,7 @@ export class FallbackAdapter extends TTS {
         let deadline: NodeJS.Timeout | undefined;
         let timedOut = false;
         try {
-          const text = tts._recoveryText();
+          const text = RECOVERY_CHECK_TEXT;
           const connOptions: APIConnectOptions = {
             maxRetry: 0,
             timeoutMs: RECOVERY_CHECK_TIMEOUT_MS,
@@ -654,8 +657,6 @@ function recordFallbackServed(tts: TTS, index: number, ...spans: (Span | undefin
 
 class FallbackChunkedStream extends ChunkedStream {
   protected override emitMetrics = false;
-  /** An outer adapter's recovery check: each instance tried gets its own check text. */
-  private readonly recoveryCheck = inProbe();
   private adapter: FallbackAdapter;
   private connOptions: APIConnectOptions;
   private _logger = log();
@@ -726,11 +727,9 @@ class FallbackChunkedStream extends ChunkedStream {
           this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
           const connOptions: APIConnectOptions = {
             ...this.connOptions,
-            // a recovery check (of an outer adapter) retries nothing, at any depth
-            maxRetry: this.recoveryCheck ? 0 : this.adapter.maxRetryPerTTS,
+            maxRetry: this.adapter.maxRetryPerTTS,
           };
-          const text = this.recoveryCheck ? tts._recoveryText() : this.inputText;
-          const stream = tts.synthesize(text, connOptions, this.abortSignal);
+          const stream = tts.synthesize(this.inputText, connOptions, this.abortSignal);
           closeStream = () => stream.close();
           this.abortSignal.addEventListener('abort', closeStream, { once: true });
           if (this.abortSignal.aborted) return;
@@ -849,8 +848,6 @@ class FallbackChunkedStream extends ChunkedStream {
 
 class FallbackSynthesizeStream extends SynthesizeStream {
   protected override emitMetrics = false;
-  /** An outer adapter's recovery check: each instance tried gets its own check text. */
-  private readonly recoveryCheck = inProbe();
   private adapter: FallbackAdapter;
   private tokenBuffer: (
     | string
@@ -959,16 +956,11 @@ class FallbackSynthesizeStream extends SynthesizeStream {
 
           const connOptions: APIConnectOptions = {
             ...this.connOptions,
-            // a recovery check (of an outer adapter) retries nothing, at any depth
-            maxRetry: this.recoveryCheck ? 0 : this.adapter.maxRetryPerTTS,
+            maxRetry: this.adapter.maxRetryPerTTS,
           };
 
           stream = tts.stream({ connOptions });
           if (this.abortSignal.aborted) return;
-          if (this.recoveryCheck) {
-            stream.pushText(originalTts._recoveryText());
-            stream.endInput();
-          }
           let bufferIndex = 0;
           let streamOutputCompleted = false;
 
@@ -979,8 +971,6 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             }
           };
           const forwardBufferToTTS = async () => {
-            // a recovery check's text was already sent, in the instance's own format
-            if (this.recoveryCheck) return;
             while (true) {
               while (bufferIndex < this.tokenBuffer.length) {
                 const token = this.tokenBuffer[bufferIndex++]!;

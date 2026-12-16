@@ -106,11 +106,6 @@ export class StreamAdapter extends TTS {
     return this.#tts.synthesize(text, connOptions, abortSignal);
   }
 
-  /** The recovery check text of the TTS this adapter wraps. @internal */
-  override _recoveryText(): string {
-    return this.#tts._recoveryText();
-  }
-
   stream(options?: { connOptions?: APIConnectOptions }): StreamAdapterWrapper {
     // decided now, alongside the wrapper's own snapshot of the expressive flag
     const lowering = !!this.#tts.markup.providerKey && this.#tts.expressive;

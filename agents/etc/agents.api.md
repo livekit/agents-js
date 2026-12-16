@@ -8286,8 +8286,6 @@ class StreamAdapter_2 extends TTS {
     label: string;
     // (undocumented)
     protected markupProviderKey(): string;
-    // @internal
-    _recoveryText(): string;
     // (undocumented)
     releaseIdleConnections(): Promise<void>;
     // @internal
@@ -9729,8 +9727,6 @@ abstract class TTS extends TTS_base {
     get numChannels(): number;
     prewarm(): void;
     get provider(): string;
-    // @internal
-    _recoveryText(): string;
     releaseIdleConnections(): Promise<void>;
     get sampleRate(): number;
     // @internal
