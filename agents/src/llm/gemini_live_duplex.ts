@@ -563,7 +563,11 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
       const created = await Promise.race([
         this.created.await,
         wait(CREATE_TIMEOUT, connection.signal).then(() => undefined),
-      ]);
+      ]).catch((error: Error) => {
+        done.resolve(error);
+        return undefined;
+      });
+      if (done.done) return;
       if (connection.signal.aborted) return;
       if (created === false) {
         closing = true;
@@ -630,7 +634,7 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
       ws.off('error', onError);
       if (!closed.done) {
         ws.terminate();
-        await Promise.race([closed.await, wait(CLOSE_TIMEOUT)]);
+        await Promise.race([closed.await, wait(CLOSE_TIMEOUT)]).catch(() => undefined);
       }
       ws.off('close', onClose);
       await sendTask;
