@@ -4,10 +4,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 /**
- * Set inside a TTS fallback recovery probe. Everything the probe runs inherits it: the streams
- * it creates and any streams those create later, at any depth of nested adapters. Listeners
- * never run inside it (see `emitOutsideProbe`), so a request a caller starts from an event is a
- * real request wherever the event came from.
+ * Set inside a TTS fallback recovery probe and inherited by everything it runs. Listeners run
+ * outside it (see `emitOutsideProbe`), so a request started from an event is a real one.
  * @internal
  */
 export const inRecoveryProbe = new AsyncLocalStorage<true>();
@@ -21,9 +19,8 @@ export function inProbe(): boolean {
 let probeEvent = false;
 
 /**
- * Runs a TTS's event emission with its listeners outside the probe scope, recording whether the
- * event came from a probe for the listeners that need to know (see `isProbeEvent`). An event a
- * listener re-emits while handling a probe's event (a wrapper forwarding it) is a probe's too.
+ * Runs an emit with listeners outside the probe scope, recording for `isProbeEvent` whether the
+ * event (or the one a wrapper is re-emitting) came from a probe.
  * @internal
  */
 export function emitOutsideProbe<T>(emit: () => T): T {

@@ -481,11 +481,8 @@ export class FallbackAdapter extends TTS {
   }
 
   /**
-   * With `sticky`, the unavailable instances a request did not reach (it ended at `reached` in
-   * `order`, served, failed after audio or closed early) are checked too: they come after the
-   * sticky instance, so no request would otherwise reach them, and a recovered higher-priority
-   * instance could be passed over for a lower one when the sticky instance fails. The usual
-   * backoff applies.
+   * With `sticky`, also checks the unavailable instances after `reached` in `order`, which no
+   * request would otherwise reach.
    * @internal
    */
   checkUnreached(order: number[], reached: number): void {
@@ -502,10 +499,8 @@ export class FallbackAdapter extends TTS {
   }
 
   /**
-   * A request's attempt on an instance failed (also after audio): it is no longer the sticky
-   * choice, a failed chunked synthesis makes its recovery checks use chunked synthesis until it
-   * is available again, and it is marked unavailable. The caller starts its recovery check (a
-   * chunked request at once, a streamed one when it ends).
+   * Marks the instance unavailable and no longer sticky; a failed `synthesize()` makes its checks
+   * use `synthesize()`. The caller starts the recovery check.
    * @internal
    */
   attemptFailed(index: number, operation: 'synthesize' | 'stream'): void {
