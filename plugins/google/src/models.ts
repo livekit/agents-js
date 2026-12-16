@@ -120,4 +120,4 @@ export type ChatModels =
  *
  * @public
  */
-export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-eap';
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decisions-2' | 'gemini-decision-eap';
