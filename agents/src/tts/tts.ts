@@ -465,7 +465,8 @@ export abstract class SynthesizeStream
 
   constructor(tts: TTS, connOptions: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS) {
     this.#tts = tts;
-    this.connOptions = connOptions;
+    // a recovery check retries nothing, whatever retries the TTS asked for
+    this.connOptions = this.#probe ? { ...connOptions, maxRetry: 0 } : connOptions;
     this.deferredInputStream = new DeferredReadableStream();
     this.pumpInput();
 
@@ -978,7 +979,8 @@ export abstract class ChunkedStream implements AsyncIterableIterator<Synthesized
   ) {
     this.#text = text;
     this.#tts = tts;
-    this._connOptions = connOptions;
+    // a recovery check retries nothing, whatever retries the TTS asked for
+    this._connOptions = this.#probe ? { ...connOptions, maxRetry: 0 } : connOptions;
     this.#startedTime = performance.now() / 1000;
 
     if (abortSignal) {

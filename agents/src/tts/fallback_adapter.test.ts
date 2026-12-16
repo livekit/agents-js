@@ -3635,3 +3635,71 @@ describe('TTS FallbackAdapter recovery check details', () => {
     await adapter.close();
   });
 });
+
+describe('TTS FallbackAdapter recovery checks and plugin retries', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  /** Ignores the connection options it is given and always retries 3 times; always fails. */
+  class OwnRetriesTTS extends TTS {
+    label = 'own-retries';
+    attempts = 0;
+    private readonly own = { maxRetry: 3, retryIntervalMs: 0, timeoutMs: 1000 };
+    constructor(streaming: boolean) {
+      super(SAMPLE_RATE, 1, { streaming });
+    }
+    synthesize(text: string): ChunkedStream {
+      const tts = { count: () => this.attempts++ };
+      class Attempt extends ChunkedStream {
+        label = 'own-retries.chunked';
+        protected async run(): Promise<void> {
+          tts.count();
+          throw new APIConnectionError({ message: 'down' });
+        }
+      }
+      return new Attempt(text, this, this.own);
+    }
+    stream(): SynthesizeStream {
+      const tts = { count: () => this.attempts++ };
+      class Attempt extends SynthesizeStream {
+        label = 'own-retries.stream';
+        protected async run(): Promise<void> {
+          tts.count();
+          throw new APIConnectionError({ message: 'down' });
+        }
+      }
+      return new Attempt(this, this.own);
+    }
+  }
+
+  it.each([
+    ['synthesize', false],
+    ['stream', true],
+  ] as const)(
+    'a recovery check makes one attempt even when the TTS sets its own retries (%s)',
+    async (_path, streaming) => {
+      const primary = new OwnRetriesTTS(streaming);
+      primary.on('error', () => {});
+      const adapter = new FallbackAdapter({ ttsInstances: [primary], ...NO_RETRY });
+      try {
+        adapter.markUnAvailable(0);
+        await waitForRecovery(adapter);
+        expect(adapter.status[0]!.available).toBe(false);
+        expect(primary.attempts).toBe(1);
+
+        // a real request on the TTS still retries as it says
+        primary.attempts = 0;
+        const request = streaming ? primary.stream() : primary.synthesize('hello');
+        if (request instanceof SynthesizeStream) {
+          request.pushText('hello');
+          request.endInput();
+        }
+        await drain(request);
+        await vi.waitFor(() => expect(primary.attempts).toBe(4));
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+});
