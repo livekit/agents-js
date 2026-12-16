@@ -83,7 +83,7 @@ class MockLLM extends LLM {
   }
 }
 
-type Attempt = { chunks?: number; chunkDelayMs?: number; failAfterMs?: number };
+type Attempt = { chunks?: number; chunkDelayMs?: number; failAfterMs?: number; failRuns?: number };
 
 /** Answers each `chat()` call with the next scripted attempt, so overlapping requests differ. */
 class ScriptedLLM extends LLM {
@@ -125,8 +125,13 @@ class ScriptedLLMStream extends LLMStream {
     return this.abortController.signal.aborted;
   }
 
+  private runs = 0;
+
   protected async run(): Promise<void> {
     const signal = this.abortController.signal;
+    if (this.runs++ < (this.attempt.failRuns ?? 0)) {
+      throw new APIError('Request failed, retry it.');
+    }
     if (this.attempt.failAfterMs !== undefined) {
       await delay(this.attempt.failAfterMs, { signal }).catch(() => {});
       if (signal.aborted) return;
@@ -423,6 +428,26 @@ describe('FallbackAdapter', () => {
     expect(await answered).toHaveLength(3);
     expect(await timedOut).toHaveLength(3);
     expect(llm2.streams).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('retries a request on its own LLM before falling back, with no listener on that LLM', async () => {
+    const llm1 = new ScriptedLLM('llm1', [{ failRuns: 1, chunks: 3 }]);
+    const llm2 = new ScriptedLLM('llm2', [{ chunks: 3 }]);
+    const adapter = new FallbackAdapter({
+      llms: [llm1, llm2],
+      maxRetryPerLLM: 1,
+      retryInterval: 0,
+    });
+    const errors: Error[] = [];
+    adapter.on('error', (e) => errors.push(e.error));
+
+    const ids: string[] = [];
+    for await (const chunk of adapter.chat({ chatCtx: {} as ChatContext })) ids.push(chunk.id);
+
+    expect(ids).toEqual(['llm1-0', 'llm1-1', 'llm1-2']);
+    expect(llm2.streams).toHaveLength(0);
+    expect(adapter._status[0]!.available).toBe(true);
     expect(errors).toEqual([]);
   });
 

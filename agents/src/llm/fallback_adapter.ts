@@ -102,6 +102,9 @@ export class FallbackAdapter extends LLM {
       llm.on('metrics_collected', (metrics) => {
         this.emit('metrics_collected', metrics);
       });
+      // Each attempt reads its own stream's error. A child's `error` event still needs a listener,
+      // or emitting it throws and cuts the child's retries short.
+      llm.on('error', this.absorbChildError);
     }
   }
 
@@ -111,6 +114,8 @@ export class FallbackAdapter extends LLM {
    * task flips it back to available, so a recovered primary is reported again before it has
    * served.
    */
+  private readonly absorbChildError = () => {};
+
   private nextInstance(): LLM {
     const index = this._status.findIndex((status) => status.available);
     return this.llms[index === -1 ? 0 : index]!;
