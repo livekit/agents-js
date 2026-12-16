@@ -355,19 +355,17 @@ describe('TTS fallback lifecycle', () => {
     }
   });
 
-  it('suppresses the aggregate error when cancelled after providers fail but before input ends', async () => {
+  it('reports the aggregate error at once when providers fail before input ends', async () => {
     const { adapter, secondary, errors } = setup('error');
     secondary.mode = 'error';
     const stream = adapter.stream();
     const settled = waitForRun(stream);
     try {
       stream.pushText('Hello.');
-      await vi.waitFor(() =>
-        expect(adapter.status.every((status) => !status.available)).toBe(true),
-      );
-      stream.close();
+      // every provider failed: the error comes now, not once the input ends
       await settled();
-      expect(errors).toEqual([]);
+      expect(adapter.status.every((status) => !status.available)).toBe(true);
+      expect(errors.map((error) => error.recoverable)).toEqual([false]);
     } finally {
       stream.close();
       await settled();

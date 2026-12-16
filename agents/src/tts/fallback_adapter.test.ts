@@ -382,7 +382,7 @@ describe('TTS FallbackAdapter', () => {
     );
   });
 
-  it('does not report exhaustion when cancelled while input is still open', async () => {
+  it('reports exhaustion at once while input is still open', async () => {
     const primary = new MockTTS('primary');
     primary.shouldFail = true;
     const adapter = new FallbackAdapter({
@@ -402,11 +402,11 @@ describe('TTS FallbackAdapter', () => {
     );
 
     try {
-      await vi.waitFor(() => expect(adapter.status[0]!.available).toBe(false));
-      stream.close();
-      await delay(50);
-      expect(errors).toEqual([]);
-      expect(stream.error).toBeUndefined();
+      // every instance failed: the error comes now, not once the input ends
+      await vi.waitFor(() => expect(errors).toHaveLength(1));
+      expect(errors[0]!.recoverable).toBe(false);
+      expect(stream.error).toBeInstanceOf(APIConnectionError);
+      expect(stream.error!.message).toContain('all TTS instances failed');
     } finally {
       stream.close();
       await adapter.close();
@@ -939,7 +939,8 @@ describe('TTS FallbackAdapter', () => {
   it.each([true, false])(
     "logs the provider's own error when a stream fails over and when recovery fails (streaming: %s)",
     async (streaming) => {
-      const warn = vi.spyOn(log(), 'warn');
+      // a streamed attempt's failure is logged as an error (a chunked one's as a warning)
+      const logError = vi.spyOn(log(), 'error');
       const debug = vi.spyOn(log(), 'debug');
       const unauthorized = new APIStatusError({
         message: 'payment required',
@@ -968,7 +969,7 @@ describe('TTS FallbackAdapter', () => {
       }
 
       const logged = { tts: 'primary', error: unauthorized };
-      expect(warn).toHaveBeenCalledWith(logged, 'TTS failed, switching to next instance');
+      expect(logError).toHaveBeenCalledWith(logged, 'TTS failed, switching to next instance');
       await vi.waitFor(() =>
         expect(debug).toHaveBeenCalledWith(
           expect.objectContaining(logged),
@@ -3170,4 +3171,76 @@ describe('TTS FallbackAdapter non-API failures', () => {
       }
     },
   );
+});
+
+describe('TTS FallbackAdapter stream input after the stream ends', () => {
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: 'silent' });
+  });
+
+  /** Reads a stream to its end, with its input left open. */
+  async function readToEnd(stream: SynthesizeStream): Promise<number> {
+    let frames = 0;
+    for await (const event of stream) {
+      if (event === SynthesizeStream.END_OF_STREAM) break;
+      frames++;
+    }
+    return frames;
+  }
+
+  const buffered = (stream: SynthesizeStream) =>
+    (stream as unknown as { tokenBuffer: unknown[] }).tokenBuffer.length;
+
+  it('stops reading input once a failure after audio ends the stream', async () => {
+    const primary = new MockTTS('primary');
+    primary.shouldFail = true;
+    primary.failAfterAudio = true;
+    const adapter = new FallbackAdapter({
+      ttsInstances: [primary, new MockTTS('secondary')],
+      ...NO_RETRY,
+    });
+    const stream = adapter.stream();
+    try {
+      stream.pushText('hello world.'); // input left open
+      expect(await readToEnd(stream)).toBe(1);
+      expect(stream.error).toBeUndefined();
+      await delay(20);
+
+      // the stream is done: further text is not taken in
+      const before = buffered(stream);
+      stream.pushText('more text.');
+      await delay(20);
+      expect(buffered(stream)).toBe(before);
+    } finally {
+      stream.close();
+      await adapter.close();
+    }
+  });
+
+  it('reports that every TTS failed without waiting for the input to end', async () => {
+    const primary = new MockTTS('primary');
+    primary.shouldFail = true;
+    const secondary = new MockTTS('secondary');
+    secondary.shouldFail = true;
+    const adapter = new FallbackAdapter({ ttsInstances: [primary, secondary], ...NO_RETRY });
+    const stream = adapter.stream();
+    try {
+      stream.pushText('hello world.'); // input left open
+      const ended = await Promise.race([
+        readToEnd(stream).then(() => true),
+        delay(1000).then(() => false),
+      ]);
+      expect(ended).toBe(true);
+      expect(stream.error).toBeInstanceOf(APIConnectionError);
+      expect(stream.error!.message).toContain('all TTS instances failed');
+
+      const before = buffered(stream);
+      stream.pushText('more text.');
+      await delay(20);
+      expect(buffered(stream)).toBe(before);
+    } finally {
+      stream.close();
+      await adapter.close();
+    }
+  });
 });

@@ -281,8 +281,9 @@ export class FallbackAdapter extends TTS {
    * failed, which alone knows whether it was failing over or probing.
    *
    * What the adapter can't recover from still reaches the session, as this
-   * adapter's own error: every instance failing, or a failure after audio went
-   * out, which another instance can't take over without replaying it.
+   * adapter's own error: every instance failing. A failure after audio went out,
+   * which another instance can't take over without replaying it, ends the reply
+   * quietly with the audio already produced.
    */
   private readonly absorbChildError = () => {};
 
@@ -855,6 +856,11 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         inputEnded = true;
       }
     })();
+    // the stream is done with its input: take no more, and let the reader finish
+    const stopInput = async () => {
+      this.closeInput();
+      await readInputLLMStream.catch(() => {});
+    };
 
     const order = this.adapter.ttsOrder();
     let reached = -1; // the last position in `order` this request reached
@@ -1055,7 +1061,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           this.adapter.attemptSucceeded(i, attemptId);
           this.servedTts = originalTts;
           recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
-          await readInputLLMStream.catch(() => {});
+          await stopInput();
           return;
         } catch (error) {
           if (this.abortSignal.aborted) return;
@@ -1074,12 +1080,13 @@ class FallbackSynthesizeStream extends SynthesizeStream {
             this.servedTts = originalTts;
             recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
             this.queue.put(SynthesizeStream.END_OF_STREAM);
-            void readInputLLMStream.catch(() => {});
+            await stopInput();
             return;
           }
 
-          // any failure, not only an API error (an unsupported method throws a plain one)
-          this._logger.warn(
+          // any failure, not only an API error (an unsupported method throws a plain one); a
+          // streamed attempt's failure is logged as an error, a chunked one's as a warning
+          this._logger.error(
             { tts: originalTts.label, error: providerError ?? error },
             'TTS failed, switching to next instance',
           );
@@ -1102,7 +1109,8 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           }
         }
       }
-      await readInputLLMStream.catch(() => {});
+      // every instance failed: report it now rather than once the input ends
+      await stopInput();
       if (this.abortSignal.aborted) return;
       const labels = this.adapter.ttsInstances.map((t) => t.label).join(', ');
       throw new APIConnectionError({
