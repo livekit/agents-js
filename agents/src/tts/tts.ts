@@ -188,6 +188,9 @@ export interface SynthesizeStreamStartedTime {
   hrTime: bigint;
 }
 
+/** The text a TTS `FallbackAdapter` recovery check synthesizes, unless the TTS chooses another. */
+const DEFAULT_RECOVERY_TEXT = 'Hello world, this is a recovery test.';
+
 /**
  * An instance of a text-to-speech adapter.
  *
@@ -218,6 +221,15 @@ export abstract class TTS extends (EventEmitter as new () => TypedEmitter<TTSCal
     ...args: Parameters<TTSCallbacks[E]>
   ): boolean {
     return emitOutsideProbe(() => super.emit(event, ...args));
+  }
+
+  /**
+   * The text a TTS `FallbackAdapter` synthesizes to check whether this TTS has recovered. A TTS
+   * that needs a different check sentence overrides it.
+   * @internal
+   */
+  _recoveryText(): string {
+    return DEFAULT_RECOVERY_TEXT;
   }
 
   constructor(sampleRate: number, numChannels: number, capabilities: TTSCapabilities) {

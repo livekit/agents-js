@@ -35,6 +35,10 @@ interface TTSStatus {
    * shared by the synthesize and stream paths. 0 when there is none.
    */
   selectionId: number;
+  /** Consecutive failed recovery checks since the instance was last available. */
+  failedChecks: number;
+  /** When (`Date.now()`, ms) a request may next start a recovery check; 0 means at once. */
+  nextCheckAt: number;
 }
 
 /**
@@ -46,16 +50,25 @@ export interface FallbackAdapterOptions {
   /** Number of internal retries per TTS instance before moving to the next one. Defaults to 2. */
   maxRetryPerTTS?: number;
   /**
-   * Delay in milliseconds between recovery checks of an unavailable TTS instance. Defaults to
-   * 1000.
+   * Base delay in milliseconds of the backoff between recovery checks of an unavailable TTS
+   * instance. Defaults to 1000.
    *
-   * While an instance is unavailable, the adapter checks whether it has recovered by sending it
-   * a short test synthesis: once as soon as it fails, then again `recoveryDelayMs` after each
-   * failed check, until one succeeds. A check that gets no complete answer is abandoned after 10
-   * seconds, and a request that skips the unavailable instance may start a check sooner. These
-   * are real requests to the provider, which may bill them.
+   * Recovery checks are only started by requests: when a request fails on an instance, or skips
+   * it because it is unavailable, the adapter sends that instance a short test synthesis in the
+   * background to see whether it has recovered. An idle adapter sends none. The first check
+   * after a failure runs at once. After the n-th failed check in a row, a request may start the
+   * next check only once a backoff window has passed: `recoveryDelayMs` times the n-th Fibonacci
+   * number (1, 1, 2, 3, 5, 8, ...), capped at `maxRecoveryDelayMs`, with equal jitter (a random
+   * 50-100% of that). One check runs at a time per instance, without retries, and is abandoned
+   * after 10 seconds without a complete answer. The backoff starts over once the instance
+   * recovers. Checks are real requests to the provider, which may bill them.
    */
   recoveryDelayMs?: number;
+  /**
+   * Maximum backoff window in milliseconds between recovery checks of an unavailable TTS
+   * instance (see `recoveryDelayMs`). Defaults to 30000.
+   */
+  maxRecoveryDelayMs?: number;
   /**
    * Keep using the current TTS until it fails, even if a higher-priority TTS recovers. On
    * failure, try the remaining TTS instances in the given order. Defaults to false.
@@ -81,6 +94,16 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 
 const FORWARD_POLL_MS = 10;
 
+/** A recovery check is abandoned after this long without a complete answer. */
+const RECOVERY_CHECK_TIMEOUT_MS = 10_000;
+
+/** The n-th Fibonacci number, n >= 1: 1, 1, 2, 3, 5, 8, ... */
+function fibonacci(n: number): number {
+  let [a, b] = [1, 1];
+  for (let i = 2; i < n; i++) [a, b] = [b, a + b];
+  return n <= 2 ? 1 : b;
+}
+
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
  *
@@ -105,7 +128,7 @@ const FORWARD_POLL_MS = 10;
  *     new ElevenLabsTTS(),  // Fallback
  *   ],
  *   maxRetryPerTTS: 2,      // Retry each TTS twice before moving to next
- *   recoveryDelayMs: 1000,  // Check recovery every 1 second
+ *   recoveryDelayMs: 1000,  // Backoff between recovery checks starts at 1 second
  * });
  *
  * ```
@@ -116,17 +139,20 @@ export class FallbackAdapter extends TTS {
   /** Number of retries per TTS instance before falling back to the next one. */
   readonly maxRetryPerTTS: number;
   /**
-   * Delay in milliseconds between recovery checks of an unavailable TTS instance; each check is
-   * a short test synthesis the provider may bill (see `FallbackAdapterOptions.recoveryDelayMs`).
+   * Base delay in milliseconds of the backoff between recovery checks of an unavailable TTS
+   * instance; each check is a short test synthesis the provider may bill (see
+   * `FallbackAdapterOptions.recoveryDelayMs`).
    */
   readonly recoveryDelayMs: number;
+  /** Maximum backoff window in milliseconds between recovery checks of an unavailable instance. */
+  readonly maxRecoveryDelayMs: number;
   /** Keep using the current TTS until it fails, even if a higher-priority TTS recovers. */
   readonly sticky: boolean;
 
   private _status: TTSStatus[] = [];
   private _logger = log();
-  private _recoveryTimeouts: Map<number, NodeJS.Timeout> = new Map();
   private _attemptId = 0;
+  private _closed = false;
 
   label: string = `tts.FallbackAdapter`;
 
@@ -179,14 +205,7 @@ export class FallbackAdapter extends TTS {
     const status = this._status[index]!;
     status.selectionId = Math.max(status.selectionId, attemptId);
     if (this.sticky && !status.available) {
-      status.available = true;
-      // it is healthy: a probe still waiting to retry is no longer needed
-      const timeoutId = this._recoveryTimeouts.get(index);
-      if (timeoutId !== undefined) {
-        clearTimeout(timeoutId);
-        this._recoveryTimeouts.delete(index);
-      }
-      this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
+      this.markAvailable(index);
     }
   }
 
@@ -219,12 +238,15 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances = opts.ttsInstances;
     this.maxRetryPerTTS = opts.maxRetryPerTTS ?? 2;
     this.recoveryDelayMs = opts.recoveryDelayMs ?? 1000;
+    this.maxRecoveryDelayMs = opts.maxRecoveryDelayMs ?? 30_000;
     this.sticky = opts.sticky ?? false;
     this._status = opts.ttsInstances.map(() => ({
       available: true,
       recoveringTask: null,
       serving: 0,
       selectionId: 0,
+      failedChecks: 0,
+      nextCheckAt: 0,
     }));
     this.setupEventForwarding();
   }
@@ -252,9 +274,7 @@ export class FallbackAdapter extends TTS {
   /**
    * Child `error` events are absorbed, never re-emitted: an unrecoverable
    * `tts_error` reaching `AgentSession` closes the session, and a child failing
-   * is exactly what this adapter exists to survive. Recovery probes make that
-   * fatal in practice — they re-fail every `recoveryDelayMs` for as long as a
-   * provider is down. A listener is still attached so a child's `emit('error')`
+   * is exactly what this adapter exists to survive. A listener is still attached so a child's `emit('error')`
    * never throws `ERR_UNHANDLED_ERROR`; logging is left to the attempt that
    * failed, which alone knows whether it was failing over or probing.
    *
@@ -323,18 +343,38 @@ export class FallbackAdapter extends TTS {
     );
   }
 
+  /** The instance is available again: the recovery backoff starts over. */
+  private markAvailable(index: number): void {
+    const status = this._status[index]!;
+    status.failedChecks = 0;
+    status.nextCheckAt = 0;
+    if (!status.available) {
+      status.available = true;
+      this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
+    }
+  }
+
+  /**
+   * How long after the n-th failed recovery check in a row a request may start the next one:
+   * `recoveryDelayMs` times the n-th Fibonacci number, capped at `maxRecoveryDelayMs`, with
+   * equal jitter (a random 50-100% of that).
+   * @internal
+   */
+  recoveryBackoffMs(failedChecks: number): number {
+    const window = Math.min(
+      this.maxRecoveryDelayMs,
+      this.recoveryDelayMs * fibonacci(failedChecks),
+    );
+    return window * (0.5 + Math.random() / 2);
+  }
+
+  /** Starts a recovery check of an unavailable instance unless one runs or its backoff holds. */
   private tryRecovery(index: number): void {
     const status = this._status[index]!;
     const tts = this.ttsInstances[index]!;
-    if (status.recoveringTask && !status.recoveringTask.done) {
-      return;
-    }
-    // this probe replaces a failed one's pending retry; if it fails it sets its own
-    const pendingRetry = this._recoveryTimeouts.get(index);
-    if (pendingRetry !== undefined) {
-      clearTimeout(pendingRetry);
-      this._recoveryTimeouts.delete(index);
-    }
+    if (this._closed) return;
+    if (status.recoveringTask && !status.recoveringTask.done) return;
+    if (Date.now() < status.nextCheckAt) return;
     status.recoveringTask = Task.from((controller) =>
       inRecoveryProbe.run(true, async () => {
         let testStream: ChunkedStream | SynthesizeStream | undefined;
@@ -342,10 +382,10 @@ export class FallbackAdapter extends TTS {
         let deadline: NodeJS.Timeout | undefined;
         let timedOut = false;
         try {
-          const text = 'Hello world, this is a recovery test.';
+          const text = tts._recoveryText();
           const connOptions: APIConnectOptions = {
             maxRetry: 0,
-            timeoutMs: 10000,
+            timeoutMs: RECOVERY_CHECK_TIMEOUT_MS,
             retryIntervalMs: 1000,
           };
           // Probe the way a streaming instance serves: some (the inference TTS) don't
@@ -359,7 +399,7 @@ export class FallbackAdapter extends TTS {
           } else {
             testStream = tts.synthesize(text, connOptions, controller.signal);
           }
-          // a provider can connect and then never answer; give up and probe again later
+          // a provider can connect and then never answer; give up (a later request may check again)
           deadline = setTimeout(() => {
             timedOut = true;
             closeTestStream();
@@ -386,25 +426,21 @@ export class FallbackAdapter extends TTS {
 
           status.recoveringTask = null;
           // a sticky success may already have marked it available while the probe ran
-          if (!status.available) {
-            status.available = true;
-            this._logger.info({ tts: tts.label }, 'TTS recovered');
-            this.emitAvailabilityChanged(tts, true);
-          }
+          if (!status.available) this._logger.info({ tts: tts.label }, 'TTS recovered');
+          this.markAvailable(index);
         } catch (error) {
           status.recoveringTask = null;
-          // Don't schedule retry if we're shutting down, or if a sticky success marked it
-          // available while the probe ran
+          // closing the adapter is not a failed check; nor is one a sticky success outran
           if (controller.signal.aborted || status.available) {
             return;
           }
-          this._logger.debug({ tts: tts.label, error }, 'TTS recovery failed, will retry');
-          // Retry recovery after delay (matches Python's retry behavior)
-          const timeoutId = setTimeout(() => {
-            this._recoveryTimeouts.delete(index);
-            this.tryRecovery(index);
-          }, this.recoveryDelayMs);
-          this._recoveryTimeouts.set(index, timeoutId);
+          status.failedChecks++;
+          const backoffMs = this.recoveryBackoffMs(status.failedChecks);
+          status.nextCheckAt = Date.now() + backoffMs;
+          this._logger.debug(
+            { tts: tts.label, error, failedChecks: status.failedChecks, backoffMs },
+            'TTS recovery check failed',
+          );
         } finally {
           clearTimeout(deadline);
           controller.signal.removeEventListener('abort', closeTestStream);
@@ -421,10 +457,7 @@ export class FallbackAdapter extends TTS {
       status.available = false;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, false);
     }
-    // a probe already running decides recovery; don't start a second one
-    if (status.recoveringTask && !status.recoveringTask.done) {
-      return;
-    }
+    // a check already running decides recovery, and a failed one holds off the next for a while
     this.tryRecovery(index);
   }
 
@@ -461,11 +494,8 @@ export class FallbackAdapter extends TTS {
    * This cancels any ongoing recovery tasks and cleans up resources.
    */
   async close(): Promise<void> {
-    // clear all recovery timeouts so that it does not cause issue
-    this._recoveryTimeouts.forEach((timeoutId) => {
-      clearTimeout(timeoutId);
-    });
-    this._recoveryTimeouts.clear();
+    // no further recovery checks start
+    this._closed = true;
 
     // Cancel all recovery tasks
     const recoveryTasks = this._status
@@ -486,6 +516,11 @@ export class FallbackAdapter extends TTS {
 
     // Close all TTS instances
     await ThrowsPromise.all(this.ttsInstances.map((tts) => tts.close()));
+  }
+
+  /** The recovery check text of the instance a request would try first. @internal */
+  override _recoveryText(): string {
+    return this.nextInstance()._recoveryText();
   }
 
   override get _wrappedTts(): readonly TTS[] {

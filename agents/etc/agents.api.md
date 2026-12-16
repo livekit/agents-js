@@ -4049,11 +4049,16 @@ class FallbackAdapter_3 extends TTS {
     label: string;
     // (undocumented)
     markUnAvailable(index: number): void;
+    readonly maxRecoveryDelayMs: number;
     readonly maxRetryPerTTS: number;
     get model(): string;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "model"
     get provider(): string;
+    // @internal
+    recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
+    // @internal
+    _recoveryText(): string;
     releaseIdleConnections(): Promise<void>;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
@@ -8274,6 +8279,8 @@ class StreamAdapter_2 extends TTS {
     label: string;
     // (undocumented)
     protected markupProviderKey(): string;
+    // @internal
+    _recoveryText(): string;
     // (undocumented)
     releaseIdleConnections(): Promise<void>;
     // @internal
@@ -9715,6 +9722,8 @@ abstract class TTS extends TTS_base {
     get numChannels(): number;
     prewarm(): void;
     get provider(): string;
+    // @internal
+    _recoveryText(): string;
     releaseIdleConnections(): Promise<void>;
     get sampleRate(): number;
     // @internal
