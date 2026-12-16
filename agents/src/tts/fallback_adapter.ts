@@ -234,9 +234,11 @@ export class FallbackAdapter extends TTS {
     return { streaming, alignedTranscript };
   }
 
+  /**
+   * Every child's metrics are forwarded, a recovery probe's included: a successful probe is a
+   * real synthesis the provider bills, so usage reporting includes it.
+   */
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
-    // a recovery probe's synthesis is not usage the caller asked for
-    if (isProbeEvent()) return;
     this.emit('metrics_collected', metrics);
   };
 

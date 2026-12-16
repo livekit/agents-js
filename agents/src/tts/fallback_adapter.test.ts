@@ -2250,6 +2250,14 @@ describe('TTS FallbackAdapter recovery probe', () => {
 
 const PROBE_TEXT = 'Hello world, this is a recovery test.';
 
+/** Each metrics event as `label:characters`, in a stable order (probes finish at any point). */
+function usage(metrics: TTSMetrics[]): string[] {
+  return metrics.map((m) => `${m.label}:${m.charactersCount}`).sort();
+}
+
+/** The metrics of one successful probe of `label`. */
+const probeUsage = (label: string) => `${label}:${PROBE_TEXT.length}`;
+
 /**
  * A provider whose chunked synthesis streams through a child it creates later, inside its own
  * run (as the AssemblyAI TTS does); it does not advertise streaming itself.
@@ -2318,7 +2326,8 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
     initializeLogger({ pretty: false, level: 'silent' });
   });
 
-  it('does not forward the metrics of a recovery probe', async () => {
+  it('forwards the metrics of a successful recovery probe once', async () => {
+    // a successful probe is a real synthesis the provider bills, so usage reporting includes it
     const primary = new StreamOnlyTTS('primary', ['down']);
     const fallback = new ScriptedTTS('fallback', []);
     const adapter = new FallbackAdapter({ ttsInstances: [primary, fallback], ...NO_RETRY });
@@ -2331,9 +2340,8 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       expect(primary.requests).toBe(2);
       await delay(0);
 
-      // only the served request's metrics: none for the probe sentence
-      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['fallback', 5]]);
-      expect(metrics.some((m) => m.charactersCount === PROBE_TEXT.length)).toBe(false);
+      // the served request's metrics and the probe's, once each
+      expect(usage(metrics)).toEqual(['fallback:5', probeUsage('primary')].sort());
     } finally {
       await adapter.close();
     }
@@ -2396,10 +2404,8 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
         expect(await follow).toBe('fallback');
         await delay(0);
 
-        expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([
-          ['fallback', 5],
-          ['fallback', 5],
-        ]);
+        // the original request's, the follow-up's and the probe's (a real synthesis)
+        expect(usage(metrics)).toEqual(['fallback:5', 'fallback:5', probeUsage('primary')].sort());
         // the failed attempt's notice, the original request's and (a streamed follow-up's; the
         // scripted chunked synthesis sends none); not the probe's
         expect(voices).toEqual(followStreamed ? ['hello', 'hello', 'hello'] : ['hello', 'hello']);
@@ -2420,7 +2426,7 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       ).map(([path, streaming]) => [layers, path, streaming] as const),
     ),
   )(
-    'does not forward the metrics of a probe through %i nested adapters (%s)',
+    'forwards the metrics of a probe once through %i nested adapters (%s)',
     async (layers, _path, streaming) => {
       // the outermost adapter probes the next one down, and so on to the child that synthesizes
       const primary = streaming
@@ -2438,19 +2444,20 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
         await waitForRecovery(adapter);
         await delay(0);
         expect(adapter.status[0]!.available).toBe(true);
-        expect(metrics).toEqual([]);
+        // the innermost child's synthesis for the probe, once: no layer duplicates it
+        expect(usage(metrics)).toEqual([probeUsage('primary')]);
 
-        // a real request through every layer is still forwarded
+        // a real request through every layer is forwarded too
         await drain(streaming ? streamText(adapter, 'hello') : adapter.synthesize('hello'));
         await delay(0);
-        expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['primary', 5]]);
+        expect(usage(metrics)).toEqual([probeUsage('primary'), 'primary:5'].sort());
       } finally {
         await adapter.close();
       }
     },
   );
 
-  it('does not forward the metrics of a probe through a StreamAdapter around a nested adapter', async () => {
+  it('forwards the metrics of a probe once through a StreamAdapter around a nested adapter', async () => {
     // the middle adapter streams (it has a streaming backup), so it wraps the inner adapter,
     // whose only instance does not stream, in a StreamAdapter that synthesizes per sentence
     const primary = new MockTTS('primary', SAMPLE_RATE, false);
@@ -2467,12 +2474,12 @@ describe('TTS FallbackAdapter recovery probe isolation', () => {
       await waitForRecovery(outer);
       await delay(0);
       expect(outer.status[0]!.available).toBe(true);
-      expect(metrics).toEqual([]);
+      expect(usage(metrics)).toEqual([probeUsage('primary')]);
 
-      // a real request through the same path is still forwarded
+      // a real request through the same path is forwarded too
       await drain(streamText(outer, 'hello'));
       await delay(0);
-      expect(metrics.map((m) => [m.label, m.charactersCount])).toEqual([['primary', 5]]);
+      expect(usage(metrics)).toEqual([probeUsage('primary'), 'primary:5'].sort());
     } finally {
       await outer.close();
     }
