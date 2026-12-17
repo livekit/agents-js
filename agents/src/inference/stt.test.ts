@@ -382,6 +382,43 @@ describe('STT constructor fallback and connOptions', () => {
   });
 });
 
+describe('retiring AssemblyAI models', () => {
+  it.each([
+    'assemblyai/universal-streaming',
+    'assemblyai/universal-streaming-multilingual',
+    'assemblyai/universal-3-5-pro',
+  ])('warns for %s as the model, a fallback, or an update', (model) => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    try {
+      makeStt({ model });
+      expect(warn).toHaveBeenCalledWith(
+        { model },
+        expect.stringContaining('assemblyai/assemblyai-stt-3-7-realtime-agent'),
+      );
+
+      warn.mockClear();
+      makeStt({ model: 'deepgram/nova-3', fallback: [model] });
+      expect(warn).toHaveBeenCalledWith({ model }, expect.stringContaining('2027-02-01'));
+
+      warn.mockClear();
+      makeStt({ model: 'deepgram/nova-3' }).updateOptions({ model: model as never });
+      expect(warn).toHaveBeenCalledWith({ model }, expect.stringContaining('2027-02-01'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not warn for the voice-agent model', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    try {
+      makeStt({ model: 'assemblyai/assemblyai-stt-3-7-realtime-agent' });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('STT diarization capabilities', () => {
   it('no diarization by default', () => {
     const stt = makeStt();

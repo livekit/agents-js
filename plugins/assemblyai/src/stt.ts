@@ -33,6 +33,15 @@ const U3_PRO_MODELS = [
   'assemblyai-stt-3-7-realtime-agent',
 ] as const;
 
+// AssemblyAI retires these on 2027-02-01 and routes universal-streaming to a model it
+// advises against for voice agents.
+// UPDATE_ALL_INSTANCES(ASSEMBLYAI_RETIRING_STT): agents/src/inference/stt.ts
+const DEPRECATED_MODELS: readonly STTModels[] = [
+  'universal-streaming-english',
+  'universal-streaming-multilingual',
+  'universal-3-5-pro',
+];
+
 const U3_PRO_ONLY_PARAMS = [
   'prompt',
   'agentContext',
@@ -309,6 +318,11 @@ export class STT extends stt.STT {
     }
 
     const speechModel = opts.speechModel ?? defaultSTTOptions.speechModel;
+    if (DEPRECATED_MODELS.includes(speechModel)) {
+      log().warn(
+        `'${speechModel}' is deprecated and will be removed after 2027-02-01, use 'assemblyai-stt-3-7-realtime-agent' instead`,
+      );
+    }
     validateModelOptions(opts, speechModel);
 
     const apiKey = opts.apiKey ?? defaultSTTOptions.apiKey;
