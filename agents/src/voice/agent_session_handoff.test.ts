@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import { AgentHandoffItem } from '../llm/chat_context.js';
+import { Future, type Task } from '../utils.js';
 import { Agent } from './agent.js';
 import { AgentActivity, type ReusableResources } from './agent_activity.js';
 import { AgentSession } from './agent_session.js';
+import { FakeLLM } from './testing/fake_llm.js';
 
 function createFakeLock() {
   return {
@@ -38,6 +40,41 @@ function createFakeSession() {
 }
 
 describe('AgentSession reusable resources handoff', () => {
+  it('runs onExit once when the session closes during a handoff', async () => {
+    const exitStarted = new Future<void>();
+    const releaseExit = new Future<void>();
+    const onExit = vi.fn(async () => {
+      exitStarted.resolve();
+      await releaseExit.await;
+    });
+    const departingAgent = Agent.create({ instructions: 'old agent', onExit });
+    const session = new AgentSession({
+      llm: new FakeLLM(),
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    await session.start({ agent: departingAgent });
+    const departingActivity = session._activity!;
+    session.updateAgent(new Agent({ instructions: 'new agent' }));
+    const handoff = (session as unknown as { updateActivityTask?: Task<void> }).updateActivityTask;
+    expect(handoff).toBeDefined();
+
+    try {
+      await exitStarted.await;
+      // resolve() doesn't yield, so this drain queues before the handoff's close.
+      // The drain inside session.close() then queues behind that close.
+      releaseExit.resolve();
+      await departingActivity.drain();
+      await session.close();
+    } finally {
+      releaseExit.resolve();
+      await handoff!.result;
+      await session.close();
+    }
+
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+
   it('passes reusable resources from drain into the next resumed activity', async () => {
     const resources: ReusableResources = {
       sttPipeline: { close: vi.fn(async () => {}) } as any,
