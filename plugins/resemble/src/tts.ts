@@ -5,8 +5,8 @@ import {
   type APIConnectOptions,
   APIConnectionError,
   APIError,
+  APIStatusError,
   AudioByteStream,
-  Future,
   log,
   shortuuid,
   tokenize,
@@ -98,99 +98,101 @@ export class ChunkedStream extends tts.ChunkedStream {
     const json = toResembleOptions(this.#opts);
 
     json.data = this.#text;
-    const doneFut = new Future<void>();
 
-    const req = request(
-      {
-        hostname: 'f.cluster.resemble.ai',
-        port: 443,
-        path: '/synthesize',
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.#opts.apiKey!}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        signal: this.abortSignal,
-      },
-      (res) => {
-        let data = '';
+    let status: number;
+    let body: string;
+    try {
+      ({ status, body } = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = request(
+          {
+            hostname: 'f.cluster.resemble.ai',
+            port: 443,
+            path: '/synthesize',
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${this.#opts.apiKey!}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            signal: this.abortSignal,
+          },
+          (res) => {
+            let data = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+            res.on('error', reject);
+            res.on('close', () => {
+              if (!res.complete) reject(new Error('response closed before it completed'));
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end(JSON.stringify(json));
+      }));
+    } catch (error) {
+      if (this.abortSignal.aborted) return;
+      const connectionError = new APIConnectionError({
+        message: 'Resemble TTS request failed',
+      });
+      connectionError.cause = error;
+      throw connectionError;
+    }
 
-        res.on('data', (chunk) => {
-          data += chunk;
+    const response = parseResembleResponse(body);
+    const issues = resembleIssues(response);
+
+    if (status < 200 || status >= 300) {
+      throw new APIStatusError({
+        message: `Resemble TTS request failed with status ${status}${issues ? `: ${issues}` : ''}`,
+        options: { statusCode: status },
+      });
+    }
+
+    if (!response) {
+      throw new APIError('invalid Resemble API response');
+    }
+
+    if (!response.success) {
+      throw new APIError(`Resemble API returned failure: ${issues ?? 'Unknown error'}`, {
+        retryable: false,
+      });
+    }
+
+    const audioContentB64 = response.audio_content;
+    if (typeof audioContentB64 !== 'string' || !audioContentB64) {
+      throw new APIError('No audio content in Resemble API response');
+    }
+
+    const audioBytes = Buffer.from(audioContentB64, 'base64');
+    let lastFrame: AudioFrame | undefined;
+    const sendLastFrame = (final: boolean) => {
+      if (lastFrame) {
+        this.queue.put({
+          requestId,
+          frame: lastFrame,
+          final,
+          segmentId: requestId,
         });
+        lastFrame = undefined;
+      }
+    };
 
-        res.on('end', () => {
-          try {
-            const response = JSON.parse(data);
+    for (const frame of bstream.write(audioBytes)) {
+      sendLastFrame(false);
+      lastFrame = frame;
+    }
 
-            if (!response.success) {
-              const issues = response.issues || ['Unknown error'];
-              const errorMsg = issues.join('; ');
-              throw new Error(`Resemble API returned failure: ${errorMsg}`);
-            }
+    for (const frame of bstream.flush()) {
+      if (frame.samplesPerChannel === 0) continue;
+      sendLastFrame(false);
+      lastFrame = frame;
+    }
 
-            const audioContentB64 = response.audio_content;
-            if (!audioContentB64) {
-              throw new Error('No audio content in response');
-            }
-
-            const audioBytes = Buffer.from(audioContentB64, 'base64');
-            let lastFrame: AudioFrame | undefined;
-            const sendLastFrame = (final: boolean) => {
-              if (lastFrame) {
-                this.queue.put({
-                  requestId,
-                  frame: lastFrame,
-                  final,
-                  segmentId: requestId,
-                });
-                lastFrame = undefined;
-              }
-            };
-
-            for (const frame of bstream.write(audioBytes)) {
-              sendLastFrame(false);
-              lastFrame = frame;
-            }
-
-            for (const frame of bstream.flush()) {
-              if (frame.samplesPerChannel === 0) continue;
-              sendLastFrame(false);
-              lastFrame = frame;
-            }
-
-            sendLastFrame(true);
-            this.queue.close();
-            doneFut.resolve();
-          } catch (error) {
-            this.#logger.error({ error: error }, 'failed to process Resemble API response');
-            this.queue.close();
-            doneFut.resolve();
-          }
-        });
-
-        res.on('close', () => {
-          this.queue.close();
-          doneFut.resolve();
-        });
-
-        res.on('error', (err) => {
-          if (err.message === 'aborted') return;
-          this.#logger.error({ err }, 'Resemble TTS response error');
-        });
-      },
-    );
-
-    req.on('error', (err) => {
-      if (err.name === 'AbortError') return;
-      this.#logger.error({ err }, 'Resemble TTS request error');
-    });
-    req.on('close', () => doneFut.resolve());
-    req.write(JSON.stringify(json));
-    req.end();
-
-    await doneFut.await;
+    sendLastFrame(true);
+    this.queue.close();
   }
 }
 
@@ -398,6 +400,25 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     super.close();
   }
 }
+
+const parseResembleResponse = (body: string): Record<string, unknown> | undefined => {
+  try {
+    const value: unknown = JSON.parse(body);
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const resembleIssues = (response: Record<string, unknown> | undefined): string | undefined => {
+  const issues = response?.issues;
+  if (Array.isArray(issues) && issues.length > 0 && issues.every((i) => typeof i === 'string')) {
+    return issues.join('; ');
+  }
+  return typeof response?.message === 'string' && response.message ? response.message : undefined;
+};
 
 const toResembleOptions = (
   opts: TTSOptions,
