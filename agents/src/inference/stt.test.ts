@@ -390,19 +390,21 @@ describe('retiring AssemblyAI models', () => {
   ])('warns for %s as the model, a fallback, or an update', (model) => {
     const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
     try {
+      const fields = expect.objectContaining({
+        model,
+        replacementModel: 'assemblyai/assemblyai-stt-3-7-realtime-agent',
+        retirementDate: '2027-02-01',
+      });
       makeStt({ model });
-      expect(warn).toHaveBeenCalledWith(
-        { model },
-        expect.stringContaining('assemblyai/assemblyai-stt-3-7-realtime-agent'),
-      );
+      expect(warn).toHaveBeenCalledWith(fields, expect.any(String));
 
       warn.mockClear();
       makeStt({ model: 'deepgram/nova-3', fallback: [model] });
-      expect(warn).toHaveBeenCalledWith({ model }, expect.stringContaining('2027-02-01'));
+      expect(warn).toHaveBeenCalledWith(fields, expect.any(String));
 
       warn.mockClear();
       makeStt({ model: 'deepgram/nova-3' }).updateOptions({ model: model as never });
-      expect(warn).toHaveBeenCalledWith({ model }, expect.stringContaining('2027-02-01'));
+      expect(warn).toHaveBeenCalledWith(fields, expect.any(String));
     } finally {
       warn.mockRestore();
     }

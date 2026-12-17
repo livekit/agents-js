@@ -320,7 +320,13 @@ export class STT extends stt.STT {
     const speechModel = opts.speechModel ?? defaultSTTOptions.speechModel;
     if (DEPRECATED_MODELS.includes(speechModel)) {
       log().warn(
-        `'${speechModel}' is deprecated and will be removed after 2027-02-01, use 'assemblyai-stt-3-7-realtime-agent' instead`,
+        {
+          speechModel,
+          replacementModel: 'assemblyai-stt-3-7-realtime-agent',
+          retirementDate: '2027-02-01',
+          hint: "use speechModel 'assemblyai-stt-3-7-realtime-agent'",
+        },
+        'speechModel is deprecated; AssemblyAI retires it, so switch to the replacement model',
       );
     }
     validateModelOptions(opts, speechModel);

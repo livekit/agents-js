@@ -461,6 +461,7 @@ export type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxMo
 // AssemblyAI retires these on 2027-02-01 and routes universal-streaming to a model it
 // advises against for voice agents.
 // UPDATE_ALL_INSTANCES(ASSEMBLYAI_RETIRING_STT): plugins/assemblyai/src/stt.ts
+const ASSEMBLYAI_RETIREMENT_DATE = '2027-02-01';
 const DEPRECATED_MODELS: Readonly<Record<string, string>> = {
   'assemblyai/universal-streaming': 'assemblyai/assemblyai-stt-3-7-realtime-agent',
   'assemblyai/universal-streaming-multilingual': 'assemblyai/assemblyai-stt-3-7-realtime-agent',
@@ -471,8 +472,13 @@ function warnIfDeprecated(model: string | undefined): void {
   const replacement = model === undefined ? undefined : DEPRECATED_MODELS[model];
   if (replacement !== undefined) {
     log().warn(
-      { model },
-      `'${model}' is deprecated and will be removed after 2027-02-01, use '${replacement}' instead`,
+      {
+        model,
+        replacementModel: replacement,
+        retirementDate: ASSEMBLYAI_RETIREMENT_DATE,
+        hint: `use model '${replacement}'`,
+      },
+      "STT model is deprecated; after its retirement date LiveKit Inference serves it with the replacement model, billed at the replacement's price",
     );
   }
 }

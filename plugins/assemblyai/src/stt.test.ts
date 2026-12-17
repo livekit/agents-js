@@ -242,7 +242,11 @@ describe('AssemblyAI options', () => {
 
       expect(stt.model).toBe(speechModel);
       expect(warn).toHaveBeenCalledOnce();
-      expect(warn.mock.calls[0]?.[0]).toContain('2027-02-01');
+      expect(warn.mock.calls[0]?.[0]).toMatchObject({
+        speechModel,
+        replacementModel: 'assemblyai-stt-3-7-realtime-agent',
+        retirementDate: '2027-02-01',
+      });
     } finally {
       warn.mockRestore();
     }
