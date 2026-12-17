@@ -542,6 +542,40 @@ describe('Deepgram v1 dead socket recovery', () => {
     expect(stream.terminalError).toBeUndefined();
   });
 
+  it('restores the budget when an options update replaces a socket that served', async () => {
+    const waits: number[] = [];
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) => {
+      if (ms !== 5000 && ms !== 10000) return schedule(callback, ms, ...args);
+      waits.push(ms);
+      return schedule(callback, 0, ...args);
+    });
+    const baseUrl = await startServer();
+    const { sockets } = recordConnections();
+    const provider = new STT({ apiKey: 'test', baseUrl, turnStallTimeoutMs: STALL_WINDOW_MS });
+    provider.on('error', vi.fn());
+    const speech = provider.stream({
+      connOptions: { maxRetry: 1, retryIntervalMs: 1, timeoutMs: 1000 },
+    });
+    stream = speech;
+    collectEvents(speech);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0]!.terminate();
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1]!.send(resultsMessage({ text: '', isFinal: false, start: 0, duration: 1 }));
+    await sleep(PAST_STALL_WINDOW_MS);
+    speech.updateOptions({ keyterm: ['LiveKit'] });
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(3));
+    sockets[2]!.terminate();
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(4));
+    expect(waits).toEqual([]);
+    expect(speech.terminalError).toBeUndefined();
+  });
+
   it('counts a socket that answers a ping as serving even when it sends no result', async () => {
     const scheduleInterval = globalThis.setInterval;
     vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void, ms?: number) =>

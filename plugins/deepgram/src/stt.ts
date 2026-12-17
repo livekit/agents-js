@@ -496,6 +496,9 @@ export class SpeechStream extends stt.SpeechStream {
 
       try {
         await this.#runWS(ws);
+        // An options update replaced the connection: that is not a drop, but a connection that
+        // served still clears the ones before it.
+        if (this.#settleConnection()) retries = 0;
       } catch (e) {
         if (e instanceof APIError && !e.retryable) throw e;
         if (this.#connectionServed) retries = 0;
@@ -615,10 +618,15 @@ export class SpeechStream extends stt.SpeechStream {
   // not a dead endpoint, so neither the give-up budget nor the redial back-off carries over from
   // them. One that answered and died inside the window is how a misbehaving endpoint looks, so it
   // counts as a drop like any other.
-  #dropError(message: string): APIConnectionError {
+  #settleConnection(): boolean {
     const outlivedStallWindow = Date.now() - this.#connectedAtMs >= this.#opts.turnStallTimeoutMs;
     this.#connectionServed = this.#connectionAnswered && outlivedStallWindow;
     if (this.#connectionServed) this.#consecutiveDrops = 0;
+    return this.#connectionServed;
+  }
+
+  #dropError(message: string): APIConnectionError {
+    this.#settleConnection();
     this.#consecutiveDrops += 1;
     const maxRetry = this.#connOptions?.maxRetry ?? DEFAULT_API_CONNECT_OPTIONS.maxRetry;
     const retryable = this.#consecutiveDrops <= maxRetry;
