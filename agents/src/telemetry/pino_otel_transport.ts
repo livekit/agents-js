@@ -15,7 +15,7 @@ import { APIStatusError } from '../_exceptions.js';
 import { getWorkerToken, observabilityToken } from '../job_token.js';
 import { ATTRIBUTE_REDACTION_ENABLED } from '../types.js';
 import { resolveObservabilityUrl } from './observability_endpoint.js';
-import { isPIIAttribute, redactSerializedException } from './redaction.js';
+import { filterAttributes, redactSerializedException } from './redaction.js';
 import { ATTR_ERROR_TYPE } from './trace_types.js';
 import { fetchWithUploadGate, uploadGate } from './upload_gate.js';
 
@@ -167,7 +167,10 @@ export class PinoCloudExporter {
       { key: 'logger.name', value: { stringValue: this.loggerName } },
     ];
 
-    for (const [key, value] of Object.entries(this.config.metadata ?? {})) {
+    const metadata = redactionEnabled
+      ? filterAttributes(this.config.metadata)
+      : this.config.metadata ?? {};
+    for (const [key, value] of Object.entries(metadata)) {
       attributes.push({ key, value: convertValue(value) });
     }
 
@@ -178,15 +181,20 @@ export class PinoCloudExporter {
       attributes.push({ key: 'host.name', value: { stringValue: logObj.hostname } });
     }
 
-    for (const [key, value] of Object.entries(logObj)) {
-      if (EXCLUDE_FIELDS.has(key)) continue;
-      // once the project mandates redaction the client filters the keys itself rather than
-      // relying on the collector to know them
-      if (redactionEnabled && isPIIAttribute(key)) continue;
-      const attributeValue =
-        redactionEnabled && (key === 'error' || key === 'err')
-          ? redactSerializedException(value)
-          : value;
+    const logAttributes = Object.fromEntries(
+      Object.entries(logObj)
+        .filter(([key]) => !EXCLUDE_FIELDS.has(key))
+        .map(([key, value]) => [
+          key,
+          redactionEnabled && (key === 'error' || key === 'err')
+            ? redactSerializedException(value)
+            : value,
+        ]),
+    );
+    const filteredLogAttributes = redactionEnabled
+      ? filterAttributes(logAttributes)
+      : logAttributes;
+    for (const [key, attributeValue] of Object.entries(filteredLogAttributes)) {
       attributes.push({ key, value: convertValue(attributeValue) });
     }
 
@@ -233,6 +241,10 @@ export class PinoCloudExporter {
 
     await this.ensureJwt();
 
+    const metadata =
+      this.config.metadata?.[ATTRIBUTE_REDACTION_ENABLED] === true
+        ? filterAttributes(this.config.metadata)
+        : this.config.metadata ?? {};
     const payload = {
       resourceLogs: [
         {
@@ -250,7 +262,7 @@ export class PinoCloudExporter {
                 attributes: [
                   { key: 'room_id', value: { stringValue: this.config.roomId } },
                   { key: 'job_id', value: { stringValue: this.config.jobId } },
-                  ...Object.entries(this.config.metadata ?? {}).map(([key, value]) => ({
+                  ...Object.entries(metadata).map(([key, value]) => ({
                     key,
                     value: convertValue(value),
                   })),

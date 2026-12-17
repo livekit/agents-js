@@ -5,12 +5,9 @@ import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import type { Attributes } from '@opentelemetry/api';
 import type { LogRecordProcessor, SdkLogRecord } from '@opentelemetry/sdk-logs';
 import {
-  REDACTED_EXCEPTION_ATTRIBUTES,
-  REDACTED_EXCEPTION_MESSAGE,
-  isPIIAttribute,
+  filterAttributes,
   redactionEnabledFromAttributes as redactionEnabled,
 } from './redaction.js';
-import * as traceTypes from './trace_types.js';
 
 /**
  * Metadata log processor that injects metadata (room_id, job_id) into all log records.
@@ -65,13 +62,10 @@ export class PIIFilteringLogProcessor implements LogRecordProcessor {
   onEmit(logRecord: SdkLogRecord): void {
     if (!redactionEnabled(logRecord.attributes as Record<string, unknown>)) return;
 
-    for (const key of Object.keys(logRecord.attributes)) {
-      if (key === traceTypes.ATTR_EXCEPTION_MESSAGE) {
-        logRecord.setAttribute(key, REDACTED_EXCEPTION_MESSAGE);
-      } else if (isPIIAttribute(key) || REDACTED_EXCEPTION_ATTRIBUTES.has(key)) {
-        delete (logRecord.attributes as Record<string, unknown>)[key];
-      }
-    }
+    const attributes = logRecord.attributes as Record<string, unknown>;
+    const filtered = filterAttributes(attributes);
+    for (const key of Object.keys(attributes)) delete attributes[key];
+    Object.assign(attributes, filtered);
   }
 
   shutdown(): Promise<void> {
