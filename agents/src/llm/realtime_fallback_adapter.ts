@@ -606,6 +606,10 @@ export class RealtimeFallbackSession extends RealtimeSession {
     await this.active.updateTools(tools);
   }
 
+  override async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {
+    await this.active._sendUnheardResultsNote(chatCtx, note);
+  }
+
   updateOptions(options: { toolChoice?: ToolChoice | null }): void {
     if ('toolChoice' in options) {
       this.toolChoice = options.toolChoice;

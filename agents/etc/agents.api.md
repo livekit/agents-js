@@ -3321,6 +3321,9 @@ const DEFAULT_ERROR_THRESHOLD = 500;
 // @public (undocumented)
 export const DEFAULT_EXPRESSIVE_OPTIONS: ExpressiveOptions;
 
+// @public (undocumented)
+const DEFAULT_MODEL = "muse-realtime-voice-1.0";
+
 // @public
 const DEFAULT_MOOD: AgentMood;
 
@@ -3343,6 +3346,9 @@ export const DEFAULT_TEXT_INPUT_CALLBACK: TextInputCallback;
 
 // @public (undocumented)
 const DEFAULT_TICK_INTERVAL = 20;
+
+// @public (undocumented)
+const DEFAULT_URL = "wss://api.meta.ai/v1/voice/realtime";
 
 // @public (undocumented)
 const DEFAULT_WARN_THRESHOLD = 100;
@@ -3388,6 +3394,9 @@ type DelayOptions_2 = {
     signal?: AbortSignal;
 };
 export { DelayOptions_2 as DelayOptions }
+
+// @public (undocumented)
+type Delegation = 'auto' | 'responses' | 'client' | null;
 
 // @public
 interface DescribesOptions {
@@ -3464,10 +3473,10 @@ class DuplexModel_2<TModel extends DuplexModels | AnyString = DuplexModels | Any
     constructor(options: DuplexModelOptions<TModel>);
     // (undocumented)
     static fromModelString(model: string): DuplexModel_2;
-    // Warning: (ae-forgotten-export) The symbol "InferenceOptions_2" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "InferenceOptions_3" needs to be exported by the entry point index.d.ts
     //
     // @internal (undocumented)
-    readonly _inferenceOptions: InferenceOptions_2;
+    readonly _inferenceOptions: InferenceOptions_3;
     // (undocumented)
     label(): string;
     // (undocumented)
@@ -4714,15 +4723,22 @@ declare namespace inference {
         GatewayOptions,
         InferenceLLMOptions,
         LLMModels,
+        MetaModels,
         XAIModels,
         ZAIModels,
         llmFromModelString,
         InferenceClass,
-        RealtimeModel_2 as RealtimeModel,
-        RealtimeSession_3 as RealtimeSession,
+        MetaRealtimeModel,
+        MetaRealtimeSession,
+        MetaRealtimeModelOptions,
+        RealtimeModel_3 as RealtimeModel,
+        RealtimeSession_4 as RealtimeSession,
+        isMetaRealtimeModel,
         isRealtimeModel,
         OpenAIRealtimeModels,
-        RealtimeModelOptions,
+        GoogleRealtimeModels,
+        MetaRealtimeModels,
+        RealtimeModelOptions_2 as RealtimeModelOptions,
         RealtimeModels,
         XAIRealtimeModels,
         DuplexModel_2 as DuplexModel,
@@ -4743,6 +4759,8 @@ declare namespace inference {
         DeepgramFluxOptions,
         InworldSTTModels,
         InworldSTTOptions,
+        MetaSTTModels,
+        MetaSTTOptions,
         STTFallbackModel,
         STTFallbackModelType,
         STTLanguages,
@@ -4766,6 +4784,7 @@ declare namespace inference {
         XaiTTSOptions,
         duplex,
         llm_3 as llm,
+        metaRealtime_2 as metaRealtime,
         realtime,
         stt_2 as stt,
         tts_2 as tts
@@ -5174,6 +5193,9 @@ export function isImmutableArray(array: unknown): boolean;
 // @public
 export function isMachinePrediction(event: Pick<AMDPredictionEvent, 'category'>): boolean;
 
+// @public
+function isMetaRealtimeModel(model: string): model is MetaRealtimeModels;
+
 // @public (undocumented)
 export const isPending: (promise: Promise<unknown>) => Promise<Throws<boolean, Error>>;
 
@@ -5553,6 +5575,7 @@ declare namespace llm {
         RealtimeModelFallbackAdapter,
         RealtimeAvailabilityChangedEvent,
         RealtimeModelFallbackAdapterOptions,
+        metaRealtime,
         RemoteChatContext,
         computeChatCtxDiff,
         createToolOptions,
@@ -5663,7 +5686,7 @@ export type LLMCallbacks = {
 };
 
 // @public
-function llmFromModelString(model: string): LLM_2 | RealtimeModel_2 | DuplexModel_2;
+function llmFromModelString(model: string): LLM_2 | RealtimeModel_3 | MetaRealtimeModel | DuplexModel_2;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "convertMarkup"
 //
@@ -6154,7 +6177,72 @@ class MetadataLogProcessor implements LogRecordProcessor {
 }
 
 // @public (undocumented)
-type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0' | 'meta/muse-ember-1.1';
+
+declare namespace metaRealtime {
+    export {
+        DEFAULT_MODEL,
+        DEFAULT_URL,
+        TurnDetection,
+        Voice,
+        RealtimeModel_2 as RealtimeModel,
+        RealtimeSession_2 as RealtimeSession,
+        Delegation,
+        RealtimeModelOptions,
+        WebSearch
+    }
+}
+
+declare namespace metaRealtime_2 {
+    export {
+        MetaRealtimeModelOptions,
+        MetaRealtimeModel,
+        MetaRealtimeSession
+    }
+}
+
+// @public
+class MetaRealtimeModel extends RealtimeModel_2 {
+    constructor(options?: MetaRealtimeModelOptions);
+    // (undocumented)
+    close(): Promise<void>;
+    static fromModelString(model: string): MetaRealtimeModel;
+    // Warning: (ae-forgotten-export) The symbol "InferenceOptions_2" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    readonly _inferenceOptions: InferenceOptions_2;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(options?: llm_2.RealtimeSessionOptions): MetaRealtimeSession;
+    // (undocumented)
+    updateOptions(options: {
+        language?: string | null;
+    }): void;
+}
+
+// @public
+interface MetaRealtimeModelOptions extends Omit<RealtimeModelOptions, 'accessToken' | 'apiKey' | 'model' | 'url'> {
+    apiKey?: string;
+    apiSecret?: string;
+    baseURL?: string;
+    model?: MetaRealtimeModels;
+    provider?: string;
+}
+
+// @public (undocumented)
+type MetaRealtimeModels = 'meta/muse-realtime-voice-1.0';
+
+// @public
+class MetaRealtimeSession extends RealtimeSession_2 {
+    constructor(model: MetaRealtimeModel, options?: llm_2.RealtimeSessionOptions);
+    // (undocumented)
+    protected createWebSocket(url: string, headers: Record<string, string>): WebSocket_2;
+    // (undocumented)
+    protected webSocketHeaders(headers: Record<string, string>): Promise<Record<string, string>>;
+}
 
 // @public (undocumented)
 type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
@@ -6760,14 +6848,16 @@ export function readStream<T>(stream: ReadableStream_2<T>, signal?: AbortSignal)
 
 declare namespace realtime {
     export {
+        isMetaRealtimeModel,
         isRealtimeModel,
         OpenAIRealtimeModels,
         GoogleRealtimeModels,
         XAIRealtimeModels,
+        MetaRealtimeModels,
         RealtimeModels,
-        RealtimeModelOptions,
-        RealtimeModel_2 as RealtimeModel,
-        RealtimeSession_3 as RealtimeSession
+        RealtimeModelOptions_2 as RealtimeModelOptions,
+        RealtimeModel_3 as RealtimeModel,
+        RealtimeSession_4 as RealtimeSession
     }
 }
 
@@ -6799,7 +6889,11 @@ export interface RealtimeCapabilities {
 
 // @public
 export class RealtimeError extends Error {
-    constructor(message: string, options?: ErrorOptions);
+    constructor(message: string, options?: ErrorOptions & {
+        code?: string;
+    });
+    // (undocumented)
+    readonly code?: string;
 }
 
 // @public (undocumented)
@@ -6818,13 +6912,38 @@ export abstract class RealtimeModel {
     abstract session(options?: RealtimeSessionOptions): RealtimeSession;
 }
 
-// Warning: (ae-forgotten-export) The symbol "RealtimeModel_3" needs to be exported by the entry point index.d.ts
+// @public (undocumented)
+class RealtimeModel_2 extends llm_2.RealtimeModel {
+    constructor(options?: RealtimeModelOptions);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get model(): string;
+    // @internal (undocumented)
+    protected normalizeLanguage(language: string): string;
+    // Warning: (ae-forgotten-export) The symbol "ResolvedOptions" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    readonly _options: ResolvedOptions;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(options?: llm_2.RealtimeSessionOptions): RealtimeSession_2;
+    // (undocumented)
+    updateOptions(input: {
+        language?: string | null;
+    }): void;
+}
+
+// Warning: (ae-forgotten-export) The symbol "RealtimeModel_4" needs to be exported by the entry point index.d.ts
 //
 // @public
-class RealtimeModel_2 extends RealtimeModel_3 {
-    constructor(options: RealtimeModelOptions);
+class RealtimeModel_3 extends RealtimeModel_4 {
+    constructor(options: RealtimeModelOptions_2);
     // (undocumented)
-    static fromModelString(model: string): RealtimeModel_2;
+    static fromModelString(model: string): RealtimeModel_3;
     // Warning: (ae-forgotten-export) The symbol "InferenceOptions" needs to be exported by the entry point index.d.ts
     //
     // @internal (undocumented)
@@ -6834,7 +6953,7 @@ class RealtimeModel_2 extends RealtimeModel_3 {
     // (undocumented)
     get provider(): string;
     // (undocumented)
-    session(options?: llm_2.RealtimeSessionOptions): RealtimeSession_3;
+    session(options?: llm_2.RealtimeSessionOptions): RealtimeSession_4;
 }
 
 // @public (undocumented)
@@ -6913,17 +7032,69 @@ export type RealtimeModelMetrics = {
 // @public (undocumented)
 interface RealtimeModelOptions {
     // (undocumented)
+    accessToken?: string;
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    backendDescription?: string;
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    delegation?: Delegation;
+    // (undocumented)
+    delegationInstructions?: string;
+    // (undocumented)
+    endpointingDelayMs?: number;
+    // (undocumented)
+    language?: string;
+    // (undocumented)
+    maxOutputTokens?: number;
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    reasoningEffort?: string;
+    // (undocumented)
+    responsesInstructions?: string;
+    // (undocumented)
+    responsesModel?: string;
+    // Warning: (ae-forgotten-export) The symbol "proto_2" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    turnDetection?: proto_2.TurnDetection;
+    // (undocumented)
+    url?: string;
+    // (undocumented)
+    voice?: string;
+    // (undocumented)
+    webSearch?: boolean;
+}
+
+// @public (undocumented)
+interface RealtimeModelOptions_2 {
+    // (undocumented)
     apiKey?: string;
     // (undocumented)
     apiSecret?: string;
+    // (undocumented)
+    backendDescription?: string;
     // (undocumented)
     baseURL?: string;
     // (undocumented)
     connOptions?: APIConnectOptions;
     // (undocumented)
+    delegation?: Delegation;
+    // (undocumented)
+    delegationInstructions?: string;
+    // (undocumented)
+    endpointingDelayMs?: number;
+    // (undocumented)
     inputAudioNoiseReduction?: api_proto.NoiseReduction | null;
     // (undocumented)
     inputAudioTranscription?: api_proto.InputAudioTranscription | null;
+    // (undocumented)
+    language?: string;
+    // (undocumented)
+    maxOutputTokens?: number;
     // (undocumented)
     maxSessionDuration?: number | null;
     // (undocumented)
@@ -6935,19 +7106,27 @@ interface RealtimeModelOptions {
     // (undocumented)
     reasoning?: api_proto.Reasoning;
     // (undocumented)
+    reasoningEffort?: string;
+    // (undocumented)
+    responsesInstructions?: string;
+    // (undocumented)
+    responsesModel?: string;
+    // (undocumented)
     speed?: number;
     // (undocumented)
     toolChoice?: ToolChoice;
     // (undocumented)
     tracing?: api_proto.TracingConfig | null;
     // (undocumented)
-    turnDetection?: api_proto.TurnDetectionType | null;
+    turnDetection?: api_proto.TurnDetectionType | TurnDetection | null;
     // (undocumented)
     voice?: string;
+    // (undocumented)
+    webSearch?: boolean;
 }
 
 // @public (undocumented)
-type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels;
+type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels | MetaRealtimeModels;
 
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
@@ -6973,6 +7152,8 @@ export abstract class RealtimeSession extends EventEmitter {
     get realtimeModel(): RealtimeModel;
     // (undocumented)
     protected _realtimeModel: RealtimeModel;
+    // @internal
+    _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void>;
     // (undocumented)
     setInputAudioStream(audioStream: ReadableStream_2<AudioFrame>): void;
     startUserActivity(): void;
@@ -6998,11 +7179,65 @@ export abstract class RealtimeSession extends EventEmitter {
     abstract updateTools(tools: ToolContext): Promise<void>;
 }
 
-// Warning: (ae-forgotten-export) The symbol "RealtimeSession_2" needs to be exported by the entry point index.d.ts
+// @public (undocumented)
+class RealtimeSession_2 extends llm_2.RealtimeSession {
+    constructor(model: RealtimeModel_2, options?: llm_2.RealtimeSessionOptions);
+    // (undocumented)
+    get chatCtx(): llm_2.ChatContext;
+    // (undocumented)
+    clearAudio(): Promise<void>;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    commitAudio(): Promise<void>;
+    // @internal
+    protected createWebSocket(url: string, headers: Record<string, string>): WebSocket_2;
+    // (undocumented)
+    generateReply(instructions?: string, options?: {
+        signal?: AbortSignal;
+        toolChoice?: llm_2.ToolChoice;
+        tools?: llm_2.ToolContext;
+    }): Promise<llm_2.GenerationCreatedEvent>;
+    // (undocumented)
+    interrupt(): Promise<void>;
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // @internal
+    _sendUnheardResultsNote(chatCtx: llm_2.ChatContext, note: string): Promise<void>;
+    // (undocumented)
+    get tools(): llm_2.ToolContext;
+    // (undocumented)
+    truncate(options: {
+        messageId: string;
+        audioEndMs: number;
+        modalities?: ('text' | 'audio')[];
+        audioTranscript?: string;
+    }): Promise<void>;
+    // (undocumented)
+    updateChatCtx(chatCtx: llm_2.ChatContext): Promise<void>;
+    // (undocumented)
+    updateInstructions(instructions: string): Promise<void>;
+    // @internal (undocumented)
+    updateLanguage(language?: string): void;
+    // (undocumented)
+    updateOptions(input: {
+        toolChoice?: llm_2.ToolChoice | null;
+    }): void;
+    // (undocumented)
+    _updateSession(instructions?: string, chatCtx?: llm_2.ChatContext, tools?: llm_2.ToolContext): Promise<void>;
+    // (undocumented)
+    updateTools(tools: llm_2.ToolContext): Promise<void>;
+    // @internal (undocumented)
+    validateLanguage(language?: string): void;
+    // @internal
+    protected webSocketHeaders(headers: Record<string, string>): Promise<Record<string, string>>;
+}
+
+// Warning: (ae-forgotten-export) The symbol "RealtimeSession_3" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-class RealtimeSession_3 extends RealtimeSession_2 {
-    constructor(realtimeModel: RealtimeModel_2, options?: llm_2.RealtimeSessionOptions);
+class RealtimeSession_4 extends RealtimeSession_3 {
+    constructor(realtimeModel: RealtimeModel_3, options?: llm_2.RealtimeSessionOptions);
     // @internal (undocumented)
     protected get acceptsEmptyDeleteAcknowledgement(): boolean;
     // (undocumented)
@@ -10070,6 +10305,9 @@ export type TTSModelUsage = {
 // @public (undocumented)
 type TTSOptions<TModel extends TTSModels> = TModel extends CartesiaModels_2 ? CartesiaOptions_2 : TModel extends DeepgramTTSModels ? DeepgramTTSOptions : TModel extends RimeModels ? RimeOptions : TModel extends InworldModels ? InworldOptions : TModel extends XaiTTSModels ? XaiTTSOptions : TModel extends FishAudioModels ? FishAudioOptions : TModel extends AssemblyAIModels ? AssemblyAIOptions_2 : TModel extends GoogleTTSModels ? GoogleTTSOptions : Record<string, unknown>;
 
+// @public (undocumented)
+type TurnDetection = 'native_vad' | 'manual_endpointing';
+
 // Warning: (ae-forgotten-export) The symbol "BaseStreamingTurnDetector" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -10443,6 +10681,9 @@ export function validateChatContextStructure(chatCtx: ChatContext): ChatContextV
 // @public (undocumented)
 export const version: string;
 
+// @public (undocumented)
+type Voice = string;
+
 declare namespace voice {
     export {
         Agent,
@@ -10730,6 +10971,11 @@ interface WarmTransferTaskOptions {
     turnDetection?: TurnDetectionMode | null;
     // (undocumented)
     vad?: VAD | null;
+}
+
+// @public
+class WebSearch extends ProviderTool {
+    constructor();
 }
 
 // @public

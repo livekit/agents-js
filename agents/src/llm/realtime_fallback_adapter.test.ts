@@ -57,6 +57,7 @@ class FakeRealtimeSession extends RealtimeSession {
   committed = false;
   cleared = false;
   userActivityStarted = false;
+  unheardNotes: Array<{ chatCtx: ChatContext; note: string }> = [];
   generateReplyCalls = 0;
   truncateCalls: unknown[] = [];
   pushedAudio: AudioFrame[] = [];
@@ -100,6 +101,10 @@ class FakeRealtimeSession extends RealtimeSession {
   }
   async updateTools(tools: ToolContext): Promise<void> {
     this.toolsValue = tools;
+  }
+  override async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {
+    this.unheardNotes.push({ chatCtx, note });
+    await super._sendUnheardResultsNote(chatCtx, note);
   }
   updateOptions(options: { toolChoice?: ToolChoice | null }): void {
     this.toolChoice = options.toolChoice;
@@ -232,6 +237,40 @@ function collectErrors(session: RealtimeSession): RealtimeModelError[] {
 describe('RealtimeModelFallbackAdapter', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('forwards unheard-result notes to the active session', async () => {
+    const primary = new FakeRealtimeModel();
+    const session = new RealtimeModelFallbackAdapter({ models: [primary] }).session();
+    const agentCtx = ChatContext.empty();
+
+    await session._sendUnheardResultsNote(agentCtx, 'The cancellation failed.');
+
+    expect(primary.activeSession.unheardNotes).toHaveLength(1);
+    expect(primary.activeSession.unheardNotes[0]).toMatchObject({
+      chatCtx: agentCtx,
+      note: 'The cancellation failed.',
+    });
+    await session.close();
+  });
+
+  it('adds the default note without deleting context known only to the model', async () => {
+    const model = new FakeRealtimeModel();
+    const session = model.session();
+    session.chatCtxValue.addMessage({ id: 'model-only', role: 'assistant', content: 'Working.' });
+    const agentCtx = ChatContext.empty();
+
+    await session._sendUnheardResultsNote(agentCtx, 'The cancellation failed.');
+
+    expect(agentCtx.items).toHaveLength(1);
+    expect(session.chatCtx.items.map((item) => item.id)).toContain('model-only');
+    expect(
+      session.chatCtx.items.some(
+        (item) =>
+          item.type === 'message' && item.role === 'system' && item.textContent?.includes('failed'),
+      ),
+    ).toBe(true);
+    await session.close();
   });
 
   describe('construction and capabilities', () => {

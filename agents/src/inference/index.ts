@@ -4,6 +4,7 @@
 import * as duplex from './duplex.js';
 import * as eot from './eot/index.js';
 import * as llm from './llm.js';
+import * as metaRealtime from './meta_realtime.js';
 import * as realtime from './realtime.js';
 import * as stt from './stt.js';
 import * as tts from './tts.js';
@@ -44,6 +45,7 @@ export {
   type GatewayOptions,
   type InferenceLLMOptions,
   type LLMModels,
+  type MetaModels,
   type XAIModels,
   type ZAIModels,
   llmFromModelString,
@@ -52,10 +54,19 @@ export {
 export { type InferenceClass } from './utils.js';
 
 export {
+  MetaRealtimeModel,
+  MetaRealtimeSession,
+  type MetaRealtimeModelOptions,
+} from './meta_realtime.js';
+
+export {
   RealtimeModel,
   RealtimeSession,
+  isMetaRealtimeModel,
   isRealtimeModel,
   type OpenAIRealtimeModels,
+  type GoogleRealtimeModels,
+  type MetaRealtimeModels,
   type RealtimeModelOptions,
   type RealtimeModels,
   type XAIRealtimeModels,
@@ -83,6 +94,8 @@ export {
   type DeepgramFluxOptions,
   type InworldSTTModels,
   type InworldSTTOptions,
+  type MetaSTTModels,
+  type MetaSTTOptions,
   type STTFallbackModel,
   type STTFallbackModelType,
   type STTLanguages,
@@ -109,4 +122,4 @@ export {
   type XaiTTSOptions,
 } from './tts.js';
 
-export { duplex, llm, realtime, stt, tts };
+export { duplex, llm, metaRealtime, realtime, stt, tts };

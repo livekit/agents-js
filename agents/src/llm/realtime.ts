@@ -80,9 +80,12 @@ export interface RealtimeCapabilities {
  * (for example a chat-context update or reply generation).
  */
 export class RealtimeError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly code?: string;
+
+  constructor(message: string, options?: ErrorOptions & { code?: string }) {
     super(message, options);
     this.name = 'RealtimeError';
+    this.code = options?.code;
     Error.captureStackTrace(this, RealtimeError);
   }
 }
@@ -186,6 +189,17 @@ export abstract class RealtimeSession extends EventEmitter {
   abstract updateChatCtx(chatCtx: ChatContext): Promise<void>;
 
   abstract updateTools(tools: ToolContext): Promise<void>;
+
+  /** @internal Tell the model to repeat tool results that the user did not hear in full. */
+  async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {
+    if (!this.capabilities.midSessionChatCtxUpdate) return;
+
+    const message = chatCtx.addMessage({ role: 'system', content: note });
+    // Preserve provider-owned items that may not be present in the agent's context.
+    const modelCtx = this.chatCtx.copy();
+    if (modelCtx.getById(message.id) === undefined) modelCtx.insert(message);
+    await this.updateChatCtx(modelCtx);
+  }
 
   abstract updateOptions(options: { toolChoice?: ToolChoice | null }): void;
 

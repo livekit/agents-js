@@ -220,11 +220,13 @@ describe('ToolExecutor', () => {
       };
       const idle = new Future<void>();
       const replies: Array<{ instructions?: string }> = [];
+      const unheardResults = vi.fn();
       const session = {
         userData: {},
         history: new ChatContext(),
         currentAgent: agent,
         _globalRunState: undefined,
+        _activity: { _addUnheardResults: unheardResults },
         async waitForIdle() {
           await idle.await;
           return { agent };
@@ -267,6 +269,7 @@ describe('ToolExecutor', () => {
             replyFlags.map((flag, index) => [`${index}_final`, 'Sent', flag]),
           );
         }
+        expect(unheardResults).toHaveBeenCalledTimes(replyFlags.length);
 
         const replyIds = replyFlags.flatMap((flag, index) => (flag ? [`${index}_final`] : []));
         expect(replies).toHaveLength(replyIds.length > 0 ? 1 : 0);
