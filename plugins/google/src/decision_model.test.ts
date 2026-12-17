@@ -12,6 +12,7 @@ import {
   Probability,
   Score,
 } from '@livekit/agents';
+import { OAuth2Client } from 'google-auth-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DecisionModel } from './decision_model.js';
 
@@ -116,19 +117,32 @@ describe('DecisionModel', () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
-  it('rejects a project-based Vertex AI client before sending a request', () => {
-    const fetch = vi.fn();
+  it('sends a Vertex AI request to its project and location', async () => {
+    const paths: string[] = [];
+    const authClient = new OAuth2Client();
+    authClient.setCredentials({ access_token: 'test-token', expiry_date: Date.now() + 3_600_000 });
+    const fetch = vi.fn((input: Request | string | URL) => {
+      const requestURL = new URL(input instanceof Request ? input.url : input);
+      paths.push(requestURL.pathname);
+      return Promise.resolve(Response.json(responseBody()));
+    });
     const vertex = new GoogleGenAI({
       vertexai: true,
-      project: 'test-project',
+      project: 'example-project',
       location: 'us-central1',
+      googleAuthOptions: { authClient },
       httpOptions: { fetch },
     });
+    const context = ChatContext.empty();
+    context.addMessage({ role: 'user', content: 'Please book a table.' });
 
-    expect(() => new DecisionModel({ client: vertex })).toThrow(
-      'Gemini Decisions requires a Gemini Developer API client',
-    );
-    expect(fetch).not.toHaveBeenCalled();
+    const response = await new DecisionModel({ client: vertex }).evaluate({
+      input: context,
+      decisions: questions,
+    });
+
+    expect(paths).toEqual(['/v1beta1/projects/example-project/locations/us-central1/decisions']);
+    expect(Object.keys(response.results).sort()).toEqual(Object.keys(questions).sort());
   });
 
   it('sends a batch as questions keyed by name', async () => {
