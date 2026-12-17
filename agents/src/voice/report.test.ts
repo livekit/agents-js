@@ -385,6 +385,7 @@ describe('sessionReportToJSON', () => {
       'usage',
       'sdk_version',
       'agent_name',
+      'tags',
       'duration_ms',
       'user_turns',
       'errors',
@@ -434,7 +435,29 @@ describe('sessionReportToJSON', () => {
     expect(payload.errors).toEqual({ llm: 2, stt: 0, tts: 1, realtime: 0, interruption: 0 });
     // The last close event wins.
     expect(payload.close_reason).toBe('CR_PARTICIPANT_DISCONNECTED');
-    expect(payload).not.toHaveProperty('tags');
+    // No tagger tags on this report.
+    expect(payload.tags).toEqual([]);
+  });
+
+  it('serializes the tagger tags in the session summary', () => {
+    const report = createSessionReport({
+      jobId: 'job',
+      roomId: 'room-id',
+      room: 'room',
+      options: baseOptions(),
+      events: [],
+      chatHistory: ChatContext.empty(),
+      timestamp: 0,
+      startedAt: 0,
+      tags: ['language:es', 'lk.success'],
+    });
+
+    const payload = sessionReportToJSON(report, {
+      includeChatHistory: false,
+      includeEvents: false,
+    });
+    expect(payload.tags).toEqual(['language:es', 'lk.success']);
+    expect(sessionReportToJSON(report).tags).toEqual(['language:es', 'lk.success']);
   });
 
   it('sets unknown session summary fields to null', () => {

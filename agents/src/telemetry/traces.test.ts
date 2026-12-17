@@ -874,6 +874,64 @@ describe('uploadSessionReport metadata', () => {
     expect(report.agentName).toBeUndefined();
   });
 
+  it("fills the session summary's tags from the tagger", async () => {
+    vi.spyOn(SimpleOTLPHttpLogExporter.prototype, 'export').mockResolvedValue(undefined);
+    const submitSpy = mockSuccessfulFormSubmit();
+    const tagger = new Tagger();
+    tagger.add('voicemail:true');
+    tagger.success();
+    tagger.add('unicode:😀');
+    tagger.add('unicode:\uE000');
+
+    await uploadSessionReport({
+      agentName: 'support',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: false,
+        logs: false,
+        transcript: true,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    const formData = submitSpy.mock.instances[0] as FormData;
+    const header = MetricsRecordingHeader.fromBinary(getMultipartBuffer(formData, 'header'));
+    expect(JSON.parse(header.sessionSummary).tags).toEqual([
+      'lk.success',
+      'unicode:\uE000',
+      'unicode:😀',
+      'voicemail:true',
+    ]);
+  });
+
+  it("keeps the report's own tags in the session summary", async () => {
+    vi.spyOn(SimpleOTLPHttpLogExporter.prototype, 'export').mockResolvedValue(undefined);
+    const submitSpy = mockSuccessfulFormSubmit();
+    const tagger = new Tagger();
+    tagger.add('added-after-the-report');
+    const report = makeReport({
+      audio: false,
+      traces: false,
+      logs: false,
+      transcript: true,
+      redaction: false,
+    });
+    report.tags = ['language:es'];
+
+    await uploadSessionReport({
+      agentName: 'support',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report,
+      tagger,
+    });
+
+    const formData = submitSpy.mock.instances[0] as FormData;
+    const header = MetricsRecordingHeader.fromBinary(getMultipartBuffer(formData, 'header'));
+    expect(JSON.parse(header.sessionSummary).tags).toEqual(['language:es']);
+  });
+
   it('returns before exporting when only redaction is enabled', async () => {
     const exportSpy = vi
       .spyOn(SimpleOTLPHttpLogExporter.prototype, 'export')
