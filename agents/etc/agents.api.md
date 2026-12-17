@@ -3216,7 +3216,7 @@ interface DecisionModelOptions {
 // Warning: (ae-forgotten-export) The symbol "AnyString" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-1' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
+type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-2' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
 
 // @public (undocumented)
 export class DecisionResponse {
@@ -7734,7 +7734,6 @@ export interface SessionReport {
     duration?: number;
     // (undocumented)
     enableRecording: boolean;
-    // (undocumented)
     events: AgentEvent[];
     // (undocumented)
     jobId: string;
@@ -10912,10 +10911,10 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:475:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:431:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1124:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1904:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1130:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
 // src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts

@@ -23,6 +23,7 @@ export interface SessionReport {
   /** Name the agent was dispatched with (if any) */
   agentName?: string;
   options: ReportOptions;
+  /** Session events, excluding live `metrics_collected` and `session_usage_updated` events. */
   events: AgentEvent[];
   chatHistory: ChatContext;
   enableRecording: boolean;
