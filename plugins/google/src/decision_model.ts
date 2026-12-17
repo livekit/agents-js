@@ -14,7 +14,7 @@ import type { DecisionModels } from './models.js';
 const REQUEST_ID_HEADER = 'x-request-id';
 
 /**
- * Options for a Gemini Developer API decision model.
+ * Options for a Gemini decision model.
  *
  * @public
  */
@@ -24,14 +24,15 @@ export interface DecisionModelOptions {
   /** Gemini API key. Defaults to `GOOGLE_API_KEY`. */
   apiKey?: string;
   /**
-   * Caller-owned Gemini Developer API client, used instead of `apiKey`.
+   * Caller-owned client, used instead of `apiKey`. Pass one to configure HTTP options or to use
+   * Vertex AI.
    * Per-call headers can override custom client defaults. The SDK still sets authentication
    * and JSON headers for the Decisions endpoint.
    */
   client?: GoogleGenAI;
 }
 
-/** Gemini's Decisions API (`POST /v1beta/decisions`). */
+/** Gemini's Decisions API. */
 export class DecisionModel extends llm.DecisionModel {
   readonly #model: string;
   readonly #client: GoogleGenAI;
@@ -41,9 +42,6 @@ export class DecisionModel extends llm.DecisionModel {
     this.#model = model;
 
     if (client) {
-      if (client.vertexai) {
-        throw new TypeError('Gemini Decisions requires a Gemini Developer API client');
-      }
       this.#client = client;
       return;
     }
@@ -101,8 +99,9 @@ export class DecisionModel extends llm.DecisionModel {
               encodeQuestion(definition),
             ]),
           ),
-          // The SDK defaults to v1, which has no decisions endpoint.
-          api_version: 'v1beta',
+          // The Gemini Developer API defaults to v1, which has no decisions endpoint.
+          // Vertex AI keeps its default, which carries the project and location.
+          api_version: this.#client.vertexai ? undefined : 'v1beta',
         },
         {
           timeout_ms: connOptions.timeoutMs,
