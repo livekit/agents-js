@@ -201,6 +201,18 @@ describe('tokenizer', () => {
       expect(tokenizer.tokenize(TEXT).every((x, i) => EXPECTED_MIN_20[i] === x)).toBeTruthy();
     });
 
+    it('should split Hindi sentences on the danda (।)', () => {
+      const text =
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है। ' +
+        'मुझे गरम चाय के साथ समोसे बहुत पसंद हैं। ' +
+        'शाम को हम सब पार्क में टहलने जाएंगे।';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।',
+        'मुझे गरम चाय के साथ समोसे बहुत पसंद हैं।',
+        'शाम को हम सब पार्क में टहलने जाएंगे।',
+      ]);
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;

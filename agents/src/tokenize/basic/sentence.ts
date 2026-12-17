@@ -48,6 +48,8 @@ export const splitSentences = (
   text = text.replace(/\.(?=\s|$)/g, '.<stop>');
   text = text.replaceAll('?', '?<stop>');
   text = text.replaceAll('!', '!<stop>');
+  text = text.replaceAll('।', '।<stop>');
+  text = text.replaceAll('॥', '॥<stop>');
   text = text.replaceAll('\n', '\n<stop>');
   text = text.replaceAll('<prd>', '.');
 
