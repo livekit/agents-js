@@ -83,6 +83,8 @@ export type MetaSTTModels = 'meta/muse-voice-transcribe-1.0';
 
 export type MicrosoftSTTModels = 'microsoft/mai-transcribe-2-streaming';
 
+export type FishAudioSTTModels = 'fishaudio/transcribe-stream-2';
+
 export interface CartesiaOptions {
   /** Minimum volume threshold. Ink Whisper only. Default: not specified. */
   min_volume?: number;
@@ -274,6 +276,20 @@ export interface MetaSTTOptions {
   diarize?: boolean;
 }
 
+/** Options for `fishaudio/transcribe-stream-2`. The service rejects unlisted keys. */
+export interface FishAudioSTTOptions {
+  /** How Fish ends a turn. `auto` uses its end-of-turn model; `vad` ends on silence. */
+  turn_detection_mode?: 'auto' | 'vad';
+  /** Send a preflight transcript when the turn has probably ended. `auto` mode only. Default: true. */
+  eager_eot?: boolean;
+  /** Silence that ends a turn: 3000-60000 in `auto` mode, 300-60000 in `vad` mode. */
+  silence_timeout_ms?: number;
+  /** Keep sound tags such as `[laughter]` in transcripts. Default: false. */
+  tag_audio_events?: boolean;
+  /** Terms that bias recognition. Up to 100 terms, each 1 to 32 characters. */
+  keyterms?: string[];
+}
+
 export type STTLanguages =
   | 'multi'
   | 'en'
@@ -348,8 +364,12 @@ function keytermsExtraForModel(
     key = 'keyterm';
   } else if (model.startsWith('assemblyai/')) {
     key = 'keyterms_prompt';
+  } else if (model.startsWith('google/')) {
+    key = 'custom_vocabulary';
   } else if (model.startsWith('meta/')) {
     key = 'keywords';
+  } else if (model.startsWith('fishaudio/')) {
+    key = 'keyterms';
   }
 
   if (key === undefined) {
@@ -358,11 +378,13 @@ function keytermsExtraForModel(
   // deepgram's keyterm may be a bare string; wrap it so it isn't splat char-by-char
   const rawUser = extraKwargs[key] ?? [];
   const existing = typeof rawUser === 'string' ? [rawUser] : Array.isArray(rawUser) ? rawUser : [];
-  if (model.startsWith('meta/')) {
+  const limits = BOUNDED_KEYTERM_LIMITS[model.split('/')[0] ?? ''];
+  if (limits !== undefined) {
     const keywords = [...new Set(existing)] as unknown[];
     for (const term of sessionKeyterms) {
-      if (keywords.length >= META_MAX_KEYWORDS) break;
-      if (!keywords.includes(term) && Array.from(term).length <= META_MAX_KEYWORD_CHARS) {
+      if (keywords.length >= limits.maxTerms) break;
+      const chars = Array.from(term).length;
+      if (!keywords.includes(term) && chars >= limits.minChars && chars <= limits.maxChars) {
         keywords.push(term);
       }
     }
@@ -372,10 +394,10 @@ function keytermsExtraForModel(
         {
           dropped: dropped.length,
           total: sessionKeyterms.length,
-          maxKeywords: META_MAX_KEYWORDS,
-          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+          maxKeywords: limits.maxTerms,
+          maxKeywordChars: limits.maxChars,
         },
-        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
+        'dropped excess or oversized session keyterms; configured keywords take precedence',
       );
     }
     return { [key]: keywords };
@@ -383,9 +405,15 @@ function keytermsExtraForModel(
   return { [key]: [...new Set([...existing, ...sessionKeyterms])] };
 }
 
-// The gateway refuses a Muse session whose keywords break either limit.
-const META_MAX_KEYWORDS = 1000;
-const META_MAX_KEYWORD_CHARS = 200;
+// Limits the gateway enforces per provider: max terms, minimum chars, and maximum chars.
+const BOUNDED_KEYTERM_LIMITS: Record<
+  string,
+  { maxTerms: number; minChars: number; maxChars: number }
+> = {
+  google: { maxTerms: 1000, minChars: 1, maxChars: 200 },
+  meta: { maxTerms: 1000, minChars: 0, maxChars: 200 },
+  fishaudio: { maxTerms: 100, minChars: 1, maxChars: 32 },
+};
 
 // Models verified to carry word timings. Unknown models stay disabled until verified.
 const WORD_ALIGNED_MODELS = new Set([
@@ -409,6 +437,7 @@ const WORD_ALIGNED_MODELS = new Set([
   'xai/stt-2',
   'speechmatics/enhanced',
   'speechmatics/standard',
+  'fishaudio/transcribe-stream-2',
 ]);
 
 /**
@@ -432,7 +461,8 @@ type _STTModels =
   | InworldSTTModels
   | GoogleSTTModels
   | MetaSTTModels
-  | MicrosoftSTTModels;
+  | MicrosoftSTTModels
+  | FishAudioSTTModels;
 
 export type STTModels = _STTModels | 'auto' | AnyString;
 
@@ -456,7 +486,9 @@ export type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxMo
                 ? GoogleSTTOptions
                 : TModel extends MetaSTTModels
                   ? MetaSTTOptions
-                  : Record<string, unknown>;
+                  : TModel extends FishAudioSTTModels
+                    ? FishAudioSTTOptions
+                    : Record<string, unknown>;
 
 /** Inference Fallback Adapter: configuration for a fallback STT model that runs server-side in LiveKit Inference, providing automatic fallback between providers. Extra fields are passed through to the provider. */
 export interface STTFallbackModel {
