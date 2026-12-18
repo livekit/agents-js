@@ -492,6 +492,7 @@ export type MCPHTTPTransportType = 'sse' | 'streamable_http';
 export interface MCPServerHTTPOptions extends MCPServerOptions {
   url: string;
   transportType?: MCPHTTPTransportType;
+  /** Tool names to expose. An empty list exposes no tools; omit to expose all tools. */
   allowedTools?: string[];
   headers?: Record<string, string>;
   /** Allow plaintext HTTP. Intended only for trusted local development. */
@@ -516,7 +517,7 @@ export class MCPServerHTTP extends MCPServer {
     }
     this.url = options.url;
     this.headers = options.headers ?? {};
-    this.allowed = options.allowedTools?.length ? new Set(options.allowedTools) : undefined;
+    this.allowed = options.allowedTools === undefined ? undefined : new Set(options.allowedTools);
     this.transportType =
       options.transportType ??
       (url.pathname.toLowerCase().replace(/\/+$/, '').endsWith('/mcp') ? 'streamable_http' : 'sse');
