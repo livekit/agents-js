@@ -239,6 +239,14 @@ describe('tokenizer', () => {
       ]);
     });
 
+    it('should keep nested straight closing quotes with the Hindi sentence they end', () => {
+      const text = 'उसने कहा, "माँ ने कहा, \'समय पर घर आ जाना।\'" फिर वह काम पर चला गया।';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'उसने कहा, "माँ ने कहा, \'समय पर घर आ जाना।\'"',
+        'फिर वह काम पर चला गया।',
+      ]);
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;

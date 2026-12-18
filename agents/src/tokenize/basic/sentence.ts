@@ -51,7 +51,7 @@ export const splitSentences = (
   // a danda, plus any closing quotes/brackets it ends (mirrors the blingfire tokenizer);
   // a straight quote only closes when whitespace, closing punctuation, or the end follows,
   // so one opening the next sentence without a space stays with that sentence
-  text = text.replaceAll(/([।॥](?:[”’»)]|["'](?=[\s”’»)]|$))*)/g, '$1<stop>');
+  text = text.replaceAll(/([।॥](?:[”’»)]|["']+(?=[\s”’»)]|$))*)/g, '$1<stop>');
   text = text.replaceAll('\n', '\n<stop>');
   text = text.replaceAll('<prd>', '.');
 
