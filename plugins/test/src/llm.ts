@@ -138,7 +138,11 @@ const toolCtxStrict = new llmlib.ToolContext([
   }),
 ]);
 
-export const llm = async (llm: llmlib.LLM, skipOptionalArgs: boolean) => {
+export const llm = async (
+  llm: llmlib.LLM,
+  skipOptionalArgs: boolean,
+  skipZod3: boolean = false,
+) => {
   initializeLogger({ pretty: false });
 
   describe('LLM', async () => {
@@ -160,7 +164,7 @@ export const llm = async (llm: llmlib.LLM, skipOptionalArgs: boolean) => {
       expect(text.length).toBeGreaterThan(0);
     });
     describe('function calling', async () => {
-      it('should handle Zod 3 function schemas', async () => {
+      it.skipIf(skipZod3)('should handle Zod 3 function schemas', async () => {
         const calls = await requestFncCall(
           llm,
           'Call bookFlight to book a flight from Boston to Paris on 2026-08-15.',
