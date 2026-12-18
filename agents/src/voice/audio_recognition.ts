@@ -2643,6 +2643,12 @@ export class AudioRecognition {
         }
         this.audioInterimTranscript = '';
 
+        if (audioDetached && !this.audioTranscript) {
+          // the session is closing and the user said nothing: there is no turn to commit
+          this.logger.debug('skipping commitUserTurn, no transcript to commit on close');
+          return;
+        }
+
         const chatCtx = this.hooks.retrieveChatCtx();
         this.logger.debug('running EOU detection on commitUserTurn');
         this.runEOUDetection(chatCtx, 'manual');

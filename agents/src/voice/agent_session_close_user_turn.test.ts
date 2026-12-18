@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream, type ReadableStreamDefaultController } from 'node:stream/web';
-import { describe, expect, it } from 'vitest';
-import { initializeLogger } from '../log.js';
+import { describe, expect, it, vi } from 'vitest';
+import { initializeLogger, log } from '../log.js';
 import { FakeSTT } from '../stt/testing/fake_stt.js';
 import { Agent } from './agent.js';
 import { AgentSession } from './agent_session.js';
@@ -69,5 +69,23 @@ describe('AgentSession close final user turn', () => {
         .filter((item) => item.type === 'message' && item.role === 'user')
         .map((item) => item.textContent),
     ).toEqual([TRANSCRIPT]);
+  });
+
+  it('does not warn about skipped user input when a text-only session closes', async () => {
+    const session = new AgentSession({ llm: new FakeLLM() });
+    const agent = new Agent({ instructions: 'You are a helpful assistant.' });
+    await session.start({ agent });
+
+    const warn = vi.spyOn(log(), 'warn');
+    try {
+      await session.close();
+
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'skipping user input, speech scheduling is paused',
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
