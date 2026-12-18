@@ -213,6 +213,18 @@ describe('tokenizer', () => {
       ]);
     });
 
+    it('should keep closing quotes with the Hindi sentence they end', () => {
+      const text =
+        'वह बोली “आज मौसम बहुत अच्छा है।” फिर हम पार्क में टहलने गए। ' +
+        'उन्होंने कहा “शांति ही सबसे बड़ा धर्म है॥” इसके बाद सब चुप हो गए और ध्यान करने लगे॥';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'वह बोली “आज मौसम बहुत अच्छा है।”',
+        'फिर हम पार्क में टहलने गए।',
+        'उन्होंने कहा “शांति ही सबसे बड़ा धर्म है॥”',
+        'इसके बाद सब चुप हो गए और ध्यान करने लगे॥',
+      ]);
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;

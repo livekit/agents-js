@@ -48,8 +48,8 @@ export const splitSentences = (
   text = text.replace(/\.(?=\s|$)/g, '.<stop>');
   text = text.replaceAll('?', '?<stop>');
   text = text.replaceAll('!', '!<stop>');
-  text = text.replaceAll('।', '।<stop>');
-  text = text.replaceAll('॥', '॥<stop>');
+  // a danda, plus any closing quotes/brackets it ends (mirrors the blingfire tokenizer)
+  text = text.replaceAll(/([।॥]["'”’»)]*)/g, '$1<stop>');
   text = text.replaceAll('\n', '\n<stop>');
   text = text.replaceAll('<prd>', '.');
 
