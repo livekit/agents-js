@@ -4,17 +4,204 @@
 
 ```ts
 
+import { AgentInference } from '@livekit/protocol';
+import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import type { ClientOptions } from 'ws';
+import { Context } from '@opentelemetry/api';
+import { EventEmitter } from 'events';
+import { EventEmitter as EventEmitter_2 } from 'node:events';
+import type { EventMap } from '@livekit/typed-emitter';
+import { FrameProcessor } from '@livekit/rtc-node';
+import { JsonObject } from '@bufbuild/protobuf';
+import type { JSONSchema7 } from 'json-schema';
 import { Logger } from 'pino';
-import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import { NoiseCancellationOptions } from '@livekit/rtc-node';
+import OpenAI from 'openai';
+import { Participant } from '@livekit/rtc-node';
+import { ParticipantKind } from '@livekit/rtc-node';
+import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import type { Reasoning as Reasoning_2 } from 'openai/resources/shared.js';
+import { RemoteParticipant } from '@livekit/rtc-node';
+import { Room } from '@livekit/rtc-node';
+import { Span } from '@opentelemetry/api';
+import type { TextStreamInfo } from '@livekit/rtc-node';
+import { Throws } from '@livekit/throws-transformer/throws';
+import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
+import { z } from 'zod';
+
+// Warning: (ae-missing-release-tag) "DEFAULT_MODEL" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+const DEFAULT_MODEL = "muse-realtime-voice-1.0";
+
+// Warning: (ae-missing-release-tag) "DEFAULT_URL" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+const DEFAULT_URL = "wss://api.meta.ai/v1/voice/realtime";
+
+// Warning: (ae-missing-release-tag) "Delegation" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+type Delegation = 'auto' | 'responses' | 'client' | null;
+
+// Warning: (ae-forgotten-export) The symbol "inference" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "InferenceRealtimeModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+const InferenceRealtimeModel: typeof inference.MetaRealtimeModel;
+
+declare namespace realtime {
+    export {
+        DEFAULT_MODEL,
+        DEFAULT_URL,
+        TurnDetection,
+        Voice,
+        Delegation,
+        InferenceRealtimeModel,
+        RealtimeModel_2 as RealtimeModel,
+        RealtimeSession_2 as RealtimeSession,
+        RealtimeModelOptions,
+        WebSearch
+    }
+}
+export { realtime }
+
+// Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "RealtimeModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+class RealtimeModel_2 extends llm.RealtimeModel {
+    constructor(options?: RealtimeModelOptions);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get model(): string;
+    // @internal (undocumented)
+    protected normalizeLanguage(language: string): string;
+    // Warning: (ae-forgotten-export) The symbol "ResolvedOptions" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    readonly _options: ResolvedOptions;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(options?: llm.RealtimeSessionOptions): RealtimeSession_2;
+    // (undocumented)
+    updateOptions(input: {
+        language?: string | null;
+    }): void;
+}
+
+// Warning: (ae-missing-release-tag) "RealtimeModelOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+interface RealtimeModelOptions {
+    // (undocumented)
+    accessToken?: string;
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    backendDescription?: string;
+    // Warning: (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    delegation?: Delegation;
+    // (undocumented)
+    delegationInstructions?: string;
+    // (undocumented)
+    endpointingDelayMs?: number;
+    // (undocumented)
+    language?: string;
+    // (undocumented)
+    maxOutputTokens?: number;
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    reasoningEffort?: string;
+    // (undocumented)
+    responsesInstructions?: string;
+    // (undocumented)
+    responsesModel?: string;
+    // Warning: (ae-forgotten-export) The symbol "proto" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    turnDetection?: proto.TurnDetection;
+    // (undocumented)
+    url?: string;
+    // (undocumented)
+    voice?: string;
+    // (undocumented)
+    webSearch?: boolean;
+}
+
+// Warning: (ae-missing-release-tag) "RealtimeSession" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+class RealtimeSession_2 extends llm.RealtimeSession {
+    constructor(model: RealtimeModel_2, options?: llm.RealtimeSessionOptions);
+    // (undocumented)
+    get chatCtx(): llm.ChatContext;
+    // (undocumented)
+    clearAudio(): Promise<void>;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    commitAudio(): Promise<void>;
+    // @internal
+    protected createWebSocket(url: string, headers: Record<string, string>): WebSocket_2;
+    // (undocumented)
+    generateReply(instructions?: string, options?: {
+        signal?: AbortSignal;
+        toolChoice?: llm.ToolChoice;
+        tools?: llm.ToolContext;
+    }): Promise<llm.GenerationCreatedEvent>;
+    // (undocumented)
+    interrupt(): Promise<void>;
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // @internal
+    _sendUnheardResultsNote(chatCtx: llm.ChatContext, note: string): Promise<void>;
+    // (undocumented)
+    get tools(): llm.ToolContext;
+    // (undocumented)
+    truncate(options: {
+        messageId: string;
+        audioEndMs: number;
+        modalities?: ('text' | 'audio')[];
+        audioTranscript?: string;
+    }): Promise<void>;
+    // (undocumented)
+    updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
+    // (undocumented)
+    updateInstructions(instructions: string): Promise<void>;
+    // @internal (undocumented)
+    updateLanguage(language?: string): void;
+    // (undocumented)
+    updateOptions(input: {
+        toolChoice?: llm.ToolChoice | null;
+    }): void;
+    // (undocumented)
+    _updateSession(instructions?: string, chatCtx?: llm.ChatContext, tools?: llm.ToolContext): Promise<void>;
+    // (undocumented)
+    updateTools(tools: llm.ToolContext): Promise<void>;
+    // @internal (undocumented)
+    validateLanguage(language?: string): void;
+    // @internal
+    protected webSocketHeaders(headers: Record<string, string>): Promise<Record<string, string>>;
+}
 
 // Warning: (ae-forgotten-export) The symbol "stt" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "SpeechStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -22,7 +209,6 @@ import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } fro
 // @public
 export class SpeechStream extends stt.SpeechStream {
     // Warning: (ae-forgotten-export) The symbol "ResolvedSTTOptions" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
     constructor(sttInstance: STT, opts: ResolvedSTTOptions, connOptions?: APIConnectOptions);
     // (undocumented)
     close(): void;
@@ -75,6 +261,24 @@ export interface STTOptions {
     model: string;
     url: string;
     webSocketFactory: WebSocketFactory;
+}
+
+// Warning: (ae-missing-release-tag) "TurnDetection" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+type TurnDetection = 'native_vad' | 'manual_endpointing';
+
+// Warning: (ae-missing-release-tag) "Voice" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+type Voice = string;
+
+// Warning: (ae-forgotten-export) The symbol "ProviderTool" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "WebSearch" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+class WebSearch extends ProviderTool {
+    constructor();
 }
 
 // Warning: (ae-missing-release-tag) "WebSocketFactory" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

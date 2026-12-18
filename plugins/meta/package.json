@@ -4,7 +4,7 @@
     "node": ">=22"
   },
   "version": "1.12.1",
-  "description": "Meta Muse Voice Transcribe plugin for LiveKit Agents for Node.js",
+  "description": "Meta Muse Voice Transcribe and Muse Realtime Voice plugin for LiveKit Agents for Node.js",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -45,7 +45,8 @@
     "meta",
     "muse",
     "speech-to-text",
-    "stt"
+    "stt",
+    "speech-to-speech"
   ],
   "devDependencies": {
     "@livekit/agents": "workspace:*",
