@@ -225,6 +225,20 @@ describe('tokenizer', () => {
       ]);
     });
 
+    it('should not consume a straight quote opening the next Hindi sentence', () => {
+      const opening =
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।"चलो पार्क चलते हैं" कहकर वह बाहर निकल गई।';
+      expect(tokenizer.tokenize(opening)).toStrictEqual([
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।',
+        '"चलो पार्क चलते हैं" कहकर वह बाहर निकल गई।',
+      ]);
+      const closing = 'वह बोली "आज मौसम बहुत अच्छा है।" फिर हम पार्क में टहलने गए।';
+      expect(tokenizer.tokenize(closing)).toStrictEqual([
+        'वह बोली "आज मौसम बहुत अच्छा है।"',
+        'फिर हम पार्क में टहलने गए।',
+      ]);
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;
