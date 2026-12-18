@@ -27,7 +27,7 @@ import {
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
 import { type RawData, WebSocket } from 'ws';
-import { TurnDetection, resolveCommitStrategy } from './_turn_detection.js';
+import { TURN_END_THRESHOLD, TurnDetection, resolveCommitStrategy } from './_turn_detection.js';
 import { PeriodicCollector } from './_utils.js';
 import type { STTRealtimeSampleRates } from './models.js';
 
@@ -92,6 +92,12 @@ export interface STTOptions {
    * open streams.
    */
   commitStrategy?: CommitStrategy;
+  /**
+   * Minimum turn probability for a preflight transcript. Requires `scribe_v3_live` with
+   * `commitStrategy: 'turn_prediction'`. Must be greater than 0 and less than 0.9.
+   * Defaults to undefined (disabled).
+   */
+  preflightThreshold?: number;
   /** Optional local VAD that guards Scribe v3 Live forced commits and uncommitted partial turns. */
   vad?: VAD;
   includeTimestamps?: boolean;
@@ -132,6 +138,7 @@ interface ResolvedSTTOptions {
   audioChunkDuration: number;
   serverVad?: VADOptions | null;
   commitStrategy?: CommitStrategy;
+  preflightThreshold?: number;
   keyterms?: string[];
   secondaryLanguages?: string[];
   includeLanguageDetection?: boolean;
@@ -324,6 +331,14 @@ export class STT extends stt.STT {
     const modelId = model ?? 'scribe_v1';
     const useRealtime = REALTIME_MODELS.has(modelId);
     validateCommitStrategy(modelId, opts.commitStrategy);
+    if (opts.preflightThreshold !== undefined) {
+      if (opts.commitStrategy !== 'turn_prediction') {
+        throw new Error("preflightThreshold requires commitStrategy: 'turn_prediction'");
+      }
+      if (!(opts.preflightThreshold > 0 && opts.preflightThreshold < TURN_END_THRESHOLD)) {
+        throw new Error('preflightThreshold must be greater than 0 and less than 0.9');
+      }
+    }
     warnMissingTurnPredictionVad(modelId, opts.commitStrategy, opts.vad);
 
     if (!useRealtime && opts.serverVad !== undefined) {
@@ -354,6 +369,7 @@ export class STT extends stt.STT {
       audioChunkDuration,
       serverVad: opts.serverVad,
       commitStrategy: opts.commitStrategy,
+      preflightThreshold: opts.preflightThreshold,
       includeTimestamps,
       modelId,
       keyterms: opts.keyterms,
@@ -677,6 +693,7 @@ export class SpeechStream extends stt.SpeechStream {
   #reconnectEvent = new Future<void>();
   #speaking = false;
   #finalAlternatives: stt.SpeechData[] = [];
+  #preflightCandidate?: stt.SpeechData;
   #turnDetection: TurnDetection;
   #audioDurationCollector: PeriodicCollector<number>;
   #logger = log();
@@ -1129,6 +1146,11 @@ export class SpeechStream extends stt.SpeechStream {
           alternatives: [speechData],
         });
       }
+      // Scribe can raise the score while repeating the same partial.
+      if (this.#opts.preflightThreshold !== undefined) {
+        this.#preflightCandidate = text.trim() ? speechData : undefined;
+        this.#maybeEmitPreflight();
+      }
     } else if (messageType === this.#finalMessageType) {
       if (text) {
         if (!this.#speaking) {
@@ -1141,7 +1163,9 @@ export class SpeechStream extends stt.SpeechStream {
         });
         this.#finalAlternatives = endTime > 0 ? [speechData] : [];
       }
-      if (!isForcedCommit && (!text || resolveCommitStrategy(this.#opts) !== 'manual')) {
+      if (isForcedCommit) {
+        this.#maybeEmitPreflight();
+      } else if (!text || resolveCommitStrategy(this.#opts) !== 'manual') {
         this.#turnDetection.endSpeech();
       }
     } else if (
@@ -1177,6 +1201,7 @@ export class SpeechStream extends stt.SpeechStream {
   }
 
   #emitEndOfSpeech(): void {
+    this.#preflightCandidate = undefined;
     const alternatives = this.#finalAlternatives as [stt.SpeechData, ...stt.SpeechData[]];
     const speaking = this.#speaking;
     this.#finalAlternatives = [];
@@ -1187,5 +1212,19 @@ export class SpeechStream extends stt.SpeechStream {
       type: stt.SpeechEventType.END_OF_SPEECH,
       ...(alternatives.length > 0 && { alternatives }),
     });
+  }
+
+  #maybeEmitPreflight(): void {
+    let candidate = this.#preflightCandidate;
+    if (!candidate || !this.#speaking || !this.#turnDetection.shouldEmitPreflight()) return;
+
+    if (candidate.endTime <= this.startTimeOffset) {
+      candidate = { ...candidate, startTime: 0, endTime: 0 };
+    }
+    this.queue.put({
+      type: stt.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+      alternatives: [candidate],
+    });
+    this.#preflightCandidate = undefined;
   }
 }
