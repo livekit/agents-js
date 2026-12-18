@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 import Anthropic from '@anthropic-ai/sdk';
-import { llm, log } from '@livekit/agents';
+import { APIStatusError, llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { LLM } from './llm.js';
@@ -65,6 +65,75 @@ function textDeltaEvent(text: string): Anthropic.MessageStreamEvent {
     type: 'content_block_delta',
     delta: { type: 'text_delta', text },
   } as Anthropic.MessageStreamEvent;
+}
+
+function toolUseBlock(
+  index: number,
+  callId: string,
+  partialJson: string,
+): Anthropic.MessageStreamEvent[] {
+  return [
+    {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'tool_use', id: callId, name: 'getWeather', input: {} },
+    },
+    {
+      type: 'content_block_delta',
+      index,
+      delta: { type: 'input_json_delta', partial_json: partialJson },
+    },
+    { type: 'content_block_stop', index },
+  ] as Anthropic.MessageStreamEvent[];
+}
+
+function messageDeltaEvent(
+  stopReason: string | null,
+  outputTokens = 1024,
+): Anthropic.MessageStreamEvent {
+  return {
+    type: 'message_delta',
+    delta: { stop_reason: stopReason, stop_sequence: null },
+    usage: { output_tokens: outputTokens },
+  } as unknown as Anthropic.MessageStreamEvent;
+}
+
+function toolUseEvents(
+  stopReason: string | null,
+  ...blocks: Anthropic.MessageStreamEvent[][]
+): Anthropic.MessageStreamEvent[] {
+  return [messageStartEvent(), ...blocks.flat(), messageDeltaEvent(stopReason)];
+}
+
+type TestStreamEvent =
+  | Anthropic.MessageStreamEvent
+  | { type: 'error'; error: { type: string; message: string } };
+
+function streamingLlm(eventAttempts: TestStreamEvent[][]): LLM {
+  const client = {
+    messages: {
+      create: async () => {
+        const events = eventAttempts.shift()!;
+        return (async function* (): AsyncGenerator<Anthropic.MessageStreamEvent> {
+          for (const event of events) {
+            if (event.type === 'error') {
+              throw new Error(event.error.message);
+            }
+            yield event;
+          }
+        })();
+      },
+    },
+  } as unknown as Anthropic;
+  return new LLM({ apiKey: 'dummy', client, model: 'claude-sonnet-4-6' });
+}
+
+async function collectToolCalls(stream: llm.LLMStream): Promise<llm.FunctionCall[]> {
+  const toolCalls: llm.FunctionCall[] = [];
+  for await (const chunk of stream) {
+    toolCalls.push(...(chunk.delta?.toolCalls ?? []));
+  }
+  return toolCalls;
 }
 
 const getWeather = llm.tool({
@@ -388,6 +457,166 @@ describe('Anthropic LLM', () => {
       cacheCreationTokens: 0,
       totalTokens: 0,
     });
+  });
+
+  it('emits tool calls when the turn ends normally', async () => {
+    const anthropicLlm = streamingLlm([
+      toolUseEvents(
+        'tool_use',
+        toolUseBlock(0, 'call_1', '{"city":"Paris"}'),
+        toolUseBlock(1, 'call_2', '{"city":"Rome"}'),
+      ),
+    ]);
+
+    const toolCalls = await collectToolCalls(
+      anthropicLlm.chat({ chatCtx: new llm.ChatContext(), toolCtx: { getWeather } }),
+    );
+
+    expect(toolCalls.map(({ callId, args }) => [callId, args])).toEqual([
+      ['call_1', '{"city":"Paris"}'],
+      ['call_2', '{"city":"Rome"}'],
+    ]);
+  });
+
+  it('raises instead of running a tool call cut off by max tokens', async () => {
+    const anthropicLlm = streamingLlm([
+      toolUseEvents(
+        'max_tokens',
+        toolUseBlock(0, 'call_1', '{"city":"Paris"}'),
+        toolUseBlock(1, 'call_2', '{"city":"Ro'),
+      ),
+    ]);
+    const stream = anthropicLlm.chat({
+      chatCtx: new llm.ChatContext(),
+      toolCtx: { getWeather },
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    const toolCalls: llm.FunctionCall[] = [];
+    const errors: { error: Error; recoverable: boolean }[] = [];
+    anthropicLlm.on('error', (event) => errors.push(event));
+
+    for await (const chunk of stream) {
+      toolCalls.push(...(chunk.delta?.toolCalls ?? []));
+    }
+
+    expect(toolCalls.map(({ callId }) => callId)).toEqual(['call_1']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.error).toBeInstanceOf(APIStatusError);
+    expect(errors[0]?.error).toMatchObject({ retryable: false });
+    expect(errors[0]?.error.message).toContain('stop_reason=max_tokens');
+    expect(errors[0]?.recoverable).toBe(false);
+  });
+
+  it('keeps text cut off by max tokens and logs a warning', async () => {
+    const warn = vi.spyOn(log(), 'warn');
+    const anthropicLlm = streamingLlm([
+      [messageStartEvent(), textDeltaEvent('Your order is'), messageDeltaEvent('max_tokens')],
+    ]);
+
+    const chunks: string[] = [];
+    for await (const chunk of anthropicLlm.chat({ chatCtx: new llm.ChatContext() })) {
+      if (chunk.delta?.content) chunks.push(chunk.delta.content);
+    }
+
+    expect(chunks.join('')).toBe('Your order is');
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.stringContaining('stop_reason=max_tokens'),
+    );
+    warn.mockRestore();
+  });
+
+  it('raises when a tool call is cut off by the context window', async () => {
+    const anthropicLlm = streamingLlm([
+      toolUseEvents('model_context_window_exceeded', toolUseBlock(0, 'call_1', '{"ci')),
+    ]);
+    const stream = anthropicLlm.chat({
+      chatCtx: new llm.ChatContext(),
+      toolCtx: { getWeather },
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    const errors: Error[] = [];
+    anthropicLlm.on('error', ({ error }) => errors.push(error));
+
+    await collectToolCalls(stream);
+
+    expect(errors[0]?.message).toContain('stop_reason=model_context_window_exceeded');
+  });
+
+  it('does not replay a held tool call when retrying a dropped stream', async () => {
+    const first: TestStreamEvent[] = [
+      messageStartEvent(),
+      ...toolUseBlock(0, 'call_stale', '{"city":"Paris"}'),
+      {
+        type: 'error',
+        error: { type: 'overloaded_error', message: 'Overloaded' },
+      },
+    ];
+    const attempts: TestStreamEvent[][] = [
+      first,
+      toolUseEvents('tool_use', toolUseBlock(0, 'call_1', '{"city":"Rome"}')),
+    ];
+    const anthropicLlm = streamingLlm(attempts);
+    anthropicLlm.on('error', () => {});
+
+    const toolCalls = await collectToolCalls(
+      anthropicLlm.chat({
+        chatCtx: new llm.ChatContext(),
+        toolCtx: { getWeather },
+        connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      }),
+    );
+
+    expect(attempts).toEqual([]);
+    expect(toolCalls.map(({ callId }) => callId)).toEqual(['call_1']);
+  });
+
+  it('keeps a tool call held through a usage-only delta before truncation', async () => {
+    const anthropicLlm = streamingLlm([
+      [
+        messageStartEvent(),
+        ...toolUseBlock(0, 'call_1', '{"city":"Ro'),
+        messageDeltaEvent(null, 1000),
+        messageDeltaEvent('max_tokens'),
+      ],
+    ]);
+    const stream = anthropicLlm.chat({
+      chatCtx: new llm.ChatContext(),
+      toolCtx: { getWeather },
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 },
+    });
+    const toolCalls: llm.FunctionCall[] = [];
+    const errors: Error[] = [];
+    anthropicLlm.on('error', ({ error }) => errors.push(error));
+
+    for await (const chunk of stream) {
+      toolCalls.push(...(chunk.delta?.toolCalls ?? []));
+    }
+
+    expect(errors[0]?.message).toContain('stop_reason=max_tokens');
+    expect(toolCalls).toEqual([]);
+  });
+
+  it('emits a tool call after a usage-only delta and a normal stop', async () => {
+    const anthropicLlm = streamingLlm([
+      [
+        messageStartEvent(),
+        ...toolUseBlock(0, 'call_1', '{"city":"Rome"}'),
+        messageDeltaEvent(null, 20),
+        messageDeltaEvent('tool_use', 25),
+      ],
+    ]);
+    const stream = anthropicLlm.chat({
+      chatCtx: new llm.ChatContext(),
+      toolCtx: { getWeather },
+    });
+    const chunks: llm.ChatChunk[] = [];
+    for await (const chunk of stream) chunks.push(chunk);
+
+    expect(
+      chunks.flatMap((chunk) => chunk.delta?.toolCalls ?? []).map(({ callId }) => callId),
+    ).toEqual(['call_1']);
+    expect(chunks.at(-1)?.usage?.completionTokens).toBe(25);
   });
 
   it('sends function tool schemas without application metadata', async () => {
