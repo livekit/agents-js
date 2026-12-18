@@ -14,6 +14,7 @@ import { FakeLLM } from './testing/fake_llm.js';
 const TRANSCRIPT = 'the mailbox is full and cannot accept new messages at this time';
 const ENDPOINTING_DELAY_MS = 3_000;
 const CLOSE_DEADLINE_MS = 1_500;
+const SLOW_RECORDER_CLOSE_MS = 1_500;
 
 class FakeAudioInput extends AudioInput {
   readonly #controller: ReadableStreamDefaultController<AudioFrame>;
@@ -88,4 +89,39 @@ describe('AgentSession close final user turn', () => {
       warn.mockRestore();
     }
   });
+
+  it.each(['stt', 'manual'] as const)(
+    'commits a final transcript that arrives after the commit wait (%s turn detection)',
+    async (turnDetection) => {
+      // interim at 800ms and final at 900ms: both after the 500ms close-time commit wait
+      const stt = new FakeSTT({
+        fakeUserSpeeches: [{ startTime: 50, endTime: 700, transcript: TRANSCRIPT, sttDelay: 200 }],
+      });
+      const session = new AgentSession({
+        stt,
+        llm: new FakeLLM(),
+        turnHandling: { turnDetection },
+      });
+      const agent = new Agent({ instructions: 'You are a helpful assistant.' });
+      const audioInput = new FakeAudioInput();
+      session.input.audio = audioInput;
+      await session.start({ agent });
+
+      // a recorder that is slow to close keeps recognition alive after the commit wait
+      const internals = session as unknown as { _recorderIO?: { close: () => Promise<void> } };
+      internals._recorderIO = {
+        close: () => new Promise((resolve) => setTimeout(resolve, SLOW_RECORDER_CLOSE_MS)),
+      };
+
+      audioInput.push(100);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await session.close();
+
+      expect(
+        agent.chatCtx.items
+          .filter((item) => item.type === 'message' && item.role === 'user')
+          .map((item) => item.textContent),
+      ).toEqual([TRANSCRIPT]);
+    },
+  );
 });
