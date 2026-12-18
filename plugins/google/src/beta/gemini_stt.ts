@@ -46,6 +46,11 @@ export type TranscriptionMode = 'verbatim' | 'smart';
 
 const UNARY_MODELS = new Set(['gemini-transcribe-1']);
 
+// Vertex serves these models in the "us" and "eu" multi-regions, not in "global";
+// gemini-3.5-transcribe-live is also served in "global", which stays the default.
+// https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1#regional-availability
+const US_EU_MODELS = new Set(['gemini-transcribe-1', 'gemini-transcribe-live-1']);
+
 export interface STTOptions {
   model: GeminiSTTModels | string;
   language: string | null;
@@ -60,6 +65,11 @@ export interface STTOptions {
   credentials?: object | string;
   credentialsPath?: string;
   project?: string;
+  /**
+   * Google Cloud region. Defaults to `GOOGLE_CLOUD_LOCATION`, then to `global`. Models
+   * served only in the `us` and `eu` multi-regions use that environment variable only
+   * when it is `us` or `eu`, and default to `us` otherwise.
+   */
   location?: string;
   httpOptions?: types.HttpOptions;
 }
@@ -113,6 +123,15 @@ interface InteractionResult {
 
 function isUnaryModel(model: string): boolean {
   return UNARY_MODELS.has(model.startsWith('models/') ? model.slice(7) : model);
+}
+
+function defaultVertexLocation(model: string): string {
+  const envLocation = process.env.GOOGLE_CLOUD_LOCATION;
+  const normalizedModel = model.startsWith('models/') ? model.slice(7) : model;
+  if (US_EU_MODELS.has(normalizedModel)) {
+    return envLocation === 'us' || envLocation === 'eu' ? envLocation : 'us';
+  }
+  return envLocation || 'global';
 }
 
 function isSessionDurationClose(error: unknown): boolean {
@@ -343,7 +362,7 @@ export class STT extends stt.STT {
     };
     this.#client = createClient(
       { apiKey, vertexai, credentials, credentialsPath, project, location, httpOptions },
-      unary ? 'us' : 'global',
+      defaultVertexLocation(model),
     );
     // bad credentials reject this before any stream or recognize() awaits it; those still
     // see the rejection, but it mustn't go unhandled in the meantime
