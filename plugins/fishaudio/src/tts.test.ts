@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, tts } from '@livekit/agents';
+import {
+  type APIConnectOptions,
+  APIStatusError,
+  DEFAULT_API_CONNECT_OPTIONS,
+  tts,
+} from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
 import { tts as testTts } from '@livekit/agents-plugins-test';
 import { decode, encode } from '@msgpack/msgpack';
@@ -10,6 +15,8 @@ import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS } from './tts.js';
+
+type TTSErrorEvent = Parameters<tts.TTSCallbacks['error']>[0];
 
 const httpsBoundary = vi.hoisted<{ payloads: Uint8Array[] }>(() => ({ payloads: [] }));
 
@@ -640,6 +647,180 @@ describe('FishAudio streaming', () => {
       ).toHaveLength(0);
       expect(await synthesizeTurn(fishAudio, 'recovery turn.')).not.toHaveLength(0);
       expect(connectionCount).toBe(2);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('fails the turn when Fish Audio answers with an error event', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    let connectionCount = 0;
+
+    wss.on('connection', (ws) => {
+      connectionCount++;
+      const connectionNumber = connectionCount;
+      ws.on('message', (raw) => {
+        const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+        if (connectionNumber === 1) {
+          // Fish sends nothing after the error event: no finish, and the socket stays open.
+          if (message.event === 'start') {
+            ws.send(encode({ event: 'error', error: 'Reference not found' }));
+          }
+          return;
+        }
+        if (message.event !== 'stop') return;
+        ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+        ws.send(encode({ event: 'finish', reason: 'stop' }));
+      });
+    });
+
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    const errors: TTSErrorEvent[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    try {
+      // Retries are on by default: a retried error would open a second connection here.
+      expect(await waitFor(synthesizeTurn(fishAudio, 'failing turn.'))).toHaveLength(0);
+      expect(connectionCount).toBe(1);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.recoverable).toBe(false);
+      const error = errors[0]!.error as APIStatusError;
+      expect(error).toBeInstanceOf(APIStatusError);
+      expect(error.message).toBe('Fish Audio TTS reported an error: Reference not found');
+      expect(error.retryable).toBe(false);
+      expect(error.body).toEqual({ raw: '{"event":"error","error":"Reference not found"}' });
+
+      expect(await waitFor(synthesizeTurn(fishAudio, 'recovery turn.'))).not.toHaveLength(0);
+      expect(connectionCount).toBe(2);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('fails a turn whose text is still arriving when the error event comes', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+
+    wss.on('connection', (ws) => {
+      ws.on('message', (raw) => {
+        const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+        if (message.event === 'start') {
+          ws.send(encode({ event: 'error', error: 'Reference not found' }));
+        }
+      });
+    });
+
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    const errors: TTSErrorEvent[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    const stream = fishAudio.stream();
+    stream.pushText('hello ');
+    try {
+      const events: tts.SynthesizedAudio[] = [];
+      await waitFor(
+        (async () => {
+          for await (const event of stream) {
+            if (event !== tts.SynthesizeStream.END_OF_STREAM) events.push(event);
+          }
+        })(),
+      );
+      expect(events).toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.error.message).toBe(
+        'Fish Audio TTS reported an error: Reference not found',
+      );
+    } finally {
+      stream.close();
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('reports an error event that follows audio', async () => {
+    const { wss } = await startWebSocketServer();
+    const { fishAudio, stream, ws } = await startSynthesis(wss);
+    const errors: TTSErrorEvent[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+
+    try {
+      ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+      ws.send(encode({ event: 'error', error: 'Failed to decode message' }));
+
+      const events: tts.SynthesizedAudio[] = [];
+      await waitFor(
+        (async () => {
+          for await (const event of stream) {
+            if (event !== tts.SynthesizeStream.END_OF_STREAM) events.push(event);
+          }
+        })(),
+      );
+      expect(events).not.toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.error.message).toBe(
+        'Fish Audio TTS reported an error: Failed to decode message',
+      );
+    } finally {
+      stream.close();
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('reports an error event that carries no detail', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+
+    wss.on('connection', (ws) => {
+      ws.on('message', (raw) => {
+        const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+        if (message.event === 'start') ws.send(encode({ event: 'error' }));
+      });
+    });
+
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    const errors: TTSErrorEvent[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    try {
+      expect(await waitFor(synthesizeTurn(fishAudio, 'failing turn.'))).toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.error.message).toBe('Fish Audio TTS reported an error');
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('still retries a turn Fish Audio refused for the concurrency limit', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    let connectionCount = 0;
+
+    wss.on('connection', (ws) => {
+      connectionCount++;
+      const connectionNumber = connectionCount;
+      ws.on('message', (raw) => {
+        const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+        if (connectionNumber === 1) {
+          if (message.event === 'start') {
+            // Fish closes the socket after a concurrency refusal.
+            ws.send(
+              encode({ event: 'error', error: 'Concurrency limit exceeded', max_concurrency: 8 }),
+            );
+            ws.close();
+          }
+          return;
+        }
+        if (message.event !== 'stop') return;
+        ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+        ws.send(encode({ event: 'finish', reason: 'stop' }));
+      });
+    });
+
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    const errors: TTSErrorEvent[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    try {
+      expect(await waitFor(synthesizeTurn(fishAudio, 'refused turn.'))).not.toHaveLength(0);
+      expect(connectionCount).toBe(2);
+      expect(errors).toHaveLength(0);
     } finally {
       await fishAudio.close();
       await closeWebSocketServer(wss);

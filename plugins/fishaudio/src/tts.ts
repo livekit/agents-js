@@ -653,6 +653,23 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             this.queue.put(SynthesizeStream.END_OF_STREAM);
           }
           if (!finished.done) finished.resolve();
+        } else if (event === 'error') {
+          // Fish ends a session it cannot start or continue with an `error` event, for example
+          // for a voice that does not exist. No `finish` follows it.
+          if (finished.done) return;
+          const detail =
+            typeof parsed.error === 'string' && parsed.error ? `: ${parsed.error}` : '';
+          finished.reject(
+            new APIStatusError({
+              message: `Fish Audio TTS reported an error${detail}`,
+              options: {
+                body: { raw: JSON.stringify(parsed) },
+                // The event reports a fault in the request, which a retry would send again
+                // unchanged. A concurrency refusal is the exception; it carries `max_concurrency`.
+                retryable: typeof parsed.max_concurrency === 'number',
+              },
+            }),
+          );
         } else {
           this.#logger.debug({ 'lk.pii.event': event }, 'unknown Fish Audio event');
         }
