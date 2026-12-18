@@ -4,13 +4,14 @@
 import { AudioResampler } from '@livekit/rtc-node';
 import { type Throws, ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { type Attributes, type Span, trace } from '@opentelemetry/api';
-import { APIConnectionError, APIError } from '../_exceptions.js';
+import { APIConnectionError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { TTSMetrics } from '../metrics/base.js';
 import * as traceTypes from '../telemetry/trace_types.js';
 import { blingfire } from '../tokenize/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Task, cancelAndWait } from '../utils.js';
+import { inRecoveryProbe, isProbeEvent } from './probe_scope.js';
 import { StreamAdapter } from './stream_adapter.js';
 import {
   ChunkedStream,
@@ -29,6 +30,22 @@ interface TTSStatus {
   recoveringTask: Task<void> | null;
   /** User attempts in flight; recovery probes discard their audio, so their notices aren't forwarded. */
   serving: number;
+  /**
+   * The latest user attempt that selected this instance and has not failed (sticky routing);
+   * shared by the synthesize and stream paths. 0 when there is none.
+   */
+  selectionId: number;
+  /** Consecutive failed recovery checks since the instance was last available. */
+  failedChecks: number;
+  /** When (`performance.now()`, ms) a request may next start a recovery check; 0: at once. */
+  nextCheckAt: number;
+  /** Counts restorations: a check started before the latest one has no say in the backoff. */
+  recoveryGeneration: number;
+  /**
+   * Whether a chunked synthesis (`synthesize()`) request has failed on the instance since it was
+   * last available: its recovery checks then use chunked synthesis.
+   */
+  synthesizeFailed: boolean;
 }
 
 /**
@@ -39,8 +56,25 @@ export interface FallbackAdapterOptions {
   ttsInstances: TTS[];
   /** Number of internal retries per TTS instance before moving to the next one. Defaults to 2. */
   maxRetryPerTTS?: number;
-  /** Delay in milliseconds before attempting to recover a failed TTS instance. Defaults to 1000. */
+  /**
+   * Base delay in milliseconds between recovery checks of an unavailable TTS instance. When an
+   * instance fails, requests skip it, and the adapter checks in the background whether it has
+   * recovered with a short test synthesis. Checks are started by requests (an idle adapter sends
+   * none), run one at a time per instance, and may be billed by the provider. After each failed
+   * check the wait doubles (randomized to 50-100%), up to `maxRecoveryDelayMs`. Defaults to
+   * 1000; 0 means no backoff. Must be a finite number, 0 or more.
+   */
   recoveryDelayMs?: number;
+  /**
+   * Maximum backoff window in milliseconds between recovery checks of an unavailable TTS
+   * instance (see `recoveryDelayMs`). Defaults to 30000. Must be a finite number, 0 or more.
+   */
+  maxRecoveryDelayMs?: number;
+  /**
+   * Keep using the current TTS until it fails, even if a higher-priority TTS recovers. On
+   * failure, try the remaining TTS instances in the given order. Defaults to false.
+   */
+  sticky?: boolean;
 }
 
 /**
@@ -60,6 +94,15 @@ const DEFAULT_FALLBACK_API_CONNECT_OPTIONS: APIConnectOptions = {
 };
 
 const FORWARD_POLL_MS = 10;
+
+/** The text a recovery check synthesizes. */
+const RECOVERY_CHECK_TEXT = 'Hello world, this is a recovery test.';
+
+/** A recovery check is abandoned after this long without a complete answer. */
+const RECOVERY_CHECK_TIMEOUT_MS = 10_000;
+
+/** Doubling stops growing here: past it, the window is at its cap for any sane delays. */
+const MAX_BACKOFF_DOUBLINGS = 30;
 
 /**
  * Agent Fallback Adapter for TTS. Manages multiple TTS instances, providing automatic fallback between providers.
@@ -85,7 +128,7 @@ const FORWARD_POLL_MS = 10;
  *     new ElevenLabsTTS(),  // Fallback
  *   ],
  *   maxRetryPerTTS: 2,      // Retry each TTS twice before moving to next
- *   recoveryDelayMs: 1000,  // Check recovery every 1 second
+ *   recoveryDelayMs: 1000,  // Backoff between recovery checks: 1 s, doubling up to 30 s
  * });
  *
  * ```
@@ -95,24 +138,76 @@ export class FallbackAdapter extends TTS {
   readonly ttsInstances: TTS[];
   /** Number of retries per TTS instance before falling back to the next one. */
   readonly maxRetryPerTTS: number;
-  /** Delay in milliseconds before attempting to recover a failed TTS instance. */
+  /**
+   * Base delay in milliseconds of the backoff between recovery checks of an unavailable TTS
+   * instance; each check is a short test synthesis the provider may bill (see
+   * `FallbackAdapterOptions.recoveryDelayMs`).
+   */
   readonly recoveryDelayMs: number;
+  /** Maximum backoff window in milliseconds between recovery checks of an unavailable instance. */
+  readonly maxRecoveryDelayMs: number;
+  /** Keep using the current TTS until it fails, even if a higher-priority TTS recovers. */
+  readonly sticky: boolean;
 
   private _status: TTSStatus[] = [];
   private _logger = log();
-  private _recoveryTimeouts: Map<number, NodeJS.Timeout> = new Map();
+  private _attemptId = 0;
+  private _closed = false;
 
   label: string = `tts.FallbackAdapter`;
 
   /**
-   * The instance the next request goes to first: the first one marked available, or the primary
-   * once all are down (they are then all retried, primary first). A failed instance's recovery
-   * task flips it back to available, so a recovered primary is reported again before it has
-   * served.
+   * The order a request tries the instances in: the given order, or with `sticky` the most
+   * recently selected available instance first, then the rest in the given order.
+   * @internal
+   */
+  ttsOrder(): number[] {
+    const order = this.ttsInstances.map((_, i) => i);
+    if (!this.sticky) return order;
+    const rank = (i: number) => (this._status[i]!.available ? this._status[i]!.selectionId : 0);
+    let selected = 0;
+    for (const i of order) {
+      if (rank(i) > rank(selected)) selected = i;
+    }
+    order.splice(selected, 1);
+    order.unshift(selected);
+    return order;
+  }
+
+  /**
+   * The instance the next request goes to first: the first available one in request order, or
+   * the primary once all are down (they are then all retried, primary first). Without `sticky`,
+   * a failed instance's recovery task flips it back to available, so a recovered primary is
+   * reported again before it has served.
    */
   private nextInstance(): TTS {
-    const index = this._status.findIndex((status) => status.available);
-    return this.ttsInstances[index === -1 ? 0 : index]!;
+    const index = this.ttsOrder().find((i) => this._status[i]!.available);
+    return this.ttsInstances[index ?? 0]!;
+  }
+
+  /**
+   * Stamps a user attempt on the instance it selects (sticky routing) and returns its id.
+   * @internal
+   */
+  beginAttempt(index: number): number {
+    this._attemptId++;
+    this._status[index]!.selectionId = this._attemptId;
+    return this._attemptId;
+  }
+
+  /**
+   * Restores this selection after concurrent failures without outranking a newer selection that
+   * has not failed; with `sticky`, an instance that served while marked unavailable is available
+   * again.
+   * @internal
+   */
+  attemptSucceeded(index: number, attemptId: number): void {
+    const status = this._status[index]!;
+    status.selectionId = Math.max(status.selectionId, attemptId);
+    // a closed adapter restores nothing
+    if (this.sticky && !status.available && !this._closed) {
+      this.markAvailable(index);
+    }
   }
 
   /**
@@ -144,10 +239,25 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances = opts.ttsInstances;
     this.maxRetryPerTTS = opts.maxRetryPerTTS ?? 2;
     this.recoveryDelayMs = opts.recoveryDelayMs ?? 1000;
+    this.maxRecoveryDelayMs = opts.maxRecoveryDelayMs ?? 30_000;
+    for (const [name, value] of [
+      ['recoveryDelayMs', this.recoveryDelayMs],
+      ['maxRecoveryDelayMs', this.maxRecoveryDelayMs],
+    ] as const) {
+      if (!Number.isFinite(value) || value < 0) {
+        throw new Error(`${name} must be a finite number of milliseconds, 0 or more`);
+      }
+    }
+    this.sticky = opts.sticky ?? false;
     this._status = opts.ttsInstances.map(() => ({
       available: true,
       recoveringTask: null,
       serving: 0,
+      selectionId: 0,
+      failedChecks: 0,
+      nextCheckAt: 0,
+      recoveryGeneration: 0,
+      synthesizeFailed: false,
     }));
     this.setupEventForwarding();
   }
@@ -157,22 +267,32 @@ export class FallbackAdapter extends TTS {
     return { streaming, alignedTranscript };
   }
 
+  /**
+   * Every child's metrics are forwarded, a recovery probe's included: a probe is a real synthesis
+   * request, which the provider may bill, so reported usage includes it.
+   */
   private readonly forwardMetrics = (metrics: TTSMetrics) => {
-    this.emit('metrics_collected', metrics);
+    if (!isProbeEvent()) {
+      this.emit('metrics_collected', metrics);
+      return;
+    }
+    // marked, so consumers can tell a recovery check from speech; without the speech id a
+    // listener on the instance itself may already have stamped on the shared object
+    const { speechId: _speechId, ...check } = metrics;
+    this.emit('metrics_collected', { ...check, recovery: true });
   };
 
   /**
    * Child `error` events are absorbed, never re-emitted: an unrecoverable
    * `tts_error` reaching `AgentSession` closes the session, and a child failing
-   * is exactly what this adapter exists to survive. Recovery probes make that
-   * fatal in practice — they re-fail every `recoveryDelayMs` for as long as a
-   * provider is down. A listener is still attached so a child's `emit('error')`
+   * is exactly what this adapter exists to survive. A listener is still attached so a child's `emit('error')`
    * never throws `ERR_UNHANDLED_ERROR`; logging is left to the attempt that
    * failed, which alone knows whether it was failing over or probing.
    *
    * What the adapter can't recover from still reaches the session, as this
-   * adapter's own error: every instance failing, or a failure after audio went
-   * out, which another instance can't take over without replaying it.
+   * adapter's own error: every instance failing. A failure after audio went out,
+   * which another instance can't take over without replaying it, ends the reply
+   * quietly with the audio already produced.
    */
   private readonly absorbChildError = () => {};
 
@@ -182,7 +302,7 @@ export class FallbackAdapter extends TTS {
     this.ttsInstances.forEach((tts, i) => {
       const status = this._status[i]!;
       const forwardFallbackActivated = (event: FallbackActivatedEvent) => {
-        if (status.serving > 0) {
+        if (status.serving > 0 && !isProbeEvent()) {
           this.emit('fallback_activated', event);
         }
       };
@@ -235,65 +355,181 @@ export class FallbackAdapter extends TTS {
     );
   }
 
+  /** The instance is available again: the recovery backoff starts over. */
+  private markAvailable(index: number): void {
+    const status = this._status[index]!;
+    status.failedChecks = 0;
+    status.nextCheckAt = 0;
+    status.recoveryGeneration++;
+    status.synthesizeFailed = false;
+    if (!status.available) {
+      status.available = true;
+      this.emitAvailabilityChanged(this.ttsInstances[index]!, true);
+    }
+  }
+
+  /**
+   * How long after the n-th failed recovery check in a row a request may start the next one:
+   * `recoveryDelayMs` × 2^(n-1), capped at `maxRecoveryDelayMs`, with equal jitter (a random
+   * 50-100% of that). The exponent is bounded, so a long outage cannot overflow it.
+   * @internal
+   */
+  recoveryBackoffMs(failedChecks: number): number {
+    const window = Math.min(
+      this.maxRecoveryDelayMs,
+      this.recoveryDelayMs * 2 ** Math.min(Math.max(failedChecks - 1, 0), MAX_BACKOFF_DOUBLINGS),
+    );
+    return window * (0.5 + Math.random() / 2);
+  }
+
+  /** Starts a recovery check of an unavailable instance unless one runs or its backoff holds. */
   private tryRecovery(index: number): void {
     const status = this._status[index]!;
     const tts = this.ttsInstances[index]!;
-    if (status.recoveringTask && !status.recoveringTask.done) {
-      return;
-    }
-    status.recoveringTask = Task.from(async (controller) => {
-      try {
-        const testStream = tts.synthesize(
-          'Hello world, this is a recovery test.',
-          {
+    if (this._closed) return;
+    // a request (or a sticky success) may have restored it already
+    if (status.available) return;
+    if (status.recoveringTask && !status.recoveringTask.done) return;
+    if (performance.now() < status.nextCheckAt) return;
+    const generation = status.recoveryGeneration;
+    status.recoveringTask = Task.from((controller) =>
+      inRecoveryProbe.run(true, async () => {
+        let testStream: ChunkedStream | SynthesizeStream | undefined;
+        const closeTestStream = () => testStream?.close();
+        let deadline: NodeJS.Timeout | undefined;
+        let timedOut = false;
+        try {
+          const text = RECOVERY_CHECK_TEXT;
+          const connOptions: APIConnectOptions = {
             maxRetry: 0,
-            timeoutMs: 10000,
+            timeoutMs: RECOVERY_CHECK_TIMEOUT_MS,
             retryIntervalMs: 1000,
-          },
-          controller.signal,
-        );
-        let audioReceived = false;
-        for await (const _ of testStream) {
-          audioReceived = true;
-        }
-        if (testStream.error) {
-          throw testStream.error;
-        }
-        if (!audioReceived) {
-          throw new Error('Recovery test completed but no audio was received');
-        }
+          };
+          // A provider's chunked and streamed synthesis can fail independently (separate
+          // endpoints): once a synthesize() request has failed on the instance, its checks use
+          // chunked synthesis until it recovers, whichever request starts them. Otherwise it is
+          // checked through its stream if it streams (always, if it cannot synthesize at all).
+          const useStream =
+            tts.capabilities.streaming && !(status.synthesizeFailed && tts._supportsSynthesize);
+          if (useStream) {
+            const stream = tts.stream({ connOptions });
+            testStream = stream;
+            stream.pushText(text);
+            stream.endInput();
+          } else {
+            testStream = tts.synthesize(text, connOptions, controller.signal);
+          }
+          // closing the adapter ends the check's stream, whichever kind, even one stuck waiting
+          controller.signal.addEventListener('abort', closeTestStream, { once: true });
+          // a provider can connect and then never answer; give up (a later request may check again)
+          deadline = setTimeout(() => {
+            timedOut = true;
+            closeTestStream();
+          }, connOptions.timeoutMs);
+          let audioReceived = false;
+          // read to the end: a stream can still fail after its end-of-stream marker
+          for await (const audio of testStream) {
+            if (audio !== SynthesizeStream.END_OF_STREAM) audioReceived = true;
+          }
+          // closing the adapter ends the probe's stream; audio before that is not a recovery
+          if (controller.signal.aborted) {
+            status.recoveringTask = null;
+            return;
+          }
+          if (timedOut) {
+            throw new Error(`Recovery test got no complete answer in ${connOptions.timeoutMs} ms`);
+          }
+          if (testStream.error) {
+            throw testStream.error;
+          }
+          if (!audioReceived) {
+            throw new Error('Recovery test completed but no audio was received');
+          }
 
-        status.available = true;
-        status.recoveringTask = null;
-        this._logger.info({ tts: tts.label }, 'TTS recovered');
-        this.emitAvailabilityChanged(tts, true);
-      } catch (error) {
-        status.recoveringTask = null;
-        // Don't schedule retry if we're shutting down
-        if (controller.signal.aborted) {
-          return;
+          status.recoveringTask = null;
+          // restored and then failed again while this check ran: the newer failure stands
+          if (status.recoveryGeneration !== generation && !status.available) return;
+          // a sticky success may already have marked it available while the probe ran
+          if (!status.available) this._logger.info({ tts: tts.label }, 'TTS recovered');
+          this.markAvailable(index);
+        } catch (error) {
+          status.recoveringTask = null;
+          // closing the adapter is not a failed check; nor is one a sticky success outran: if
+          // the instance has failed again since, that is a new episode this result says
+          // nothing about
+          if (
+            controller.signal.aborted ||
+            status.available ||
+            status.recoveryGeneration !== generation
+          ) {
+            return;
+          }
+          status.failedChecks++;
+          const backoffMs = this.recoveryBackoffMs(status.failedChecks);
+          status.nextCheckAt = performance.now() + backoffMs;
+          this._logger.warn(
+            { tts: tts.label, error, failedChecks: status.failedChecks, backoffMs },
+            'TTS recovery check failed',
+          );
+        } finally {
+          clearTimeout(deadline);
+          controller.signal.removeEventListener('abort', closeTestStream);
+          closeTestStream();
         }
-        this._logger.debug({ tts: tts.label, error }, 'TTS recovery failed, will retry');
-        // Retry recovery after delay (matches Python's retry behavior)
-        const timeoutId = setTimeout(() => {
-          this._recoveryTimeouts.delete(index);
-          this.tryRecovery(index);
-        }, this.recoveryDelayMs);
-        this._recoveryTimeouts.set(index, timeoutId);
-      }
-    });
+      }),
+    );
   }
 
-  markUnAvailable(index: number): void {
-    const status = this._status[index]!;
-    if (status.recoveringTask && !status.recoveringTask.done) {
-      return;
+  /**
+   * With `sticky`, also checks the unavailable instances after `reached` in `order`, which no
+   * request would otherwise reach.
+   * @internal
+   */
+  checkUnreached(order: number[], reached: number): void {
+    if (!this.sticky) return;
+    for (const i of order.slice(reached + 1)) {
+      if (!this._status[i]!.available) this.tryRecovery(i);
     }
+  }
+
+  /** Marks an instance unavailable and starts its recovery check. */
+  markUnAvailable(index: number): void {
+    this.setUnavailable(index);
+    this.startRecovery(index);
+  }
+
+  /**
+   * Marks the instance unavailable and no longer sticky; a failed `synthesize()` makes its checks
+   * use `synthesize()`. The caller starts the recovery check.
+   * @internal
+   */
+  attemptFailed(index: number, operation: 'synthesize' | 'stream'): void {
+    const status = this._status[index]!;
+    status.selectionId = 0;
+    if (operation === 'synthesize') status.synthesizeFailed = true;
+    this.setUnavailable(index);
+  }
+
+  private setUnavailable(index: number): void {
+    const status = this._status[index]!;
+    // even while its check runs: a sticky success may have marked it available meanwhile
     if (status.available) {
       status.available = false;
       this.emitAvailabilityChanged(this.ttsInstances[index]!, false);
     }
+  }
+
+  /**
+   * Starts a recovery check of an unavailable instance, unless one runs or its backoff holds.
+   * @internal
+   */
+  startRecovery(index: number): void {
     this.tryRecovery(index);
+  }
+
+  /** Chunked synthesis works if any instance can do it. @internal */
+  override get _supportsSynthesize(): boolean {
+    return this.ttsInstances.some((tts) => tts._supportsSynthesize);
   }
 
   /**
@@ -329,11 +565,8 @@ export class FallbackAdapter extends TTS {
    * This cancels any ongoing recovery tasks and cleans up resources.
    */
   async close(): Promise<void> {
-    // clear all recovery timeouts so that it does not cause issue
-    this._recoveryTimeouts.forEach((timeoutId) => {
-      clearTimeout(timeoutId);
-    });
-    this._recoveryTimeouts.clear();
+    // no further recovery checks start
+    this._closed = true;
 
     // Cancel all recovery tasks
     const recoveryTasks = this._status
@@ -444,138 +677,150 @@ class FallbackChunkedStream extends ChunkedStream {
     let lastRequestId: string = '';
     let lastSegmentId: string = '';
     if (allTTSFailed) {
-      this._logger.warn('all fallback TTS instances failed, retrying from first');
+      this._logger.error('all fallback TTS instances failed, retrying from first');
     }
-    for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
-      if (this.abortSignal.aborted) return;
-      const tts = this.adapter.ttsInstances[i]!;
-      const status = this.adapter.status[i]!;
-      if (!status.available && !allTTSFailed) {
-        this.adapter.markUnAvailable(i);
-        continue;
-      }
-      const resampler = this.adapter.createResamplerForTTS(i);
-      // why the stream failed, if its provider reported it
-      let providerError: Error | undefined;
-      // Tracks whether the inner stream yielded any real audio frames.
-      // A phantom `AudioResampler.flush()` frame (observed on rtc-node
-      // 0.13.25) could otherwise mask a silent failure as a success.
-      let sawRawAudio = false;
-      let audioPushed = false;
-      let closeStream: () => void = () => {};
-
-      status.serving++;
-      try {
-        this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
-        const connOptions: APIConnectOptions = {
-          ...this.connOptions,
-          maxRetry: this.adapter.maxRetryPerTTS,
-        };
-        const stream = tts.synthesize(this.inputText, connOptions, this.abortSignal);
-        closeStream = () => stream.close();
-        this.abortSignal.addEventListener('abort', closeStream, { once: true });
+    const order = this.adapter.ttsOrder();
+    let reached = -1; // the last position in `order` this request reached
+    try {
+      for (const [pos, i] of order.entries()) {
+        reached = pos;
         if (this.abortSignal.aborted) return;
-        for await (const audio of stream) {
-          if (this.abortController.signal.aborted) {
-            stream.close();
-            return;
+        const tts = this.adapter.ttsInstances[i]!;
+        const status = this.adapter.status[i]!;
+        if (!status.available && !allTTSFailed) {
+          this.adapter.startRecovery(i);
+          continue;
+        }
+        const resampler = this.adapter.createResamplerForTTS(i);
+        // why the stream failed, if its provider reported it
+        let providerError: Error | undefined;
+        // Tracks whether the inner stream yielded any real audio frames.
+        // A phantom `AudioResampler.flush()` frame (observed on rtc-node
+        // 0.13.25) could otherwise mask a silent failure as a success.
+        let sawRawAudio = false;
+        let audioPushed = false;
+        let closeStream: () => void = () => {};
+
+        status.serving++;
+        const attemptId = this.adapter.beginAttempt(i);
+        let failed = false; // a failed attempt never counts as served when the caller closes
+        try {
+          this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
+          const connOptions: APIConnectOptions = {
+            ...this.connOptions,
+            maxRetry: this.adapter.maxRetryPerTTS,
+          };
+          const stream = tts.synthesize(this.inputText, connOptions, this.abortSignal);
+          closeStream = () => stream.close();
+          this.abortSignal.addEventListener('abort', closeStream, { once: true });
+          if (this.abortSignal.aborted) return;
+          for await (const audio of stream) {
+            if (this.abortController.signal.aborted) {
+              stream.close();
+              return;
+            }
+
+            sawRawAudio = true;
+
+            if (resampler) {
+              for (const frame of resampler.push(audio.frame)) {
+                this.queue.put({
+                  ...audio,
+                  frame,
+                });
+                audioPushed = true;
+              }
+            } else {
+              this.queue.put(audio);
+              audioPushed = true;
+            }
+            lastRequestId = audio.requestId;
+            lastSegmentId = audio.segmentId;
           }
 
-          sawRawAudio = true;
+          if (this.abortSignal.aborted) return;
 
-          if (resampler) {
-            for (const frame of resampler.push(audio.frame)) {
+          // Only flush the resampler if real audio actually went in — otherwise
+          // flush() can return phantom frames that would mask a silent failure
+          // from the primary provider.
+          if (resampler && sawRawAudio) {
+            for (const frame of resampler.flush()) {
               this.queue.put({
-                ...audio,
+                requestId: lastRequestId || '',
+                segmentId: lastSegmentId || '',
                 frame,
+                final: true,
               });
               audioPushed = true;
             }
-          } else {
-            this.queue.put(audio);
-            audioPushed = true;
           }
-          lastRequestId = audio.requestId;
-          lastSegmentId = audio.segmentId;
-        }
 
-        if (this.abortSignal.aborted) return;
-
-        // Only flush the resampler if real audio actually went in — otherwise
-        // flush() can return phantom frames that would mask a silent failure
-        // from the primary provider.
-        if (resampler && sawRawAudio) {
-          for (const frame of resampler.flush()) {
-            this.queue.put({
-              requestId: lastRequestId || '',
-              segmentId: lastSegmentId || '',
-              frame,
-              final: true,
+          // Silent failures must trigger fallback.
+          if (!sawRawAudio) {
+            providerError = stream.error;
+            throw new APIConnectionError({
+              message: 'TTS synthesis completed but no audio was received',
             });
-            audioPushed = true;
           }
-        }
 
-        // Silent failures must trigger fallback.
-        if (!sawRawAudio) {
-          providerError = stream.error;
-          throw new APIConnectionError({
-            message: 'TTS synthesis completed but no audio was received',
-          });
-        }
+          // Audio already went out, so another instance would replay it: a
+          // failure after audio, handled below (the request ends quietly).
+          if (stream.error) {
+            providerError = stream.error;
+            throw new APIConnectionError({
+              message: 'TTS synthesis failed after audio was received',
+              options: { retryable: false },
+            });
+          }
 
-        // Audio already went out, so another instance would replay it: fail
-        // without retrying instead, so the session learns speech was lost.
-        if (stream.error) {
-          providerError = stream.error;
-          throw new APIConnectionError({
-            message: 'TTS synthesis failed after audio was received',
-            options: { retryable: false },
-          });
-        }
-
-        this._logger.debug({ tts: tts.label }, 'TTS synthesis succeeded');
-        this.servedTts = tts;
-        recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
-        return;
-      } catch (error) {
-        if (this.abortSignal.aborted) return;
-        if (sawRawAudio) {
-          this._logger.error(
-            { tts: tts.label, error: providerError ?? error },
-            'TTS failed after audio pushed, cannot fallback mid-utterance',
-          );
-          // the caller heard this instance's audio: it served, partially
+          this._logger.debug({ tts: tts.label }, 'TTS synthesis succeeded');
+          this.adapter.attemptSucceeded(i, attemptId);
           this.servedTts = tts;
           recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
-          throw error;
-        }
-
-        if (error instanceof APIError || error instanceof APIConnectionError) {
+          return;
+        } catch (error) {
+          if (this.abortSignal.aborted) return;
+          // any failure, not only an API error (an unsupported method throws a plain one),
+          // even after audio
+          failed = true;
+          this.adapter.attemptFailed(i, 'synthesize');
+          this.adapter.startRecovery(i);
+          if (sawRawAudio) {
+            // another instance would replay what the caller already heard: the request ends
+            // quietly with the audio it got
+            this._logger.warn(
+              { tts: tts.label, error: providerError ?? error },
+              'TTS produced audio before failing; skipping fallback',
+            );
+            // the caller heard this instance's audio: it served, partially
+            this.servedTts = tts;
+            recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
+            return;
+          }
           this._logger.warn(
             { tts: tts.label, error: providerError ?? error },
             'TTS failed, switching to next instance',
           );
-          this.adapter.markUnAvailable(i);
-        } else {
-          throw error;
+        } finally {
+          if (this.abortSignal.aborted && audioPushed && !failed) {
+            this.servedTts = tts;
+            recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
+            this.adapter.attemptSucceeded(i, attemptId);
+          }
+          this.abortSignal.removeEventListener('abort', closeStream);
+          closeStream();
+          status.serving--;
+          resampler?.close();
         }
-      } finally {
-        if (this.abortSignal.aborted && audioPushed) {
-          this.servedTts = tts;
-          recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
-        }
-        this.abortSignal.removeEventListener('abort', closeStream);
-        closeStream();
-        status.serving--;
-        resampler?.close();
       }
+      if (this.abortSignal.aborted) return;
+      const labels = this.adapter.ttsInstances.map((t) => t.label).join(', ');
+      throw new APIConnectionError({
+        message: `all TTS instances failed (${labels})`,
+      });
+    } finally {
+      this.adapter.checkUnreached(order, reached);
     }
-    if (this.abortSignal.aborted) return;
-    const labels = this.adapter.ttsInstances.map((t) => t.label).join(', ');
-    throw new APIConnectionError({
-      message: `all TTS instances failed (${labels})`,
-    });
   }
 }
 
@@ -614,9 +859,12 @@ class FallbackSynthesizeStream extends SynthesizeStream {
    */
   protected async run(): Promise<Throws<void, APIConnectionError>> {
     if (this.abortSignal.aborted) return;
+    // an outer retry runs this again: start from the replayed input, with no audio sent
+    this.tokenBuffer = [];
+    this.audioPushed = false;
     const allTTSFailed = this.adapter.status.every((s) => !s.available);
     if (allTTSFailed) {
-      this._logger.warn('all fallback TTS instances failed, retrying from first');
+      this._logger.error('all fallback TTS instances failed, retrying from first');
     }
     let textReceived = false;
     let inputEnded = false;
@@ -635,234 +883,270 @@ class FallbackSynthesizeStream extends SynthesizeStream {
         inputEnded = true;
       }
     })();
+    // this attempt is done with its input: stop its reader and let it finish. The stream's
+    // input itself stays open, so an outer retry still gets text pushed meanwhile; it ends when
+    // the stream completes (see onStreamDone)
+    const stopInput = async () => {
+      if (!this.input.closed) this.input.close();
+      await readInputLLMStream.catch(() => {});
+    };
+    // instances this request found or made unavailable: checked when it ends, as Python does
+    const pendingRecovery: number[] = [];
 
-    for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
-      if (this.abortSignal.aborted) return;
-      const originalTts = this.adapter.ttsInstances[i]!;
-      const status = this.adapter.status[i]!;
-      let lastRequestId: string = '';
-      let lastSegmentId: string = '';
-
-      if (!status.available && !allTTSFailed) {
-        this.adapter.markUnAvailable(i);
-        continue;
-      }
-      const tts = this.adapter.getStreamingInstance(i);
-      let stream!: SynthesizeStream;
-      let resampler: AudioResampler | null = null;
-      const closeStream = () => stream?.close();
-      this.abortSignal.addEventListener('abort', closeStream, { once: true });
-      // why the stream failed, if its provider reported it
-      let providerError: Error | undefined;
-
-      // ttfb measures the fallback adapter as a whole: anchor on the first
-      // time a sentence was handed to any underlying TTS — even one that
-      // failed before emitting audio — and never overwrite it when falling
-      // back to another TTS (markStarted only takes effect once).
-      let captureStartedTime: () => void = () => {};
-
-      status.serving++;
-      try {
-        resampler = this.adapter.createResamplerForTTS(i);
-        this._logger.debug({ tts: originalTts.label }, 'attempting TTS stream');
-
-        const connOptions: APIConnectOptions = {
-          ...this.connOptions,
-          maxRetry: this.adapter.maxRetryPerTTS,
-        };
-
-        stream = tts.stream({ connOptions });
+    const order = this.adapter.ttsOrder();
+    let reached = -1; // the last position in `order` this request reached
+    try {
+      for (const [pos, i] of order.entries()) {
+        reached = pos;
         if (this.abortSignal.aborted) return;
-        let bufferIndex = 0;
-        let streamOutputCompleted = false;
+        const originalTts = this.adapter.ttsInstances[i]!;
+        const status = this.adapter.status[i]!;
+        let lastRequestId: string = '';
+        let lastSegmentId: string = '';
 
-        captureStartedTime = () => {
-          const startedTime = stream.startedTime;
-          if (startedTime !== undefined) {
-            this.markStarted(startedTime);
-          }
-        };
-        const forwardBufferToTTS = async () => {
-          while (true) {
-            while (bufferIndex < this.tokenBuffer.length) {
-              const token = this.tokenBuffer[bufferIndex++]!;
-              if (token === SynthesizeStream.FLUSH_SENTINEL) {
-                stream.flush();
-              } else if (token === SynthesizeStream.END_OF_STREAM) {
+        if (!status.available && !allTTSFailed) {
+          pendingRecovery.push(i);
+          continue;
+        }
+        const tts = this.adapter.getStreamingInstance(i);
+        let stream!: SynthesizeStream;
+        let resampler: AudioResampler | null = null;
+        const closeStream = () => stream?.close();
+        this.abortSignal.addEventListener('abort', closeStream, { once: true });
+        // why the stream failed, if its provider reported it
+        let providerError: Error | undefined;
+
+        // ttfb measures the fallback adapter as a whole: anchor on the first
+        // time a sentence was handed to any underlying TTS — even one that
+        // failed before emitting audio — and never overwrite it when falling
+        // back to another TTS (markStarted only takes effect once).
+        let captureStartedTime: () => void = () => {};
+
+        status.serving++;
+        const attemptId = this.adapter.beginAttempt(i);
+        let failed = false; // a failed attempt never counts as served when the caller closes
+        try {
+          resampler = this.adapter.createResamplerForTTS(i);
+          this._logger.debug({ tts: originalTts.label }, 'attempting TTS stream');
+
+          const connOptions: APIConnectOptions = {
+            ...this.connOptions,
+            maxRetry: this.adapter.maxRetryPerTTS,
+          };
+
+          stream = tts.stream({ connOptions });
+          if (this.abortSignal.aborted) return;
+          let bufferIndex = 0;
+          let streamOutputCompleted = false;
+
+          captureStartedTime = () => {
+            const startedTime = stream.startedTime;
+            if (startedTime !== undefined) {
+              this.markStarted(startedTime);
+            }
+          };
+          const forwardBufferToTTS = async () => {
+            while (true) {
+              while (bufferIndex < this.tokenBuffer.length) {
+                const token = this.tokenBuffer[bufferIndex++]!;
+                if (token === SynthesizeStream.FLUSH_SENTINEL) {
+                  stream.flush();
+                } else if (token === SynthesizeStream.END_OF_STREAM) {
+                  stream.endInput();
+                  return;
+                } else {
+                  stream.pushText(token);
+                }
+              }
+              await new ThrowsPromise<void, never>((resolve) =>
+                setTimeout(resolve, FORWARD_POLL_MS),
+              );
+              if (this.abortController.signal.aborted || streamOutputCompleted) {
                 stream.endInput();
                 return;
-              } else {
-                stream.pushText(token);
               }
             }
-            await new ThrowsPromise<void, never>((resolve) => setTimeout(resolve, FORWARD_POLL_MS));
-            if (this.abortController.signal.aborted || streamOutputCompleted) {
-              stream.endInput();
-              return;
-            }
-          }
-        };
+          };
 
-        // Tracks whether the inner stream yielded any real audio frames.
-        // `audioPushed` can be flipped on by a phantom `AudioResampler.flush()`
-        // frame even when nothing was pushed in (rtc-node 0.13.25), so we
-        // cannot use it to detect silent failures.
-        let sawRawAudio = false;
-        const processOutput = async () => {
-          try {
-            for await (const audio of stream) {
-              if (this.abortController.signal.aborted) {
-                stream.close();
-                return;
+          // Tracks whether the inner stream yielded any real audio frames.
+          // `audioPushed` can be flipped on by a phantom `AudioResampler.flush()`
+          // frame even when nothing was pushed in (rtc-node 0.13.25), so we
+          // cannot use it to detect silent failures.
+          let sawRawAudio = false;
+          const processOutput = async () => {
+            try {
+              for await (const audio of stream) {
+                if (this.abortController.signal.aborted) {
+                  stream.close();
+                  return;
+                }
+
+                if (audio === SynthesizeStream.END_OF_STREAM) {
+                  // Don't forward END_OF_STREAM yet — only emit after we verify audio
+                  // was received. Otherwise a silent failure would signal completion
+                  // to consumers before fallback can try the next TTS.
+                  continue;
+                }
+
+                sawRawAudio = true;
+                captureStartedTime();
+
+                if (resampler) {
+                  for (const frame of resampler.push(audio.frame)) {
+                    this.queue.put({
+                      ...audio,
+                      frame,
+                    });
+                    this.audioPushed = true;
+                  }
+                } else {
+                  this.queue.put(audio);
+                  this.audioPushed = true;
+                }
+                lastRequestId = audio.requestId;
+                lastSegmentId = audio.segmentId;
               }
 
-              if (audio === SynthesizeStream.END_OF_STREAM) {
-                // Don't forward END_OF_STREAM yet — only emit after we verify audio
-                // was received. Otherwise a silent failure would signal completion
-                // to consumers before fallback can try the next TTS.
-                continue;
-              }
+              if (this.abortSignal.aborted) return;
 
-              sawRawAudio = true;
-              captureStartedTime();
-
-              if (resampler) {
-                for (const frame of resampler.push(audio.frame)) {
+              // Only flush the resampler if real audio actually went in —
+              // otherwise flush() can return phantom frames that would mask a
+              // silent failure from the primary provider.
+              if (resampler && sawRawAudio) {
+                for (const frame of resampler.flush()) {
                   this.queue.put({
-                    ...audio,
+                    requestId: lastRequestId || '',
+                    segmentId: lastSegmentId || '',
                     frame,
+                    final: true,
                   });
                   this.audioPushed = true;
                 }
-              } else {
-                this.queue.put(audio);
-                this.audioPushed = true;
               }
-              lastRequestId = audio.requestId;
-              lastSegmentId = audio.segmentId;
+            } finally {
+              // processOutput and forwardBufferToTTS run in parallel.
+              // forwardBufferToTTS polls tokenBuffer and only exits when it sees END_OF_STREAM.
+              // But END_OF_STREAM is only added when the LLM finishes streaming (line 417).
+              // If the TTS fails while the LLM is still streaming, forwardBufferToTTS would
+              // keep polling indefinitely, blocking fallback to the next TTS.
+              // This flag tells it to exit early.
+              streamOutputCompleted = true;
             }
-
-            if (this.abortSignal.aborted) return;
-
-            // Only flush the resampler if real audio actually went in —
-            // otherwise flush() can return phantom frames that would mask a
-            // silent failure from the primary provider.
-            if (resampler && sawRawAudio) {
-              for (const frame of resampler.flush()) {
-                this.queue.put({
-                  requestId: lastRequestId || '',
-                  segmentId: lastSegmentId || '',
-                  frame,
-                  final: true,
-                });
-                this.audioPushed = true;
-              }
+          };
+          const [outputResult, forwardBufferResult] = await ThrowsPromise.allSettled([
+            processOutput(),
+            forwardBufferToTTS().catch((err) => {
+              stream.close(); // Close stream so processOutput can exit
+              throw err;
+            }),
+          ]);
+          if (this.abortSignal.aborted) {
+            if (this.audioPushed) {
+              this.servedTts = originalTts;
+              recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
             }
-          } finally {
-            // processOutput and forwardBufferToTTS run in parallel.
-            // forwardBufferToTTS polls tokenBuffer and only exits when it sees END_OF_STREAM.
-            // But END_OF_STREAM is only added when the LLM finishes streaming (line 417).
-            // If the TTS fails while the LLM is still streaming, forwardBufferToTTS would
-            // keep polling indefinitely, blocking fallback to the next TTS.
-            // This flag tells it to exit early.
-            streamOutputCompleted = true;
-          }
-        };
-        const [outputResult, forwardBufferResult] = await ThrowsPromise.allSettled([
-          processOutput(),
-          forwardBufferToTTS().catch((err) => {
-            stream.close(); // Close stream so processOutput can exit
-            throw err;
-          }),
-        ]);
-        if (this.abortSignal.aborted) {
-          if (this.audioPushed) {
-            this.servedTts = originalTts;
-            recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
-          }
-          return;
-        }
-        if (outputResult.status === 'rejected') {
-          stream.close();
-          throw outputResult.reason;
-        }
-        if (forwardBufferResult.status === 'rejected') {
-          stream.close();
-          throw forwardBufferResult.reason;
-        }
-
-        // Silent failures must trigger fallback. See `sawRawAudio` above for
-        // why we don't check `audioPushed` here.
-        if (!sawRawAudio) {
-          providerError = stream.error;
-          // Do not wait for EOF here: a failed provider must fall back while text is arriving.
-          if (inputEnded && !textReceived && !providerError) {
-            this.queue.put(SynthesizeStream.END_OF_STREAM);
-            await readInputLLMStream;
             return;
           }
-          throw new APIConnectionError({
-            message: 'TTS stream completed but no audio was received',
-          });
-        }
+          if (outputResult.status === 'rejected') {
+            stream.close();
+            throw outputResult.reason;
+          }
+          if (forwardBufferResult.status === 'rejected') {
+            stream.close();
+            throw forwardBufferResult.reason;
+          }
 
-        // Audio already went out, so another instance would replay it: fail
-        // without retrying instead, so the session learns speech was lost.
-        if (stream.error) {
-          providerError = stream.error;
-          throw new APIConnectionError({
-            message: 'TTS stream failed after audio was received',
-            options: { retryable: false },
-          });
-        }
+          // Silent failures must trigger fallback. See `sawRawAudio` above for
+          // why we don't check `audioPushed` here.
+          if (!sawRawAudio) {
+            providerError = stream.error;
+            // Do not wait for EOF here: a failed provider must fall back while text is arriving.
+            if (inputEnded && !textReceived && !providerError) {
+              this.queue.put(SynthesizeStream.END_OF_STREAM);
+              await readInputLLMStream;
+              return;
+            }
+            throw new APIConnectionError({
+              message: 'TTS stream completed but no audio was received',
+            });
+          }
 
-        this.queue.put(SynthesizeStream.END_OF_STREAM);
-        this._logger.debug({ tts: originalTts.label }, 'TTS stream succeeded');
-        this.servedTts = originalTts;
-        recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
-        await readInputLLMStream.catch(() => {});
-        return;
-      } catch (error) {
-        if (this.abortSignal.aborted) return;
-        if (this.audioPushed) {
-          this._logger.error(
-            { tts: originalTts.label, error: providerError ?? error },
-            'TTS failed after audio pushed, cannot fallback mid-utterance',
-          );
-          // the caller heard this instance's audio: it served, partially
+          // Audio already went out, so another instance would replay it: a
+          // failure after audio, handled below (the request ends quietly).
+          if (stream.error) {
+            providerError = stream.error;
+            throw new APIConnectionError({
+              message: 'TTS stream failed after audio was received',
+              options: { retryable: false },
+            });
+          }
+
+          this.queue.put(SynthesizeStream.END_OF_STREAM);
+          this._logger.debug({ tts: originalTts.label }, 'TTS stream succeeded');
+          this.adapter.attemptSucceeded(i, attemptId);
           this.servedTts = originalTts;
           recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
-          throw error;
-        }
-
-        if (error instanceof APIError || error instanceof APIConnectionError) {
-          this._logger.warn(
+          await stopInput();
+          return;
+        } catch (error) {
+          if (this.abortSignal.aborted) return;
+          // any failure, not only an API error (an unsupported method throws a plain one),
+          // even after audio; a streamed attempt's failure is logged as an error, a chunked
+          // one's as a warning
+          failed = true;
+          this.adapter.attemptFailed(i, 'stream');
+          pendingRecovery.push(i);
+          if (this.audioPushed) {
+            // another instance would replay what the caller already heard: the stream ends
+            // quietly with the audio it got, and the rest of its input is not synthesized
+            this._logger.error(
+              { tts: originalTts.label, error: providerError ?? error },
+              'TTS produced audio before failing; skipping fallback for this segment',
+            );
+            // the caller heard this instance's audio: it served, partially
+            this.servedTts = originalTts;
+            recordFallbackServed(originalTts, i, this.ttsRequestSpan, this.callerSpan);
+            this.queue.put(SynthesizeStream.END_OF_STREAM);
+            await stopInput();
+            return;
+          }
+          this._logger.error(
             { tts: originalTts.label, error: providerError ?? error },
             'TTS failed, switching to next instance',
           );
-          this.adapter.markUnAvailable(i);
-        } else {
-          throw error;
-        }
-      } finally {
-        status.serving--;
-        // the stream may have received text and failed before emitting audio;
-        // its started time must still anchor the fallback's ttfb
-        captureStartedTime();
-        this.abortSignal.removeEventListener('abort', closeStream);
-        stream?.close();
-        resampler?.close();
-        // a non-streaming instance gets a StreamAdapter for this attempt only
-        if (tts !== originalTts) {
-          await tts.close();
+        } finally {
+          status.serving--;
+          // closed by the caller after this instance spoke: it worked
+          if (this.abortSignal.aborted && this.audioPushed && !failed) {
+            this.adapter.attemptSucceeded(i, attemptId);
+          }
+          // the stream may have received text and failed before emitting audio;
+          // its started time must still anchor the fallback's ttfb
+          captureStartedTime();
+          this.abortSignal.removeEventListener('abort', closeStream);
+          stream?.close();
+          resampler?.close();
+          // a non-streaming instance gets a StreamAdapter for this attempt only
+          if (tts !== originalTts) {
+            await tts.close();
+          }
         }
       }
+      // every instance failed: report it now rather than once the input ends
+      await stopInput();
+      if (this.abortSignal.aborted) return;
+      const labels = this.adapter.ttsInstances.map((t) => t.label).join(', ');
+      throw new APIConnectionError({
+        message: `all TTS instances failed (${labels})`,
+      });
+    } finally {
+      for (const index of pendingRecovery) this.adapter.startRecovery(index);
+      this.adapter.checkUnreached(order, reached);
     }
-    await readInputLLMStream.catch(() => {});
-    if (this.abortSignal.aborted) return;
-    const labels = this.adapter.ttsInstances.map((t) => t.label).join(', ');
-    throw new APIConnectionError({
-      message: `all TTS instances failed (${labels})`,
-    });
+  }
+
+  /** The stream is complete, after any outer retries: it takes no more input. */
+  protected override onStreamDone(): void {
+    this.closeInput();
   }
 }

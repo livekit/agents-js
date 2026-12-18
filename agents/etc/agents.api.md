@@ -4127,6 +4127,14 @@ class FallbackAdapter_2 extends STT {
 class FallbackAdapter_3 extends TTS {
     // Warning: (ae-forgotten-export) The symbol "FallbackAdapterOptions_3" needs to be exported by the entry point index.d.ts
     constructor(opts: FallbackAdapterOptions_3);
+    // @internal
+    attemptFailed(index: number, operation: 'synthesize' | 'stream'): void;
+    // @internal
+    attemptSucceeded(index: number, attemptId: number): void;
+    // @internal
+    beginAttempt(index: number): number;
+    // @internal
+    checkUnreached(order: number[], reached: number): void;
     close(): Promise<void>;
     // @internal
     createResamplerForTTS(index: number): AudioResampler | null;
@@ -4134,23 +4142,32 @@ class FallbackAdapter_3 extends TTS {
     getStreamingInstance(index: number): TTS;
     // (undocumented)
     label: string;
-    // (undocumented)
     markUnAvailable(index: number): void;
+    readonly maxRecoveryDelayMs: number;
     readonly maxRetryPerTTS: number;
     get model(): string;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "model"
     get provider(): string;
+    // @internal
+    recoveryBackoffMs(failedChecks: number): number;
     readonly recoveryDelayMs: number;
     releaseIdleConnections(): Promise<void>;
+    // @internal
+    startRecovery(index: number): void;
     // Warning: (ae-forgotten-export) The symbol "TTSStatus" needs to be exported by the entry point index.d.ts
     get status(): TTSStatus[];
+    readonly sticky: boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "SynthesizeStream"
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "ChunkedStream"
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     readonly ttsInstances: TTS[];
+    // @internal
+    ttsOrder(): number[];
     // (undocumented)
     get _wrappedTts(): readonly TTS[];
 }
@@ -8782,6 +8799,8 @@ class SynthesizeStream_2<TModel extends TTSModels> extends SynthesizeStream {
     // (undocumented)
     get label(): string;
     // (undocumented)
+    protected onStreamDone(): void;
+    // (undocumented)
     protected run(): Promise<void>;
     // (undocumented)
     updateOptions(opts: Partial<Pick<InferenceTTSOptions<TModel>, 'model' | 'voice' | 'language' | 'modelOptions'>>): void;
@@ -9840,6 +9859,7 @@ abstract class TTS extends TTS_base {
     get capabilities(): TTSCapabilities;
     // (undocumented)
     close(): Promise<void>;
+    emit<E extends keyof TTSCallbacks>(event: E, ...args: Parameters<TTSCallbacks[E]>): boolean;
     // @internal
     get expressive(): boolean;
     // (undocumented)
@@ -9859,6 +9879,8 @@ abstract class TTS extends TTS_base {
     abstract stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "ChunkedStream"
     abstract synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     // @internal
@@ -9950,6 +9972,8 @@ class TTS_2<TModel extends TTSModels> extends TTS {
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream_2<TModel>;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // (undocumented)
     synthesize(_: string): ChunkedStream;
     // (undocumented)
@@ -10052,6 +10076,7 @@ export type TTSMetrics = {
     segmentId?: string;
     speechId?: string;
     metadata?: MetricsMetadata;
+    recovery?: boolean;
 };
 
 // @public (undocumented)
@@ -10879,12 +10904,12 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:442:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
-// src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
-// src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
+// src/metrics/base.ts:231:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
+// src/metrics/base.ts:235:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:475:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:431:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver

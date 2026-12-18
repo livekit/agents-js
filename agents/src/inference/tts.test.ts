@@ -1351,6 +1351,32 @@ describe('Inference TTS gateway drain', () => {
   );
 });
 
+describe('TTS stream registry', () => {
+  it('forgets a stream once it settles', async () => {
+    // nothing listens on this port: the stream fails to connect and settles
+    const tts = makeTts({ baseURL: 'http://127.0.0.1:1' });
+    tts.on('error', () => {});
+    try {
+      const streams = (tts as unknown as { streams: Set<unknown> }).streams;
+      for (let i = 0; i < 3; i++) {
+        const stream = tts.stream({
+          connOptions: { maxRetry: 0, timeoutMs: 1000, retryIntervalMs: 0 },
+        });
+        expect(streams.has(stream)).toBe(true);
+        stream.pushText('hello');
+        stream.endInput();
+        for await (const _ of stream) {
+          // drain
+        }
+        await vi.waitFor(() => expect(streams.has(stream)).toBe(false));
+      }
+      expect(streams.size).toBe(0);
+    } finally {
+      await tts.close();
+    }
+  });
+});
+
 describe('Inference TTS gateway error frames', () => {
   async function runWithErrorFrame(frame: Record<string, unknown>, connOptions: APIConnectOptions) {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
