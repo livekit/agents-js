@@ -2151,6 +2151,10 @@ export class AgentSession<
     }
 
     this.userAwayTimer = setTimeout(() => {
+      if (this.activity?.realtimeLLMSession?.backgroundWorkRunning) {
+        this._setUserAwayTimer();
+        return;
+      }
       this.logger.debug('user away timeout triggered');
       this._updateUserState('away');
     }, this.sessionOptions.userAwayTimeout * 1000);

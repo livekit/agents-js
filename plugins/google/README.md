@@ -63,6 +63,21 @@ References:
 - [Gemini Live API thinking](https://ai.google.dev/gemini-api/docs/live-api/thinking)
 - [Vertex Live API](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/live-api)
 
+### Gemini Live Duplex
+
+`gemini-live-duplex-1` is a full-duplex voice model: it listens and speaks at once, backchannels, and handles barge-in itself. It runs on the Live Interactions API rather than the Live API, so it has its own class:
+
+```typescript
+import { voice } from '@livekit/agents';
+import * as google from '@livekit/agents-plugin-google';
+
+const session = new voice.AgentSession({
+  llm: new google.realtime.GeminiLiveDuplexModel({ voice: 'Kore' }),
+});
+```
+
+It is available on the Gemini Developer API only, in English (`en-US`). Instructions, voice, and tools are fixed once the session starts, and the model takes no text input or seeded history, so `generateReply()` is not supported: ask for a greeting in the instructions instead. Function tools and `new google.GoogleSearch()` run in the background while the model keeps talking. The API has no session resumption, so after a dropped connection the plugin starts a new interaction: the model starts over without the conversation so far, and greets again if its instructions say to. A tool result for a call made before the drop is discarded with a warning. Once the interaction exists, only an authentication or permission error ends the session; other error events are reported as recoverable and the conversation continues.
+
 ### Environment Variables
 
 - `GOOGLE_API_KEY` or `GOOGLE_GENAI_API_KEY`: Your Google AI Studio API key

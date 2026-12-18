@@ -150,6 +150,10 @@ export abstract class DuplexSession<
   abstract get audioStream(): ReadableStream<DuplexAudioFrame>;
   /** Tools currently available to the provider. */
   abstract get tools(): ToolContext;
+  /** Whether the model is working on something it will speak about when done. */
+  get backgroundWorkRunning(): boolean {
+    return false;
+  }
   /** Feed an input audio frame to the provider. */
   abstract pushAudio(frame: AudioFrame): void;
 

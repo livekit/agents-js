@@ -178,6 +178,11 @@ export abstract class RealtimeSession extends EventEmitter {
 
   abstract get tools(): ToolContext;
 
+  /** Whether the model is working on something it will speak about when done. */
+  get backgroundWorkRunning(): boolean {
+    return false;
+  }
+
   abstract updateInstructions(instructions: string): Promise<void>;
 
   /**
