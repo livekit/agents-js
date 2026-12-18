@@ -1,5 +1,17 @@
 # @livekit/agents
 
+## 1.12.2
+
+### Patch Changes
+
+- Forward the generated text as the transcript when a TTS that reports an aligned transcript returns no word timings, for example when a LiveKit Inference server-side fallback serves the turn. A reply that plays to the end now gets its transcript and its assistant message in the chat context. The generated text is not forwarded when synthesis fails. - [#3034](https://github.com/livekit/agents-js/pull/3034) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+- Avoid retaining high-volume metrics and usage events in session report memory while preserving live event delivery and aggregate usage. - [#3246](https://github.com/livekit/agents-js/pull/3246) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Use the verified Gemini Decision v2 model identifier and make it the default for the Google plugin. - [#3245](https://github.com/livekit/agents-js/pull/3245) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Use the external LiveKit Inference Gateway name in doc comments and drop an internal flag name from the STT language hint docs. - [#3050](https://github.com/livekit/agents-js/pull/3050) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+- Honour the LiveKit Inference TTS error frame: read its `code` (string or number) and `data` fields, falling back to `message` when `data` is empty, for the error message and stop retrying when LiveKit Inference marks the error `retryable: false` (`retryable: null` counts as retryable). - [#3034](https://github.com/livekit/agents-js/pull/3034) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+- Upgrade `@livekit/throws-transformer` to 0.1.9 so consumers get patched versions of `glob` and `minimatch`. - [#3230](https://github.com/livekit/agents-js/pull/3230) ([@chenghao-mou](https://github.com/chenghao-mou))
+- Add `canReceiveSensitiveData` to `WorkerPermissions` (LiveKit Cloud only). - [#3233](https://github.com/livekit/agents-js/pull/3233) ([@alexfish8](https://github.com/alexfish8))
+
 ## 1.12.1
 
 ### Patch Changes
