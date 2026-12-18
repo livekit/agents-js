@@ -6,6 +6,12 @@ import { log } from '@livekit/agents';
 import { isIP } from 'node:net';
 import type { DefaultLanguages, TTSModels } from './models.js';
 
+/** Coda pronunciation for one spelling. */
+export interface CustomLexiconEntry {
+  spelling: string;
+  pronunciation: string;
+}
+
 export type WebSocketProtocol = 'binary' | 'json';
 export type RimeAudioFormat =
   | 'audio/pcm'
@@ -125,10 +131,33 @@ export function resolveOptions(opts: Partial<TTSOptions>, previous?: TTSOptions)
     Boolean(opts.baseURL?.startsWith('ws'));
   if (previous && previous.useWebsocket !== useWebsocket)
     throw new Error('Cannot change Rime transport');
+  const requestedLexicon = opts.customLexicon;
+  if (
+    requestedLexicon !== undefined &&
+    (!Array.isArray(requestedLexicon) ||
+      requestedLexicon.some(
+        (entry) =>
+          !entry || typeof entry.spelling !== 'string' || typeof entry.pronunciation !== 'string',
+      ))
+  )
+    throw new Error('customLexicon requires spelling and pronunciation strings');
+  // Only a newly set lexicon is checked. A saved one is kept across model changes but sent only
+  // for Coda, like the other Coda options. An empty lexicon clears it.
+  if (requestedLexicon?.length) {
+    if (model !== 'coda') throw new Error('customLexicon requires the coda model');
+    if (useWebsocket && !v1) throw new Error('customLexicon requires HTTP or WebSocket v1');
+  }
+  const lexicon =
+    requestedLexicon === undefined
+      ? previous?.customLexicon
+      : requestedLexicon.length
+        ? requestedLexicon
+        : undefined;
   const resolved: TTSOptions = {
     ...defaultTTSOptions,
     ...previous,
     ...opts,
+    customLexicon: lexicon?.map((entry) => ({ ...entry })),
     websocketURL: opts.websocketURL ?? previous?.websocketURL,
     modelId: model,
     useWebsocket,
@@ -137,15 +166,7 @@ export function resolveOptions(opts: Partial<TTSOptions>, previous?: TTSOptions)
       opts.baseURL ?? previous?.baseURL ?? (useWebsocket && !v1 ? RIME_WS_BASE_URL : RIME_BASE_URL),
   };
   if (!previous && opts.speaker === undefined) {
-    resolved.speaker = v1
-      ? model.includes('mist')
-        ? 'cove'
-        : model === 'coda'
-          ? 'lyra'
-          : 'astra'
-      : opts.modelId === 'coda'
-        ? 'lyra'
-        : 'luna';
+    resolved.speaker = model.includes('mist') ? 'cove' : model === 'coda' ? 'lyra' : 'astra';
   }
   if (v1) {
     resolved.websocketProtocol ??= 'binary';
@@ -175,6 +196,11 @@ export function resolveOptions(opts: Partial<TTSOptions>, previous?: TTSOptions)
 
 /** Configuration options for Rime AI TTS */
 export interface TTSOptions {
+  /**
+   * Coda pronunciations for HTTP and WebSocket v1. Kept when the model changes and sent only for
+   * Coda. Empty clears the lexicon.
+   */
+  customLexicon?: readonly CustomLexiconEntry[];
   /** Explicit endpoint selects the Rime v1 streaming protocol. */
   websocketURL?: string;
   websocketProtocol?: WebSocketProtocol;
@@ -207,12 +233,18 @@ export interface TTSOptions {
   noTextNormalization?: boolean;
   saveOovs?: boolean;
   /** Additional Rime API parameters */
-  [key: string]: string | number | boolean | tokenize.SentenceTokenizer | undefined;
+  [key: string]:
+    | string
+    | number
+    | boolean
+    | tokenize.SentenceTokenizer
+    | readonly CustomLexiconEntry[]
+    | undefined;
 }
 
 const defaultTTSOptions: TTSOptions = {
   modelId: 'coda',
-  speaker: 'luna',
+  speaker: 'lyra',
   apiKey: process.env.RIME_API_KEY,
   baseURL: RIME_BASE_URL,
   useWebsocket: false,
@@ -260,6 +292,7 @@ export function fetchPayload(opts: TTSOptions, text: string): Record<string, unk
   };
 
   payload.samplingRate = getSampleRate(opts);
+  if (opts.modelId === 'coda' && opts.customLexicon) payload.customLexicon = opts.customLexicon;
   if (opts.modelId === 'mistv2' && opts.reduceLatency !== undefined) {
     payload.reduceLatency = opts.reduceLatency;
   }
@@ -275,6 +308,7 @@ export function fetchPayload(opts: TTSOptions, text: string): Record<string, unk
         'apiKey',
         'baseURL',
         'useWebsocket',
+        'customLexicon',
         'segment',
         'tokenizer',
         'speaker',
