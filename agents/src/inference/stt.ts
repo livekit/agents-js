@@ -458,6 +458,31 @@ export type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxMo
                   ? MetaSTTOptions
                   : Record<string, unknown>;
 
+// AssemblyAI retires these on 2027-02-01 and routes universal-streaming to a model it
+// advises against for voice agents.
+// UPDATE_ALL_INSTANCES(ASSEMBLYAI_RETIRING_STT): plugins/assemblyai/src/stt.ts
+const ASSEMBLYAI_RETIREMENT_DATE = '2027-02-01';
+const DEPRECATED_MODELS: Readonly<Record<string, string>> = {
+  'assemblyai/universal-streaming': 'assemblyai/assemblyai-stt-3-7-realtime-agent',
+  'assemblyai/universal-streaming-multilingual': 'assemblyai/assemblyai-stt-3-7-realtime-agent',
+  'assemblyai/universal-3-5-pro': 'assemblyai/assemblyai-stt-3-7-realtime-agent',
+};
+
+function warnIfDeprecated(model: string | undefined): void {
+  const replacement = model === undefined ? undefined : DEPRECATED_MODELS[model];
+  if (replacement !== undefined) {
+    log().warn(
+      {
+        model,
+        replacementModel: replacement,
+        retirementDate: ASSEMBLYAI_RETIREMENT_DATE,
+        hint: `use model '${replacement}'`,
+      },
+      "STT model is deprecated; after its retirement date LiveKit Inference serves it with the replacement model, billed at the replacement's price",
+    );
+  }
+}
+
 /** Inference Fallback Adapter: configuration for a fallback STT model that runs server-side in LiveKit Inference, providing automatic fallback between providers. Extra fields are passed through to the provider. */
 export interface STTFallbackModel {
   /** Model name (e.g. "deepgram/nova-3", "assemblyai/universal-streaming", "cartesia/ink-whisper"). */
@@ -658,6 +683,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       initialModel,
       ...(normalizedFallback?.map(({ model }) => model) ?? []),
     ];
+    alignmentModels.forEach(warnIfDeprecated);
     const alignedTranscript = alignmentModels.every(alignedTranscriptForModel) ? 'word' : false;
     const externalEndpointing = opts?.externalEndpointing ?? false;
     const resolvedVad = resolveVADForModel(initialModel, opts?.vad, externalEndpointing);
@@ -768,6 +794,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     };
 
     if (nextOpts.model !== undefined) {
+      warnIfDeprecated(nextOpts.model);
       this.vad = resolveVADForModel(
         nextOpts.model,
         this.opts.externalEndpointing ? this.configuredVad : this.vad,

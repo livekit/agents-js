@@ -230,6 +230,40 @@ describe('AssemblyAI options', () => {
     }
   });
 
+  it.each([
+    'universal-streaming-english',
+    'universal-streaming-multilingual',
+    'universal-3-5-pro',
+  ] as const)('warns that %s retires and keeps it', (speechModel) => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+
+    try {
+      const stt = new STT({ apiKey: 'test-key', speechModel });
+
+      expect(stt.model).toBe(speechModel);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0]?.[0]).toMatchObject({
+        speechModel,
+        replacementModel: 'assemblyai-stt-3-7-realtime-agent',
+        retirementDate: '2027-02-01',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not warn on the default model', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+
+    try {
+      new STT({ apiKey: 'test-key' });
+
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('limits assemblyai-stt-3-7-realtime-agent to 10 language codes', () => {
     expect(
       () =>
