@@ -119,6 +119,12 @@ export interface STTOptions {
   includeLanguageDetection?: boolean;
   noVerbatim?: boolean;
   enableLogging?: boolean;
+  /**
+   * When true, each language is transcribed in its own script and the transcript follows language
+   * switches, including in the middle of a sentence. Only supported by `scribe_v3_live`.
+   * Defaults to false.
+   */
+  multilangMode?: boolean;
 }
 
 interface ResolvedSTTOptions {
@@ -137,6 +143,7 @@ interface ResolvedSTTOptions {
   includeLanguageDetection?: boolean;
   noVerbatim: boolean;
   enableLogging: boolean;
+  multilangMode: boolean;
 }
 
 export interface STTRecognizeOptions {
@@ -273,6 +280,12 @@ function validateCommitStrategy(model: string, strategy?: CommitStrategy): void 
   }
 }
 
+function validateMultilangMode(model: string, multilangMode?: boolean): void {
+  if (multilangMode === true && model !== 'scribe_v3_live') {
+    throw new Error('multilangMode is only supported for scribe_v3_live');
+  }
+}
+
 function warnMissingTurnPredictionVad(
   model: string,
   strategy: CommitStrategy | undefined,
@@ -324,6 +337,7 @@ export class STT extends stt.STT {
     const modelId = model ?? 'scribe_v1';
     const useRealtime = REALTIME_MODELS.has(modelId);
     validateCommitStrategy(modelId, opts.commitStrategy);
+    validateMultilangMode(modelId, opts.multilangMode);
     warnMissingTurnPredictionVad(modelId, opts.commitStrategy, opts.vad);
 
     if (!useRealtime && opts.serverVad !== undefined) {
@@ -361,6 +375,7 @@ export class STT extends stt.STT {
       includeLanguageDetection,
       noVerbatim: opts.noVerbatim ?? false,
       enableLogging: opts.enableLogging ?? true,
+      multilangMode: opts.multilangMode ?? false,
     };
     super({
       streaming: useRealtime,
@@ -1007,6 +1022,10 @@ export class SpeechStream extends stt.SpeechStream {
 
     if (this.#opts.noVerbatim) {
       params.push('no_verbatim=true');
+    }
+
+    if (this.#opts.multilangMode) {
+      params.push('multilang_mode=true');
     }
 
     if (this.#opts.keyterms !== undefined) {
