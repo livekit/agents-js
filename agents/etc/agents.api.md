@@ -4232,6 +4232,9 @@ interface FishAudioOptions {
     volume?: number;
 }
 
+// @public (undocumented)
+type FishAudioRealtimeModels = 'fishaudio/realtime-1-mini';
+
 // @public
 export class FixedGate implements AudioGate {
     constructor(silence: number, options?: AudioGateOptions);
@@ -4722,6 +4725,7 @@ declare namespace inference {
         RealtimeModel_2 as RealtimeModel,
         RealtimeSession_3 as RealtimeSession,
         isRealtimeModel,
+        FishAudioRealtimeModels,
         OpenAIRealtimeModels,
         RealtimeModelOptions,
         RealtimeModels,
@@ -6765,6 +6769,7 @@ declare namespace realtime {
         OpenAIRealtimeModels,
         GoogleRealtimeModels,
         XAIRealtimeModels,
+        FishAudioRealtimeModels,
         RealtimeModels,
         RealtimeModelOptions,
         RealtimeModel_2 as RealtimeModel,
@@ -6948,7 +6953,7 @@ interface RealtimeModelOptions {
 }
 
 // @public (undocumented)
-type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels;
+type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels | FishAudioRealtimeModels;
 
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
@@ -7030,6 +7035,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     protected handleResponseCreated(event: api_proto.ResponseCreatedEvent): void;
     // (undocumented)
     protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void;
+    // (undocumented)
+    protected handoffQuiet(): boolean;
     // (undocumented)
     interrupt(): Promise<void>;
     // (undocumented)

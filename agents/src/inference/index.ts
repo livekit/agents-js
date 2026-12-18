@@ -55,6 +55,7 @@ export {
   RealtimeModel,
   RealtimeSession,
   isRealtimeModel,
+  type FishAudioRealtimeModels,
   type OpenAIRealtimeModels,
   type RealtimeModelOptions,
   type RealtimeModels,
