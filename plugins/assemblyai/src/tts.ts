@@ -28,7 +28,7 @@ import { type RawData, WebSocket } from 'ws';
 
 const DEFAULT_BASE_URL = 'wss://tts.us.assemblyai.com';
 const DEFAULT_MODEL = 'assemblyai-tts-1-1';
-const DEFAULT_VOICE = '49c443a4-8a1d-5f7e-b70b-98bdbd9823c3'; // Audrey
+const DEFAULT_VOICE = 'aai-montgomery';
 const SUPPORTED_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as const;
 
 const MAX_REQUEST_CODEPOINTS = 2000;
@@ -62,7 +62,7 @@ export const _WORD_BOUNDARIES_GRACE = WORD_BOUNDARIES_GRACE_MS;
 
 /** Options for AssemblyAI Streaming TTS. */
 export interface TTSOptions {
-  /** Catalog voice UUID or slug. Defaults to Audrey for English. */
+  /** Catalog voice UUID or slug. Defaults to Montgomery for English. */
   voice?: string | null;
   /** Language code or English language name. Omit to use the voice's default language. */
   language?: string | null;
