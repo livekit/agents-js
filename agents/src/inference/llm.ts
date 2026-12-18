@@ -13,7 +13,8 @@ import {
 import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
-import { DuplexModel, isDuplexModel } from './duplex.js';
+import { DuplexModel, isDuplexModel, isGoogleDuplexModel } from './duplex.js';
+import { GeminiLiveDuplexModel } from './gemini_live_duplex.js';
 import { RealtimeModel, isRealtimeModel } from './realtime.js';
 import {
   type AnyString,
@@ -789,10 +790,14 @@ export class LLMStream extends llm.LLMStream {
 }
 
 /**
- * Create the inference model an `llm` string names: a {@link DuplexModel} for duplex
- * models, a {@link RealtimeModel} for realtime models, or an {@link LLM} for everything else.
+ * Create the inference model an `llm` string names: a {@link GeminiLiveDuplexModel} for Gemini
+ * duplex models, a {@link DuplexModel} for other duplex models, a {@link RealtimeModel} for
+ * realtime models, or an {@link LLM} for everything else.
  */
-export function llmFromModelString(model: string): LLM | RealtimeModel | DuplexModel {
+export function llmFromModelString(
+  model: string,
+): LLM | RealtimeModel | DuplexModel | GeminiLiveDuplexModel {
+  if (isGoogleDuplexModel(model)) return GeminiLiveDuplexModel.fromModelString(model);
   if (isDuplexModel(model)) return DuplexModel.fromModelString(model);
   if (isRealtimeModel(model)) return RealtimeModel.fromModelString(model);
   return LLM.fromModelString(model);

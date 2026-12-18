@@ -15,6 +15,7 @@ import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
 import { FrameProcessor } from '@livekit/rtc-node';
+import type { IncomingMessage } from 'node:http';
 import { IncomingRpcNext } from '@livekit/rtc-node';
 import { JobType } from '@livekit/protocol';
 import { JsonObject } from '@bufbuild/protobuf';
@@ -68,7 +69,7 @@ import type { TrackSource } from '@livekit/protocol';
 import { TranscriptionSegment } from '@livekit/protocol';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
-import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
 import { VideoGrant } from 'livekit-server-sdk';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
@@ -3416,10 +3417,12 @@ type DtmfEvent = (typeof DTMF_EVENTS)[number];
 declare namespace duplex {
     export {
         isDuplexModel,
+        isGoogleDuplexModel,
         DecisionEventEnvelope,
         DecisionsOptions,
         DecisionsTrigger,
         OpenAIDuplexModels,
+        GoogleDuplexModels,
         DuplexModels,
         OpenAIResponsesOptions,
         OpenAIDuplexOptions,
@@ -3496,7 +3499,7 @@ interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
 }
 
 // @public
-type DuplexModels = OpenAIDuplexModels;
+type DuplexModels = OpenAIDuplexModels | GoogleDuplexModels;
 
 // @public (undocumented)
 type DuplexOptions<TModel extends DuplexModels | AnyString> = TModel extends OpenAIDuplexModels ? OpenAIDuplexOptions : Record<string, unknown>;
@@ -4469,6 +4472,81 @@ interface GatewayOptions {
     apiSecret: string;
 }
 
+// @public (undocumented)
+interface GeminiLiveDuplexImageEncodeOptions {
+    // (undocumented)
+    format?: 'JPEG' | string;
+    // (undocumented)
+    quality?: number;
+    // (undocumented)
+    resizeOptions?: {
+        width: number;
+        height: number;
+        strategy?: 'center_aspect_fit' | 'center_aspect_cover' | 'scale_aspect_fit' | 'scale_aspect_cover' | 'skew';
+    };
+}
+
+// Warning: (ae-forgotten-export) The symbol "GeminiLiveDuplexModel_2" needs to be exported by the entry point index.d.ts
+//
+// @public
+class GeminiLiveDuplexModel<TModel extends GoogleDuplexModels | AnyString = GoogleDuplexModels | AnyString> extends GeminiLiveDuplexModel_2 {
+    constructor(options: GeminiLiveDuplexModelOptions_2<TModel>);
+    // (undocumented)
+    static fromModelString(model: string): GeminiLiveDuplexModel;
+    // Warning: (ae-forgotten-export) The symbol "InferenceOptions_3" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    readonly _inferenceOptions: InferenceOptions_3;
+    // (undocumented)
+    label(): string;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(): GeminiLiveDuplexSession_2;
+}
+
+// @public (undocumented)
+interface GeminiLiveDuplexModelOptions_2<TModel extends GoogleDuplexModels | AnyString = GoogleDuplexModels | AnyString> {
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    apiSecret?: string;
+    // (undocumented)
+    baseURL?: string;
+    // (undocumented)
+    connOptions?: APIConnectOptions & {
+        livenessTimeoutMs?: number;
+    };
+    imageEncodeOptions?: GeminiLiveDuplexImageEncodeOptions;
+    language?: string;
+    model: TModel;
+    // @deprecated (undocumented)
+    provider?: string;
+    thinkingLevel?: GeminiLiveDuplexThinkingLevel;
+    voice?: string;
+}
+
+// Warning: (ae-forgotten-export) The symbol "GeminiLiveDuplexSession" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+class GeminiLiveDuplexSession_2 extends GeminiLiveDuplexSession {
+    constructor(model: GeminiLiveDuplexModel);
+    // (undocumented)
+    protected createWsHandshakeError(response: IncomingMessage): APIStatusError;
+    // (undocumented)
+    protected createWsUrlAndHeaders(): Promise<{
+        url: URL;
+        headers: Record<string, string>;
+    }>;
+    // (undocumented)
+    _updateTools(tools: ToolContext): Promise<void>;
+}
+
+// @public (undocumented)
+type GeminiLiveDuplexThinkingLevel = 'low' | 'medium' | 'high' | (string & NonNullable<unknown>);
+
 // @public
 const GEN_AI_PROVIDER_NAMES: ReadonlySet<string>;
 
@@ -4581,10 +4659,13 @@ export function getLanguageRegion(language: string): string | undefined;
 function getMonitor(): EventLoopMonitor | undefined;
 
 // @public (undocumented)
+type GoogleDuplexModels = 'google/gemini-live-duplex-1';
+
+// @public (undocumented)
 type GoogleModels = 'google/gemini-4-argon' | 'google/gemini-4-hydrogen' | 'google/gemini-4-neon' | 'google/gemini-3.1-pro' | 'google/gemini-3-flash' | 'google/gemini-3.1-flash-lite' | 'google/gemini-3.5-flash' | 'google/gemini-2.5-pro' | 'google/gemini-2.5-flash' | 'google/gemini-2.5-flash-lite';
 
 // @public (undocumented)
-type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live';
+type GoogleRealtimeModels = 'google/gemini-3.8-live' | 'google/gemini-3.8-live-extended-thinking' | 'google/gemini-live' | 'google/gemini-live-1';
 
 // @public (undocumented)
 type GoogleSTTModels = 'google/gemini-transcribe-live-1' | 'google/gemini-3.5-transcribe-live';
@@ -4725,10 +4806,12 @@ declare namespace inference {
         OpenAIRealtimeModels,
         RealtimeModelOptions,
         RealtimeModels,
+        GoogleRealtimeModels,
         XAIRealtimeModels,
         DuplexModel_2 as DuplexModel,
         DuplexSession_2 as DuplexSession,
         isDuplexModel,
+        isGoogleDuplexModel,
         DuplexModelOptions,
         DuplexModels,
         DuplexOptions,
@@ -4737,6 +4820,12 @@ declare namespace inference {
         DecisionEventEnvelope,
         OpenAIDuplexOptions,
         OpenAIResponsesOptions,
+        GoogleDuplexModels,
+        GeminiLiveDuplexModel,
+        GeminiLiveDuplexSession_2 as GeminiLiveDuplexSession,
+        GeminiLiveDuplexImageEncodeOptions,
+        GeminiLiveDuplexModelOptions_2 as GeminiLiveDuplexModelOptions,
+        GeminiLiveDuplexThinkingLevel,
         normalizeSTTFallback,
         parseSTTModelString,
         STT_2 as STT,
@@ -5162,6 +5251,9 @@ function isFunctionCallOutputEvent(event: RunEvent): event is FunctionCallOutput
 
 // @public (undocumented)
 export function isFunctionTool(tool: unknown): tool is FunctionTool;
+
+// @public
+function isGoogleDuplexModel(model: string): model is GoogleDuplexModels;
 
 // @public
 export const isHosted: () => boolean;
@@ -5664,7 +5756,7 @@ export type LLMCallbacks = {
 };
 
 // @public
-function llmFromModelString(model: string): LLM_2 | RealtimeModel_2 | DuplexModel_2;
+function llmFromModelString(model: string): LLM_2 | RealtimeModel_2 | DuplexModel_2 | GeminiLiveDuplexModel;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "convertMarkup"
 //
