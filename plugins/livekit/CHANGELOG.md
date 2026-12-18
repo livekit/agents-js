@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-livekit
 
+## 1.12.2
+
+### Patch Changes
+
+- Upgrade ONNX Runtime to 1.30.0 and Transformers.js to 4.3.2 so both plugins can install the patched `adm-zip` 0.6.1. - [#3230](https://github.com/livekit/agents-js/pull/3230) ([@chenghao-mou](https://github.com/chenghao-mou))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes

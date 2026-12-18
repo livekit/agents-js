@@ -1,5 +1,11 @@
 # @livekit/agents-plugin-mistralai
 
+## 1.12.2
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.2, @livekit/agents-plugin-silero@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
