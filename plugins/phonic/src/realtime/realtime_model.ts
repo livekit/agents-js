@@ -503,8 +503,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private _chatCtx = llm.ChatContext.empty();
 
   private phonicModel: RealtimeModel;
-  private options: RealtimeModelOptions;
-  // Per session, not in the options object that the model and its sessions share.
+  private readonly options: RealtimeModelOptions;
   private instructions?: string;
   private bstream: AudioByteStream;
   private inputResampler?: AudioResampler;
@@ -538,7 +537,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   constructor(realtimeModel: RealtimeModel, sessionOptions?: llm.RealtimeSessionOptions) {
     super(realtimeModel);
     this.phonicModel = realtimeModel;
-    this.options = realtimeModel._options;
+    this.options = { ...realtimeModel._options };
 
     this.client = new PhonicClient({
       apiKey: this.options.apiKey,

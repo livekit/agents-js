@@ -8,16 +8,26 @@ import { RealtimeModel, type RealtimeSession } from './realtime_model.js';
 type SentConfig = { system_prompt?: string; tools?: Array<{ tool_schema?: { name?: string } }> };
 
 const sentConfigs = vi.hoisted(() => [] as unknown[]);
+const sentResets = vi.hoisted(() => [] as unknown[]);
 
 vi.mock('phonic', () => ({
   PhonicClient: class {
     conversations = {
-      connect: async () => ({
-        on: () => {},
-        waitForOpen: async () => {},
-        sendConfig: (config: unknown) => sentConfigs.push(config),
-        close: () => {},
-      }),
+      connect: async () => {
+        let onMessage: ((message: unknown) => void) | undefined;
+        return {
+          on: (event: string, listener: (message: unknown) => void) => {
+            if (event === 'message') onMessage = listener;
+          },
+          waitForOpen: async () => {},
+          sendConfig: (config: unknown) => {
+            sentConfigs.push(config);
+            onMessage?.({ type: 'ready_to_start_conversation' });
+          },
+          sendReset: (reset: unknown) => sentResets.push(reset),
+          close: () => {},
+        };
+      },
     };
   },
 }));
@@ -35,6 +45,7 @@ describe('Phonic initial session options', () => {
     await session?.close();
     session = undefined;
     sentConfigs.length = 0;
+    sentResets.length = 0;
   });
 
   it('sends the config from the seeded options', async () => {
@@ -86,6 +97,41 @@ describe('Phonic initial session options', () => {
       expect(model._options.instructions).toBeUndefined();
     } finally {
       await Promise.all([first.close(), second.close(), third.close()]);
+    }
+  });
+
+  it('keeps a language update local to the session that receives it', async () => {
+    const defaults = { default_language: 'en', additional_languages: ['es'] };
+    const model = new RealtimeModel({
+      apiKey: 'test-key',
+      defaultLanguage: 'en',
+      additionalLanguages: ['es'],
+    });
+    const first = model.session({ instructions: 'first' });
+    const second = model.session({ instructions: 'second' });
+    try {
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(2));
+      model.updateOptions({ defaultLanguage: 'fr' });
+      await vi.waitFor(() => expect(sentResets).toHaveLength(1));
+      expect(sentResets[0]).toMatchObject({
+        config: {
+          system_prompt: 'second',
+          default_language: 'fr',
+          additional_languages: ['en', 'es'],
+        },
+      });
+
+      first.updateOptions({ audioSpeed: 1.1 });
+      await vi.waitFor(() => expect(sentResets).toHaveLength(2));
+      expect.soft(sentResets[1]).toMatchObject({
+        config: { system_prompt: 'first', audio_speed: 1.1, ...defaults },
+      });
+
+      session = model.session({ instructions: 'third' });
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(3));
+      expect(sentConfigs[2]).toMatchObject({ system_prompt: 'third', ...defaults });
+    } finally {
+      await Promise.all([first.close(), second.close()]);
     }
   });
 
