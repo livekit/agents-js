@@ -5,7 +5,7 @@ import { VAD as BaseVAD, VADEventType, type VADStream, log } from '@livekit/agen
 import { VAD } from '@livekit/agents-plugin-silero';
 import { stt } from '@livekit/agents-plugins-test';
 import { AudioFrame } from '@livekit/rtc-node';
-import type OpenAI from 'openai';
+import OpenAI from 'openai';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import type { SpeechStream } from './stt.js';
@@ -77,12 +77,82 @@ describe('OpenAI STT options', () => {
   });
 
   it('supports explicitly opting into batch STT', () => {
-    const openai = new STT({ apiKey: 'test-key', useRealtime: false });
+    const openai = new STT({
+      apiKey: 'test-key',
+      baseURL: 'https://api.openai.com/v1',
+      useRealtime: false,
+    });
 
-    expect(openai.model).toBe('whisper-1');
+    expect(openai.model).toBe('gpt-transcribe');
     expect(openai.capabilities.streaming).toBe(false);
     expect(() => openai.stream()).toThrow(/useRealtime/i);
   });
+
+  it.each([
+    {
+      baseURL: 'https://api.openai.com/v1',
+      model: undefined,
+      expectedModel: 'gpt-transcribe',
+      languageField: 'languages[]',
+    },
+    {
+      baseURL: 'https://api.openai.com/v1',
+      model: 'whisper-1',
+      expectedModel: 'whisper-1',
+      languageField: 'language',
+    },
+    {
+      baseURL: 'https://gateway.example.com/v1',
+      model: undefined,
+      expectedModel: 'whisper-1',
+      languageField: 'language',
+    },
+  ])(
+    'uses $expectedModel for batch STT at $baseURL (pin: $model)',
+    async ({ baseURL, model, expectedModel, languageField }) => {
+      const requests: Request[] = [];
+      const client = new OpenAI({
+        apiKey: 'test-key',
+        baseURL,
+        maxRetries: 0,
+        fetch: async (input, init) => {
+          // The SDK uses a local data URL to prepare the multipart audio.
+          if (input === 'data:,') return globalThis.fetch(input, init);
+          requests.push(new Request(input, init));
+          return Response.json({ text: 'Bonjour.', languages: [{ code: 'fr' }] });
+        },
+      });
+      const openai = new STT({
+        apiKey: 'test-key',
+        client,
+        model,
+        useRealtime: false,
+        language: 'fr',
+        prompt: 'Un message en français.',
+      });
+
+      const event = await openai.recognize(new AudioFrame(new Int16Array(160), 16_000, 1, 160));
+
+      expect(requests).toHaveLength(1);
+      const request = requests[0]!;
+      expect(request.url).toBe(`${baseURL}/audio/transcriptions`);
+      expect(request.method).toBe('POST');
+      const form = await request.formData();
+      expect(form.get('model')).toBe(expectedModel);
+      expect(form.get('response_format')).toBe('json');
+      expect(form.get(languageField)).toBe('fr');
+      expect(form.get('prompt')).toBe('Un message en français.');
+      const file = form.get('file') as File;
+      expect(file.name).toBe('audio.wav');
+      expect(file.type).toBe('audio/wav');
+      expect(
+        Buffer.from(await file.arrayBuffer())
+          .subarray(0, 4)
+          .toString('ascii'),
+      ).toBe('RIFF');
+      expect(event.alternatives?.[0]).toMatchObject({ text: 'Bonjour.', language: 'fr' });
+    },
+  );
 
   it('keeps Groq and OVHcloud helper instances in batch mode', () => {
     const groq = STT.withGroq({ apiKey: 'test-key' });
