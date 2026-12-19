@@ -1368,8 +1368,8 @@ export class RealtimeSession extends llm.RealtimeSession {
       while (!this.#closed && !signal.aborted) {
         try {
           this.#logger.debug('creating WebSocket connection to OpenAI Realtime API');
-          wsConn = await this.createWsConn();
-          if (signal.aborted) break;
+          wsConn = await this.#openWsConn(signal);
+          if (!wsConn || signal.aborted) break;
 
           if (reconnecting) {
             await reconnect();
@@ -1422,6 +1422,21 @@ export class RealtimeSession extends llm.RealtimeSession {
       this.closeCurrentGeneration('session close');
       this.rejectResponseCreatedFutures('Realtime session closed');
     }
+  }
+
+  /**
+   * Opens a connection unless the session closes first. A handshake cannot be interrupted here, so
+   * a socket that opens after the close is closed instead of left behind.
+   */
+  async #openWsConn(signal: AbortSignal): Promise<WebSocket | null> {
+    const connecting = this.createWsConn();
+    const { result, isAborted } = await waitUntilAborted(connecting, signal);
+    if (!isAborted) return result;
+    connecting.then(
+      (lateConn) => lateConn.close(),
+      () => {},
+    );
+    return null;
   }
 
   /** @internal */
