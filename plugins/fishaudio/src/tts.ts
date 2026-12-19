@@ -25,6 +25,9 @@ const NUM_CHANNELS = 1;
 // Fish Audio's default sample rate for raw PCM output.
 const DEFAULT_SAMPLE_RATE = 24000;
 
+// Fish refuses these requests with the same error on every attempt, so they are not retried.
+const REFUSED_REQUEST_PREFIXES = ['Invalid ', 'Reference ', 'reference_id '];
+
 const connectionPools = new WeakMap<TTS, ConnectionPool<WebSocket>>();
 
 /** @public */
@@ -653,6 +656,22 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             this.queue.put(SynthesizeStream.END_OF_STREAM);
           }
           if (!finished.done) finished.resolve();
+        } else if (event === 'error') {
+          // Fish sends no `finish` after an error event and may leave the socket open.
+          const detail = typeof parsed.error === 'string' ? parsed.error : '';
+          if (!finished.done) {
+            finished.reject(
+              new APIStatusError({
+                message: detail
+                  ? `Fish Audio TTS reported an error: ${detail}`
+                  : 'Fish Audio TTS reported an error',
+                options: {
+                  body: parsed,
+                  retryable: !REFUSED_REQUEST_PREFIXES.some((prefix) => detail.startsWith(prefix)),
+                },
+              }),
+            );
+          }
         } else {
           this.#logger.debug({ 'lk.pii.event': event }, 'unknown Fish Audio event');
         }
