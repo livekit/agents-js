@@ -402,6 +402,7 @@ export class LLMStream extends llm.LLMStream {
   private toolIndex?: number;
   private fncName?: string;
   private fncRawArguments?: string;
+  private minimaxReasoning = '';
   private toolExtra?: Record<string, unknown>;
 
   constructor(
@@ -454,11 +455,36 @@ export class LLMStream extends llm.LLMStream {
     let readError: APITimeoutError | undefined;
     this.toolCallId = this.fncName = this.fncRawArguments = this.toolIndex = undefined;
     this.toolExtra = undefined;
+    this.minimaxReasoning = '';
 
     try {
       const messages = (await this.chatCtx.toProviderFormat(
         this.providerFmt,
       )) as OpenAI.ChatCompletionMessageParam[];
+
+      if (this.providerFmt === 'minimax') {
+        const replay = new Map<string, string>();
+        for (const item of this.chatCtx.items) {
+          if (item.type !== 'function_call') continue;
+          const metadata = item.extra.minimax;
+          if (
+            typeof metadata === 'object' &&
+            metadata !== null &&
+            'model' in metadata &&
+            metadata.model === this.model &&
+            'reasoningContent' in metadata &&
+            typeof metadata.reasoningContent === 'string'
+          ) {
+            replay.set(item.callId, metadata.reasoningContent);
+          }
+        }
+        for (const message of messages) {
+          if (message.role === 'assistant') {
+            const reasoning = message.tool_calls?.map((tool) => replay.get(tool.id)).find(Boolean);
+            if (reasoning) Object.assign(message, { reasoning_content: reasoning });
+          }
+        }
+      }
 
       // Provider-defined tools are not supported by the inference adapter; `sortedToolEntries`
       // yields only function tools (sorted by name), so they are skipped here. See AJS-112.
@@ -653,6 +679,13 @@ export class LLMStream extends llm.LLMStream {
     // the delta can be None when using Azure OpenAI (content filtering)
     if (delta === undefined) return undefined;
 
+    if (
+      this.providerFmt === 'minimax' &&
+      'reasoning_content' in delta &&
+      typeof delta.reasoning_content === 'string'
+    )
+      this.minimaxReasoning += delta.reasoning_content;
+
     const content = stripThinkingTokens(delta.content, thinkingFilter, {
       final: choice.finish_reason !== null && choice.finish_reason !== undefined,
     });
@@ -755,6 +788,9 @@ export class LLMStream extends llm.LLMStream {
     delta: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta,
   ): llm.ChatChunk {
     const toolExtra = this.toolExtra ? { ...this.toolExtra } : {};
+    if (this.minimaxReasoning) {
+      toolExtra.minimax = { model: this.model, reasoningContent: this.minimaxReasoning };
+    }
     const thoughtSignature = this.extractThoughtSignature(toolExtra);
     const deltaExtra =
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
