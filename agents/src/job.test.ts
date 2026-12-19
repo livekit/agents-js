@@ -4,11 +4,13 @@
 import { ConnectionState, RoomEvent } from '@livekit/rtc-node';
 import type { Room } from '@livekit/rtc-node';
 import { AccessToken, TokenVerifier } from 'livekit-server-sdk';
+import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InferenceExecutor } from './ipc/inference_executor.js';
 import { JobContext, type JobProcess, type RunningJobInfo } from './job.js';
 import { JobTokenClient } from './job_token.js';
-import { log } from './log.js';
+import { log, loggerOptions } from './log.js';
+import { setLoggerState } from './log_core.js';
 import { SimulationContext, parseSimulationDispatch } from './simulation.js';
 import * as rpcTracing from './telemetry/rpc.js';
 
@@ -66,6 +68,80 @@ function createJobContext(infoOverrides: Partial<RunningJobInfo> = {}) {
     {} as unknown as InferenceExecutor,
   );
 }
+
+describe('JobContext logger bindings', () => {
+  it('binds job and room fields once, in snake_case only', async () => {
+    const lines: string[] = [];
+    const onChild = vi.fn();
+    // The job process root logger already carries the snake_case fields bound
+    // when the job starts; JobContext must not re-add them in camelCase.
+    const root = pino(
+      { level: 'debug', onChild },
+      { write: (line: string) => lines.push(line) },
+    ).child({ job_id: 'job-id', room_id: 'RM_1', agent_name: 'agent' });
+    onChild.mockClear();
+    const previousLogger = log();
+    const options = loggerOptions()!;
+    setLoggerState(root, options);
+    try {
+      const ctx = createJobContext({
+        job: {
+          id: 'job-id',
+          agentName: 'agent',
+          room: { sid: 'RM_1', name: 'assigned-room' },
+        },
+      } as unknown as Partial<RunningJobInfo>);
+
+      expect(onChild).toHaveBeenCalledOnce();
+      expect(onChild.mock.calls[0]![0].bindings()).toEqual({
+        job_id: 'job-id',
+        room_id: 'RM_1',
+        agent_name: 'agent',
+        room_name: 'assigned-room',
+      });
+
+      // a log line through the JobContext logger, with no per-call fields
+      await ctx.deleteRoom('');
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]!);
+      expect(record).toMatchObject({
+        job_id: 'job-id',
+        room_id: 'RM_1',
+        agent_name: 'agent',
+        room_name: 'assigned-room',
+        msg: 'cannot delete room because room name is missing',
+      });
+      for (const key of ['jobID', 'jobId', 'roomId', 'agentName', 'roomName']) {
+        expect(record).not.toHaveProperty(key);
+      }
+      for (const key of ['job_id', 'room_id', 'agent_name', 'room_name']) {
+        expect(lines[0]!.match(new RegExp(`"${key}"`, 'g'))).toHaveLength(1);
+      }
+    } finally {
+      setLoggerState(previousLogger, options);
+    }
+  });
+
+  it('adds job_id when the root logger has none, as in console mode', async () => {
+    const lines: string[] = [];
+    const root = pino({ level: 'debug' }, { write: (line: string) => lines.push(line) });
+    const previousLogger = log();
+    const options = loggerOptions()!;
+    setLoggerState(root, options);
+    try {
+      const ctx = createJobContext();
+      await ctx.deleteRoom('');
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]!);
+      expect(record).toMatchObject({ job_id: 'job-id', room_name: 'assigned-room' });
+      expect(record).not.toHaveProperty('jobId');
+      expect(record).not.toHaveProperty('roomName');
+      expect(lines[0]!.match(/"job_id"/g)).toHaveLength(1);
+    } finally {
+      setLoggerState(previousLogger, options);
+    }
+  });
+});
 
 describe('JobContext.deleteRoom', () => {
   it('deletes the connected room by default using the job URL and credentials', async () => {
