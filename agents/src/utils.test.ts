@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
-import { once } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { ReadableStream } from 'node:stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ import {
   dedent,
   delay,
   isPending,
+  readStream,
   resampleStream,
   toStream,
   waitForWebSocketOpen,
@@ -1200,5 +1201,142 @@ describe('AsyncIterableQueue.next with a signal', () => {
 
     await expect(queue.next()).resolves.toEqual({ value: 1, done: false });
     await expect(queue.next()).resolves.toEqual({ value: 2, done: false });
+  });
+});
+
+describe('readStream', () => {
+  it('aborts cleanly mid-stream and releases lock without cancelling the stream', async () => {
+    let streamController!: ReadableStreamDefaultController<number>;
+    const onCancel = vi.fn();
+    const stream = new ReadableStream<number>({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(1);
+      },
+      cancel: onCancel,
+    });
+
+    const ac = new AbortController();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+
+    try {
+      const received: number[] = [];
+      const consume = (async () => {
+        for await (const chunk of readStream(stream, ac.signal)) {
+          received.push(chunk);
+        }
+      })();
+
+      await delay(10);
+      expect(received).toEqual([1]);
+      expect(stream.locked).toBe(true);
+
+      ac.abort();
+      await consume;
+      await delay(10);
+
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(stream.locked).toBe(false);
+      expect(unhandled).not.toHaveBeenCalled();
+
+      // Subsequent reader can continue reading from the uncancelled stream.
+      streamController.enqueue(2);
+      streamController.enqueue(3);
+      streamController.close();
+
+      const nextReader = stream.getReader();
+      await expect(nextReader.read()).resolves.toEqual({ done: false, value: 2 });
+      await expect(nextReader.read()).resolves.toEqual({ done: false, value: 3 });
+      await expect(nextReader.read()).resolves.toEqual({ done: true, value: undefined });
+      nextReader.releaseLock();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('does not consume additional queued chunks when aborted during iteration', async () => {
+    const onCancel = vi.fn();
+    const stream = new ReadableStream<number>({
+      start(controller) {
+        controller.enqueue(1);
+        controller.enqueue(2);
+        controller.close();
+      },
+      cancel: onCancel,
+    });
+
+    const ac = new AbortController();
+    const received: number[] = [];
+    for await (const chunk of readStream(stream, ac.signal)) {
+      received.push(chunk);
+      ac.abort();
+    }
+
+    expect(received).toEqual([1]);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(stream.locked).toBe(false);
+
+    const nextReader = stream.getReader();
+    await expect(nextReader.read()).resolves.toEqual({ done: false, value: 2 });
+    await expect(nextReader.read()).resolves.toEqual({ done: true, value: undefined });
+    nextReader.releaseLock();
+  });
+
+  it('registers one abort listener regardless of chunk count and removes it when done', async () => {
+    const totalChunks = 5000;
+    let index = 0;
+    const stream = new ReadableStream<number>({
+      pull(controller) {
+        if (index < totalChunks) {
+          controller.enqueue(index++);
+        } else {
+          controller.close();
+        }
+      },
+    });
+
+    const ac = new AbortController();
+    const added = vi.spyOn(ac.signal, 'addEventListener');
+    const removed = vi.spyOn(ac.signal, 'removeEventListener');
+
+    let count = 0;
+    for await (const value of readStream(stream, ac.signal)) {
+      expect(value).toBe(count);
+      if (count === 0 || count === totalChunks - 1) {
+        expect(getEventListeners(ac.signal, 'abort')).toHaveLength(1);
+      }
+      count += 1;
+    }
+
+    expect(count).toBe(totalChunks);
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(removed).toHaveBeenCalledTimes(1);
+    expect(getEventListeners(ac.signal, 'abort')).toHaveLength(0);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('propagates stream errors and cleans up listener and lock', async () => {
+    const streamError = new Error('stream failure');
+    const stream = new ReadableStream<number>({
+      start(controller) {
+        controller.error(streamError);
+      },
+    });
+
+    const ac = new AbortController();
+    const removed = vi.spyOn(ac.signal, 'removeEventListener');
+
+    await expect(
+      (async () => {
+        for await (const _ of readStream(stream, ac.signal)) {
+          // no-op
+        }
+      })(),
+    ).rejects.toBe(streamError);
+
+    expect(removed).toHaveBeenCalledTimes(1);
+    expect(getEventListeners(ac.signal, 'abort')).toHaveLength(0);
+    expect(stream.locked).toBe(false);
   });
 });
