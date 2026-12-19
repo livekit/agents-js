@@ -213,6 +213,7 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
   #toolCtx?: ToolContext;
   #llmRequestSpan?: Span;
   #recordContent = false;
+  #error?: Error;
   // Provider-known response ids collected from ChatChunks during the current
   // attempt; reset before each retry and written to the `llm_request_run` span.
   #providerRequestIds: string[] = [];
@@ -399,6 +400,9 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
   };
 
   private emitError({ error, recoverable }: { error: Error; recoverable: boolean }) {
+    if (!recoverable) {
+      this.#error = error;
+    }
     this.#llm.emit('error', {
       type: 'llm_error',
       timestamp: Date.now(),
@@ -536,6 +540,16 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
 
   next(): Promise<IteratorResult<ChatChunk>> {
     return this.output.next();
+  }
+
+  /**
+   * The error this stream failed with, if it failed. Iterating a failed stream just ends, and the
+   * LLM `error` event doesn't say which stream failed. This does. An error a retry recovered from
+   * isn't kept.
+   * @internal
+   */
+  get error(): Error | undefined {
+    return this.#error;
   }
 
   close() {
