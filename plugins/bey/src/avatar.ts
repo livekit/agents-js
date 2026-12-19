@@ -86,6 +86,15 @@ export interface StartOptions {
    * LiveKit API secret. Falls back to LIVEKIT_API_SECRET environment variable.
    */
   livekitApiSecret?: string;
+  /**
+   * Whether `start` routes the agent's audio to the avatar by setting
+   * `agentSession.output.audio`. Defaults to `true`.
+   *
+   * Pass `false` to attach the returned output yourself: an avatar that joins after
+   * `AgentSession.start()` would otherwise replace the output mid-speech and bypass the
+   * session's recorder.
+   */
+  attachAudioOutput?: boolean;
 }
 
 /**
@@ -151,18 +160,20 @@ export class AvatarSession extends voice.AvatarSession {
    * This method:
    * 1. Creates a LiveKit token for the avatar participant
    * 2. Calls the Beyond Presence API to start the avatar session
-   * 3. Configures the agent's audio output to stream to the avatar
+   * 3. Configures the agent's audio output to stream to the avatar, unless
+   *    `options.attachAudioOutput` is `false`
    *
    * @param agentSession - The agent session to connect to the avatar
    * @param room - The LiveKit room where the avatar will join
    * @param options - Optional LiveKit credentials (falls back to environment variables)
+   * @returns The audio output that streams to the avatar
    * @throws BeyException if LiveKit credentials are not available or if the avatar session fails to start
    */
   async start(
     agentSession: voice.AgentSession,
     room: Room,
     options: StartOptions = {},
-  ): Promise<void> {
+  ): Promise<voice.DataStreamAudioOutput> {
     await super.start(agentSession, room);
 
     const livekitUrl = options.livekitUrl || process.env.LIVEKIT_URL;
@@ -249,11 +260,15 @@ export class AvatarSession extends voice.AvatarSession {
       }
     }
 
-    agentSession.output.audio = new voice.DataStreamAudioOutput({
+    const audioOutput = new voice.DataStreamAudioOutput({
       room,
       destinationIdentity: this.avatarIdentity,
       waitRemoteTrack: TrackKind.KIND_VIDEO,
     });
+    if (options.attachAudioOutput !== false) {
+      agentSession.output.audio = audioOutput;
+    }
+    return audioOutput;
   }
 
   private async startAgent(livekitUrl: string, livekitToken: string): Promise<void> {
