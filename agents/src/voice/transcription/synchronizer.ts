@@ -37,6 +37,8 @@ interface TextSyncOptions {
 interface TextData {
   wordStream: WordStream;
   pushedText: string;
+  /** Offsets in `pushedText` where a timed span ended, in increasing order. */
+  spanEnds: number[];
   done: boolean;
   forwardedHyphens: number;
   forwardedText: string;
@@ -204,6 +206,7 @@ class SegmentSynchronizerImpl {
     this.textData = {
       wordStream: options.wordTokenizer.stream(),
       pushedText: '',
+      spanEnds: [],
       done: false,
       forwardedHyphens: 0,
       forwardedText: '',
@@ -318,6 +321,7 @@ class SegmentSynchronizerImpl {
     this.textData.wordStream.pushText(textStr);
     this.textData.pushedText += textStr;
     if (endTime !== undefined) {
+      this.textData.spanEnds.push(this.textData.pushedText.length);
       // A closed span releases its trailing word while the turn is still open.
       this.textData.wordStream.flush();
     }
@@ -432,6 +436,7 @@ class SegmentSynchronizerImpl {
     }
 
     let pushedTextCursor = 0;
+    let spanEndIdx = 0;
 
     for await (const wordToken of this.textData.wordStream) {
       const word = wordToken.token;
@@ -453,10 +458,14 @@ class SegmentSynchronizerImpl {
         continue;
       }
       let wordEnd = wordIdx + word.length;
-      while (
-        wordEnd < this.textData.pushedText.length &&
-        !/\s/.test(this.textData.pushedText[wordEnd]!)
-      ) {
+      // Stop at the end of the word's timed span: unspaced text (CJK) has no whitespace
+      // between spans, so the scan would otherwise forward words that haven't played yet.
+      const spanEnds = this.textData.spanEnds;
+      while (spanEndIdx < spanEnds.length && spanEnds[spanEndIdx]! <= wordIdx) {
+        spanEndIdx++;
+      }
+      const scanEnd = spanEnds[spanEndIdx] ?? this.textData.pushedText.length;
+      while (wordEnd < scanEnd && !/\s/.test(this.textData.pushedText[wordEnd]!)) {
         wordEnd++;
       }
       const forwardedWord = this.textData.pushedText.slice(pushedTextCursor, wordEnd);
