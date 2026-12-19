@@ -289,6 +289,10 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       this.responseSpoke = false;
     }
     super.handleResponseCreated(event);
+    // A discarded response sends no delta, so settle the caller's held transcript now.
+    if (this.isXAI && this.currentGeneration instanceof DiscardedGeneration) {
+      this.flushInputTranscription();
+    }
   }
 
   protected override handleInputAudioBufferSpeechStarted(
