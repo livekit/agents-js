@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { log } from '@livekit/agents';
+import type * as agents from '@livekit/agents';
+import { log, loggerOptions } from '@livekit/agents';
 import type * as ort from 'onnxruntime-node';
 import { InferenceSession, listSupportedBackends } from 'onnxruntime-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { newInferenceSession } from './onnx_model.js';
+
+vi.mock('@livekit/agents', async (importOriginal) => {
+  const actual = await importOriginal<typeof agents>();
+  return { ...actual, loggerOptions: vi.fn(actual.loggerOptions) };
+});
 
 vi.mock('onnxruntime-node', async (importOriginal) => ({
   ...(await importOriginal<typeof ort>()),
@@ -56,6 +62,26 @@ describe('Silero newInferenceSession', () => {
     expect(warn).toHaveBeenCalledWith(
       { error },
       'CUDA is unavailable for Silero VAD inference, falling back to CPU',
+    );
+  });
+
+  it('falls back to the CPU before the logger is initialized', async () => {
+    const error = new Error('libcudnn.so: cannot open shared object file');
+    vi.mocked(listSupportedBackends).mockReturnValue(withCuda);
+    vi.mocked(loggerOptions).mockReturnValueOnce(undefined);
+    const create = vi
+      .spyOn(InferenceSession, 'create')
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(session);
+    const logWarn = vi.spyOn(log(), 'warn');
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(newInferenceSession(false)).resolves.toBe(session);
+    expect(providers(create)).toEqual([['cuda', 'cpu'], [{ name: 'cpu' }]]);
+    expect(logWarn).not.toHaveBeenCalled();
+    expect(consoleWarn).toHaveBeenCalledWith(
+      'CUDA is unavailable for Silero VAD inference, falling back to CPU',
+      error,
     );
   });
 

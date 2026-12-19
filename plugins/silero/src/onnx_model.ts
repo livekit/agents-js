@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { log } from '@livekit/agents';
+import { log, loggerOptions } from '@livekit/agents';
 import { fileURLToPath } from 'node:url';
 import { InferenceSession, Tensor, listSupportedBackends } from 'onnxruntime-node';
 
@@ -15,6 +15,16 @@ const createSession = (executionProviders: InferenceSession.ExecutionProviderCon
     executionProviders,
   });
 
+// VAD.load() can run outside a worker, before initializeLogger().
+const warnCudaUnavailable = (error: unknown) => {
+  const message = 'CUDA is unavailable for Silero VAD inference, falling back to CPU';
+  if (loggerOptions()) {
+    log().warn({ error }, message);
+  } else {
+    console.warn(message, error);
+  }
+};
+
 /**
  * Create the ONNX Runtime session for the Silero VAD model.
  *
@@ -26,7 +36,7 @@ export const newInferenceSession = async (forceCPU: boolean) => {
     try {
       return await createSession(['cuda', 'cpu']);
     } catch (error) {
-      log().warn({ error }, 'CUDA is unavailable for Silero VAD inference, falling back to CPU');
+      warnCudaUnavailable(error);
     }
   }
   return createSession([{ name: 'cpu' }]);
