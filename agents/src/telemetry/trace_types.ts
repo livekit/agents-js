@@ -88,7 +88,6 @@ export const ATTR_TRACK_SID = 'lk.track_sid';
 export const ATTR_TRACK_SOURCE = 'lk.track_source';
 /** Seconds from linking the participant to the first media frame received from them. */
 export const ATTR_FIRST_FRAME_DELAY = 'lk.first_frame_delay';
-export const ATTR_PRE_CONNECT_AUDIO_DURATION = 'lk.pre_connect_audio.duration';
 export const ATTR_CONNECTION_STATE = 'lk.connection_state';
 export const ATTR_DISCONNECT_REASON = 'lk.disconnect_reason';
 export const ATTR_OLD_STATE = 'lk.old_state';
@@ -139,8 +138,6 @@ export const ATTR_SPEECH_INTERRUPTED = 'lk.interrupted';
 // llm node
 export const ATTR_CHAT_CTX = 'lk.pii.chat_ctx';
 export const ATTR_FUNCTION_TOOLS = 'lk.function_tools';
-export const ATTR_PROVIDER_TOOLS = 'lk.provider_tools';
-export const ATTR_TOOL_SETS = 'lk.tool_sets';
 export const ATTR_RESPONSE_TEXT = 'lk.pii.response.text';
 export const ATTR_RESPONSE_FUNCTION_CALLS = 'lk.pii.response.function_calls';
 /** Time to first token in seconds. */
@@ -160,14 +157,12 @@ export const ATTR_INPUT_BASE_SPAN_ID = 'lk.input.base_span_id';
 export const ATTR_INPUT_DROPPED_FROM_BASE = 'lk.input.dropped_from_base';
 
 // function tool
-export const ATTR_FUNCTION_TOOL_ID = 'lk.function_tool.id';
 export const ATTR_FUNCTION_TOOL_NAME = 'lk.function_tool.name';
 export const ATTR_FUNCTION_TOOL_ARGS = 'lk.pii.function_tool.arguments';
 export const ATTR_FUNCTION_TOOL_IS_ERROR = 'lk.function_tool.is_error';
 export const ATTR_FUNCTION_TOOL_OUTPUT = 'lk.pii.function_tool.output';
 
 // tts node
-export const ATTR_TTS_INPUT_TEXT = 'lk.pii.input_text';
 export const ATTR_TTS_STREAMING = 'lk.tts.streaming';
 export const ATTR_TTS_LABEL = 'lk.tts.label';
 /** Time to first byte in seconds. */
@@ -215,17 +210,6 @@ export const ATTR_TRANSCRIPT_CONFIDENCE = 'lk.transcript_confidence';
 export const ATTR_TRANSCRIPTION_DELAY = 'lk.transcription_delay';
 /** Seconds from the end of the user's speech to the end-of-turn decision. */
 export const ATTR_END_OF_TURN_DELAY = 'lk.end_of_turn_delay';
-
-// answering machine detection
-export const ATTR_AMD_CATEGORY = 'lk.amd.category';
-export const ATTR_AMD_REASON = 'lk.amd.reason';
-export const ATTR_AMD_IS_MACHINE = 'lk.amd.is_machine';
-export const ATTR_AMD_INTERRUPT_ON_MACHINE = 'lk.amd.interrupt_on_machine';
-/** Total user-speech duration captured before the AMD verdict, in seconds. */
-export const ATTR_AMD_SPEECH_DURATION = 'lk.amd.speech_duration';
-/** Time between speech end and the AMD verdict emission, in seconds. */
-export const ATTR_AMD_DELAY = 'lk.amd.delay';
-export const ATTR_AMD_TRANSCRIPT = 'lk.pii.amd.transcript';
 
 // Interruptions (agent_turn)
 /**
