@@ -928,6 +928,14 @@ class SyncedAudioOutput extends AudioOutput {
 
   clearBuffer() {
     this.nextInChainAudio.clearBuffer();
+    // no audio was captured for the current segment, so no playback finish will rotate it
+    if (
+      this.pendingPlayoutSegments === 0 &&
+      this.synchronizer.outputsAttached &&
+      this.synchronizer.enabled
+    ) {
+      this.synchronizer.rotateSegment();
+    }
   }
 
   override _markInputTruncated(): void {
