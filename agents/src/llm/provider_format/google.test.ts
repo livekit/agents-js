@@ -317,6 +317,28 @@ describe('Google Provider Format - toChatCtx', () => {
     expect(formatData.systemMessages).toBeNull();
   });
 
+  it.each([
+    ['', 'lookup'],
+    ['custom', 'custom'],
+  ])(
+    'should use the function call name when the output name is %j',
+    async (outputName, expectedName) => {
+      const ctx = ChatContext.empty();
+      ctx.addMessage({ role: 'user', content: 'Check status' });
+      ctx.insert([
+        new FunctionCall({ id: 'f1', callId: 'c1', name: 'lookup', args: '{}' }),
+        new FunctionCallOutput({ callId: 'c1', name: outputName, output: '42', isError: false }),
+      ]);
+
+      const [turns] = await toChatCtx(ctx, false);
+
+      expect(turns[1]).toMatchObject({ parts: [{ functionCall: { id: 'c1' } }] });
+      expect(turns[2]).toMatchObject({
+        parts: [{ functionResponse: { id: 'c1', name: expectedName } }],
+      });
+    },
+  );
+
   it('should handle multiple tool calls in one message', async () => {
     const ctx = ChatContext.empty();
 
