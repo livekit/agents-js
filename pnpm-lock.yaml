@@ -1628,9 +1628,15 @@ importers:
 
   plugins/vlmrun:
     dependencies:
-      openai:
-        specifier: ^6.8.1
-        version: 6.8.1(ws@8.21.3)(zod@4.3.6)
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.1
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@25.6.0)
+      ws:
+        specifier: 'catalog:'
+        version: 8.21.3
       zod:
         specifier: ^3.25.76 || ^4.1.8
         version: 4.3.6

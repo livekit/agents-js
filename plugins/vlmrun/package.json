@@ -45,7 +45,9 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "openai": "^6.8.1"
+    "@types/ws": "catalog:",
+    "sharp": "0.35.5",
+    "ws": "catalog:"
   },
   "peerDependencies": {
     "@livekit/agents": "workspace:*",

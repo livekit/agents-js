@@ -116,6 +116,15 @@ export type GroqChatModels =
 
 export type GroqAudioModels = 'whisper-large-v3' | 'whisper-large-v3-turbo';
 
+/** Chat models on the VLM Run gateway. @public */
+export type VLMRunChatModels =
+  | 'qwen/qwen3.8-27b'
+  | 'qwen/qwen4-35b-a3b'
+  | 'qwen/qwen3.5-0.8b'
+  | 'google/gemma4-26b-a4b-it'
+  | 'google/diffusiongemma-26b-a4b-it'
+  | 'thinkingmachines/inkling-2-mini';
+
 export type DeepSeekChatModels = 'deepseek-coder' | 'deepseek-chat';
 
 export type TogetherChatModels =
