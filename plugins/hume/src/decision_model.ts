@@ -19,7 +19,7 @@ const DEFAULT_DECISIONS_URL = 'https://api.cloud.hume.ai';
 const DECISIONS_PATH = '/v0/decisions/file';
 const API_AUTH_HEADER = 'X-Hume-Api-Key';
 const DEFAULT_HEADERS = {
-  'User-Agent': `livekit-agents-plugin-hume/${__PACKAGE_VERSION__} livekit-agents/${livekitVersion}`,
+  'user-agent': `livekit-agents-plugin-hume/${__PACKAGE_VERSION__} livekit-agents/${livekitVersion}`,
 };
 const MODEL_SAMPLE_RATE = 16_000;
 const MIN_AUDIO_DURATION_IN_S = 1;
