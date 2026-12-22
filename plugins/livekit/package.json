@@ -39,7 +39,7 @@
   "devDependencies": {
     "@livekit/agents": "workspace:*",
     "@microsoft/api-extractor": "^7.58.12",
-    "onnxruntime-common": "1.24.3",
+    "onnxruntime-common": "1.30.0",
     "tsup": "^8.3.5",
     "typescript": "^5.0.0"
   },
@@ -48,7 +48,7 @@
   },
   "dependencies": {
     "@huggingface/hub": "2.4.1",
-    "@huggingface/transformers": "4.2.0",
-    "onnxruntime-node": "1.24.3"
+    "@huggingface/transformers": "4.3.2",
+    "onnxruntime-node": "1.30.0"
   }
 }

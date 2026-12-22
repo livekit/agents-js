@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { JobAssignment, JobTermination, TrackSource } from '@livekit/protocol';
+import type {
+  JobAssignment,
+  JobTermination,
+  SensitivityClass,
+  TrackSource,
+} from '@livekit/protocol';
 import {
   type AvailabilityRequest,
   type JobJoinTiming,
@@ -200,6 +205,8 @@ export class WorkerPermissions {
   canUpdateMetadata: boolean;
   canPublishSources: TrackSource[];
   hidden: boolean;
+  /** Sensitivity classes of data packets the agent may receive. LiveKit Cloud only. */
+  canReceiveSensitiveData: SensitivityClass[];
 
   constructor(
     canPublish = true,
@@ -208,6 +215,7 @@ export class WorkerPermissions {
     canUpdateMetadata = true,
     canPublishSources: TrackSource[] = [],
     hidden = false,
+    canReceiveSensitiveData: SensitivityClass[] = [],
   ) {
     this.canPublish = canPublish;
     this.canSubscribe = canSubscribe;
@@ -215,6 +223,7 @@ export class WorkerPermissions {
     this.canUpdateMetadata = canUpdateMetadata;
     this.canPublishSources = canPublishSources;
     this.hidden = hidden;
+    this.canReceiveSensitiveData = canReceiveSensitiveData;
   }
 }
 
@@ -1002,6 +1011,7 @@ export class AgentServer {
               canSubscribe: this.#opts.permissions.canSubscribe,
               canPublishData: this.#opts.permissions.canPublishData,
               canUpdateMetadata: this.#opts.permissions.canUpdateMetadata,
+              canReceiveSensitiveData: this.#opts.permissions.canReceiveSensitiveData,
               hidden: this.#opts.permissions.hidden,
               agent: true,
             }),

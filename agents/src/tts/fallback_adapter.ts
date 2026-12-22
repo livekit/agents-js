@@ -415,6 +415,29 @@ class FallbackChunkedStream extends ChunkedStream {
 
   label: string = 'tts.FallbackChunkedStream';
 
+  // StreamAdapter synthesizes the next sentence while the caller is still reading the previous
+  // one. Until the caller first reads this stream, its audio waits here, so a failed attempt can
+  // still be replaced by the next instance without the caller hearing any of it.
+  private unread: SynthesizedAudio[] | undefined = [];
+
+  private forwardAudio(audio: SynthesizedAudio): void {
+    if (this.unread) this.unread.push(audio);
+    else this.queue.put(audio);
+  }
+
+  private releaseAudio(): void {
+    if (!this.unread) return;
+    if (!this.abortSignal.aborted && !this.queue.closed) {
+      for (const audio of this.unread) this.queue.put(audio);
+    }
+    this.unread = undefined;
+  }
+
+  override next(): Promise<IteratorResult<SynthesizedAudio>> {
+    this.releaseAudio();
+    return super.next();
+  }
+
   protected override get responseModel(): string {
     return this.servedTts?.model ?? this.adapter.model;
   }
@@ -489,19 +512,19 @@ class FallbackChunkedStream extends ChunkedStream {
             for (const frame of resampler.push(audio.frame)) {
               // A final input can still leave audio in the resampler. Only hold its last frame.
               if (pendingFinal) {
-                this.queue.put({ ...pendingFinal, final: false });
+                this.forwardAudio({ ...pendingFinal, final: false });
                 audioPushed = true;
                 pendingFinal = undefined;
               }
               if (audio.final) {
                 pendingFinal = { ...audio, frame };
               } else {
-                this.queue.put({ ...audio, frame });
+                this.forwardAudio({ ...audio, frame });
                 audioPushed = true;
               }
             }
           } else {
-            this.queue.put(audio);
+            this.forwardAudio(audio);
             audioPushed = true;
           }
           lastRequestId = audio.requestId;
@@ -516,11 +539,11 @@ class FallbackChunkedStream extends ChunkedStream {
         if (resampler && sawRawAudio) {
           const tail = resampler.flush();
           if (pendingFinal) {
-            this.queue.put({ ...pendingFinal, final: tail.length === 0 });
+            this.forwardAudio({ ...pendingFinal, final: tail.length === 0 });
             audioPushed = true;
           }
           for (const [index, frame] of tail.entries()) {
-            this.queue.put({
+            this.forwardAudio({
               requestId: lastRequestId || '',
               segmentId: lastSegmentId || '',
               frame,
@@ -538,7 +561,7 @@ class FallbackChunkedStream extends ChunkedStream {
           });
         }
 
-        // Audio already went out, so another instance would replay it: fail
+        // If the caller already read some audio, another instance would replay it: fail
         // without retrying instead, so the session learns speech was lost.
         if (stream.error) {
           providerError = stream.error;
@@ -548,13 +571,17 @@ class FallbackChunkedStream extends ChunkedStream {
           });
         }
 
+        this.releaseAudio();
         this._logger.debug({ tts: tts.label }, 'TTS synthesis succeeded');
         this.servedTts = tts;
         recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
         return;
       } catch (error) {
         if (this.abortSignal.aborted) return;
-        if (sawRawAudio) {
+        // audio the caller hasn't read yet can still be dropped and replaced
+        const unread = this.unread !== undefined;
+        if (this.unread) this.unread.length = 0;
+        if (sawRawAudio && !unread) {
           this._logger.error(
             { tts: tts.label, error: providerError ?? error },
             'TTS failed after audio pushed, cannot fallback mid-utterance',

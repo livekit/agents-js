@@ -13,6 +13,7 @@ import {
   type MigrateJobRequest,
   JobStatus as ProtoJobStatus,
   RegisterWorkerResponse,
+  SensitivityClass,
   ServerInfo,
   ServerMessage,
   type UpdateJobStatus,
@@ -30,7 +31,12 @@ import { JobProcExecutor } from './ipc/job_proc_executor.js';
 import { ProcPool } from './ipc/proc_pool.js';
 import { getWorkerToken } from './job_token.js';
 import { Future, rejectOnAbort } from './utils.js';
-import { AgentServer, MissingCredentialsError, ServerOptions } from './worker.js';
+import {
+  AgentServer,
+  MissingCredentialsError,
+  ServerOptions,
+  WorkerPermissions,
+} from './worker.js';
 
 vi.mock('./inference/_warmup.js', () => ({
   _getLocalInferenceModule: () => undefined,
@@ -85,6 +91,51 @@ describe('AgentServer connection failures', () => {
       await server.close();
       wss.close();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('AgentServer registration', () => {
+  it('sends the sensitive data permission', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(wss, 'listening');
+    const registered = new Future<WorkerMessage>();
+    wss.on('connection', (ws) => {
+      ws.on('message', (data: Buffer) => {
+        const msg = WorkerMessage.fromBinary(new Uint8Array(data));
+        if (msg.message.case === 'register') {
+          const res = new RegisterWorkerResponse({ workerId: 'AW_test' });
+          ws.send(new ServerMessage({ message: { case: 'register', value: res } }).toBinary());
+          registered.resolve(msg);
+        }
+      });
+    });
+
+    const permissions = new WorkerPermissions();
+    permissions.canReceiveSensitiveData = [SensitivityClass.SC_CALL_INPUT];
+    const server = new AgentServer(
+      new ServerOptions({
+        agent: 'test-agent.js',
+        wsURL: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+        apiKey: 'devkey',
+        apiSecret: 'devsecret',
+        numIdleProcesses: 0,
+        simulation: true,
+        permissions,
+      }),
+    );
+    const run = server.run().catch(() => undefined);
+    try {
+      const msg = await registered.await;
+      expect(msg.message.case).toBe('register');
+      if (msg.message.case !== 'register') return;
+      expect(msg.message.value.allowedPermissions?.canReceiveSensitiveData).toEqual([
+        SensitivityClass.SC_CALL_INPUT,
+      ]);
+    } finally {
+      await server.close();
+      await run;
+      wss.close();
     }
   });
 });
