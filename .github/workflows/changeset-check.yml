@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 LiveKit, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Fails a contributor PR that changes a versioned package without a
+# changeset, with a comment that links to a prefilled changeset file.
+# The `internal` label skips the check. On the release PR, it dry-runs
+# `pnpm publish` for each package the merge releases.
+name: Changeset check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0 # the dry run reads the tags
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      # `pnpm publish` resolves `workspace:*` from node_modules, so the
+      # dry run on a release PR needs the workspace links.
+      - if: startsWith(github.head_ref, 'release/')
+        run: pnpm install --frozen-lockfile
+      - uses: livekit/verwalter@6d65926aeb31648f9a6691dde8d437372e2738e4 # v0.33.0-rc.1
+        with:
+          command: check

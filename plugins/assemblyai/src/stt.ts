@@ -30,6 +30,7 @@ const U3_PRO_MODELS = [
   'u3-rt-pro-beta-1',
   'universal-3-5-pro',
   'universal-3-6-pro',
+  'assemblyai-stt-3-7-realtime-agent',
 ] as const;
 
 const U3_PRO_ONLY_PARAMS = [
@@ -106,7 +107,9 @@ function normalizeUpdateOptions(
   speechModel: STTModels,
 ): Partial<STTOptions> {
   const nextOpts = { ...opts };
-  if (nextOpts.speechModel === 'u3-pro') nextOpts.speechModel = 'universal-3-5-pro';
+  if (nextOpts.speechModel === 'u3-pro') {
+    nextOpts.speechModel = 'assemblyai-stt-3-7-realtime-agent';
+  }
   // UpdateConfiguration cannot change the model of an existing provider session.
   if (nextOpts.speechModel !== undefined && nextOpts.speechModel !== speechModel) {
     throw new Error('speechModel cannot be changed via updateOptions; create a new STT instead.');
@@ -254,7 +257,7 @@ const defaultSTTOptions: STTOptions = {
   sampleRate: 16000,
   bufferSizeMs: 50,
   encoding: 'pcm_s16le',
-  speechModel: 'universal-3-5-pro',
+  speechModel: 'assemblyai-stt-3-7-realtime-agent',
   baseUrl: 'wss://streaming.assemblyai.com',
 };
 
@@ -287,7 +290,8 @@ export class STT extends stt.STT {
     const supportsCarryover = isU3ProModel(rawModel) || rawModel === 'u3-pro';
     if (opts.agentContextCarryover && !supportsCarryover) {
       log().warn(
-        `agentContextCarryover is enabled but model '${rawModel}' does not support it; ignoring`,
+        { model: rawModel },
+        'agentContextCarryover is not supported by this model; ignoring',
       );
     }
     super({
@@ -300,8 +304,8 @@ export class STT extends stt.STT {
     });
 
     if (opts.speechModel === 'u3-pro') {
-      log().warn("'u3-pro' is deprecated, use 'universal-3-5-pro' instead.");
-      opts.speechModel = 'universal-3-5-pro';
+      log().warn("'u3-pro' is deprecated, use 'assemblyai-stt-3-7-realtime-agent' instead");
+      opts.speechModel = 'assemblyai-stt-3-7-realtime-agent';
     }
 
     const speechModel = opts.speechModel ?? defaultSTTOptions.speechModel;
@@ -478,16 +482,18 @@ export class SpeechStream extends stt.SpeechStream {
             throw e;
           }
 
-          const retryDelaySeconds = Math.min(retries * 5, 10);
+          const retryDelayMs = Math.min(retries * 5000, 10000);
           retries++;
 
           this.#logger.warn(
-            `failed to connect to AssemblyAI, retrying in ${retryDelaySeconds} seconds: ${e} (${retries}/${maxRetry})`,
+            { error: e, retryDelayMs, retryCount: retries, maxRetry },
+            'AssemblyAI STT connection failed; retrying',
           );
-          await delay(retryDelaySeconds * 1000);
+          await delay(retryDelayMs);
         } else {
-          this.#logger.warn(
-            `AssemblyAI disconnected, connection is closed: ${e} (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'AssemblyAI STT disconnected during shutdown',
           );
         }
       }
@@ -597,7 +603,7 @@ export class SpeechStream extends stt.SpeechStream {
       const closed = new Promise<void>((_, reject) => {
         ws.once('close', (code, reason) => {
           if (!closing) {
-            this.#logger.error(`WebSocket closed with code ${code}: ${reason}`);
+            this.#logger.error({ code, 'lk.pii.reason': reason.toString() }, 'WebSocket closed');
             reject(
               new APIConnectionError({
                 message: `AssemblyAI WebSocket closed unexpectedly with code ${code}`,
@@ -731,7 +737,8 @@ export class SpeechStream extends stt.SpeechStream {
       this.#sessionId = data.id ?? null;
       this.#expiresAt = data.expires_at ?? null;
       this.#logger.info(
-        `AssemblyAI session started id=${this.#sessionId} expires_at=${this.#expiresAt}`,
+        { sessionId: this.#sessionId, expiresAt: this.#expiresAt },
+        'AssemblyAI session started',
       );
       return;
     }
@@ -742,8 +749,15 @@ export class SpeechStream extends stt.SpeechStream {
     }
 
     if (messageType === 'Termination') {
+      const { audio_duration_seconds, session_duration_seconds } = data;
       this.#logger.debug(
-        `AssemblyAI session terminated audio_duration=${data.audio_duration_seconds}s session_duration=${data.session_duration_seconds}s`,
+        {
+          audioDurationMs:
+            audio_duration_seconds == null ? undefined : audio_duration_seconds * 1000,
+          sessionDurationMs:
+            session_duration_seconds == null ? undefined : session_duration_seconds * 1000,
+        },
+        'AssemblyAI session terminated',
       );
       return;
     }

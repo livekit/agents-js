@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { AudioFrame } from '@livekit/rtc-node';
+import { SpanStatusCode } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { describe, expect, it, vi } from 'vitest';
 import { APIConnectionError, APIStatusError, APITimeoutError } from '../_exceptions.js';
 import type { DecisionMetrics } from '../metrics/base.js';
+import { setTracerProvider, tracer } from '../telemetry/index.js';
 import type { APIConnectOptions } from '../types.js';
 import {
   AgentConfigUpdate,
@@ -12,12 +17,15 @@ import {
   ChatMessage,
   FunctionCall,
   FunctionCallOutput,
+  Instructions,
   createImageContent,
 } from './chat_context.js';
+import { DecisionModelFallbackAdapter } from './decision_fallback_adapter.js';
 import {
   Choice,
   ChoiceResult,
   type Decision,
+  type DecisionCapabilities,
   type DecisionKind,
   DecisionModel,
   DecisionResponse,
@@ -53,6 +61,7 @@ function validResults(): Record<string, DecisionResult> {
 class StaticModel extends DecisionModel {
   readonly outcomes: Array<DecisionResponse | Error>;
   readonly requests: Array<[string, Readonly<Record<string, Decision>>]> = [];
+  readonly requestHeaders: Readonly<Record<string, string>>[] = [];
 
   constructor(...outcomes: Array<DecisionResponse | Error>);
   constructor(outcomes: Array<DecisionResponse | Error>, kinds: DecisionKind[]);
@@ -61,7 +70,9 @@ class StaticModel extends DecisionModel {
     ...rest: Array<DecisionResponse | Error | DecisionKind[]>
   ) {
     const hasKinds = Array.isArray(rest.at(-1));
-    const kinds = hasKinds ? (rest.pop() as DecisionKind[]) : ['probability', 'choice', 'score'];
+    const kinds: DecisionKind[] = hasKinds
+      ? (rest.pop() as DecisionKind[])
+      : ['probability', 'choice', 'score'];
     super({ capabilities: { decisionKinds: kinds } });
     this.outcomes = Array.isArray(outcomesOrFirst)
       ? outcomesOrFirst
@@ -79,13 +90,16 @@ class StaticModel extends DecisionModel {
   protected async _evaluateImpl({
     input,
     decisions,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     this.requests.push([input, decisions]);
+    this.requestHeaders.push({ ...extraHeaders });
     const outcome = this.outcomes.shift();
     if (outcome instanceof Error) throw outcome;
     if (!outcome) throw new Error('no queued outcome');
@@ -116,19 +130,173 @@ async function evaluate(
   options: {
     input?: string | ChatContext;
     decisions?: Readonly<Record<string, Decision>>;
+    audio?: AudioFrame | readonly AudioFrame[] | null;
     connOptions?: APIConnectOptions;
     abortSignal?: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   } = {},
 ): Promise<DecisionResponse> {
   return model.evaluate({
     input: options.input ?? 'The caller asked for a table.',
     decisions: options.decisions ?? QUESTIONS,
+    audio: options.audio,
     connOptions: options.connOptions,
     abortSignal: options.abortSignal,
+    extraHeaders: options.extraHeaders,
   });
 }
 
 describe('DecisionModel', () => {
+  it('rejects invalid headers before a provider attempt', async () => {
+    const model = new StaticModel();
+    await expect(
+      evaluate(model, { extraHeaders: { 'invalid name': 'value' } }),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(model.requests).toHaveLength(0);
+  });
+
+  class AudioModel extends StaticModel {
+    readonly audioRequests: Array<[string, AudioFrame]> = [];
+
+    constructor(...outcomes: Array<DecisionResponse | Error>) {
+      super(...outcomes);
+      this.capabilities.inputModalities = ['text', 'audio'];
+    }
+
+    protected override async _evaluateImpl(
+      options: Parameters<StaticModel['_evaluateImpl']>[0] & { audio?: AudioFrame },
+    ): Promise<DecisionResponse> {
+      if (options.audio !== undefined) this.audioRequests.push([options.input, options.audio]);
+      return super._evaluateImpl(options);
+    }
+  }
+
+  const audioFrames = (count: number): AudioFrame[] =>
+    Array.from({ length: count }, () => new AudioFrame(new Int16Array(1_600), 16_000, 1, 1_600));
+
+  it('defaults to text for getter-backed capabilities', async () => {
+    class TextCapabilities implements DecisionCapabilities {
+      get decisionKinds(): DecisionKind[] {
+        return ['probability', 'choice', 'score'];
+      }
+    }
+
+    class GetterModel extends DecisionModel {
+      constructor() {
+        super({ capabilities: new TextCapabilities() });
+      }
+
+      protected override async _evaluateImpl(): Promise<DecisionResponse> {
+        return new DecisionResponse({ results: validResults() });
+      }
+    }
+
+    const model = new GetterModel();
+    const response = await evaluate(model);
+    expect(Object.keys(response.results)).toEqual(Object.keys(QUESTIONS));
+    await expect(evaluate(model, { audio: audioFrames(1) })).rejects.toThrow(
+      'does not support audio',
+    );
+  });
+
+  it('requires audio for an audio-only model', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    model.capabilities.inputModalities = ['audio'];
+    await expect(model.evaluate({ decisions: QUESTIONS })).rejects.toThrow('requires audio');
+    expect(model.requests).toEqual([]);
+  });
+
+  it('rejects audio before a provider request when unsupported', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    await expect(evaluate(model, { audio: audioFrames(1) })).rejects.toThrow(
+      'does not support audio',
+    );
+    expect(model.requests).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'combines audio and passes it to the provider (frozen %s)',
+    async (frozen) => {
+      const model = new AudioModel(new DecisionResponse({ results: validResults() }));
+      const frames = audioFrames(3);
+      frames.forEach((frame, index) => {
+        frame.data.fill(index + 1);
+        frame.userdata.index = index;
+      });
+      frames[0]!.userdata.recording = 'support-call';
+      await evaluate(model, {
+        input: 'A support call.',
+        audio: frozen ? Object.freeze(frames) : frames,
+      });
+      const [input, audio] = model.audioRequests[0]!;
+      expect(input).toBe('A support call.');
+      expect(audio.samplesPerChannel).toBe(4_800);
+      expect(audio.data).toEqual(
+        new Int16Array([...frames[0]!.data, ...frames[1]!.data, ...frames[2]!.data]),
+      );
+      expect(audio.userdata).toEqual({ index: 2, recording: 'support-call' });
+    },
+  );
+
+  it('does not pass audio to an audio-capable model for a text request', async () => {
+    const model = new AudioModel(new DecisionResponse({ results: validResults() }));
+    await evaluate(model);
+    expect(model.audioRequests).toEqual([]);
+  });
+
+  it('passes a single audio frame through regardless of its prototype', async () => {
+    const model = new AudioModel(new DecisionResponse({ results: validResults() }));
+    const frame = AudioFrame.create(16_000, 1, 16_000);
+    const foreignPrototype = Object.create(
+      null,
+      Object.getOwnPropertyDescriptors(AudioFrame.prototype),
+    );
+    Object.setPrototypeOf(frame, foreignPrototype);
+    expect(frame).not.toBeInstanceOf(AudioFrame);
+
+    await evaluate(model, { audio: frame });
+    expect(model.audioRequests[0]?.[1]).toBe(frame);
+  });
+
+  it('keeps text-only overrides compatible', async () => {
+    class LegacyTextModel extends StaticModel {
+      override readonly capabilities: DecisionCapabilities = {
+        decisionKinds: ['probability', 'choice', 'score'],
+      };
+
+      protected override _evaluateImpl(options: {
+        input: string;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+      }): Promise<DecisionResponse> {
+        return super._evaluateImpl({ ...options, extraHeaders: {} });
+      }
+    }
+    const response = await evaluate(
+      new LegacyTextModel(new DecisionResponse({ results: validResults() })),
+    );
+    expect(Object.keys(response.results)).toEqual(Object.keys(QUESTIONS));
+  });
+
+  it('rejects an empty audio list', async () => {
+    const model = new AudioModel();
+    await expect(evaluate(model, { audio: [] })).rejects.toThrow('buffer is empty');
+  });
+
+  it('rejects mixed sample rates before calling the provider', async () => {
+    const model = new AudioModel();
+    const audio = [AudioFrame.create(16_000, 1, 1_600), AudioFrame.create(48_000, 1, 4_800)];
+    await expect(evaluate(model, { audio })).rejects.toThrow('sample rate mismatch');
+    expect(model.requests).toEqual([]);
+  });
+
+  it('requires input without audio', async () => {
+    const model = new StaticModel(new DecisionResponse({ results: validResults() }));
+    await expect(model.evaluate({ decisions: QUESTIONS })).rejects.toThrow('input is required');
+    expect(model.requests).toEqual([]);
+  });
+
   it('reports results, usage, and identity once', async () => {
     const model = new StaticModel(
       new DecisionResponse({
@@ -146,7 +314,7 @@ describe('DecisionModel', () => {
     expect(Object.keys(response.results)).toEqual(Object.keys(QUESTIONS));
     expect(response.errors).toEqual({});
     expect([response.model, response.provider]).toEqual(['resolved-model', 'test-provider']);
-    const [[, definitions]] = model.requests;
+    const [, definitions] = model.requests[0]!;
     expect(definitions).toEqual(QUESTIONS);
     const [metrics] = collected;
     expect(metrics?.type).toBe('decision_metrics');
@@ -166,7 +334,7 @@ describe('DecisionModel', () => {
   it('copies definitions before passing them to the provider', async () => {
     const model = new StaticModel(new DecisionResponse({ results: validResults() }));
     await evaluate(model);
-    const [[, definitions]] = model.requests;
+    const [, definitions] = model.requests[0]!;
     expect(definitions).not.toBe(QUESTIONS);
     expect((definitions?.intent as Choice).options).not.toBe((QUESTIONS.intent as Choice).options);
   });
@@ -270,9 +438,14 @@ describe('DecisionModel', () => {
       new APIStatusError({ message: 'unavailable', options: { statusCode: 503 } }),
       new DecisionResponse({ results: validResults() }),
     );
-    const response = await evaluate(model, {
+    const extraHeaders = { 'x-trace-id': 'first' };
+    const pending = evaluate(model, {
       connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 },
+      extraHeaders,
     });
+    extraHeaders['x-trace-id'] = 'later';
+    const response = await pending;
+    expect(model.requestHeaders).toEqual([{ 'x-trace-id': 'first' }, { 'x-trace-id': 'first' }]);
     expect(model.requests).toHaveLength(2);
     expect(response.errors).toEqual({});
   });
@@ -529,5 +702,595 @@ describe('formatTranscript', () => {
         '[agent handoff: booking -> receptionist]\n' +
         'assistant: I can offer seven. [interrupted]',
     );
+  });
+
+  it('omits instructions embedded in user and assistant messages', () => {
+    const chatCtx = new ChatContext([
+      new ChatMessage({
+        role: 'user',
+        content: [new Instructions({ audio: 'Speak slowly.' }), 'Book a table.'],
+      }),
+      new ChatMessage({ role: 'user', content: [new Instructions({ audio: 'Hidden.' })] }),
+      new ChatMessage({
+        role: 'assistant',
+        content: ['<expr value="warm"/>I can', new Instructions({ audio: 'Upsell.' }), 'offer it.'],
+      }),
+    ]);
+
+    expect(formatTranscript(chatCtx)).toBe('user: Book a table.\nassistant: I can\noffer it.');
+    expect(formatTranscript(chatCtx, { includeContextEvents: true })).toBe(
+      'user: Book a table.\nassistant: I can\noffer it.',
+    );
+  });
+});
+
+const CHECK: Record<string, Decision> = { check: new Probability('True?') };
+
+class SwitchModel extends DecisionModel {
+  readonly requests: Array<[string, Readonly<Record<string, Decision>>]> = [];
+  readonly requestHeaders: Readonly<Record<string, string>>[] = [];
+
+  constructor(
+    readonly name: string,
+    public failure?: Error | 'hang',
+    kinds: DecisionKind[] = ['probability', 'choice', 'score'],
+  ) {
+    super({ capabilities: { decisionKinds: kinds } });
+  }
+
+  override get model(): string {
+    return this.name;
+  }
+
+  override get provider(): string {
+    return 'test-provider';
+  }
+
+  protected override async _evaluateImpl({
+    input,
+    decisions,
+    abortSignal,
+    extraHeaders,
+  }: {
+    input: string;
+    decisions: Readonly<Record<string, Decision>>;
+    connOptions: APIConnectOptions;
+    abortSignal: AbortSignal;
+    extraHeaders: Readonly<Record<string, string>>;
+  }): Promise<DecisionResponse> {
+    this.requests.push([input, decisions]);
+    this.requestHeaders.push({ ...extraHeaders });
+    if (this.failure === 'hang') {
+      return new Promise((_, reject) => {
+        abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true });
+      });
+    }
+    if (this.failure) throw this.failure;
+    return new DecisionResponse({
+      results: Object.fromEntries(
+        Object.keys(decisions).map((name) => [name, new ProbabilityResult({ value: 0.9 })]),
+      ),
+    });
+  }
+}
+
+function fallback(
+  models: DecisionModel[],
+  options: Omit<ConstructorParameters<typeof DecisionModelFallbackAdapter>[0], 'models'> = {},
+): [DecisionModelFallbackAdapter, Array<[string, boolean]>] {
+  const adapter = new DecisionModelFallbackAdapter({ models, ...options });
+  const events: Array<[string, boolean]> = [];
+  adapter.on('decision_availability_changed', (event) => {
+    events.push([event.model.model, event.available]);
+  });
+  return [adapter, events];
+}
+
+describe('DecisionModelFallbackAdapter', () => {
+  it('keeps providers available when caller headers are invalid', async () => {
+    const primary = new SwitchModel('primary');
+    const backup = new SwitchModel('backup');
+    const [adapter, events] = fallback([primary, backup]);
+
+    try {
+      await expect(
+        evaluate(adapter, { decisions: CHECK, extraHeaders: { 'invalid name': 'value' } }),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(events).toEqual([]);
+      expect(primary.requests).toHaveLength(0);
+      expect(backup.requests).toHaveLength(0);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('uses the original headers for fallback and recovery', async () => {
+    const primary = new SwitchModel('primary', new APIConnectionError({ message: 'down' }));
+    const backup = new SwitchModel('backup');
+    const [adapter] = fallback([primary, backup]);
+    const extraHeaders = { 'x-trace-id': 'first' };
+    adapter.once('decision_availability_changed', () => {
+      extraHeaders['x-trace-id'] = 'later';
+    });
+
+    try {
+      expect((await evaluate(adapter, { decisions: CHECK, extraHeaders })).model).toBe('backup');
+      expect(backup.requestHeaders).toEqual([{ 'x-trace-id': 'first' }]);
+      expect(primary.requestHeaders).toEqual([
+        { 'x-trace-id': 'first' },
+        { 'x-trace-id': 'first' },
+      ]);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it.each([
+    { seconds: 60, maxRetryPerModel: 0 },
+    { seconds: 61, maxRetryPerModel: 1 },
+  ])(
+    'uses the backup until a $seconds-second provider retry hint expires',
+    async ({ seconds, maxRetryPerModel }) => {
+      const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+      const primary = new SwitchModel(
+        'primary',
+        new APIStatusError({ options: { statusCode: 429, retryAfter: String(seconds) } }),
+      );
+      const [adapter, events] = fallback([primary, new SwitchModel('secondary')], {
+        maxRetryPerModel,
+      });
+
+      try {
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        expect(primary.requests).toHaveLength(1);
+
+        primary.failure = undefined;
+        now.mockReturnValue(seconds * 1000 - 1);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        expect(primary.requests).toHaveLength(1);
+
+        now.mockReturnValue(seconds * 1000);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+        await vi.waitFor(() =>
+          expect(events).toEqual([
+            ['primary', false],
+            ['primary', true],
+          ]),
+        );
+        expect(primary.requests).toHaveLength(2);
+        expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
+      } finally {
+        await adapter.aclose();
+        now.mockRestore();
+      }
+    },
+  );
+
+  it('keeps waiting for a long retry hint when every model is unavailable', async () => {
+    const primary = new SwitchModel(
+      'primary',
+      new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } }),
+    );
+    const [adapter] = fallback([primary]);
+    try {
+      await expect(evaluate(adapter, { decisions: CHECK })).rejects.toThrow(
+        'all decision models failed',
+      );
+      await expect(evaluate(adapter, { decisions: CHECK })).rejects.toThrow(
+        'all decision models failed',
+      );
+      expect(primary.requests).toHaveLength(1);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('skips a retry that was already waiting when the model gets a long hint', async () => {
+    vi.useFakeTimers();
+    const primary = new SwitchModel(
+      'primary',
+      new APIStatusError({ options: { statusCode: 429, retryAfter: '2' } }),
+    );
+    const [adapter] = fallback([primary, new SwitchModel('secondary')], { maxRetryPerModel: 1 });
+    try {
+      const waiting = evaluate(adapter, { decisions: CHECK });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(primary.requests).toHaveLength(1);
+
+      primary.failure = new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } });
+      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+
+      primary.failure = undefined;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await waiting).model).toBe('secondary');
+      expect(primary.requests).toHaveLength(2);
+    } finally {
+      await adapter.aclose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns an in-flight success without announcing recovery during cooldown', async () => {
+    const primary = new SwitchModel('primary');
+    const pending = Promise.withResolvers<DecisionResponse>();
+    vi.spyOn(primary, 'evaluate')
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(
+        new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } }),
+      );
+    const [adapter, events] = fallback([primary, new SwitchModel('secondary')]);
+
+    try {
+      const inFlight = evaluate(adapter, { decisions: CHECK });
+      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+
+      const response = new DecisionResponse({
+        model: 'primary',
+        results: { check: new ProbabilityResult({ value: 0.9 }) },
+      });
+      pending.resolve(response);
+      expect(await inFlight).toBe(response);
+      expect(events).toEqual([['primary', false]]);
+      expect(adapter.model).toBe('secondary');
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('uses the next eligible model for metadata when all are unavailable', async () => {
+    const primary = new SwitchModel(
+      'primary',
+      new APIStatusError({ options: { statusCode: 429, retryAfter: '61' } }),
+    );
+    const secondary = new SwitchModel('secondary', new APIConnectionError({ message: 'down' }));
+    const [adapter] = fallback([primary, secondary]);
+
+    try {
+      await expect(evaluate(adapter, { decisions: CHECK })).rejects.toThrow(
+        'all decision models failed',
+      );
+      expect((await evaluate(adapter, { decisions: {} })).model).toBe('secondary');
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('checks recovery after a zero hint and respects the positive hint it receives', async () => {
+    const primary = new SwitchModel('primary');
+    const requests = vi
+      .spyOn(primary, 'evaluate')
+      .mockRejectedValueOnce(new APIStatusError({ options: { statusCode: 429, retryAfter: '0' } }))
+      .mockRejectedValueOnce(new APIStatusError({ options: { statusCode: 429, retryAfter: '2' } }));
+    const [adapter] = fallback([primary, new SwitchModel('secondary')]);
+
+    try {
+      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+      expect(requests).toHaveBeenCalledTimes(2);
+      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+      expect(requests).toHaveBeenCalledTimes(2);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('skips a failed model until it answers again', async () => {
+    const primary = new SwitchModel('primary', new APIConnectionError({ message: 'down' }));
+    const [adapter, events] = fallback([primary, new SwitchModel('secondary')], {
+      retryIntervalMs: 1,
+    });
+
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    expect(events).toEqual([['primary', false]]);
+    expect(adapter.model).toBe('secondary');
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    primary.failure = undefined;
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual([
+      ['primary', false],
+      ['primary', true],
+    ]);
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
+    await adapter.aclose();
+  });
+
+  it('checks recovery again after a model throws synchronously', async () => {
+    const primary = new SwitchModel('primary');
+    const evaluatePrimary = primary.evaluate.bind(primary);
+    const down = new APIConnectionError({ message: 'down' });
+    const requests = vi
+      .spyOn(primary, 'evaluate')
+      .mockImplementationOnce(() => {
+        throw down;
+      })
+      .mockImplementationOnce(() => {
+        throw down;
+      })
+      .mockImplementation(evaluatePrimary);
+    const [adapter, events] = fallback([primary, new SwitchModel('secondary')]);
+
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([['primary', false]]);
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        ['primary', false],
+        ['primary', true],
+      ]),
+    );
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
+    await adapter.aclose();
+  });
+
+  it.each([
+    new APIStatusError({ message: 'unauthorized', options: { statusCode: 401 } }),
+    new Error('boom'),
+  ])('moves on after any request failure', async (failure) => {
+    const [adapter, events] = fallback([
+      new SwitchModel('primary', failure),
+      new SwitchModel('secondary'),
+    ]);
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    expect(events).toEqual([['primary', false]]);
+    await adapter.aclose();
+  });
+
+  it('continues notifying listeners and trying models after a listener throws', async () => {
+    const primary = new SwitchModel('primary', new Error('primary failed'));
+    const backup = new SwitchModel('backup', new Error('backup failed'));
+    const adapter = new DecisionModelFallbackAdapter({
+      models: [primary, backup, new SwitchModel('healthy')],
+    });
+    const failedOnce = vi.fn(() => {
+      throw new Error('availability listener failed');
+    });
+    const observed = vi.fn();
+    adapter.once('decision_availability_changed', failedOnce);
+    adapter.on('decision_availability_changed', observed);
+
+    try {
+      expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('healthy');
+      expect(failedOnce).toHaveBeenCalledTimes(1);
+      expect(observed.mock.calls).toEqual([
+        [{ model: primary, available: false }],
+        [{ model: backup, available: false }],
+      ]);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('propagates TypeError from an availability listener before trying the backup', async () => {
+    const backup = new SwitchModel('backup');
+    const [adapter] = fallback([new SwitchModel('primary', new Error('down')), backup]);
+    const error = new TypeError('invalid availability listener');
+    adapter.on('decision_availability_changed', () => {
+      throw error;
+    });
+
+    try {
+      await expect(evaluate(adapter, { decisions: CHECK })).rejects.toBe(error);
+      expect(backup.requests).toEqual([]);
+    } finally {
+      await adapter.aclose();
+    }
+  });
+
+  it('records total failure on the adapter span and leaves cancellation unset', async () => {
+    const originalProvider = tracer.getProvider();
+    const exporter = new InMemorySpanExporter();
+    const provider = new NodeTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    setTracerProvider(provider, { allowPii: true });
+    const [adapter] = fallback([new SwitchModel('primary', new Error('down'))]);
+    try {
+      await expect(evaluate(adapter, { decisions: CHECK })).rejects.toBeInstanceOf(
+        APIConnectionError,
+      );
+      const abortSignal = AbortSignal.abort(new Error('caller cancelled'));
+      await expect(evaluate(adapter, { decisions: CHECK, abortSignal })).rejects.toBe(
+        abortSignal.reason,
+      );
+      const spans = exporter
+        .getFinishedSpans()
+        .filter((span) => span.name === 'decision_fallback_adapter');
+      expect(spans.map((span) => span.status.code)).toEqual([
+        SpanStatusCode.ERROR,
+        SpanStatusCode.UNSET,
+      ]);
+      expect(spans[0]?.events.map((event) => event.name)).toContain('exception');
+      expect(spans[1]?.events).toEqual([]);
+    } finally {
+      await adapter.aclose();
+      setTracerProvider(originalProvider);
+      await provider.shutdown();
+    }
+  });
+
+  it.each([
+    [1000, {}],
+    [50, { attemptTimeoutMs: 50 }],
+  ] as const)('applies its own %i ms timeout to each model', async (expectedTimeout, options) => {
+    const [adapter] = fallback(
+      [new SwitchModel('primary', 'hang'), new SwitchModel('secondary')],
+      options,
+    );
+    const started = performance.now();
+    const response = await evaluate(adapter, {
+      decisions: CHECK,
+      connOptions: { maxRetry: 3, retryIntervalMs: 0, timeoutMs: 10_000 },
+    });
+    expect(response.model).toBe('secondary');
+    expect(performance.now() - started).toBeGreaterThanOrEqual(expectedTimeout - 10);
+    await adapter.aclose();
+  });
+
+  it('does not mark a model unavailable when the caller deadline wins', async () => {
+    const secondary = new SwitchModel('secondary');
+    const [adapter, events] = fallback([new SwitchModel('primary', 'hang'), secondary], {
+      attemptTimeoutMs: 1000,
+    });
+    const controller = new AbortController();
+    const reason = new Error('caller deadline');
+    setTimeout(() => controller.abort(reason), 20);
+    await expect(
+      evaluate(adapter, { decisions: CHECK, abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(events).toEqual([]);
+    expect(secondary.requests).toEqual([]);
+  });
+
+  it('starts no background check after close', async () => {
+    const primary = new SwitchModel('primary', 'hang');
+    const [adapter] = fallback([primary, new SwitchModel('secondary')], {
+      attemptTimeoutMs: 50,
+    });
+    const request = evaluate(adapter, { decisions: CHECK });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await adapter.aclose();
+    expect((await request).model).toBe('secondary');
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(primary.requests).toHaveLength(1);
+  });
+
+  it('cancels an in-flight recovery check on close', async () => {
+    const primary = new SwitchModel('primary', 'hang');
+    const requests = vi
+      .spyOn(primary, 'evaluate')
+      .mockRejectedValueOnce(new APIConnectionError({ message: 'down' }));
+    const [adapter, events] = fallback([primary, new SwitchModel('secondary')]);
+
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    expect(requests).toHaveBeenCalledTimes(2);
+    const recoverySignal = requests.mock.calls[1]?.[0].abortSignal;
+    expect(recoverySignal?.aborted).toBe(false);
+
+    await adapter.aclose();
+    expect(recoverySignal?.aborted).toBe(true);
+    expect(events).toEqual([['primary', false]]);
+  });
+
+  it('retries every model once all are unavailable', async () => {
+    const down = new APIConnectionError({ message: 'down' });
+    const secondary = new SwitchModel('secondary', down);
+    const [adapter, events] = fallback([new SwitchModel('primary', down), secondary]);
+
+    await expect(evaluate(adapter, { decisions: CHECK })).rejects.toThrow(/primary.*secondary/);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    secondary.failure = undefined;
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('secondary');
+    expect(events).toEqual([
+      ['primary', false],
+      ['secondary', false],
+      ['secondary', true],
+    ]);
+    await adapter.aclose();
+  });
+
+  it('returns partial errors from the answering model', async () => {
+    const results = validResults();
+    delete results.intent;
+    const secondary = new SwitchModel('secondary');
+    const [adapter, events] = fallback([
+      new StaticModel(new DecisionResponse({ results, errors: { intent: 'declined' } })),
+      secondary,
+    ]);
+    const response = await evaluate(adapter);
+    expect(response.errors).toEqual({ intent: 'declined' });
+    expect(secondary.requests).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('reports usage once per request', async () => {
+    const [adapter] = fallback([new SwitchModel('primary'), new SwitchModel('secondary')]);
+    const collected: DecisionMetrics[] = [];
+    adapter.on('metrics_collected', (metrics) => collected.push(metrics));
+    await evaluate(adapter, { decisions: CHECK });
+    expect(collected).toHaveLength(1);
+    expect(collected[0]?.metadata?.modelName).toBe('primary');
+  });
+
+  it('forwards metrics once per model instance and unsubscribes on close', async () => {
+    const primary = new SwitchModel('primary');
+    const [adapter] = fallback([primary, primary]);
+    const collected = vi.fn();
+    adapter.on('metrics_collected', collected);
+
+    await evaluate(adapter, { decisions: CHECK });
+    expect(collected).toHaveBeenCalledTimes(1);
+
+    await adapter.aclose();
+    await evaluate(primary, { decisions: CHECK });
+    expect(collected).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the configured model order when callers mutate the input array', async () => {
+    const primary = new SwitchModel('primary');
+    const secondary = new SwitchModel('secondary');
+    const models = [primary, secondary];
+    const [adapter] = fallback(models);
+    models.reverse();
+
+    expect(adapter.models).toEqual([primary, secondary]);
+    expect(() => Array.prototype.pop.call(adapter.models)).toThrow(TypeError);
+    expect(Reflect.set(adapter, 'models', [secondary])).toBe(false);
+    expect((await evaluate(adapter, { decisions: CHECK })).model).toBe('primary');
+    expect(primary.listenerCount('metrics_collected')).toBe(1);
+    await adapter.aclose();
+    expect(primary.listenerCount('metrics_collected')).toBe(0);
+  });
+
+  it('does not bring a model back for an empty batch', async () => {
+    const primary = new SwitchModel('primary', new APIConnectionError({ message: 'down' }));
+    const [adapter, events] = fallback([primary, new SwitchModel('secondary')]);
+    await evaluate(adapter, { decisions: CHECK });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const response = await evaluate(adapter, { decisions: {} });
+    expect(response).toBeInstanceOf(DecisionResponse);
+    expect(response).toMatchObject({ results: {}, errors: {}, model: 'secondary' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual([['primary', false]]);
+    await adapter.aclose();
+  });
+
+  it('supports only the kinds every model supports', async () => {
+    const primary = new SwitchModel('primary', undefined, ['probability', 'choice']);
+    const [adapter, events] = fallback([
+      primary,
+      new SwitchModel('secondary', undefined, ['score', 'probability']),
+    ]);
+    expect(adapter.capabilities.decisionKinds).toEqual(['probability']);
+    await expect(evaluate(adapter, { decisions: { intent: QUESTIONS.intent! } })).rejects.toThrow(
+      'does not support "choice"',
+    );
+    expect(primary.requests).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('requires models with a shared kind', () => {
+    expect(() => new DecisionModelFallbackAdapter({ models: [] })).toThrow(
+      'at least one decision model',
+    );
+    expect(
+      () =>
+        new DecisionModelFallbackAdapter({
+          models: [
+            new SwitchModel('a', undefined, ['choice']),
+            new SwitchModel('b', undefined, ['score']),
+          ],
+        }),
+    ).toThrow('share no decision kind');
+
+    const audioOnly = new SwitchModel('audio', undefined, ['choice']);
+    audioOnly.capabilities.inputModalities = ['audio'];
+    expect(
+      () =>
+        new DecisionModelFallbackAdapter({
+          models: [new SwitchModel('text', undefined, ['choice']), audioOnly],
+        }),
+    ).toThrow('take text input');
   });
 });

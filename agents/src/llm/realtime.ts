@@ -192,11 +192,14 @@ export abstract class RealtimeSession extends EventEmitter {
   abstract pushAudio(frame: AudioFrame): void;
 
   /**
+   * `toolChoice` and `tools` apply only to this response. Models without
+   * {@link RealtimeCapabilities.perResponseToolChoice} ignore them.
+   *
    * @throws RealtimeError on Timeout
    */
   abstract generateReply(
     instructions?: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; toolChoice?: ToolChoice; tools?: ToolContext },
   ): Promise<GenerationCreatedEvent>;
 
   /**
@@ -224,6 +227,14 @@ export abstract class RealtimeSession extends EventEmitter {
     audioTranscript?: string;
   }): Promise<void>;
 
+  /**
+   * Capabilities of the model serving this session. A fallback session reports its active model,
+   * so per-turn decisions should read this rather than `realtimeModel.capabilities`.
+   */
+  get capabilities(): RealtimeCapabilities {
+    return this.realtimeModel.capabilities;
+  }
+
   async _updateSession(
     instructions?: string,
     chatCtx?: ChatContext,
@@ -233,21 +244,21 @@ export abstract class RealtimeSession extends EventEmitter {
       try {
         await this.updateInstructions(instructions);
       } catch (error) {
-        this.logger.error(error, 'failed to update the instructions');
+        this.logger.error({ error }, 'failed to update the instructions');
       }
     }
     if (chatCtx !== undefined) {
       try {
         await this.updateChatCtx(chatCtx);
       } catch (error) {
-        this.logger.error(error, 'failed to update the chat context');
+        this.logger.error({ error }, 'failed to update the chat context');
       }
     }
     if (tools !== undefined) {
       try {
         await this.updateTools(tools);
       } catch (error) {
-        this.logger.error(error, 'failed to update the tools');
+        this.logger.error({ error }, 'failed to update the tools');
       }
     }
   }

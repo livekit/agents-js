@@ -5,6 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { log } from '../log.js';
 import {
   AgentHandoffItem,
   ChatContext,
@@ -13,7 +14,7 @@ import {
   FunctionCallOutput,
   type ImageContent,
 } from './chat_context.js';
-import { ToolContext, tool } from './tool_context.js';
+import { ToolContext, ToolResult, tool } from './tool_context.js';
 import {
   ThinkingTokenFilter,
   _computeLCS,
@@ -562,6 +563,32 @@ describe('executeToolCall', () => {
     expect(result.isError).toBe(false);
     expect(JSON.parse(result.output)).toEqual({ default: 'eco', retries: 2 });
   });
+
+  describe.each([true, false])('with a ToolResult (replyRequired: %s)', (replyRequired) => {
+    it.each([
+      { output: 'ok', expected: '"ok"' },
+      { output: { sent: '1' }, expected: '{"sent":"1"}' },
+      { output: undefined, expected: '' },
+    ])('keeps the output $expected and replyRequired', async ({ output, expected }) => {
+      const sendDtmf = tool({
+        name: 'send_dtmf',
+        description: 'Send DTMF events.',
+        execute: async () => new ToolResult(output, { replyRequired }),
+      });
+
+      const result = await executeToolCall(
+        FunctionCall.create({ callId: 'dtmf-1', name: 'send_dtmf', args: '{}' }),
+        new ToolContext([sendDtmf]),
+      );
+
+      expect(result).toMatchObject({
+        callId: 'dtmf-1',
+        output: expected,
+        isError: false,
+        replyRequired,
+      });
+    });
+  });
 });
 
 describe('computeChatCtxDiff', () => {
@@ -1048,10 +1075,10 @@ describe('validateChatContextStructure', () => {
 });
 
 describe('serializeImage', () => {
-  let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warnSpy = vi.spyOn(log(), 'warn').mockImplementation(() => {});
     vi.clearAllMocks();
   });
 
@@ -1123,8 +1150,9 @@ describe('serializeImage', () => {
 
       const result = await serializeImage(imageContent);
 
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        "Provided mimeType 'image/png' does not match data URL mime type 'image/jpeg'. Using provided mimeType.",
+      expect(warnSpy).toHaveBeenCalledWith(
+        { expectedMimeType: 'image/png', 'lk.pii.actual_mime_type': 'image/jpeg' },
+        'image data URL MIME type differs from mimeType; using mimeType',
       );
       expect(result).toEqual({
         base64Data: '/9j/4AAQSkZJRg==',

@@ -69,7 +69,7 @@ describe('Deepgram STTv2 language hints', () => {
     expect(stream._liveConfig()).not.toHaveProperty('language_hint');
     expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
       { model: 'flux-general-en' },
-      'Ignoring `languageHint`: it is only supported by `flux-general-multi`',
+      'ignoring `languageHint`: it is only supported by `flux-general-multi`',
     );
     stream.close();
   });
@@ -108,7 +108,7 @@ describe('Deepgram STTv2 language hints', () => {
     expect(stream._liveConfig()).not.toHaveProperty('language_hint');
     expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
       { model: 'flux-general-en' },
-      'Ignoring `languageHint`: it is only supported by `flux-general-multi`',
+      'ignoring `languageHint`: it is only supported by `flux-general-multi`',
     );
     stream.close();
   });
@@ -123,7 +123,7 @@ describe('Deepgram STTv2 language hints', () => {
     expect(stream._liveConfig()).not.toHaveProperty('language_hint');
     expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
       { model: 'flux-general-en' },
-      'Ignoring `languageHint`: it is only supported by `flux-general-multi`',
+      'ignoring `languageHint`: it is only supported by `flux-general-multi`',
     );
     stream.close();
   });
@@ -172,7 +172,7 @@ describe('Deepgram STTv2 language hints', () => {
 
     expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
       { model: 'flux-general-en' },
-      'Ignoring `languageHint`: it is only supported by `flux-general-multi`',
+      'ignoring `languageHint`: it is only supported by `flux-general-multi`',
     );
 
     stream.close();

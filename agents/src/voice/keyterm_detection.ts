@@ -141,7 +141,7 @@ function resolveDetectionLLM(configured?: LLM | string): LLM | undefined {
     return InferenceLLM.fromModelString(model);
   } catch {
     // never let detection setup break the session
-    log().warn(`keyterm detection: could not create detection LLM ${model}; skipping`);
+    log().warn({ model }, 'failed to create the keyterm detection LLM; skipping detection');
     return undefined;
   }
 }
@@ -469,12 +469,13 @@ export class KeytermDetector extends (EventEmitter as new () => TypedEmitter<Key
       this.stt._updateSessionKeyterms(newKeyterms);
       const beforeSet = new Set(before);
       const newSet = new Set(newKeyterms);
-      this.#logger
-        .child({
-          added: newKeyterms.filter((t) => !beforeSet.has(t)),
-          removed: before.filter((t) => !newSet.has(t)),
-        })
-        .debug('keyterms changed');
+      this.#logger.debug(
+        {
+          [traceTypes.ATTR_KEYTERMS_ADDED]: newKeyterms.filter((t) => !beforeSet.has(t)).length,
+          [traceTypes.ATTR_KEYTERMS_REMOVED]: before.filter((t) => !newSet.has(t)).length,
+        },
+        'keyterms changed',
+      );
     }
   }
 
@@ -584,7 +585,7 @@ export async function detectKeyterms(
   }
   if (raced === timedOut) {
     stream.close();
-    log().warn(`keyterm detection: pass timed out after ${timeout}ms; skipping`);
+    log().warn({ timeoutMs: timeout }, 'keyterm detection timed out; skipping this pass');
     return [[], [], []];
   }
   const result = parseToolCall(raced.toolCalls);
@@ -658,7 +659,8 @@ export function parseToolCall(toolCalls: FunctionCall[]): [string[], string[], s
   let data: Record<string, unknown>;
   try {
     data = JSON.parse(fnc.args);
-  } catch {
+  } catch (error) {
+    log().debug({ error }, 'failed to parse keyterm detection tool arguments');
     return [[], [], []];
   }
 
