@@ -1,0 +1,29 @@
+agents/src/tts/fallback_adapter.ts
+  s_086fcd511c2866::t_75c3a2f1fdca73 19,466,490-501,517-522,527
+agents/src/tts/stream_adapter.test.ts
+  s_27855970bfc949::t_de536e8c1d0305 11,22,27,31,36,46-50,67,69-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a9a652540cfa6755de679523247dc479c65a789f",
+  "prompts": {},
+  "sessions": {
+    "s_086fcd511c2866": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29f6f-8fa4-7390-b96c-767ece4d395a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    },
+    "s_27855970bfc949": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ea7-e943-7b11-8165-0cd72cc58691",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
