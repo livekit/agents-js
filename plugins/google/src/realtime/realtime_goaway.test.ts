@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { LiveCallbacks, LiveServerGoAway, Session } from '@google/genai';
-import { FunctionResponseScheduling, Live, LiveServerMessage } from '@google/genai';
+import { Behavior, FunctionResponseScheduling, Live, LiveServerMessage } from '@google/genai';
 import { llm } from '@livekit/agents';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealtimeModel, type RealtimeSession } from './realtime_api.js';
@@ -45,6 +45,7 @@ async function openSession(toolResponseScheduling?: FunctionResponseScheduling):
   const session = new RealtimeModel({
     model: 'gemini-3.8-live',
     apiKey: 'fake-key',
+    toolBehavior: Behavior.BLOCKING,
     toolResponseScheduling,
   }).session();
   const internals = session as unknown as GoAwayInternals;

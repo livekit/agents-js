@@ -17,6 +17,7 @@ import {
   Toolset,
   isFunctionTool,
   isToolError,
+  isToolResult,
   tool,
 } from '../llm/tool_context.js';
 import { log } from '../log.js';
@@ -377,10 +378,13 @@ export class ToolExecutor {
     const timer = setTimeout(() => {
       if (settled) return;
       log().error(
-        { tool: call.name, callId: call.callId, timeoutMs: DRAIN_TOOL_TIMEOUT_MS },
-        `tool ${call.name} was cancelled but its execute() is still running after the deadline; it likely ` +
-          'does not honor the abort signal. Observe the provided abortSignal in execute() so ' +
-          'cancellation actually stops the work.',
+        {
+          tool: call.name,
+          callId: call.callId,
+          timeoutMs: DRAIN_TOOL_TIMEOUT_MS,
+          hint: 'observe abortSignal in the tool execute function',
+        },
+        'cancelled tool is still running after the drain deadline',
       );
     }, DRAIN_TOOL_TIMEOUT_MS);
     timer.unref?.();
@@ -412,10 +416,12 @@ export class ToolExecutor {
       const slow = inflight.filter((_, i) => !settled.has(i)).map((t) => t.name);
       if (slow.length > 0) {
         log().warn(
-          { tools: slow, timeoutMs: DRAIN_TOOL_TIMEOUT_MS },
-          'non-cancellable tool(s) still running after the drain deadline; awaiting their ' +
-            'completion so the deferred result is not dropped. Keep non-cancellable tool work ' +
-            'short, or mark the tool cancellable if it should stop on handoff.',
+          {
+            tools: slow,
+            timeoutMs: DRAIN_TOOL_TIMEOUT_MS,
+            hint: 'shorten tool work or make the tool cancellable on handoff',
+          },
+          'non-cancellable tools are still running after the drain deadline; waiting for their outputs',
         );
       }
     }, DRAIN_TOOL_TIMEOUT_MS);
@@ -554,9 +560,14 @@ export class ToolExecutor {
     if (!this.runningTasks.has(runCtx.functionCall.callId)) {
       return;
     }
+    let replyRequired = output !== null && output !== undefined;
+    if (isToolResult(output)) {
+      replyRequired = output.replyRequired;
+      output = output.output;
+    }
     const pair = runCtx._makeUpdatePair(output, '_final');
     pair[1].isError = exception !== undefined;
-    pair[1].replyRequired = output !== null && output !== undefined;
+    pair[1].replyRequired = replyRequired;
     runCtx._recordUpdatePair(pair);
     // a return is a result to act on, unlike a report, so the reply that phrases it is as free
     // to call something as the reply to an ordinary tool would be
@@ -621,6 +632,12 @@ export class ToolExecutor {
         await waitUntilAborted(session.waitForIdle(), signal);
       }
       if (signal.aborted) return;
+
+      if (session._turnHooks?.gatesReplies) {
+        // AMD owns replies while it runs; its next reply sees the updates in the chat context
+        this.pendingUpdates = [];
+        return;
+      }
 
       const updates = [...this.pendingUpdates];
       this.pendingUpdates = [];

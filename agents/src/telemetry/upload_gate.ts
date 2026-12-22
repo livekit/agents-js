@@ -46,8 +46,7 @@ class UploadGate {
     if (this.isDisabled) return;
     this.isDisabled = true;
     log().warn(
-      'LiveKit Cloud data recording is disabled for this project; ' +
-        'skipping telemetry and recording uploads for this session',
+      'LiveKit Cloud data recording is disabled for this project; skipping telemetry and recording uploads for this session',
     );
   }
 

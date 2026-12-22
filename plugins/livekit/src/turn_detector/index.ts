@@ -7,10 +7,7 @@ import { INFERENCE_METHOD_EN } from './english.js';
 import { INFERENCE_METHOD_MULTILINGUAL } from './multilingual.js';
 
 console.warn(
-  'The text-based turn detector from @livekit/agents-plugin-livekit is deprecated. ' +
-    'The audio EOT detector in `@livekit/agents` inference (TurnDetector) replaces ' +
-    'it and runs natively on-device via @livekit/local-inference. ' +
-    'This text-based path will be removed in a future release.',
+  'the text-based LiveKit turn detector is deprecated; use the audio EOT detector from @livekit/agents inference',
 );
 
 export { EOUModel } from './base.js';

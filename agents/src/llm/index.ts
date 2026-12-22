@@ -15,6 +15,7 @@ export {
   ToolContext,
   ToolError,
   ToolFlag,
+  ToolResult,
   Toolset,
   toToolContext,
   type AgentHandoff,
@@ -108,6 +109,13 @@ export {
 } from './decisions.js';
 
 export {
+  DecisionModelFallbackAdapter,
+  type DecisionAvailabilityChangedEvent,
+  type DecisionModelFallbackAdapterOptions,
+  type DecisionModelFallbackCallbacks,
+} from './decision_fallback_adapter.js';
+
+export {
   RealtimeError,
   RealtimeModel,
   RealtimeSession,
@@ -121,6 +129,12 @@ export {
   type RealtimeSessionOptions,
   type RealtimeSessionReconnectedEvent,
 } from './realtime.js';
+
+export {
+  RealtimeModelFallbackAdapter,
+  type RealtimeAvailabilityChangedEvent,
+  type RealtimeModelFallbackAdapterOptions,
+} from './realtime_fallback_adapter.js';
 
 export { RemoteChatContext } from './remote_chat_context.js';
 
