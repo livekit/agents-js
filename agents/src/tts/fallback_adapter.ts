@@ -16,6 +16,7 @@ import {
   ChunkedStream,
   type FallbackActivatedEvent,
   SynthesizeStream,
+  type SynthesizedAudio,
   TTS,
   type TTSCapabilities,
 } from './tts.js';
@@ -462,6 +463,7 @@ class FallbackChunkedStream extends ChunkedStream {
       // 0.13.25) could otherwise mask a silent failure as a success.
       let sawRawAudio = false;
       let audioPushed = false;
+      let pendingFinal: SynthesizedAudio | undefined;
       let closeStream: () => void = () => {};
 
       status.serving++;
@@ -485,11 +487,18 @@ class FallbackChunkedStream extends ChunkedStream {
 
           if (resampler) {
             for (const frame of resampler.push(audio.frame)) {
-              this.queue.put({
-                ...audio,
-                frame,
-              });
-              audioPushed = true;
+              // A final input can still leave audio in the resampler. Only hold its last frame.
+              if (pendingFinal) {
+                this.queue.put({ ...pendingFinal, final: false });
+                audioPushed = true;
+                pendingFinal = undefined;
+              }
+              if (audio.final) {
+                pendingFinal = { ...audio, frame };
+              } else {
+                this.queue.put({ ...audio, frame });
+                audioPushed = true;
+              }
             }
           } else {
             this.queue.put(audio);
@@ -505,12 +514,17 @@ class FallbackChunkedStream extends ChunkedStream {
         // flush() can return phantom frames that would mask a silent failure
         // from the primary provider.
         if (resampler && sawRawAudio) {
-          for (const frame of resampler.flush()) {
+          const tail = resampler.flush();
+          if (pendingFinal) {
+            this.queue.put({ ...pendingFinal, final: tail.length === 0 });
+            audioPushed = true;
+          }
+          for (const [index, frame] of tail.entries()) {
             this.queue.put({
               requestId: lastRequestId || '',
               segmentId: lastSegmentId || '',
               frame,
-              final: true,
+              final: index === tail.length - 1,
             });
             audioPushed = true;
           }

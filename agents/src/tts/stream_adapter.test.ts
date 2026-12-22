@@ -8,6 +8,7 @@ import { initializeLogger } from '../log.js';
 import { basic } from '../tokenize/index.js';
 import { type APIConnectOptions, USERDATA_TIMED_TRANSCRIPT } from '../types.js';
 import type { TimedString } from '../voice/io.js';
+import { FallbackAdapter } from './fallback_adapter.js';
 import { StreamAdapter } from './stream_adapter.js';
 import { ChunkedStream, SynthesizeStream, TTS } from './tts.js';
 
@@ -18,21 +19,21 @@ class FramedChunkedStream extends ChunkedStream {
   label = 'framed.ChunkedStream';
 
   constructor(
-    tts: TTS,
+    private readonly provider: TTS,
     text: string,
     private frames: number,
     connOptions?: APIConnectOptions,
   ) {
-    super(text, tts, connOptions);
+    super(text, provider, connOptions);
   }
 
   protected async run(): Promise<void> {
-    const samples = SAMPLE_RATE / 10;
+    const samples = this.provider.sampleRate / 10;
     for (let i = 0; i < this.frames; i++) {
       this.queue.put({
         requestId: 'req',
         segmentId: 'seg',
-        frame: new AudioFrame(new Int16Array(samples), SAMPLE_RATE, 1, samples),
+        frame: new AudioFrame(new Int16Array(samples), this.provider.sampleRate, 1, samples),
         final: i === this.frames - 1,
       });
     }
@@ -42,8 +43,11 @@ class FramedChunkedStream extends ChunkedStream {
 class FramedTTS extends TTS {
   label = 'framed';
 
-  constructor(private framesFor: (text: string) => number) {
-    super(SAMPLE_RATE, 1, { streaming: false });
+  constructor(
+    private framesFor: (text: string) => number,
+    sampleRate = SAMPLE_RATE,
+  ) {
+    super(sampleRate, 1, { streaming: false });
   }
 
   synthesize(text: string, connOptions?: APIConnectOptions): ChunkedStream {
@@ -60,9 +64,15 @@ describe('StreamAdapter', () => {
     initializeLogger({ pretty: false });
   });
 
-  it("marks where each sentence's audio starts and ends", async () => {
+  it.each([undefined, SAMPLE_RATE, 48000])('marks sentence ends (rate %s)', async (rate) => {
     const tts = new FramedTTS((text) => (text.startsWith('The first') ? 1 : 3));
-    const adapter = new StreamAdapter(tts, new basic.SentenceTokenizer());
+    const source =
+      rate === undefined
+        ? tts
+        : new FallbackAdapter({
+            ttsInstances: [tts, new FramedTTS(() => 1, rate)],
+          });
+    const adapter = new StreamAdapter(source, new basic.SentenceTokenizer());
     const stream = adapter.stream();
     stream.updateInputStream(
       new ReadableStream<string>({
