@@ -804,48 +804,41 @@ describe('Google Realtime usage metadata', () => {
   });
 });
 
-type GenerationStartSessionInternals = {
-  _realtimeModel: { capabilities: { audioOutput: boolean } };
-  options: { realtimeInputConfig: { automaticActivityDetection: { disabled: boolean } } };
-  emit: ReturnType<typeof vi.fn>;
-  startNewGeneration(): void;
-};
-
-function createGenerationStartSession({
-  manualActivity,
-}: {
-  manualActivity: boolean;
-}): GenerationStartSessionInternals {
-  const session = Object.create(RealtimeSession.prototype) as GenerationStartSessionInternals;
-  session._realtimeModel = { capabilities: { audioOutput: true } };
-  session.options = {
+async function eventsOfServerInitiatedGeneration({ manualActivity }: { manualActivity: boolean }) {
+  const closeActiveSession = vi
+    .spyOn(
+      RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+      'closeActiveSession',
+    )
+    .mockReturnValue(new Promise<void>(() => {}));
+  const session = new RealtimeModel({
+    model: 'gemini-3.8-live',
+    apiKey: 'fake-key',
     realtimeInputConfig: { automaticActivityDetection: { disabled: manualActivity } },
-  };
-  session.emit = vi.fn();
-  return session;
+  }).session();
+  closeActiveSession.mockRestore();
+  const events: unknown[] = [];
+  session.on('input_speech_started', () => events.push('input_speech_started'));
+  session.on('generation_created', ({ userInitiated }: llm.GenerationCreatedEvent) =>
+    events.push({ generation_created: { userInitiated } }),
+  );
+
+  (session as unknown as { startNewGeneration(): void }).startNewGeneration();
+  await session.close();
+  return events;
 }
 
 describe('Google Realtime agent-initiated generation', () => {
-  it('does not emit input_speech_started with manual activity detection', () => {
-    const session = createGenerationStartSession({ manualActivity: true });
-
-    session.startNewGeneration();
-
-    expect(session.emit.mock.calls.map(([event]) => event)).toEqual(['generation_created']);
-    expect(session.emit).toHaveBeenCalledWith(
-      'generation_created',
-      expect.objectContaining({ userInitiated: false }),
-    );
+  it('does not emit input_speech_started with manual activity detection', async () => {
+    expect(await eventsOfServerInitiatedGeneration({ manualActivity: true })).toEqual([
+      { generation_created: { userInitiated: false } },
+    ]);
   });
 
-  it('emits input_speech_started first with automatic activity detection', () => {
-    const session = createGenerationStartSession({ manualActivity: false });
-
-    session.startNewGeneration();
-
-    expect(session.emit.mock.calls.map(([event]) => event)).toEqual([
+  it('emits input_speech_started first with automatic activity detection', async () => {
+    expect(await eventsOfServerInitiatedGeneration({ manualActivity: false })).toEqual([
       'input_speech_started',
-      'generation_created',
+      { generation_created: { userInitiated: false } },
     ]);
   });
 });
