@@ -5,6 +5,7 @@ import type { EventEmitter } from 'node:events';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { APIConnectionError, APIError } from '../_exceptions.js';
 import { initializeLogger } from '../log.js';
+import { ModelUsageCollector } from '../metrics/model_usage.js';
 import type { APIConnectOptions } from '../types.js';
 import { type AudioBuffer, delay } from '../utils.js';
 import { VAD, VADStream } from '../vad.js';
@@ -265,6 +266,31 @@ describe('FallbackAdapter', () => {
     await adapter.recognize(emptyAudioFrame());
 
     expect(received).toHaveLength(1);
+  });
+
+  it('recognize with a non-streaming STT reports metrics once', async () => {
+    const stt = new NonStreamingSTT();
+    const adapter = new FallbackAdapter({ sttInstances: [stt], vad: new FakeVAD() });
+    const received: unknown[] = [];
+    const collector = new ModelUsageCollector();
+    adapter.on('metrics_collected', (metrics) => {
+      received.push(metrics);
+      collector.collect(metrics);
+    });
+
+    try {
+      await adapter.recognize(emptyAudioFrame());
+
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({ label: stt.label });
+      expect(collector.flatten()).toEqual([
+        expect.objectContaining({ type: 'stt_usage', audioDurationMs: 0 }),
+      ]);
+      expect((await stt.recognizeCh.next()).value).toBeInstanceOf(RecognizeSentinel);
+    } finally {
+      await adapter.close();
+      await stt.close();
+    }
   });
 
   it('forwards metrics_collected events from every child instance', () => {
