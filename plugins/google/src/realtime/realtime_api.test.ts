@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { LiveServerContent, UsageMetadata } from '@google/genai';
-import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
+import type { LiveServerContent, Session, UsageMetadata } from '@google/genai';
+import { Behavior, FunctionResponseScheduling, Live, ThinkingLevel } from '@google/genai';
 import { llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
+import type { ClientEvents } from './api_proto.js';
 import {
   RealtimeModel,
   RealtimeSession,
@@ -745,139 +746,133 @@ describe('Google Realtime model text parts', () => {
   });
 });
 
-type GenerateReplySessionInternals = {
-  _realtimeModel: { capabilities: { midSessionChatCtxUpdate: boolean } };
-  options: {
-    model: string;
-    realtimeInputConfig: { automaticActivityDetection: { disabled: boolean } };
-  };
-  inUserActivity: boolean;
-  pendingToolCallIds: Set<string>;
-  pendingGenerationFut?: { resolve(event: llm.GenerationCreatedEvent): void };
-  sendClientEvent: ReturnType<typeof vi.fn>;
-  generateReply(instructions?: string): Promise<llm.GenerationCreatedEvent>;
-};
-
-function createManualActivitySession({
-  inUserActivity,
-}: {
-  inUserActivity: boolean;
-}): GenerateReplySessionInternals {
-  const session = Object.create(RealtimeSession.prototype) as GenerateReplySessionInternals;
-  session._realtimeModel = { capabilities: { midSessionChatCtxUpdate: true } };
-  session.options = {
+/**
+ * A session with manual activity detection, connected to a server that accepts everything.
+ * `connections` lists what each connection was sent, in order.
+ */
+async function openManualActivitySession() {
+  const connections: unknown[][] = [];
+  const connect = vi.spyOn(Live.prototype, 'connect').mockImplementation(async (params) => {
+    params.callbacks.onopen?.();
+    const sent: unknown[] = [];
+    connections.push(sent);
+    return {
+      sendClientContent: (content: unknown) => sent.push(content),
+      sendRealtimeInput: (input: unknown) => sent.push(input),
+      sendToolResponse: (response: unknown) => sent.push(response),
+      close: () => {},
+    } as unknown as Session;
+  });
+  const session = new RealtimeModel({
     model: 'gemini-3.8-live',
+    apiKey: 'fake-key',
+    toolBehavior: Behavior.BLOCKING,
     realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+  }).session();
+  const internals = session as unknown as {
+    pendingToolCallIds: Set<string>;
+    pendingGenerationFut?: { resolve(event: llm.GenerationCreatedEvent): void };
+    sendClientEvent(event: ClientEvents): void;
   };
-  session.inUserActivity = inUserActivity;
-  session.pendingToolCallIds = new Set();
-  session.sendClientEvent = vi.fn();
-  return session;
-}
-
-async function requestReply(
-  session: GenerateReplySessionInternals,
-  instructions?: string,
-): Promise<void> {
-  const reply = session.generateReply(instructions);
-  session.pendingGenerationFut?.resolve({} as llm.GenerationCreatedEvent);
-  await reply;
+  await vi.waitFor(() => expect(connections).toHaveLength(1));
+  return {
+    session,
+    internals,
+    connections,
+    async requestReply(instructions?: string) {
+      const reply = session.generateReply(instructions);
+      // Long enough for the send task to empty its queue.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      internals.pendingGenerationFut?.resolve({} as llm.GenerationCreatedEvent);
+      await reply;
+    },
+    async close() {
+      await session.close();
+      connect.mockRestore();
+    },
+  };
 }
 
 describe('Google Realtime reply after a manual user activity', () => {
+  const activityStart = { activityStart: {} };
+  const activityEnd = { activityEnd: {} };
+  const turnComplete = { turnComplete: true };
+
   it('ends an open user activity without requesting a second reply', async () => {
-    const session = createManualActivitySession({ inUserActivity: true });
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
 
-    await requestReply(session);
+    await requestReply();
 
-    expect(session.sendClientEvent.mock.calls).toEqual([
-      [{ type: 'realtime_input', value: { activityEnd: {} } }],
-    ]);
-    expect(session.inUserActivity).toBe(false);
+    expect(connections).toEqual([[activityStart, activityEnd]]);
+    await close();
   });
 
   it('still sends instructions after ending an open user activity', async () => {
-    const session = createManualActivitySession({ inUserActivity: true });
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
 
-    await requestReply(session, 'Answer in one sentence.');
+    await requestReply('Answer in one sentence.');
 
-    expect(session.sendClientEvent.mock.calls).toEqual([
-      [{ type: 'realtime_input', value: { activityEnd: {} } }],
-      [
-        {
-          type: 'content',
-          value: {
-            turns: replyTurns('gemini-3.8-live', 'Answer in one sentence.'),
-            turnComplete: true,
-          },
-        },
-      ],
-    ]);
+    const turns = replyTurns('gemini-3.8-live', 'Answer in one sentence.');
+    expect(connections).toEqual([[activityStart, activityEnd, { turns, turnComplete: true }]]);
+    await close();
   });
 
   it('requests a reply when a blocking tool call holds back the activity end', async () => {
-    const closeActiveSession = vi
-      .spyOn(
-        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
-        'closeActiveSession',
-      )
-      .mockReturnValue(new Promise<void>(() => {}));
-    const session = new RealtimeModel({
-      model: 'gemini-3.8-live',
-      apiKey: 'fake-key',
-      toolBehavior: Behavior.BLOCKING,
-      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
-    }).session();
-    closeActiveSession.mockRestore();
-    const liveSession = {
-      close: vi.fn(async () => {}),
-      sendClientContent: vi.fn(),
-      sendRealtimeInput: vi.fn(),
-      sendToolResponse: vi.fn(),
-    };
-    const internals = session as unknown as {
-      activeSession: typeof liveSession;
-      currentGeneration: { functionChannel: { closed: boolean; write: ReturnType<typeof vi.fn> } };
-      markCurrentGenerationDone: ReturnType<typeof vi.fn>;
-      messageChannel: { put(event: unknown): void };
-      sessionShouldClose: { set(): void };
-      pendingGenerationFut?: { resolve(event: llm.GenerationCreatedEvent): void };
-      handleToolCall(toolCall: { functionCalls: Array<{ id: string; name: string }> }): void;
-      sendTask(session: typeof liveSession, controller: AbortController): Promise<void>;
-    };
-    internals.activeSession = liveSession;
-    internals.currentGeneration = { functionChannel: { closed: false, write: vi.fn() } };
-    internals.markCurrentGenerationDone = vi.fn();
-
-    const sendTask = internals.sendTask(liveSession, new AbortController());
-
-    // The user starts speaking, then a tool call from the previous reply arrives.
+    const { session, internals, connections, requestReply, close } =
+      await openManualActivitySession();
     session.startUserActivity();
-    await vi.waitFor(() => expect(liveSession.sendRealtimeInput).toHaveBeenCalled());
-    internals.handleToolCall({ functionCalls: [{ id: 'call_123', name: 'getWeather' }] });
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    internals.pendingToolCallIds.add('call_1');
 
-    const reply = session.generateReply();
-    await vi.waitFor(() => expect(liveSession.sendClientContent).toHaveBeenCalled());
+    await requestReply();
 
-    expect(liveSession.sendRealtimeInput.mock.calls).toEqual([[{ activityStart: {} }]]);
-    expect(liveSession.sendClientContent.mock.calls).toEqual([[{ turnComplete: true }]]);
+    expect(connections).toEqual([[activityStart, turnComplete]]);
+    await close();
+  });
 
-    internals.pendingGenerationFut?.resolve({} as llm.GenerationCreatedEvent);
-    await reply;
-    internals.sessionShouldClose.set();
-    internals.messageChannel.put({ type: 'content', value: { turnComplete: true } });
-    await sendTask;
-    await session.close();
+  it('requests one reply when a queued tool result lets the activity end through', async () => {
+    const { session, internals, connections, requestReply, close } =
+      await openManualActivitySession();
+    session.startUserActivity();
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    internals.pendingToolCallIds.add('call_1');
+    const functionResponses = [{ id: 'call_1', name: 'getWeather', response: { output: 'Sunny' } }];
+    internals.sendClientEvent({ type: 'tool_response', value: { functionResponses } });
+
+    await requestReply();
+
+    expect(connections).toEqual([[activityStart, { functionResponses }, activityEnd]]);
+    await close();
+  });
+
+  it('requests a reply when the activity began on a connection that was replaced', async () => {
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    const lookup = llm.tool({
+      name: 'lookup',
+      description: 'Looks something up.',
+      execute: async () => 'found',
+    });
+
+    // This model takes new tools only on a fresh connection.
+    await session.updateTools(new llm.ToolContext([lookup]));
+    await requestReply();
+
+    expect(connections).toHaveLength(2);
+    expect(connections[1]!.at(-1)).toEqual(turnComplete);
+    await close();
   });
 
   it('requests a reply with turnComplete when no user activity is open', async () => {
-    const session = createManualActivitySession({ inUserActivity: false });
+    const { connections, requestReply, close } = await openManualActivitySession();
 
-    await requestReply(session);
+    await requestReply();
 
-    expect(session.sendClientEvent.mock.calls).toEqual([
-      [{ type: 'content', value: { turns: [], turnComplete: true } }],
-    ]);
+    expect(connections).toEqual([[turnComplete]]);
+    await close();
   });
 });
 
