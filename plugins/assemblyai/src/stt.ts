@@ -638,7 +638,7 @@ export class SpeechStream extends stt.SpeechStream {
           } else if (data.sampleRate === this.#opts.sampleRate && data.channels === 1) {
             // AssemblyAI expects mono PCM. The base SpeechStream only resamples
             // sample rate, so reject any frame that is not already downmixed.
-            frames = audioStream.write(data.data.buffer as ArrayBuffer);
+            frames = audioStream.write(data.data);
           } else {
             throw new Error('sample rate or channel count of frame does not match');
           }

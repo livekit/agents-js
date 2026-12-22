@@ -117,6 +117,37 @@ describe('Deepgram streaming flush', () => {
     }
   });
 
+  it('sends only the frame view bytes when the frame data is a subarray', async () => {
+    const { wss, baseUrl } = await startWebSocketServer();
+    const received: Buffer[] = [];
+    wss.on('connection', (ws) => {
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) received.push(Buffer.from(data as Buffer));
+      });
+    });
+
+    // A zero-copy chunk of a larger buffer: byteOffset > 0 and the view is
+    // shorter than its backing ArrayBuffer.
+    const backing = new Int16Array(4000).fill(0x7fff);
+    const view = backing.subarray(100, 1700); // 1600 samples = one chunk at 16 kHz
+    view.fill(1);
+
+    const stream = new STT({ apiKey: 'test-key', baseUrl }).stream();
+    try {
+      stream.pushFrame(new AudioFrame(view, 16000, 1, view.length));
+      await waitUntil(
+        () => received.reduce((total, chunk) => total + chunk.byteLength, 0) >= view.byteLength,
+      );
+
+      const audio = Buffer.concat(received);
+      expect(audio.byteLength).toBe(view.byteLength);
+      expect(audio).toEqual(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
+    } finally {
+      stream.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
   it('finalizes after the buffered audio', async () => {
     const { wss, baseUrl } = await startWebSocketServer();
     const wire: string[] = [];

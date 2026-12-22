@@ -511,7 +511,7 @@ export class SpeechStream extends stt.SpeechStream {
             data.sampleRate === this.#opts.sampleRate &&
             data.channels === this.#opts.numChannels
           ) {
-            frames = stream.write(data.data.buffer as ArrayBuffer);
+            frames = stream.write(data.data);
           } else {
             throw new Error(`sample rate or channel count of frame does not match`);
           }
