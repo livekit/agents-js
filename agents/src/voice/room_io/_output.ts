@@ -5,7 +5,7 @@ import { Mutex } from '@livekit/mutex';
 import { AgentSession as pb } from '@livekit/protocol';
 import type { RemoteParticipant } from '@livekit/rtc-node';
 import {
-  type AudioFrame,
+  AudioFrame,
   AudioSource,
   LocalAudioTrack,
   type LocalTrackPublication,
@@ -768,6 +768,20 @@ export interface AudioOutputOptions {
   /** Name of the published audio track. */
   trackName?: string;
 }
+
+/** Average the channels of a frame, then write the result to each output channel. */
+function remixChannels(frame: AudioFrame, numChannels: number): AudioFrame {
+  const data = new Int16Array(frame.samplesPerChannel * numChannels);
+  for (let i = 0; i < frame.samplesPerChannel; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < frame.channels; ch++) {
+      sum += frame.data[i * frame.channels + ch]!;
+    }
+    data.fill(Math.round(sum / frame.channels), i * numChannels, (i + 1) * numChannels);
+  }
+  return new AudioFrame(data, frame.sampleRate, numChannels, frame.samplesPerChannel);
+}
+
 export class ParticipantAudioOutput extends AudioOutput {
   private room: Room;
   private options: AudioOutputOptions;
@@ -946,7 +960,11 @@ export class ParticipantAudioOutput extends AudioOutput {
       }
 
       this.sourcePushedDuration += frameDuration;
-      await this.audioSource.captureFrame(frame);
+      // the source rejects frames whose channel count differs from its own
+      const { numChannels } = this.options;
+      await this.audioSource.captureFrame(
+        frame.channels === numChannels ? frame : remixChannels(frame, numChannels),
+      );
       this.dryAt = Date.now() + this.audioSource.queuedDuration;
     } finally {
       this.forwardingCount--;

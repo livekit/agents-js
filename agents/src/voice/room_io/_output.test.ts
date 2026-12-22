@@ -96,6 +96,7 @@ type TestParticipantAudioOutput = ParticipantAudioOutput & {
   publicationLock: Mutex;
   publication?: { sid?: string };
   room: unknown;
+  options: { numChannels: number };
 };
 
 function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()) {
@@ -121,6 +122,7 @@ function makeTestOutput(audioSource: QueuedAudioSource = new QueuedAudioSource()
   output.logger = { error: vi.fn(), warn: vi.fn() };
   output.audioSource = audioSource;
   output.publicationLock = new Mutex();
+  output.options = { numChannels: 1 };
   return output;
 }
 
@@ -319,6 +321,7 @@ describe('ParticipantAudioOutput captureFrame segment accounting', () => {
 
   const makeOutput = (opts: { paused: boolean }): TestOutput => {
     const output = Object.create(ParticipantAudioOutput.prototype) as TestOutput;
+    (output as unknown as { options: { numChannels: number } }).options = { numChannels: 1 };
     output.startedFuture = new Future<void>();
     output.startedFuture.resolve();
     output.playbackEnabledFuture = new Future<void>();
