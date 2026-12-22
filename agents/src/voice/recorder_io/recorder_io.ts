@@ -56,6 +56,22 @@ type QueueItem =
   | { kind: 'captured'; channel: 0 | 1; startedAt: number; frame: AudioFrame }
   | { kind: 'flush'; until: number };
 
+/** Average the channels of a frame into one. */
+function toMono(frame: AudioFrame): AudioFrame {
+  if (frame.channels === 1) {
+    return frame;
+  }
+  const mono = new Int16Array(frame.samplesPerChannel);
+  for (let i = 0; i < frame.samplesPerChannel; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < frame.channels; ch++) {
+      sum += frame.data[i * frame.channels + ch]!;
+    }
+    mono[i] = Math.round(sum / frame.channels);
+  }
+  return new AudioFrame(mono, frame.sampleRate, 1, frame.samplesPerChannel);
+}
+
 /** One channel of the recording, holding runs of audio placed on the absolute timeline. */
 export class Track {
   /** Placed runs, each a mono float32 block starting at an absolute sample index. */
@@ -73,19 +89,7 @@ export class Track {
 
   /** Mono frames at the recording rate, of which the resampler may still hold some back. */
   private resample(frame: AudioFrame): AudioFrame[] {
-    let mono = frame.data;
-    if (frame.channels > 1) {
-      mono = new Int16Array(frame.samplesPerChannel);
-      for (let i = 0; i < frame.samplesPerChannel; i++) {
-        let sum = 0;
-        for (let ch = 0; ch < frame.channels; ch++) {
-          sum += frame.data[i * frame.channels + ch]!;
-        }
-        mono[i] = Math.round(sum / frame.channels);
-      }
-    }
-
-    const monoFrame = new AudioFrame(mono, frame.sampleRate, 1, frame.samplesPerChannel);
+    const monoFrame = toMono(frame);
     if (frame.sampleRate === this.sampleRate) {
       return [monoFrame];
     }
@@ -841,7 +845,8 @@ class RecorderAudioOutput extends AudioOutput {
       }
 
       if (this.recorderIO.recording) {
-        segment.frames.push(frame);
+        // `place` slices the segment as one buffer, so its frames must share a channel count
+        segment.frames.push(toMono(frame));
         segment.pcm = undefined;
       }
 
