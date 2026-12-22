@@ -1813,6 +1813,8 @@ export class RealtimeSession extends llm.RealtimeSession {
         role: 'user',
         content: targetGen.inputTranscription,
         id: targetGen.inputId,
+        // Sorts like the agent's copy, and ahead of any part held back by a tool call.
+        createdAt: targetGen._createdTimestamp,
       });
     }
 

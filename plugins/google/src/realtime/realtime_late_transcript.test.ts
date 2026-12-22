@@ -207,6 +207,34 @@ describe('Google Realtime input transcription during a blocking tool call', () =
     );
   });
 
+  it('replays a turn split by the tool call in the order it was said', async () => {
+    const opened = await openSession();
+    session = opened.session;
+    opened.receive({
+      serverContent: { inputTranscription: { text: 'Book a flight' } },
+    } as LiveServerMessage);
+    await vi.waitFor(() => expect(opened.events.generations).toBe(1));
+    // Time passes between the turn and the tool call it leads to.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    opened.receive(toolCall());
+    await vi.waitFor(() => expect(opened.events.finals).toHaveLength(1));
+    opened.receive({
+      serverContent: { inputTranscription: { text: ' to Paris' } },
+    } as LiveServerMessage);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    session.on('error', () => {});
+
+    opened.drop();
+
+    await vi.waitFor(() => expect(opened.replayed[1]).toHaveLength(1));
+    expect(opened.replayed[1]).toEqual([
+      {
+        turns: [{ role: 'user', parts: [{ text: 'Book a flight' }, { text: 'to Paris' }] }],
+        turnComplete: false,
+      },
+    ]);
+  });
+
   it('starts a generation for it when no tool call is pending', async () => {
     const opened = await openSession();
     session = opened.session;
