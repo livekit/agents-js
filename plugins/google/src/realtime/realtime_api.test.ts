@@ -825,6 +825,7 @@ describe('Google Realtime reply after a manual user activity', () => {
     const session = new RealtimeModel({
       model: 'gemini-3.8-live',
       apiKey: 'fake-key',
+      toolBehavior: Behavior.BLOCKING,
       realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
     }).session();
     closeActiveSession.mockRestore();
