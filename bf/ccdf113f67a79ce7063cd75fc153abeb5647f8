@@ -1,0 +1,103 @@
+.changeset/avoid-retaining-metrics-events.md
+  s_27855970bfc949::t_cb66b2a9946ebd 1-5
+.changeset/gemini-decision-v2.md
+  s_27855970bfc949::t_2d58343ef4856f 1-6
+.changeset/google-decisions-vertex-url.md
+  s_27855970bfc949::t_f66eacc2b128f2 1-5
+.changeset/happy-parts-cheer.md
+  s_27855970bfc949::t_6a00ea5e0f99c8 1-5
+.changeset/hume-plugin-user-agent.md
+  s_27855970bfc949::t_4430698992308c 1-5
+.changeset/llm-fallback-own-stream.md
+  s_27855970bfc949::t_3cbd997d2d29c8 1-5
+.changeset/soniox-stt-frame-retention.md
+  s_27855970bfc949::t_48a9e70aeda68c 1-5
+.changeset/tts-fallback-unread-sentence.md
+  s_27855970bfc949::t_b6c24b8107ca94 1-5
+.changeset/update-throws-transformer.md
+  s_27855970bfc949::t_b4d6c3c50b73d2 1-5
+.changeset/upgrade-onnx-runtime.md
+  s_27855970bfc949::t_742335a69c1e31 1-6
+.changeset/worker-sensitive-data-permission.md
+  s_27855970bfc949::t_8a9ff079fbb371 1-5
+agents/etc/agents.api.md
+  s_27855970bfc949::t_57b20de7885e9d 46,3220,10811,10818,10882,10891-10894
+agents/package.json
+  s_27855970bfc949::t_3e8b4d64f3e5fc 85-86,109
+agents/src/inference/decision_model.ts
+  s_27855970bfc949::t_f96c0d52615203 26
+agents/src/llm/fallback_adapter.test.ts
+  s_27855970bfc949::t_1621cf65c2a76a 86-150,408-471
+agents/src/llm/fallback_adapter.ts
+  s_27855970bfc949::t_e687f4d3faae0a 105-107,117-118,294-302,314-317,347,399,445-447
+agents/src/llm/llm.ts
+  s_27855970bfc949::t_ba097b194570f0 216,403-405,545-554
+agents/src/proto.ts
+  s_27855970bfc949::t_0f6f8b9cab1386 88-89
+agents/src/tts/fallback_adapter.test.ts
+  s_27855970bfc949::t_a9ec45b6131bc7 157-164,1329-1399
+agents/src/tts/fallback_adapter.ts
+  s_27855970bfc949::t_bdc7dfbefe8309 418-440,515,522,527,542,546,564,574,581-584
+agents/src/utils.test.ts
+  s_27855970bfc949::t_da5df02faab52b 8-9,23,1208-1386
+agents/src/utils.ts
+  s_27855970bfc949::t_b050282289eae9 1421-1447,1449-1450
+agents/src/voice/agent_session.test.ts
+  s_27855970bfc949::t_6992c0f1e97d31 8-10,14-24,331-386
+agents/src/voice/agent_session.ts
+  s_27855970bfc949::t_6d69067b1efdd2 871-877
+agents/src/voice/audio_recognition.ts
+  s_27855970bfc949::t_4c50b1892958fc 49,2428-2429,2433
+agents/src/voice/chat_item_proto_coverage.test.ts
+  s_27855970bfc949::t_c0b8d21184732f 28-34,118-120
+agents/src/voice/report.ts
+  s_27855970bfc949::t_5baeb76ab9f6cf 26
+agents/src/worker.test.ts
+  s_27855970bfc949::t_3f7a465a934bf8 16,34-39,98-142
+agents/src/worker.ts
+  s_27855970bfc949::t_297113cb5c5a9b 4-9,208-209,218,226,1014
+examples/src/drive-thru/drivethru_agent.ts
+  s_27855970bfc949::t_207771722b3b0c 137
+package.json
+  s_27855970bfc949::t_cf56086b71b439 52
+plugins/google/etc/agents-plugin-google.api.md
+  s_27855970bfc949::t_58bb4b2fcba78e 226
+plugins/google/src/decision_model.test.ts
+  s_27855970bfc949::t_9a8c6465be28bc 15,90-94,120-128,131,133,136-142,144-145,157,197
+plugins/google/src/decision_model.ts
+  s_27855970bfc949::t_c29ddd5818377f 17,27-28,35,40,102-104
+plugins/google/src/models.ts
+  s_27855970bfc949::t_066e08d65585da 123
+plugins/hume/src/decision_model.test.ts
+  s_27855970bfc949::t_71737b531bdbec 107
+plugins/hume/src/decision_model.ts
+  s_27855970bfc949::t_432402bdef78ca 12,21-23,118
+plugins/livekit/package.json
+  s_27855970bfc949::t_51ce12b6dd99e4 42,51-52,54
+plugins/silero/package.json
+  s_27855970bfc949::t_3c8456d5a976c3 45,50,57
+plugins/soniox/src/stt.test.ts
+  s_27855970bfc949::t_ed58690f7fbc5c 14-15,990-1027
+plugins/soniox/src/stt.ts
+  s_27855970bfc949::t_5b7df7c16133e1 327-328,348,354,356-362,364
+pnpm-lock.yaml
+  s_27855970bfc949::t_34770a032117ee 113-114,117,137-138,140-141,209-210,413,996-997,999-1000,1009-1010,1122,1428-1429,1450-1451,1568,2160-2161,2167-2168,2170-2171,2352-2354,2562-2563,2645-2646,2649,4438-4440,4446-4447,4849-4852,4902-4903,4949-4951,5070-5071,5073-5074,5076-5077,5080-5081,5141-5143,5444-5445,5821-5822,6354,6358,6360,6362-6365,6497-6498,6669,6741,6743,7525,7536,7542,7544,7550,8762,8764-8765,8776,8778-8779,8781,9163-9168,9209,9256,9258,9371,9373,9375,9378-9379,9381,9386,9443,9852,9854,10162-10163,10353,10366,10379,10382,10399,10408,10411,10428
+pnpm-workspace.yaml
+  s_27855970bfc949::t_47525a95b75d0d 17-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bfccdf113f67a79ce7063cd75fc153abeb5647f8",
+  "prompts": {},
+  "sessions": {
+    "s_27855970bfc949": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ea7-e943-7b11-8165-0cd72cc58691",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
