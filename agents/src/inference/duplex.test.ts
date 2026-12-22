@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WebSocket, WebSocketServer } from 'ws';
+import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { DuplexRealtimeAdapter } from '../llm/duplex_adapter.js';
 import type {
@@ -128,7 +128,11 @@ describe('inference DuplexModel', () => {
       vi.spyOn(inferenceUtils, 'createAccessToken')
         .mockResolvedValueOnce('token-one')
         .mockResolvedValueOnce('token-two');
-      const live = model({ baseURL: gateway.url, provider: 'openai' });
+      const live = model({
+        baseURL: gateway.url,
+        provider: 'openai',
+        regionRestrictions: 'eu',
+      });
       const session = track(live.session());
       await session._updateSession();
       await vi.waitFor(() => expect(session.sessionId).toBe('live_test'));
@@ -139,6 +143,7 @@ describe('inference DuplexModel', () => {
       expect(url.searchParams.get('model')).toBe('openai/gpt-live-1');
       expect(request.headers.authorization).toBe('Bearer token-one');
       expect(request.headers['x-livekit-inference-provider']).toBe('openai');
+      expect(request.headers['x-livekit-deployment-tags']).toBe('eu');
       expect(request.headers).not.toHaveProperty('openai-service-tier');
       expect(gateway.starts[0]!.session.model).toBe('openai/gpt-live-1');
       expect(gateway.starts[0]!.session.delegation).toMatchObject({
@@ -152,10 +157,28 @@ describe('inference DuplexModel', () => {
       await next._updateSession();
       await vi.waitFor(() => expect(gateway.requests).toHaveLength(2));
       expect(gateway.requests[1]!.headers.authorization).toBe('Bearer token-two');
+      expect(gateway.requests[1]!.headers['x-livekit-deployment-tags']).toBe('eu');
     } finally {
       await Promise.all(sessions.map((session) => session.close()));
       await gateway.stop();
     }
+  });
+
+  it.each([
+    { delegation: 'decisions' as const },
+    {
+      triggers: [
+        {
+          type: 'decisions' as const,
+          eventType: 'session.output_transcript.delta' as const,
+          decisions: { questions: [] },
+        },
+      ],
+    },
+  ])('rejects decisions and triggers with region restrictions', (modelOptions) => {
+    expect(() => model({ regionRestrictions: 'eu', modelOptions })).toThrow(
+      'regionRestrictions does not support decisions or triggers',
+    );
   });
 
   it('refuses hosted tools the gateway cannot meter', async () => {

@@ -49,7 +49,7 @@ export {
   llmFromModelString,
 } from './llm.js';
 
-export { type InferenceClass } from './utils.js';
+export { type InferenceClass, type RegionRestriction } from './utils.js';
 
 export {
   RealtimeModel,

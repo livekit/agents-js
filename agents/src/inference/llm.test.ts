@@ -9,6 +9,7 @@ import { initializeLogger } from '../log.js';
 import type { LLMMetrics } from '../metrics/base.js';
 import { type InferenceClass, LLM } from './llm.js';
 import { describeLiveKitInference } from './test_utils.js';
+import type { RegionRestriction } from './utils.js';
 
 beforeAll(() => {
   initializeLogger({ level: 'silent', pretty: false });
@@ -149,12 +150,14 @@ async function collectChatChunks(
 async function countAttemptsUntilStall(
   completionChunks: CompletionChunk[],
   maxRetry: number,
-): Promise<{ attempts: number }> {
+  regionRestrictions?: RegionRestriction,
+): Promise<{ attempts: number; deploymentTags: Array<string | undefined> }> {
   const llm = new LLM({
     model: 'google/gemma-4-31b-it',
     apiKey: 'test-key',
     apiSecret: 'test-secret',
     baseURL: 'https://example.livekit.cloud',
+    regionRestrictions,
   });
 
   // The stream emits 'error' on every failed attempt; without a listener the
@@ -162,8 +165,10 @@ async function countAttemptsUntilStall(
   llm.on('error', () => {});
 
   let attempts = 0;
-  const stub = async () => {
+  const deploymentTags: Array<string | undefined> = [];
+  const stub = async (_body: unknown, options?: { headers?: CapturedHeaders }) => {
     attempts++;
+    deploymentTags.push(options?.headers?.['X-LiveKit-Deployment-Tags']);
     return {
       async *[Symbol.asyncIterator]() {
         for (const chunk of completionChunks) {
@@ -191,7 +196,7 @@ async function countAttemptsUntilStall(
     // the stall surfaces through the 'error' event; the iterator just ends
   }
 
-  return { attempts };
+  return { attempts, deploymentTags };
 }
 
 // The gateway stamps its deployment and billing tier onto the leading delta,
@@ -274,6 +279,19 @@ describe('inference.LLM retry eligibility', () => {
 
     expect(attempts).toBe(3);
   });
+
+  it.each([undefined, 'eu'] as const)(
+    'keeps region restriction %s across retries',
+    async (regionRestrictions) => {
+      const { attempts, deploymentTags } = await countAttemptsUntilStall(
+        [METADATA_ONLY_CHUNK],
+        2,
+        regionRestrictions,
+      );
+      expect(attempts).toBe(3);
+      expect(deploymentTags).toEqual([regionRestrictions, regionRestrictions, regionRestrictions]);
+    },
+  );
 
   it('does not retry once generated text has reached the caller', async () => {
     const { attempts } = await countAttemptsUntilStall([METADATA_ONLY_CHUNK, TEXT_CHUNK], 2);
