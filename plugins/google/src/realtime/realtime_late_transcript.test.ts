@@ -22,7 +22,7 @@ type Events = {
  * delivered by `receive` to the latest connection and the session's events counted.
  * `replayed` holds the client content each connection was sent, one list per connection.
  */
-async function openSession(toolBehavior?: Behavior): Promise<{
+async function openSession(toolBehavior = Behavior.BLOCKING): Promise<{
   session: RealtimeSession;
   receive: (message: LiveServerMessage) => void;
   drop: () => void;
@@ -275,7 +275,11 @@ describe('Google Realtime tool call followed by the turn transcript, in an Agent
         } as unknown as Session;
       },
     );
-    const model = new RealtimeModel({ model: 'gemini-3.8-live', apiKey: 'fake-key' });
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      toolBehavior: Behavior.BLOCKING,
+    });
     const agent = new voice.Agent({
       instructions: 'You are a tutor.',
       tools: {
