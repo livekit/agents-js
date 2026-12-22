@@ -619,19 +619,22 @@ describe('TranscriptionSynchronizer captions follow the audio', () => {
     expect(transcript).toBe(shown());
   });
 
-  it('keeps pace with a quicker piece after a slow opener and a pause', async () => {
+  it('keeps to a slow voice before the next end mark arrives', async () => {
     const { say, shown, finish } = captioning();
-    await say({ text: 'Yes. ', seconds: 1.25 });
-    await play(1_250);
+    const first = 'The little horse is walking slowly down the road. ';
+    await say({ text: first, seconds: 6 });
+    await play(6_000);
     await say({
-      text: 'I can help you find a room near the park. ',
-      seconds: 3,
+      text: 'The old farmer is waiting beside the red barn. ',
+      seconds: 6,
       complete: false,
     });
-    await play(1_500);
-    const transcript = await finish({ playbackPosition: 2.75, interrupted: true });
+    await play(3_000);
+    const transcript = await finish({ playbackPosition: 9, interrupted: true });
 
-    expect(shown()).toMatch(/^Yes\. I can help you find/);
+    // Halfway through the piece, the voice is between "waiting" and "beside".
+    expect(shown()).toMatch(new RegExp(`^${first}The old farmer is waiting`));
+    expect(shown()).not.toContain('red');
     expect(transcript).toBe(shown());
   });
 

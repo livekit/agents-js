@@ -324,12 +324,15 @@ class SegmentSynchronizerImpl {
 
       const annotated = this.audioData.annotatedRate;
       annotated.addByAnnotation(textStr, startTime, endTime);
-      if (startTime !== undefined && endTime === undefined && textStr.trim()) {
-        // Until this span's end arrives, pace it by the estimate for its own text. The rate
-        // measured so far would carry an earlier span's pace (and pauses) into this one.
+      if (startTime !== undefined && startTime > 0 && endTime === undefined && textStr.trim()) {
+        // Until this span's end arrives, pace it by the slower of the voice's rate so far and the
+        // estimate for its own text: a slow voice stays slow, and a brisk opener doesn't rush the
+        // span after it. Captions that lag are safer than ones that show unspoken words.
         const hyphens = this.calcHyphens(textStr).length;
         if (hyphens > 0) {
-          annotated.addByRate(startTime, (textStr.length * this.speed) / hyphens);
+          const estimated = (textStr.length * this.speed) / hyphens;
+          const measured = annotated.accumulateTo(startTime) / startTime;
+          annotated.addByRate(startTime, measured > 0 ? Math.min(measured, estimated) : estimated);
         }
       }
     }
