@@ -14,10 +14,9 @@ import { log } from './log.js';
 /** @public */
 export const DEFAULT_API_URL = 'https://tavusapi.com/v2';
 
-// Stock Tavus PAL. Use createPal() to create a PAL with the appearance you'd like.
+// Stock Tavus PAL, used when no pal is given. Its own default face is used unless a face is given.
+// Use createPal() to create a PAL with the appearance you'd like.
 const DEFAULT_PAL_ID = 'pb87e71797da';
-// Stock Tavus face ("Lucy - Home", phoenix-4.5) used with DEFAULT_PAL_ID when no face is given.
-const DEFAULT_FACE_ID = 'r4067604db72';
 
 /**
  * Exception thrown when the Tavus plugin or Tavus service errors.
@@ -55,7 +54,10 @@ function coalesceWithDeprecated(
 ): string | undefined {
   // Prefer the new option; fall back to the deprecated alias and warn only when it's used.
   if (!newValue && deprecatedValue) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return newValue || deprecatedValue;
 }
@@ -64,7 +66,10 @@ function deprecatedEnv(deprecatedName: string, newName: string): string | undefi
   // Read a deprecated env var, warning if it's set so callers migrate to `newName`.
   const value = process.env[deprecatedName];
   if (value) {
-    log().warn(`\`${deprecatedName}\` is deprecated, use \`${newName}\` instead`);
+    log().warn(
+      { deprecatedName, replacement: newName, hint: 'use the replacement option' },
+      'deprecated option; use the replacement instead',
+    );
   }
   return value;
 }
@@ -121,35 +126,28 @@ export class TavusAPI {
   }
 
   async createConversation(options: CreateConversationOptions = {}): Promise<string> {
-    let faceId =
+    const faceId =
       coalesceWithDeprecated(options.faceId, options.replicaId, 'replicaId', 'faceId') ||
       process.env.TAVUS_FACE_ID ||
       deprecatedEnv('TAVUS_REPLICA_ID', 'TAVUS_FACE_ID');
 
-    let palId =
+    // no pal supplied — use the stock pal (extraPayload may still override it below)
+    const palId =
       coalesceWithDeprecated(options.palId, options.personaId, 'personaId', 'palId') ||
       process.env.TAVUS_PAL_ID ||
-      deprecatedEnv('TAVUS_PERSONA_ID', 'TAVUS_PAL_ID');
-
-    // extraPayload overrides the payload wholesale, so a pal named there counts as user-supplied
-    // when deciding whether to fill in the stock face.
-    const extra = options.extraPayload ?? {};
-    if (!palId && !extra.pal_id) {
-      // no pal supplied — use the default stock pal and, unless overridden, its stock face
-      palId = DEFAULT_PAL_ID;
-      faceId ||= DEFAULT_FACE_ID;
-    }
+      deprecatedEnv('TAVUS_PERSONA_ID', 'TAVUS_PAL_ID') ||
+      DEFAULT_PAL_ID;
 
     const payload: Record<string, unknown> = {
       pal_id: palId,
       properties: options.properties ?? {},
     };
-    // a user-supplied pal carries its own default face, so only send face_id when we have one
+    // every pal carries its own default face, so only send face_id to override it
     if (faceId) {
       payload.face_id = faceId;
     }
 
-    Object.assign(payload, extra);
+    Object.assign(payload, options.extraPayload ?? {});
 
     if (!('conversation_name' in payload)) {
       payload.conversation_name = shortuuid('lk_conversation_');
@@ -196,7 +194,16 @@ export class TavusAPI {
     return responseData.persona_id;
   }
 
-  private async post(endpoint: string, payload: Record<string, unknown>): Promise<unknown> {
+  /** End a conversation, releasing its replica. */
+  async endConversation(conversationId: string): Promise<void> {
+    await this.post(`conversations/${conversationId}/end`, {}, { expectJson: false });
+  }
+
+  private async post(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    { expectJson = true }: { expectJson?: boolean } = {},
+  ): Promise<unknown> {
     const url = `${this.apiUrl}/${endpoint}`;
     const body = JSON.stringify(payload);
 
@@ -230,6 +237,10 @@ export class TavusAPI {
           throw error;
         }
 
+        if (!expectJson) {
+          return undefined;
+        }
+
         try {
           return await response.json();
         } catch (cause) {
@@ -247,7 +258,11 @@ export class TavusAPI {
             throw e;
           }
           this.#logger.warn(
-            { attempt: attempt + 1, statusCode: e.statusCode },
+            {
+              attempt: attempt + 1,
+              statusCode: e.statusCode,
+              retryable: e.retryable,
+            },
             'failed to call tavus api',
           );
           if (attempt >= this.connOptions.maxRetry) {
@@ -257,7 +272,7 @@ export class TavusAPI {
           e instanceof TypeError ||
           (e instanceof DOMException && e.name === 'TimeoutError')
         ) {
-          this.#logger.warn({ attempt: attempt + 1, error: String(e) }, 'failed to call tavus api');
+          this.#logger.warn({ attempt: attempt + 1, error: e }, 'failed to call tavus api');
           if (attempt >= this.connOptions.maxRetry) {
             const error = new APIConnectionError({
               message: 'Failed to call Tavus API after all retries',

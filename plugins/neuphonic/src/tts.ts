@@ -263,13 +263,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 }
                 resolve();
               } catch (error) {
-                this.#logger.error(`Error parsing WebSocket message: ${error}`);
                 reject(error);
               }
             });
 
             ws.on('error', (error) => {
-              this.#logger.error(`WebSocket error: ${error}`);
+              this.#logger.error({ error: error }, 'WebSocket error');
               if (!closing) {
                 closing = true;
                 this.queue.put(SynthesizeStream.END_OF_STREAM);
@@ -280,7 +279,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
             ws.on('close', (code, reason) => {
               if (!closing) {
-                this.#logger.error(`WebSocket closed with code ${code}: ${reason}`);
+                this.#logger.error(
+                  { code, 'lk.pii.reason': reason.toString() },
+                  'WebSocket closed',
+                );
                 this.queue.put(SynthesizeStream.END_OF_STREAM);
               }
               // Only reject if we haven't processed all expected frames
@@ -296,10 +298,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             if (err.message.includes('Queue is closed')) {
               this.#logger.warn(
                 { err },
-                'Queue closed during transcript processing (expected during disconnect)',
+                'queue closed during transcript processing (expected during disconnect)',
               );
             } else {
-              this.#logger.error({ err }, 'Error in recvTask from Neuphonic WebSocket');
+              this.#logger.error({ err }, 'error in recvTask from Neuphonic WebSocket');
             }
           }
           break;
