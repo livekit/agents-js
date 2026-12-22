@@ -1,0 +1,19 @@
+plugins/hume/src/decision_model.ts
+  s_d1e1aa084b109e::t_900b5fb71ef06c 22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "980db3c2acf13603a1642d343dad51b49fe714c4",
+  "prompts": {},
+  "sessions": {
+    "s_d1e1aa084b109e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29f4d-1d85-70b2-9666-90251b940e72",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
