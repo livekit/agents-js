@@ -631,8 +631,9 @@ export class AgentActivity implements RecognitionHooks {
   private turnDetectionMode?: TurnDetectionMode;
   private rtTurnDetectionEnabled = false;
   private rtOverlappingSpeechEnabled = false;
-  // when the user last stopped speaking (ms), for a realtime reply's end-to-end latency;
-  // undefined while the user speaks
+  // when the user last started and stopped speaking (ms), for a realtime reply's end-to-end
+  // latency; the end is undefined while the user speaks
+  private realtimeUserSpeechStartedAt?: number;
   private realtimeUserSpeechEndedAt?: number;
   // when the latest user input got its reply (ms), so one speech counts for one reply
   private realtimeUserInputAnsweredAt = 0;
@@ -1961,6 +1962,24 @@ export class AgentActivity implements RecognitionHooks {
     this.audioRecognition.commitUserTurn(audioDetached);
   }
 
+  private onRealtimeUserSpeechStarted(startedAt: number): void {
+    this.realtimeUserSpeechStartedAt = startedAt;
+    this.realtimeUserSpeechEndedAt = undefined;
+  }
+
+  private onRealtimeUserSpeechEnded(endedAt: number): void {
+    // Only the end of a speech that started after the last answered reply is the user's: a
+    // provider that sends its speech events around its own replies (Gemini Live sends the start
+    // when it creates a reply and the stop when the reply is done) must not have a reply's end
+    // measured as the user's.
+    if (
+      this.realtimeUserSpeechStartedAt !== undefined &&
+      this.realtimeUserSpeechStartedAt > this.realtimeUserInputAnsweredAt
+    ) {
+      this.realtimeUserSpeechEndedAt = endedAt;
+    }
+  }
+
   clearUserTurn() {
     this.audioRecognition?.clearUserTurn();
     if (this.realtimeSession) {
@@ -2118,7 +2137,7 @@ export class AgentActivity implements RecognitionHooks {
     // overlap-detection update, identical to a session that didn't
     // configure any VAD.
     if (!this.vad || this.usingDefaultVad) {
-      this.realtimeUserSpeechEndedAt = undefined;
+      this.onRealtimeUserSpeechStarted(Date.now());
       this.agentSession._updateUserState('speaking');
       if (this.isInterruptionDetectionEnabled && this.audioRecognition) {
         this.audioRecognition.onStartOfOverlapSpeech(
@@ -2149,7 +2168,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (!this.vad || this.usingDefaultVad) {
       // the server's end of speech, as the Python SDK takes it
-      this.realtimeUserSpeechEndedAt = Date.now();
+      this.onRealtimeUserSpeechEnded(Date.now());
       if (this.isInterruptionDetectionEnabled && this.audioRecognition) {
         this.audioRecognition.onEndOfOverlapSpeech(Date.now(), this.agentSession._userSpeakingSpan);
       }
@@ -2260,7 +2279,7 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechStartTime,
       otelContext: otelContext.active(),
     });
-    this.realtimeUserSpeechEndedAt = undefined;
+    this.onRealtimeUserSpeechStarted(speechStartTime);
     this.userSilenceEvent.clear();
     if (
       this.isInterruptionDetectionEnabled &&
@@ -2305,7 +2324,7 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechEndTime,
       otelContext: otelContext.active(),
     });
-    this.realtimeUserSpeechEndedAt = speechEndTime;
+    this.onRealtimeUserSpeechEnded(speechEndTime);
     this.userSilenceEvent.set();
 
     if (this.pausedSpeech) {

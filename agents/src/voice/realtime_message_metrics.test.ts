@@ -323,6 +323,23 @@ describe('Realtime end-to-end latency', () => {
     expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
   });
 
+  it('does not take a speech event sent around a reply for the user\'s end of speech', async () => {
+    // Gemini Live sends input_speech_started when it creates a reply and input_speech_stopped
+    // when the reply is done.
+    const replies = await assistantReplies(async (llm, session, said) => {
+      llm.activeSession.emit('input_speech_started', {});
+      await serverReplies(llm, said);
+      llm.activeSession.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+      await delay(20);
+      // a reply for audio input with no speech in between: the stop above was the first reply's end
+      await session.generateReply({ inputModality: 'audio' }).waitForPlayout();
+    });
+
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metrics.e2eLatency).toBeUndefined();
+    expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
+  });
+
   it('does not measure while the user is still speaking', async () => {
     const replies = await assistantReplies(async (llm, _session, said) => {
       userSpeaks(llm);
