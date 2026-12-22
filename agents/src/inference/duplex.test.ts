@@ -181,6 +181,7 @@ describe('inference DuplexModel', () => {
         baseURL: gateway.url,
         voice: 'cedar',
         modelOptions: {
+          speechEagerness: 'low',
           delegation: 'responses',
           responsesOptions: { model: 'gpt-4.1-mini', instructions: 'Be brief.' },
         },
@@ -190,6 +191,7 @@ describe('inference DuplexModel', () => {
       await vi.waitFor(() => expect(gateway.starts).toHaveLength(1));
 
       expect(gateway.starts[0]!.session.audio?.output?.voice).toBe('cedar');
+      expect(gateway.starts[0]!.session.speech_eagerness).toBe('low');
       expect(gateway.starts[0]!.session.delegation).toMatchObject({
         type: 'responses',
         responses: { model: 'gpt-4.1-mini', instructions: 'Be brief.' },

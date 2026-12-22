@@ -8,7 +8,7 @@ import {
   type DecisionsTrigger,
   type ResponsesDelegationOptions,
 } from '../llm/openai_realtime/gpt_live_model.js';
-import type { ErrorBody } from '../llm/openai_realtime/gpt_live_types.js';
+import type { ErrorBody, SpeechEagerness } from '../llm/openai_realtime/gpt_live_types.js';
 import { RealtimeError } from '../llm/realtime.js';
 import { type ToolContext, isFunctionTool } from '../llm/tool_context.js';
 import type { APIConnectOptions } from '../types.js';
@@ -21,7 +21,10 @@ import {
   resolveCredentials,
 } from './utils.js';
 
-export type { DecisionEventEnvelope } from '../llm/openai_realtime/gpt_live_types.js';
+export type {
+  DecisionEventEnvelope,
+  SpeechEagerness,
+} from '../llm/openai_realtime/gpt_live_types.js';
 export type { DecisionsOptions, DecisionsTrigger } from '../llm/openai_realtime/gpt_live_model.js';
 
 export type OpenAIDuplexModels = 'openai/gpt-live-1';
@@ -52,6 +55,8 @@ const FATAL_ERROR_CODES = new Set([
 export type OpenAIResponsesOptions = Omit<ResponsesDelegationOptions, 'serviceTier'>;
 
 export interface OpenAIDuplexOptions {
+  /** How readily the model starts to reply when the caller pauses, as in `GPTLiveModel`. */
+  speechEagerness?: SpeechEagerness;
   /** Fixed at startup, `responses` by default. Other modes require an agent with no tools. */
   delegation?: 'responses' | 'client' | 'decisions';
   /**
@@ -66,6 +71,7 @@ export interface OpenAIDuplexOptions {
 }
 
 const OPENAI_DUPLEX_OPTIONS: ReadonlySet<string> = new Set<keyof OpenAIDuplexOptions>([
+  'speechEagerness',
   'delegation',
   'responsesOptions',
   'decisionsOptions',
@@ -123,7 +129,8 @@ export class DuplexModel<
     if (unknown.length) {
       throw new Error(`unsupported modelOptions for ${model}: ${unknown.join(', ')}`);
     }
-    const { delegation, responsesOptions, decisionsOptions, triggers } = modelOptions;
+    const { speechEagerness, delegation, responsesOptions, decisionsOptions, triggers } =
+      modelOptions;
     const serviceTier = (responsesOptions as ResponsesDelegationOptions | undefined)?.serviceTier;
     if (serviceTier !== undefined && serviceTier !== 'default') {
       throw new Error('LiveKit Inference runs GPT-Live delegation on the default tier only');
@@ -133,6 +140,7 @@ export class DuplexModel<
     super({
       model,
       ...(options.voice !== undefined ? { voice: options.voice } : {}),
+      ...(speechEagerness !== undefined ? { speechEagerness } : {}),
       ...(delegation !== undefined ? { delegation } : {}),
       ...(responsesOptions !== undefined ? { responsesOptions } : {}),
       ...(decisionsOptions !== undefined ? { decisionsOptions } : {}),
