@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { type JobContext, runWithJobContextAsync } from '../job.js';
-import { ChatContext, type FunctionCall } from '../llm/chat_context.js';
+import { ChatContext, type ChatMessage, type FunctionCall } from '../llm/chat_context.js';
 import {
   type GenerationCreatedEvent,
   type MessageGeneration,
@@ -67,9 +68,11 @@ class FakeRealtimeSession extends RealtimeSession {
 
   pushAudio(_frame: AudioFrame): void {}
 
-  async generateReply(): Promise<GenerationCreatedEvent> {
+  private replies = 0;
+
+  generation(userInitiated: boolean): GenerationCreatedEvent {
     const message: MessageGeneration = {
-      messageId: 'message-id',
+      messageId: `message-${++this.replies}`,
       textStream: oneItemStream('Hello'),
       audioStream: emptyStream(),
       modalities: Promise.resolve(['text']),
@@ -78,9 +81,13 @@ class FakeRealtimeSession extends RealtimeSession {
     return {
       messageStream: oneItemStream(message),
       functionStream: emptyStream<FunctionCall>(),
-      userInitiated: true,
+      userInitiated,
       responseId: 'provider-response-id',
     };
+  }
+
+  async generateReply(): Promise<GenerationCreatedEvent> {
+    return this.generation(true);
   }
 
   async commitAudio(): Promise<void> {}
@@ -231,6 +238,100 @@ describe('Realtime message metrics', () => {
 
     expect(assistantMessages).toHaveLength(1);
     expect(assistantMessages[0]?.metrics.providerRequestIds).toEqual(['provider-response-id']);
+  });
+});
+
+describe('Realtime end-to-end latency', () => {
+  async function assistantReplies(
+    turns: (llm: FakeRealtimeModel, session: AgentSession, said: () => number) => Promise<void>,
+  ): Promise<ChatMessage[]> {
+    const llm = new FakeRealtimeModel(true);
+    const session = new AgentSession({ llm, vad: null });
+    const replies: ChatMessage[] = [];
+    session.on(AgentSessionEventTypes.ConversationItemAdded, (ev) => {
+      if (ev.item.type === 'message' && ev.item.role === 'assistant') replies.push(ev.item);
+    });
+
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    try {
+      await turns(llm, session, () => replies.length);
+    } finally {
+      await session.close();
+    }
+    return replies;
+  }
+
+  function userSpeaks(llm: FakeRealtimeModel): void {
+    llm.activeSession.emit('input_speech_started', {});
+    llm.activeSession.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+  }
+
+  // a reply the server starts on its own end of turn, as OpenAI's server VAD does
+  async function serverReplies(llm: FakeRealtimeModel, said: () => number): Promise<void> {
+    const before = said();
+    llm.activeSession.emit('generation_created', llm.activeSession.generation(false));
+    const deadline = Date.now() + 5000;
+    while (said() === before) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for the server's reply");
+      await delay(5);
+    }
+  }
+
+  it("measures a reply from the server's end of speech", async () => {
+    const replies = await assistantReplies(async (llm, _session, said) => {
+      userSpeaks(llm);
+      await delay(40);
+      await serverReplies(llm, said);
+    });
+
+    expect(replies).toHaveLength(1);
+    // a timer may fire a millisecond early
+    expect(replies[0]?.metrics.e2eLatency).toBeGreaterThanOrEqual(0.035);
+  });
+
+  it('measures a reply generated for audio input', async () => {
+    const replies = await assistantReplies(async (llm, session) => {
+      userSpeaks(llm);
+      await session.generateReply({ inputModality: 'audio' }).waitForPlayout();
+    });
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.metrics.e2eLatency).toBeGreaterThanOrEqual(0);
+  });
+
+  it('measures one speech once', async () => {
+    const replies = await assistantReplies(async (llm, _session, said) => {
+      userSpeaks(llm);
+      await serverReplies(llm, said);
+      await serverReplies(llm, said);
+    });
+
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metrics.e2eLatency).toBeGreaterThanOrEqual(0);
+    expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
+  });
+
+  it('does not measure a reply to text input, nor later for the speech before it', async () => {
+    const replies = await assistantReplies(async (llm, session, said) => {
+      userSpeaks(llm);
+      await session.generateReply({ userInput: 'hello' }).waitForPlayout();
+      await serverReplies(llm, said);
+    });
+
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metrics.e2eLatency).toBeUndefined();
+    expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
+  });
+
+  it('does not measure while the user is still speaking', async () => {
+    const replies = await assistantReplies(async (llm, _session, said) => {
+      userSpeaks(llm);
+      llm.activeSession.emit('input_speech_started', {});
+      await serverReplies(llm, said);
+    });
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.metrics.e2eLatency).toBeUndefined();
   });
 });
 

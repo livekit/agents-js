@@ -631,6 +631,11 @@ export class AgentActivity implements RecognitionHooks {
   private turnDetectionMode?: TurnDetectionMode;
   private rtTurnDetectionEnabled = false;
   private rtOverlappingSpeechEnabled = false;
+  // when the user last stopped speaking (ms), for a realtime reply's end-to-end latency;
+  // undefined while the user speaks
+  private realtimeUserSpeechEndedAt?: number;
+  // when the latest user input got its reply (ms), so one speech counts for one reply
+  private realtimeUserInputAnsweredAt = 0;
   private logger = log();
   private _schedulingPaused = true;
   private newTurnsBlocked = false;
@@ -1958,6 +1963,10 @@ export class AgentActivity implements RecognitionHooks {
 
   clearUserTurn() {
     this.audioRecognition?.clearUserTurn();
+    if (this.realtimeSession) {
+      // the cleared speech is not what the next reply answers
+      this.realtimeUserInputAnsweredAt = Date.now();
+    }
     this.realtimeSession?.clearAudio();
     this.cancelGuardrailEvaluations(this.agentSession._guardrail?._takeTurn());
   }
@@ -2109,6 +2118,7 @@ export class AgentActivity implements RecognitionHooks {
     // overlap-detection update, identical to a session that didn't
     // configure any VAD.
     if (!this.vad || this.usingDefaultVad) {
+      this.realtimeUserSpeechEndedAt = undefined;
       this.agentSession._updateUserState('speaking');
       if (this.isInterruptionDetectionEnabled && this.audioRecognition) {
         this.audioRecognition.onStartOfOverlapSpeech(
@@ -2138,6 +2148,8 @@ export class AgentActivity implements RecognitionHooks {
     this.logger.info(ev, 'onInputSpeechStopped');
 
     if (!this.vad || this.usingDefaultVad) {
+      // the server's end of speech, as the Python SDK takes it
+      this.realtimeUserSpeechEndedAt = Date.now();
       if (this.isInterruptionDetectionEnabled && this.audioRecognition) {
         this.audioRecognition.onEndOfOverlapSpeech(Date.now(), this.agentSession._userSpeakingSpan);
       }
@@ -2248,6 +2260,7 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechStartTime,
       otelContext: otelContext.active(),
     });
+    this.realtimeUserSpeechEndedAt = undefined;
     this.userSilenceEvent.clear();
     if (
       this.isInterruptionDetectionEnabled &&
@@ -2292,6 +2305,7 @@ export class AgentActivity implements RecognitionHooks {
       lastSpeakingTime: speechEndTime,
       otelContext: otelContext.active(),
     });
+    this.realtimeUserSpeechEndedAt = speechEndTime;
     this.userSilenceEvent.set();
 
     if (this.pausedSpeech) {
@@ -5172,10 +5186,25 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     let startedSpeakingAt: number | undefined;
+    let e2eLatency: number | undefined;
     const onFirstFrame = (startedAt: number = Date.now()) => {
       if (startedSpeakingAt !== undefined) return;
       startedSpeakingAt = startedAt;
       if (!this.tryStartAgentSpeech(stateLease, startedAt)) return;
+      // only a reply that starts as the agent's speech answers the user
+      if (speechHandle.inputDetails.modality === 'audio') {
+        const speechEndedAt = this.realtimeUserSpeechEndedAt;
+        if (
+          speechEndedAt !== undefined &&
+          speechEndedAt > this.realtimeUserInputAnsweredAt &&
+          speechEndedAt <= startedAt
+        ) {
+          e2eLatency = (startedAt - speechEndedAt) / 1000; // ms -> seconds
+          span.setAttribute(traceTypes.ATTR_E2E_LATENCY, e2eLatency);
+        }
+        // a late end of speech must not make the same speech count for another reply
+        this.realtimeUserInputAnsweredAt = Math.max(this.realtimeUserInputAnsweredAt, startedAt);
+      }
       if (this.audioRecognition) {
         this.audioRecognition.onStartOfAgentSpeech(startedAt);
       }
@@ -5444,6 +5473,11 @@ export class AgentActivity implements RecognitionHooks {
           }
           if (startedSpeakingAt !== undefined) {
             assistantMetrics.startedSpeakingAt = startedSpeakingAt / 1000; // ms -> seconds
+          }
+          if (e2eLatency !== undefined) {
+            // on the first played message only
+            assistantMetrics.e2eLatency = e2eLatency;
+            e2eLatency = undefined;
           }
 
           const message = ChatMessage.create({
@@ -6043,6 +6077,10 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
+      if (speechHandle.inputDetails.modality === 'text') {
+        // a typed turn: the user's last speech is not what this reply answers
+        this.realtimeUserInputAnsweredAt = Date.now();
+      }
       const generateReplyAbortController = new AbortController();
       const generationPromise = this.realtimeSession.generateReply(
         instructions !== undefined
