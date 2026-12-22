@@ -43,6 +43,7 @@ import type { RtcConfiguration } from '@livekit/rtc-node';
 import { Scenario } from '@livekit/protocol';
 import { ScenarioGroup } from '@livekit/protocol';
 import type { SdkLogRecord } from '@opentelemetry/sdk-logs';
+import type { SensitivityClass } from '@livekit/protocol';
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import { SimulationDispatch } from '@livekit/protocol';
 import { SimulationMode } from '@livekit/protocol';
@@ -10832,13 +10833,14 @@ export { WorkerOptions_2 as WorkerOptions }
 
 // @public
 export class WorkerPermissions {
-    constructor(canPublish?: boolean, canSubscribe?: boolean, canPublishData?: boolean, canUpdateMetadata?: boolean, canPublishSources?: TrackSource[], hidden?: boolean);
+    constructor(canPublish?: boolean, canSubscribe?: boolean, canPublishData?: boolean, canUpdateMetadata?: boolean, canPublishSources?: TrackSource[], hidden?: boolean, canReceiveSensitiveData?: SensitivityClass[]);
     // (undocumented)
     canPublish: boolean;
     // (undocumented)
     canPublishData: boolean;
     // (undocumented)
     canPublishSources: TrackSource[];
+    canReceiveSensitiveData: SensitivityClass[];
     // (undocumented)
     canSubscribe: boolean;
     // (undocumented)
