@@ -8,6 +8,7 @@ import {
   APIStatusError,
   APITimeoutError,
   AudioByteStream,
+  DEFAULT_API_CONNECT_OPTIONS,
   type TimedString,
   asError,
   createTimedString,
@@ -359,7 +360,7 @@ class Connection {
     this.#isCurrent = false;
   }
 
-  async connect(): Promise<void> {
+  async connect(timeoutMs: number): Promise<void> {
     if (this.#ws || this.#closed) {
       return;
     }
@@ -370,7 +371,7 @@ class Connection {
     const headers = { [AUTHORIZATION_HEADER]: this.#opts.apiKey };
 
     return new Promise((resolve, reject) => {
-      this.#ws = new WebSocket(url, { headers });
+      this.#ws = new WebSocket(url, { headers, handshakeTimeout: timeoutMs });
 
       this.#ws.on('open', () => {
         this.#sendTask = this.#sendLoop();
@@ -379,7 +380,8 @@ class Connection {
       });
 
       this.#ws.on('error', (error) => {
-        this.#logger.error({ error }, 'WebSocket connection error');
+        // closing a socket that is still connecting reports an error
+        if (!this.#closed) this.#logger.error({ error }, 'WebSocket connection error');
         reject(new APIConnectionError({ message: `WebSocket error: ${error.message}` }));
       });
     });
@@ -904,6 +906,7 @@ export class TTS extends tts.TTS {
   #opts: ResolvedTTSOptions;
   #streams = new Set<SynthesizeStream>();
   #currentConnection: Connection | null = null;
+  #pendingConnection: Connection | null = null;
   #connectionLock = new Mutex();
   #logger = log();
 
@@ -1071,9 +1074,16 @@ export class TTS extends tts.TTS {
     }
   }
 
-  async currentConnection(): Promise<Connection> {
+  async currentConnection(
+    timeoutMs = DEFAULT_API_CONNECT_OPTIONS.timeoutMs,
+    abortSignal?: AbortSignal,
+  ): Promise<Connection> {
     const unlock = await this.#connectionLock.lock();
     try {
+      // a stream closed while it waited for the lock must not open a new socket
+      if (abortSignal?.aborted) {
+        throw new APIConnectionError({ message: 'stream closed before connecting' });
+      }
       if (
         this.#currentConnection &&
         this.#currentConnection.isCurrent &&
@@ -1083,7 +1093,12 @@ export class TTS extends tts.TTS {
       }
 
       const conn = new Connection({ ...this.#opts });
-      await conn.connect();
+      this.#pendingConnection = conn;
+      try {
+        await conn.connect(timeoutMs);
+      } finally {
+        this.#pendingConnection = null;
+      }
       this.#currentConnection = conn;
       return conn;
     } finally {
@@ -1107,6 +1122,7 @@ export class TTS extends tts.TTS {
     }
     this.#streams.clear();
 
+    await this.#pendingConnection?.close();
     if (this.#currentConnection) {
       await this.#currentConnection.close();
       this.#currentConnection = null;
@@ -1282,8 +1298,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const segmentId = this.#contextId;
     let connection: Connection;
     try {
-      connection = await this.#tts.currentConnection();
+      connection = await this.#tts.currentConnection(this.connOptions.timeoutMs, this.abortSignal);
     } catch (e) {
+      if (this.abortSignal.aborted) return;
       throw new APIConnectionError({ message: 'could not connect to ElevenLabs' });
     }
 

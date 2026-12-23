@@ -16,7 +16,7 @@ import {
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, type Socket, createServer } from 'node:net';
 import { ReadableStream } from 'node:stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -360,6 +360,75 @@ describe('ElevenLabs TTS websocket', () => {
       stream.close();
       await elevenlabs.close();
       await closeWebSocketServer(wss);
+    }
+  });
+});
+
+describe('ElevenLabs TTS connection setup', () => {
+  /** Accepts TCP connections and never answers the WebSocket handshake. */
+  async function startStalledServer() {
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => {});
+      socket.resume();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    return {
+      sockets,
+      baseURL: `http://127.0.0.1:${port}`,
+      close: async () => {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  }
+
+  it('fails a stalled handshake after the connection timeout', async () => {
+    const server = await startStalledServer();
+    const elevenlabs = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: Error[] = [];
+    elevenlabs.on('error', ({ error }) => errors.push(error));
+    const stream = elevenlabs.stream({
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 100 },
+    });
+
+    try {
+      stream.pushText('hello world.');
+      stream.endInput();
+      await waitUntil(() => errors.length === 1);
+      expect(server.sockets).toHaveLength(1);
+      expect(errors[0]!.message).toContain('could not connect to ElevenLabs');
+    } finally {
+      stream.close();
+      await elevenlabs.close();
+      await server.close();
+    }
+  });
+
+  it('drops a connecting socket on close without dialing for waiting streams', async () => {
+    const server = await startStalledServer();
+    const elevenlabs = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: unknown[] = [];
+    elevenlabs.on('error', (error) => errors.push(error));
+    const connOptions = { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 5000 };
+    const streams = [elevenlabs.stream({ connOptions }), elevenlabs.stream({ connOptions })];
+
+    try {
+      for (const stream of streams) stream.pushText('hello world.');
+      await waitUntil(() => server.sockets.length === 1);
+      const socketClosed = once(server.sockets[0]!, 'close');
+
+      await elevenlabs.close();
+      await waitFor(socketClosed);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(server.sockets).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally {
+      await elevenlabs.close();
+      await server.close();
     }
   });
 });

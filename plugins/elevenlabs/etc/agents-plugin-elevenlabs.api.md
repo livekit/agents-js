@@ -219,7 +219,7 @@ export class TTS extends tts.TTS {
     // Warning: (ae-forgotten-export) The symbol "Connection" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
-    currentConnection(): Promise<Connection>;
+    currentConnection(timeoutMs?: number, abortSignal?: AbortSignal): Promise<Connection>;
     // (undocumented)
     label: string;
     // (undocumented)
