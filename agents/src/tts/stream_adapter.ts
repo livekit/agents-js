@@ -7,7 +7,7 @@ import { type SentenceStream, type SentenceTokenizer, blingfire } from '../token
 import type { APIConnectOptions } from '../types.js';
 import { USERDATA_TIMED_TRANSCRIPT } from '../types.js';
 import { Task } from '../utils.js';
-import { createTimedString } from '../voice/io.js';
+import { type TimedString, createTimedString } from '../voice/io.js';
 import type { ChunkedStream, FallbackActivatedEvent, TTSError } from './tts.js';
 import { SynthesizeStream, TTS } from './tts.js';
 
@@ -238,6 +238,13 @@ export class StreamAdapterWrapper extends SynthesizeStream {
         // Track cumulative duration
         const frameDuration = audio.frame.samplesPerChannel / audio.frame.sampleRate;
         cumulativeDuration += frameDuration;
+
+        // Mark where this sentence's audio ends, so the transcript can be paced against the
+        // sentence's real duration instead of an estimated speaking rate
+        if (audio.final) {
+          const timed = (audio.frame.userdata[USERDATA_TIMED_TRANSCRIPT] ??= []) as TimedString[];
+          timed.push(createTimedString({ text: '', endTime: cumulativeDuration }));
+        }
 
         this.queue.put(audio);
       }
