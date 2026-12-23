@@ -1085,8 +1085,7 @@ export class SpeechStream extends stt.SpeechStream {
       timing?.startMs !== undefined && timing.endMs !== undefined && timing.endMs > timing.startMs
         ? (timing.endMs - timing.startMs) / 1000
         : 0;
-    // Duration-billed models report the audio they billed. Without server VAD there are no speech
-    // timings, so this is then the only duration available.
+    // Without server VAD there are no speech timings, only the billed duration.
     const audioDuration = event.usage?.seconds ?? timedDuration;
     this.queue.put({
       type: stt.SpeechEventType.RECOGNITION_USAGE,
