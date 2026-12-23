@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import type { AudioFrame } from '@livekit/rtc-node';
 import { APIConnectionError, APIError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { STTMetrics } from '../metrics/base.js';
@@ -360,6 +361,13 @@ export class FallbackAdapter extends STT {
   }
 }
 
+/** Open a stream that ends when its provider fails, so the adapter can switch instances. */
+function openStream(stt: STT, connOptions: APIConnectOptions): SpeechStream {
+  return stt instanceof StreamAdapter
+    ? stt._streamWithFailover({ connOptions })
+    : stt.stream({ connOptions });
+}
+
 class FallbackSpeechStream extends SpeechStream {
   label = 'stt.FallbackSpeechStream';
   private fallbackAdapter: FallbackAdapter;
@@ -406,12 +414,10 @@ class FallbackSpeechStream extends SpeechStream {
 
     let probe: SpeechStream;
     try {
-      probe = sttInstance.stream({
-        connOptions: {
-          maxRetry: 0,
-          timeoutMs: this.fallbackAdapter.attemptTimeoutMs,
-          retryIntervalMs: this.fallbackAdapter.retryIntervalMs,
-        },
+      probe = openStream(sttInstance, {
+        maxRetry: 0,
+        timeoutMs: this.fallbackAdapter.attemptTimeoutMs,
+        retryIntervalMs: this.fallbackAdapter.retryIntervalMs,
       });
     } catch (error) {
       this._logger.warn(
@@ -531,8 +537,17 @@ class FallbackSpeechStream extends SpeechStream {
     const mainRef: { current: SpeechStream | null } = { current: null };
     // Forwarder runs as a Task so we can cancel+await it on terminal failure.
     const forwarderTask = Task.from(async (controller) => {
-      for await (const item of this.input) {
-        if (controller.signal.aborted || this.abortSignal.aborted) break;
+      while (true) {
+        let next: IteratorResult<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
+        try {
+          next = await this.input.next({ signal: controller.signal });
+        } catch (error) {
+          // Cancelled because this attempt failed: leave the input to the next one.
+          if (controller.signal.aborted) return;
+          throw error;
+        }
+        if (next.done || this.abortSignal.aborted) break;
+        const item = next.value;
         for (const probe of this.recoveringStreams.keys()) {
           try {
             if (typeof item === 'symbol') probe.flush();
@@ -594,12 +609,10 @@ class FallbackSpeechStream extends SpeechStream {
         sttInstance.on('error', errListener);
 
         try {
-          const child = sttInstance.stream({
-            connOptions: {
-              maxRetry: this.fallbackAdapter.maxRetryPerSTT,
-              timeoutMs: this.fallbackAdapter.attemptTimeoutMs,
-              retryIntervalMs: this.fallbackAdapter.retryIntervalMs,
-            },
+          const child = openStream(sttInstance, {
+            maxRetry: this.fallbackAdapter.maxRetryPerSTT,
+            timeoutMs: this.fallbackAdapter.attemptTimeoutMs,
+            retryIntervalMs: this.fallbackAdapter.retryIntervalMs,
           });
           // Keep child timestamps anchored to the parent stream's current retry attempt.
           child.startTimeOffset = this.startTimeOffset + (Date.now() - startTime) / 1000;
@@ -639,7 +652,10 @@ class FallbackSpeechStream extends SpeechStream {
             status.available = false;
             this.fallbackAdapter.emitAvailabilityChanged(sttInstance, false);
           }
-          this._logger.warn({ stt: sttInstance.label }, 'STT failed, switching to next provider');
+          this._logger.warn(
+            { stt: sttInstance.label, error: child.terminalError },
+            'STT failed, switching to next provider',
+          );
         } catch (e) {
           if (this.abortSignal.aborted) return;
           this._logger.warn(
@@ -669,7 +685,6 @@ class FallbackSpeechStream extends SpeechStream {
       });
     } finally {
       this.abortSignal.removeEventListener('abort', closeStreams);
-      if (!this.input.closed) this.input.close();
       const tasks = [forwarderTask, ...this.recoveringStreams.values()];
       closeStreams();
       await cancelAndWait(tasks, 1000);
