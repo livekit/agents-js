@@ -9,6 +9,7 @@ import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js
 import { Task, cancelAndWait } from '../utils.js';
 import type { VAD } from '../vad.js';
 import type { ConversationItemAddedEvent } from '../voice/events.js';
+import { errorFields } from './error_fields.js';
 import { StreamAdapter } from './stream_adapter.js';
 import {
   STT,
@@ -368,12 +369,21 @@ function openStream(stt: STT, connOptions: APIConnectOptions): SpeechStream {
     : stt.stream({ connOptions });
 }
 
+/** Whether a batch provider failed on one turn, so that a new probe can try a later one. */
+function canProbeAgain(stt: STT, probe: SpeechStream): boolean {
+  const error = probe.terminalError;
+  if (!(stt instanceof StreamAdapter) || !(error instanceof APIConnectionError)) return false;
+  return !(error.cause instanceof APIError) || error.cause.retryable;
+}
+
 class FallbackSpeechStream extends SpeechStream {
   label = 'stt.FallbackSpeechStream';
   private fallbackAdapter: FallbackAdapter;
   private recoveringStreams = new Map<SpeechStream, Task<void>>();
   private mainStream: SpeechStream | null = null;
   private inputEnded = false;
+  private attemptActive = false;
+  private madeProgress = false;
   private _logger = log();
 
   constructor(adapter: FallbackAdapter, connOptions: APIConnectOptions) {
@@ -383,6 +393,19 @@ class FallbackSpeechStream extends SpeechStream {
 
   override get manualFlush(): boolean {
     return this.mainStream?.manualFlush ?? super.manualFlush;
+  }
+
+  // An attempt lasts as long as its instances take to time out, so its duration says nothing
+  // about whether any of them worked. run() tracks that per instance.
+  protected override _madeProgress(): boolean {
+    return this.madeProgress;
+  }
+
+  /** Whether a streaming instance lasted longer than all its connection attempts could take. */
+  private hadConnected(stt: STT, durationMs: number): boolean {
+    const { maxRetryPerSTT, attemptTimeoutMs, retryIntervalMs } = this.fallbackAdapter;
+    const connectBudgetMs = (maxRetryPerSTT + 1) * (attemptTimeoutMs + retryIntervalMs);
+    return !(stt instanceof StreamAdapter) && durationMs > connectBudgetMs;
   }
 
   // Skip `metrics_collected` emission in the adapter stream — children's
@@ -505,6 +528,11 @@ class FallbackSpeechStream extends SpeechStream {
         status.waitingStreams.clear();
         return;
       }
+      // A batch probe ends with the first turn it can't transcribe. Go behind the streams that
+      // are already waiting, and start afresh rather than queue turns behind a slow provider.
+      if (this.attemptActive && !this.inputEnded && canProbeAgain(sttInstance, probe)) {
+        status.waitingStreams.add(this);
+      }
       for (const stream of status.waitingStreams) {
         status.waitingStreams.delete(stream);
         if (stream.tryRecoverStream(sttInstance)) break;
@@ -522,6 +550,8 @@ class FallbackSpeechStream extends SpeechStream {
 
   protected async run(): Promise<void> {
     if (this.abortSignal.aborted) return;
+    this.attemptActive = true;
+    this.madeProgress = false;
     const startTime = Date.now();
     const allFailed = this.fallbackAdapter.status.every((s) => !s.available);
     if (allFailed) {
@@ -580,6 +610,7 @@ class FallbackSpeechStream extends SpeechStream {
     });
 
     const closeStreams = () => {
+      this.attemptActive = false;
       for (const status of this.fallbackAdapter.status) status.waitingStreams.delete(this);
       for (const task of this.recoveringStreams.values()) {
         task.cancel();
@@ -616,6 +647,7 @@ class FallbackSpeechStream extends SpeechStream {
           });
           // Keep child timestamps anchored to the parent stream's current retry attempt.
           child.startTimeOffset = this.startTimeOffset + (Date.now() - startTime) / 1000;
+          const childStartTime = Date.now();
           mainRef.current = child;
           this.mainStream = child;
           this.fallbackAdapter._served = { stt: sttInstance, stream: this };
@@ -639,6 +671,7 @@ class FallbackSpeechStream extends SpeechStream {
               if (this.abortSignal.aborted || this.queue.closed) {
                 return;
               }
+              if (ev.type === SpeechEventType.FINAL_TRANSCRIPT) this.madeProgress = true;
               this.queue.put(ev);
             }
           } finally {
@@ -648,12 +681,16 @@ class FallbackSpeechStream extends SpeechStream {
           if (this.abortSignal.aborted || (!child._failed && this.inputEnded)) {
             return;
           }
+          if (this.hadConnected(sttInstance, Date.now() - childStartTime)) this.madeProgress = true;
           if (status.available) {
             status.available = false;
             this.fallbackAdapter.emitAvailabilityChanged(sttInstance, false);
           }
           this._logger.warn(
-            { stt: sttInstance.label, error: child.terminalError },
+            {
+              stt: sttInstance.label,
+              ...errorFields(child.terminalError?.cause ?? child.terminalError),
+            },
             'STT failed, switching to next provider',
           );
         } catch (e) {

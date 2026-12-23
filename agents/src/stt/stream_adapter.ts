@@ -11,6 +11,7 @@ import { type AudioBuffer, delay, isStreamClosedError, waitUntilAborted } from '
 import type { VAD, VADStream } from '../vad.js';
 import { VADEventType } from '../vad.js';
 import type { ConversationItemAddedEvent } from '../voice/events.js';
+import { errorFields } from './error_fields.js';
 import type { STTError, SpeechEvent } from './stt.js';
 import { STT, SpeechEventType, SpeechStream } from './stt.js';
 
@@ -166,7 +167,12 @@ export class StreamAdapterWrapper extends SpeechStream {
 
         const retryIntervalMs = intervalForRetry(this.#connOptions, attempt);
         log().warn(
-          { stt: this.#stt.label, attempt: attempt + 1, error, retryIntervalMs },
+          {
+            stt: this.#stt.label,
+            attempt: attempt + 1,
+            ...errorFields(error),
+            retryIntervalMs,
+          },
           'failed to recognize speech; retrying',
         );
         await delay(retryIntervalMs, { signal: this.abortSignal });

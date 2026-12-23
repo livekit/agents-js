@@ -8231,6 +8231,8 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected input: AsyncIterableQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
     // (undocumented)
     abstract label: string;
+    // @internal
+    protected _madeProgress(attemptDurationMs: number): boolean;
     get manualFlush(): boolean;
     protected markProviderProgress(): void;
     // (undocumented)

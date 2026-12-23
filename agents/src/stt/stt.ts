@@ -415,7 +415,7 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
           return;
         }
 
-        if (Date.now() - lastStartTime > this._connOptions.timeoutMs) {
+        if (this._madeProgress(Date.now() - lastStartTime)) {
           this._numRetries = 0;
         }
 
@@ -456,6 +456,15 @@ export abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent>
         }
       }
     }
+  }
+
+  /**
+   * Whether a failed attempt had worked before it failed, which restarts the retry count.
+   *
+   * @internal
+   */
+  protected _madeProgress(attemptDurationMs: number): boolean {
+    return attemptDurationMs > this._connOptions.timeoutMs;
   }
 
   private emitError({ error, recoverable }: { error: Error; recoverable: boolean }) {

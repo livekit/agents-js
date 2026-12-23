@@ -3,14 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { APIConnectionError, APIError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError } from '../_exceptions.js';
 import { asLanguageCode } from '../language.js';
+import { log } from '../log.js';
 import type { APIConnectOptions } from '../types.js';
 import { type AudioBuffer, Future } from '../utils.js';
 import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
 import { FallbackAdapter, type FallbackAdapterOptions } from './fallback_adapter.js';
 import { StreamAdapter } from './stream_adapter.js';
-import { STT, type SpeechEvent, SpeechEventType, type SpeechStream } from './stt.js';
+import { STT, type SpeechEvent, SpeechEventType, SpeechStream } from './stt.js';
 
 type Recognize = (call: number, abortSignal?: AbortSignal) => Promise<string>;
 
@@ -38,6 +39,42 @@ class BatchSTT extends STT {
 
   stream(): SpeechStream {
     throw new Error('batch provider does not stream');
+  }
+}
+
+/** A streaming provider that hears only silence and drops each connection after a while. */
+class DroppingSTT extends STT {
+  label = 'dropping';
+  connections = 0;
+
+  constructor(private readonly dropAfterMs: number) {
+    super({ streaming: true, interimResults: false });
+  }
+
+  protected async _recognize(): Promise<SpeechEvent> {
+    throw new Error('streaming only');
+  }
+
+  stream(options?: { connOptions?: APIConnectOptions }): SpeechStream {
+    return new DroppingStream(this, this.dropAfterMs, options?.connOptions);
+  }
+}
+
+class DroppingStream extends SpeechStream {
+  label = 'dropping-stream';
+
+  constructor(
+    private readonly provider: DroppingSTT,
+    private readonly dropAfterMs: number,
+    connOptions?: APIConnectOptions,
+  ) {
+    super(provider, undefined, connOptions);
+  }
+
+  protected async run(): Promise<void> {
+    this.provider.connections += 1;
+    await new Promise((resolve) => setTimeout(resolve, this.dropAfterMs));
+    throw new APIConnectionError({ message: 'connection dropped' });
   }
 }
 
@@ -216,6 +253,165 @@ describe('FallbackAdapter with non-streaming STTs', () => {
 
     await vi.waitFor(() => expect(available()).toEqual([true, true]));
     await vi.waitFor(() => expect(texts).toEqual(['hello']));
+  });
+
+  it('keeps probing a failed primary on later turns until it transcribes again', async () => {
+    const primary = new BatchSTT('primary', async (call) => {
+      if (call <= 3) throw new Error('down');
+      return 'primary is back';
+    });
+    const { stream, available } = start([primary, new BatchSTT('backup', says('hello'))]);
+
+    stream.pushFrame(turn());
+    await vi.waitFor(() => expect(available()).toEqual([false, true]));
+    for (const calls of [2, 3, 4]) {
+      stream.pushFrame(turn());
+      await vi.waitFor(() => expect(primary.buffers).toHaveLength(calls));
+      // let a failed probe settle, so that the next turn reaches its replacement
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    await vi.waitFor(() => expect(available()).toEqual([true, true]));
+  });
+
+  it('stops probing after an error that is not retryable', async () => {
+    const primary = new BatchSTT(
+      'primary',
+      failsWith(new APIError('invalid API key', { retryable: false })),
+    );
+    const { stream, texts, available } = start([primary, new BatchSTT('backup', says('hello'))]);
+
+    stream.pushFrame(turn());
+    await vi.waitFor(() => expect(available()).toEqual([false, true]));
+    for (const count of [1, 2, 3]) {
+      stream.pushFrame(turn());
+      await vi.waitFor(() => expect(texts).toHaveLength(count));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    expect(primary.buffers).toHaveLength(2);
+  });
+
+  it('stops probing once the stream is closed', async () => {
+    const primary = new BatchSTT('primary', failsWith(new Error('down')));
+    const vadStreams = vi.spyOn(TurnVAD.prototype, 'stream');
+    cleanups.push(() => vadStreams.mockRestore());
+    const { stream, available, ended } = start([primary, new BatchSTT('backup', says('hello'))]);
+
+    stream.pushFrame(turn());
+    await vi.waitFor(() => expect(available()).toEqual([false, true]));
+    stream.close();
+    await ended;
+    const opened = vadStreams.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(vadStreams).toHaveBeenCalledTimes(opened);
+  });
+
+  function speakContinuously(stream: SpeechStream) {
+    const timer = setInterval(() => stream.pushFrame(turn()), 10);
+    cleanups.push(() => clearInterval(timer));
+  }
+
+  it('reports an error when every instance keeps timing out', async () => {
+    const hangs: Recognize = () => new Promise(() => {});
+    const { stream, onError } = start(
+      [new BatchSTT('primary', hangs), new BatchSTT('backup', hangs)],
+      { attemptTimeoutMs: 30 },
+      // every pass takes longer than the timeout of the stream
+      { maxRetry: 2, retryIntervalMs: 5, timeoutMs: 30 },
+    );
+
+    speakContinuously(stream);
+
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce(), { timeout: 2_000 });
+    expect(stream.terminalError).toBeInstanceOf(APIConnectionError);
+  });
+
+  // An attempt has 20 ms to connect and waits 100 ms at most before the next one.
+  const streamingOptions = { attemptTimeoutMs: 20, retryIntervalMs: 100 };
+
+  it('keeps reconnecting a streaming provider that drops healthy connections', async () => {
+    const provider = new DroppingSTT(200);
+    const { onError } = start([provider], streamingOptions, {
+      maxRetry: 1,
+      retryIntervalMs: 5,
+      timeoutMs: 20,
+    });
+
+    // the probes connect too, so wait for more than two attempts can open
+    await vi.waitFor(() => expect(provider.connections).toBeGreaterThan(6), { timeout: 3_000 });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('reports an error when a streaming provider keeps timing out', async () => {
+    const { onError, ended } = start([new DroppingSTT(25)], streamingOptions, {
+      maxRetry: 1,
+      retryIntervalMs: 5,
+      timeoutMs: 20,
+    });
+
+    await ended;
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('starts counting retries again after a transcript', async () => {
+    // Every pass transcribes one turn and then fails, more often than the stream may retry.
+    const flaky: Recognize = async (call) => {
+      if (call % 2 === 0) throw new Error('down');
+      return `turn ${call}`;
+    };
+    const { stream, texts, onError } = start(
+      [new BatchSTT('only', flaky)],
+      {},
+      { maxRetry: 1, retryIntervalMs: 5, timeoutMs: 10_000 },
+    );
+
+    speakContinuously(stream);
+
+    await vi.waitFor(() => expect(texts.length).toBeGreaterThan(4), { timeout: 2_000 });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('does not log what the provider said about the speech', async () => {
+    const warn = vi.spyOn(log(), 'warn');
+    cleanups.push(() => warn.mockRestore());
+    const primary = new BatchSTT('primary', failsWith(new TypeError('cannot parse "my PIN is"')));
+    const { stream, available } = start([primary, new BatchSTT('backup', says('hello'))], {
+      maxRetryPerSTT: 1,
+    });
+
+    stream.pushFrame(turn());
+    await vi.waitFor(() => expect(available()).toEqual([false, true]));
+
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        { stt: 'stt.StreamAdapter<primary>', errorType: 'TypeError' },
+        'STT failed, switching to next provider',
+      ),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ stt: 'primary', attempt: 1, errorType: 'TypeError' }),
+      'failed to recognize speech; retrying',
+    );
+    expect(warn.mock.calls.filter(([fields]) => 'error' in (fields as object))).toEqual([]);
+  });
+
+  it('logs the status code of a failed request', async () => {
+    const warn = vi.spyOn(log(), 'warn');
+    cleanups.push(() => warn.mockRestore());
+    const error = new APIStatusError({ message: 'slow down', options: { statusCode: 429 } });
+    const primary = new BatchSTT('primary', failsWith(error));
+    const { stream } = start([primary, new BatchSTT('backup', says('hello'))]);
+
+    stream.pushFrame(turn());
+
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        { stt: 'stt.StreamAdapter<primary>', errorType: 'APIStatusError', statusCode: 429 },
+        'STT failed, switching to next provider',
+      ),
+    );
   });
 
   it('switches when the provider never answers', async () => {
