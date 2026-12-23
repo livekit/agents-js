@@ -1508,6 +1508,8 @@ export class RealtimeSession extends llm.RealtimeSession {
       wsCloseFuture.resolve();
     };
 
+    const isConnected = () =>
+      !this.#closed && !wsCloseFuture.done && wsConn.readyState === WebSocket.OPEN;
     let awaitingReady = true;
     wsConn.onmessage = (message: MessageEvent) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1527,14 +1529,9 @@ export class RealtimeSession extends llm.RealtimeSession {
       try {
         switch (event.type) {
           case 'session.updated':
-            if (
-              awaitingReady &&
-              !this.#closed &&
-              wsConn.readyState === WebSocket.OPEN &&
-              this.isSessionConfigured(event.session)
-            ) {
+            if (awaitingReady && isConnected() && this.isSessionConfigured(event.session)) {
               awaitingReady = false;
-              this.emit('session_ready');
+              this.emit('session_ready', isConnected);
             }
             break;
           case 'input_audio_buffer.speech_started':

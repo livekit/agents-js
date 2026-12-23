@@ -626,6 +626,7 @@ export class AgentActivity implements RecognitionHooks {
   private closed = false;
   private audioRecognition?: AudioRecognition;
   private realtimeSession?: RealtimeSession;
+  private pendingRealtimeReady?: () => boolean;
   private realtimeOnEnterScopes = new Set<{ toolsUpdated: boolean }>();
   private realtimeSpans?: Map<string, Span>; // Maps response_id to OTEL span for metrics recording
   private turnDetectionMode?: TurnDetectionMode;
@@ -693,13 +694,29 @@ export class AgentActivity implements RecognitionHooks {
   private userTurnExceededLocked = false;
   private userTurnExceededTask?: Task<void>;
 
-  private readonly onRealtimeSessionReady = (): void => {
-    if (this.closed || this.agentSession._closing || this.agentSession._activity !== this) return;
+  private readonly onRealtimeSessionReady = (isConnected: () => boolean): void => {
+    // Configuration can be acknowledged while startup is still syncing chat history.
+    this.pendingRealtimeReady = isConnected;
+    this.flushRealtimeReady();
+  };
+
+  private flushRealtimeReady(): void {
+    if (this.schedulingPaused || !this.pendingRealtimeReady) return;
+    const isConnected = this.pendingRealtimeReady;
+    this.pendingRealtimeReady = undefined;
+    if (
+      this.closeAbort.signal.aborted ||
+      this.agentSession._closing ||
+      this.agentSession._activity !== this ||
+      !isConnected()
+    ) {
+      return;
+    }
     this.agentSession.emit(AgentSessionEventTypes.RealtimeSessionReady, {
       type: 'realtime_session_ready',
       createdAt: Date.now(),
     });
-  };
+  }
 
   private readonly onRealtimeGenerationCreated = (ev: GenerationCreatedEvent): void =>
     this.onGenerationCreated(ev);
@@ -1178,6 +1195,7 @@ export class AgentActivity implements RecognitionHooks {
 
     this.started = true;
     this._resumeSchedulingTask();
+    this.flushRealtimeReady();
 
     if (runOnEnter) {
       this._onEnterTask = this.createSpeechTask({
@@ -1256,6 +1274,7 @@ export class AgentActivity implements RecognitionHooks {
 
         if (reusable) {
           // detach: remove event listeners but don't close the session
+          this.pendingRealtimeReady = undefined;
           this.realtimeSession.off('session_ready', this.onRealtimeSessionReady);
           this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
           this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
@@ -6836,6 +6855,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (this.realtimeSession) {
+      this.pendingRealtimeReady = undefined;
       this.realtimeSession.off('session_ready', this.onRealtimeSessionReady);
       this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
       this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);

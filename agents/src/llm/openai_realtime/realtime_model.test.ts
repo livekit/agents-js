@@ -1471,7 +1471,7 @@ type FunctionCallServerConnection = {
 
 async function startFunctionCallServer(
   args: string,
-  options: { dropOnOutput?: boolean } = {},
+  options: { dropOnOutput?: boolean; holdHistory?: boolean } = {},
 ): Promise<{ server: WebSocketServer; connections: FunctionCallServerConnection[]; url: string }> {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -1494,6 +1494,7 @@ async function startFunctionCallServer(
       } else if (event.type === 'conversation.item.create') {
         const item = event.item as api_proto.ItemResource;
         connection.created.push(item);
+        if (options.holdHistory && item.type === 'message') return;
         if (
           options.dropOnOutput &&
           connections.length === 1 &&
@@ -1614,6 +1615,56 @@ it.each([true, false])(
         expect(ready).toHaveBeenCalledTimes(i + 1);
         if (i === 0) socket.close();
       }
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
+
+it.each([false, true])(
+  'can schedule a greeting after initial history is confirmed (reconnect: %s)',
+  async (reconnect) => {
+    const { server, connections, url } = await startFunctionCallServer('{}', { holdHistory: true });
+    const session = new voice.AgentSession({
+      llm: new RealtimeModel({ apiKey: 'fake', baseURL: url }),
+      vad: null,
+    });
+    const chatCtx = llm.ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'Hello' });
+    const agent = new voice.Agent({ instructions: 'Be brief', chatCtx });
+    const greet = vi.fn(() => session.generateReply().scheduled);
+    session.on(voice.AgentSessionEventTypes.RealtimeSessionReady, greet);
+    try {
+      const started = session.start({ agent });
+      await vi.waitFor(() => expect(connections[0]?.created).toHaveLength(1));
+      const realtime = agent.getActivityOrThrow().realtimeLLMSession!;
+      const confirm = async ({ socket, updates }: FunctionCallServerConnection) => {
+        const received = once(realtime, 'openai_server_event_received');
+        socket.send(JSON.stringify({ type: 'session.updated', session: updates[0] }));
+        await received;
+      };
+      await confirm(connections[0]!);
+      expect.soft(greet).not.toHaveBeenCalled();
+      if (reconnect) {
+        connections[0]!.socket.close();
+        await vi.waitFor(() => expect(connections[1]?.created).toHaveLength(1));
+      }
+      const current = connections.at(-1)!;
+      current.socket.send(
+        JSON.stringify({
+          type: 'conversation.item.added',
+          previous_item_id: null,
+          item: current.created[0],
+        }),
+      );
+      await started;
+      if (reconnect) {
+        expect(greet).not.toHaveBeenCalled();
+        await confirm(current);
+      }
+      expect(greet).toHaveBeenCalledTimes(1);
+      expect(greet).toHaveReturnedWith(true);
     } finally {
       await session.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

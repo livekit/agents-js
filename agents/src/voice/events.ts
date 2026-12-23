@@ -25,7 +25,7 @@ import type { SpeechHandle } from './speech_handle.js';
 export enum AgentSessionEventTypes {
   UserInputTranscribed = 'user_input_transcribed',
   UserTranscriptionTimeout = 'user_transcription_timeout',
-  /** Emitted once per connection when a supported realtime provider confirms its configuration. */
+  /** Emitted once per connection when the provider confirms setup and speech scheduling is active. */
   RealtimeSessionReady = 'realtime_session_ready',
   AgentStateChanged = 'agent_state_changed',
   UserStateChanged = 'user_state_changed',
