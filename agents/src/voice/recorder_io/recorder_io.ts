@@ -920,6 +920,9 @@ class RecorderAudioOutput extends AudioOutput {
     if (this.currentSegment) {
       this.currentSegment.flushed = true;
       this.currentSegment = undefined;
+      // The base class must stop counting the segment as open too, or a frame that arrives after
+      // the seal neither counts a new segment nor finds one of ours, and `captureFrame` throws.
+      this.abandonOpenSegment();
     }
     this.drainFinishes();
   }

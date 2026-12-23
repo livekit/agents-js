@@ -556,6 +556,26 @@ describe('RecorderIO close', () => {
     ).toBe(false);
   }, 15000);
 
+  it('accepts a frame that arrives after close sealed the open segment', async () => {
+    const { recorder, outWrapped, outputPath } = makeRecorder();
+    (recorder as unknown as { closePlayoutFlushTimeoutMs: number }).closePlayoutFlushTimeoutMs =
+      150;
+    await recorder.start(outputPath);
+
+    await outWrapped.captureFrame(makeFrame(200));
+    const segmentsBeforeClose = outWrapped.capturedPlayoutSegments;
+    const closePromise = recorder.close();
+    await vi.waitFor(() =>
+      expect((outWrapped as unknown as { currentSegment?: unknown }).currentSegment).toBe(
+        undefined,
+      ),
+    );
+
+    await expect(outWrapped.captureFrame(makeFrame(200))).resolves.toBeUndefined();
+    expect(outWrapped.capturedPlayoutSegments).toBe(segmentsBeforeClose + 1);
+    await closePromise;
+  }, 15000);
+
   it('flushes trailing input audio on close', async () => {
     // only Date is faked, so the frames arrive on a clock that matches their own duration
     vi.useFakeTimers({ toFake: ['Date'] });
