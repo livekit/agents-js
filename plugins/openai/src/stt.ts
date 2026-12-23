@@ -161,6 +161,7 @@ const realtimeTranscriptionCompletedEventSchema = z.object({
     .object({
       input_tokens: z.number().optional(),
       output_tokens: z.number().optional(),
+      seconds: z.number().optional(),
     })
     .passthrough()
     .optional(),
@@ -1080,10 +1081,13 @@ export class SpeechStream extends stt.SpeechStream {
   ): void {
     const timing = this.#itemAudioTiming.get(itemId);
     this.#itemAudioTiming.delete(itemId);
-    const audioDuration =
+    const timedDuration =
       timing?.startMs !== undefined && timing.endMs !== undefined && timing.endMs > timing.startMs
         ? (timing.endMs - timing.startMs) / 1000
         : 0;
+    // Duration-billed models report the audio they billed. Without server VAD there are no speech
+    // timings, so this is then the only duration available.
+    const audioDuration = event.usage?.seconds ?? timedDuration;
     this.queue.put({
       type: stt.SpeechEventType.RECOGNITION_USAGE,
       requestId: itemId,
