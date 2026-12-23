@@ -10,7 +10,7 @@ export function encodeMuLaw(samples: Int16Array): Buffer {
   const encoded = Buffer.alloc(samples.length);
   samples.forEach((sample, i) => {
     const sign = sample < 0 ? 0x80 : 0;
-    const magnitude = Math.min(Math.abs(sample), MULAW_CLIP) + MULAW_BIAS;
+    const magnitude = Math.min(Math.abs(sample) - (sample < 0 ? 1 : 0), MULAW_CLIP) + MULAW_BIAS;
     const exponent = 24 - Math.clz32(magnitude);
     const mantissa = (magnitude >> (exponent + 3)) & 0x0f;
     encoded[i] = ~(sign | (exponent << 4) | mantissa);

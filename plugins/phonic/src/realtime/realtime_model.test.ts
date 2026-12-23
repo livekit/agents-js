@@ -170,12 +170,13 @@ describe('Phonic audio formats', () => {
   });
 
   it('encodes and decodes G.711 mu-law', () => {
-    const samples = Int16Array.of(0, 1000, -1000, 32767, -32768);
-    expect([...encodeMuLaw(samples)]).toEqual([0xff, 0xce, 0x4e, 0x80, 0x00]);
+    const samples = Int16Array.of(0, 1000, -1000, 32767, -32768, -3, -4, -5);
+    const encoded = [0xff, 0xce, 0x4e, 0x80, 0x00, 0x7f, 0x7f, 0x7e];
+    expect([...encodeMuLaw(samples)]).toEqual(encoded);
 
-    const decoded = decodeMuLaw(Uint8Array.of(0xff, 0xce, 0x4e, 0x80, 0x00));
-    expect([0, 2, 4, 6, 8].map((offset) => decoded.readInt16LE(offset))).toEqual([
-      0, 988, -988, 32124, -32124,
+    const decoded = decodeMuLaw(Uint8Array.from(encoded));
+    expect(encoded.map((_, i) => decoded.readInt16LE(i * 2))).toEqual([
+      0, 988, -988, 32124, -32124, 0, 0, -8,
     ]);
   });
 });
