@@ -1074,13 +1074,18 @@ export class TTS extends tts.TTS {
     }
   }
 
+  /**
+   * Return the shared connection, opening one if needed.
+   *
+   * @param timeoutMs - Maximum time to wait for a new connection to open, in milliseconds.
+   * @param abortSignal - Rejects instead of opening a connection if already aborted.
+   */
   async currentConnection(
     timeoutMs = DEFAULT_API_CONNECT_OPTIONS.timeoutMs,
     abortSignal?: AbortSignal,
   ): Promise<Connection> {
     const unlock = await this.#connectionLock.lock();
     try {
-      // a stream closed while it waited for the lock must not open a new socket
       if (abortSignal?.aborted) {
         throw new APIConnectionError({ message: 'stream closed before connecting' });
       }
