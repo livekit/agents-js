@@ -78,13 +78,16 @@ export interface AgentHooks<
     audio: AsyncIterable<AudioFrame>,
     modelSettings: ModelSettings,
   ) => AgentHookNodeResult<SpeechEvent | string>;
-  /** Produces LLM chunks or text from the current chat and tool context. */
+  /**
+   * Produces LLM chunks or text from the current chat and tool context. Yield `FlushSentinel` to
+   * send the text so far to the TTS without waiting for the rest of the reply.
+   */
   llmNode?: (
     ctx: ContextT,
     chatCtx: ChatContext,
     toolCtx: ToolContext<UserData>,
     modelSettings: ModelSettings,
-  ) => AgentHookNodeResult<ChatChunk | string>;
+  ) => AgentHookNodeResult<ChatChunk | string | FlushSentinel>;
   /** Synthesizes agent text into audio frames for playout. */
   ttsNode?: (
     ctx: ContextT,

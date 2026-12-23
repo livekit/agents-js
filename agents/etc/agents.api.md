@@ -355,7 +355,7 @@ export type AgentHookNodeResult<T> = AsyncIterable<T> | Promise<AsyncIterable<T>
 
 // @public (undocumented)
 export interface AgentHooks<UserData, ContextT extends AgentContext<UserData> = AgentContext<UserData>> {
-    llmNode?: (ctx: ContextT, chatCtx: ChatContext, toolCtx: ToolContext<UserData>, modelSettings: ModelSettings) => AgentHookNodeResult<ChatChunk | string>;
+    llmNode?: (ctx: ContextT, chatCtx: ChatContext, toolCtx: ToolContext<UserData>, modelSettings: ModelSettings) => AgentHookNodeResult<ChatChunk | string | FlushSentinel>;
     onEnter?: (ctx: ContextT) => Promise<void> | void;
     onExit?: (ctx: ContextT) => Promise<void> | void;
     onUserTurnCompleted?: (ctx: ContextT, chatCtx: ChatContext, newMessage: ChatMessage) => Promise<void> | void;
