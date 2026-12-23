@@ -365,13 +365,21 @@ describe('ElevenLabs TTS websocket', () => {
 });
 
 describe('ElevenLabs TTS connection setup', () => {
-  /** Accepts TCP connections and never answers the WebSocket handshake. */
-  async function startStalledServer() {
+  /**
+   * Accepts TCP connections and never completes the WebSocket handshake. With `trickle`, it keeps
+   * sending response headers without ending them.
+   */
+  async function startStalledServer({ trickle = false } = {}) {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);
       socket.on('error', () => {});
       socket.resume();
+      if (trickle) {
+        socket.write('HTTP/1.1 101 Switching Protocols\r\n');
+        const interval = setInterval(() => socket.write('X-Wait: 1\r\n'), 20);
+        socket.on('close', () => clearInterval(interval));
+      }
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -386,8 +394,11 @@ describe('ElevenLabs TTS connection setup', () => {
     };
   }
 
-  it('fails a stalled handshake after the connection timeout', async () => {
-    const server = await startStalledServer();
+  it.each([
+    ['silent', false],
+    ['trickling', true],
+  ])('fails a %s handshake after the connection timeout', async (_name, trickle) => {
+    const server = await startStalledServer({ trickle });
     const elevenlabs = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
     const errors: Error[] = [];
     elevenlabs.on('error', ({ error }) => errors.push(error));

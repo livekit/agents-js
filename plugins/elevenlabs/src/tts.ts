@@ -371,19 +371,28 @@ class Connection {
     const headers = { [AUTHORIZATION_HEADER]: this.#opts.apiKey };
 
     return new Promise((resolve, reject) => {
-      this.#ws = new WebSocket(url, { headers, handshakeTimeout: timeoutMs });
+      this.#ws = new WebSocket(url, { headers });
+
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        // closing a socket that is still connecting reports an error
+        if (!this.#closed) this.#logger.error({ error }, 'WebSocket connection error');
+        reject(new APIConnectionError({ message: `WebSocket error: ${error.message}` }));
+      };
+      // `handshakeTimeout` in `ws` is an idle timeout, which a slow partial response keeps resetting
+      const timer = setTimeout(() => {
+        fail(new Error(`handshake timed out after ${timeoutMs}ms`));
+        void this.close();
+      }, timeoutMs);
 
       this.#ws.on('open', () => {
+        clearTimeout(timer);
         this.#sendTask = this.#sendLoop();
         this.#recvTask = this.#recvLoop();
         resolve();
       });
 
-      this.#ws.on('error', (error) => {
-        // closing a socket that is still connecting reports an error
-        if (!this.#closed) this.#logger.error({ error }, 'WebSocket connection error');
-        reject(new APIConnectionError({ message: `WebSocket error: ${error.message}` }));
-      });
+      this.#ws.on('error', fail);
     });
   }
 
