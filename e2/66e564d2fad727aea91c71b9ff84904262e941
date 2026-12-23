@@ -1,0 +1,27 @@
+agents/src/voice/io.ts
+  s_27855970bfc949::t_ca2c297a039da3 173-177
+agents/src/voice/room_io/_output.test.ts
+  s_27855970bfc949::t_90aa724b47e89f 712-728
+agents/src/voice/room_io/_output.ts
+  s_27855970bfc949::t_5127e639d5e273 782,817-821,824,932
+agents/src/voice/transcription/synchronizer.test.ts
+  s_27855970bfc949::t_b598576faba7ab 496,651-665,667-669
+agents/src/voice/transcription/synchronizer.ts
+  s_27855970bfc949::t_2766637c8188bb 375,385-388,842
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e266e564d2fad727aea91c71b9ff84904262e941",
+  "prompts": {},
+  "sessions": {
+    "s_27855970bfc949": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ea7-e943-7b11-8165-0cd72cc58691",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
