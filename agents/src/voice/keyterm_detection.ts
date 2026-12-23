@@ -250,6 +250,7 @@ export class KeytermDetector extends (EventEmitter as new () => TypedEmitter<Key
   // bound per agent activity (see start/aclose)
   private stt?: STT;
   private llm?: LLM;
+  private ownsLLM = false;
   private session?: KeytermDetectorSession;
   private turnCount = 0;
   /** @internal */
@@ -286,12 +287,29 @@ export class KeytermDetector extends (EventEmitter as new () => TypedEmitter<Key
     }
   }
 
-  swapStt(stt: STT | undefined): void {
+  swapStt(stt: STT | undefined, session?: KeytermDetectorSession): void {
     if (stt === this.stt) {
       return;
     }
+    if (!this.detection.enabled) {
+      this.stt = stt;
+      if (stt !== undefined && this.keyterms.length > 0) {
+        stt._updateSessionKeyterms(this.keyterms);
+      }
+      return;
+    }
+    if (stt === undefined || !stt.capabilities.keyterms) {
+      this.stopDetection();
+      this.stt = stt;
+      return;
+    }
+    if (this.session === undefined && session !== undefined) {
+      // Detection was skipped when the previous recognizer couldn't consume keyterms.
+      this.start(session, stt);
+      return;
+    }
     this.stt = stt;
-    if (stt !== undefined && (this.keyterms.length > 0 || stt.capabilities.keyterms)) {
+    if (this.keyterms.length > 0) {
       stt._updateSessionKeyterms(this.keyterms);
     }
   }
@@ -322,14 +340,19 @@ export class KeytermDetector extends (EventEmitter as new () => TypedEmitter<Key
       return;
     }
 
-    const detectLLM = resolveDetectionLLM(this.detection.llm);
-    if (detectLLM === undefined) {
-      this.#logger.warn('keyterm detection is enabled but no detection LLM is available; skipping');
-      return;
+    if (this.llm === undefined) {
+      const detectLLM = resolveDetectionLLM(this.detection.llm);
+      if (detectLLM === undefined) {
+        this.#logger.warn(
+          'keyterm detection is enabled but no detection LLM is available; skipping',
+        );
+        return;
+      }
+      this.llm = detectLLM;
+      this.ownsLLM = !(this.detection.llm instanceof LLM);
     }
 
-    this.llm = detectLLM;
-    detectLLM.on('metrics_collected', this.forwardMetrics);
+    this.llm.on('metrics_collected', this.forwardMetrics);
     this.session = session;
     this.turnCount = 0;
     session.on(AgentSessionEventTypes.ConversationItemAdded, this.onConversationItemAdded);
@@ -346,6 +369,25 @@ export class KeytermDetector extends (EventEmitter as new () => TypedEmitter<Key
     }
     if (this._detectTask !== undefined) {
       await this._detectTask.cancelAndWait();
+      this._detectTask = undefined;
+    }
+    if (this.ownsLLM && this.llm !== undefined) {
+      await this.llm.aclose();
+      this.llm = undefined;
+      this.ownsLLM = false;
+    }
+  }
+
+  private stopDetection(): void {
+    if (this.session !== undefined) {
+      this.session.off(AgentSessionEventTypes.ConversationItemAdded, this.onConversationItemAdded);
+      this.session = undefined;
+    }
+    if (this.llm !== undefined) {
+      this.llm.off('metrics_collected', this.forwardMetrics);
+    }
+    if (this._detectTask !== undefined) {
+      this._detectTask.cancel();
       this._detectTask = undefined;
     }
   }
