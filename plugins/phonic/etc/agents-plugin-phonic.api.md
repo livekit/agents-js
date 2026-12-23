@@ -37,7 +37,7 @@ import { z } from 'zod';
 // Warning: (ae-missing-release-tag) "PhonicConfig" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-type PhonicConfig = Partial<Omit<RealtimeModelOptions, 'apiKey' | 'model' | 'connOptions' | 'baseUrl' | 'externalId' | 'dataRetentionPolicy' | 'externalStoragePolicy' | 'instructions'>>;
+type PhonicConfig = Partial<Omit<RealtimeModelOptions, 'apiKey' | 'model' | 'connOptions' | 'baseUrl' | 'inputFormat' | 'outputFormat' | 'externalId' | 'dataRetentionPolicy' | 'externalStoragePolicy' | 'instructions'>>;
 
 // Warning: (ae-missing-release-tag) "PhonicToolConfig" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -88,6 +88,8 @@ class RealtimeModel extends llm.RealtimeModel {
         multilingualMode?: 'auto' | 'request';
         languages?: string[];
         audioSpeed?: number;
+        inputFormat?: Phonic.ConfigOptions['input_format'];
+        outputFormat?: Phonic.ConfigOptions['output_format'];
         phonicTools?: string[];
         boostedKeywords?: string[];
         minWordsToInterrupt?: number;
@@ -184,6 +186,8 @@ interface RealtimeModelOptions {
     generateNoInputPokeText?: boolean;
     // (undocumented)
     generateWelcomeMessage?: boolean;
+    // (undocumented)
+    inputFormat?: Phonic.ConfigOptions['input_format'];
     instructions?: string;
     // (undocumented)
     intelligenceLevel?: Phonic.ConfigOptions['intelligence_level'];
@@ -207,6 +211,8 @@ interface RealtimeModelOptions {
     observabilityIntegrations?: Phonic.ConfigOptions['observability_integrations'];
     // (undocumented)
     onConversationCreated?: (conversationId: string) => void;
+    // (undocumented)
+    outputFormat?: Phonic.ConfigOptions['output_format'];
     // (undocumented)
     phonicAgent?: string;
     // (undocumented)
@@ -247,7 +253,7 @@ type Voice = 'sabrina' | 'grant' | 'virginia' | 'landon' | 'eleanor' | 'shelby' 
 
 // Warnings were encountered during analysis:
 //
-// src/realtime/realtime_model.ts:357:7 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_model.ts:379:7 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
