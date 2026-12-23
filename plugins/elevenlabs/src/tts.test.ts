@@ -200,6 +200,51 @@ describe('ElevenLabs TTS options', () => {
   });
 });
 
+describe('ElevenLabs TTS synthesize', () => {
+  it('uses the retry settings passed to synthesize', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response('unavailable', { status: 503 }));
+    const elevenlabs = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    elevenlabs.on('error', (error) => errors.push(error));
+
+    const stream = elevenlabs.synthesize('hello there', {
+      maxRetry: 1,
+      retryIntervalMs: 0,
+      timeoutMs: 1000,
+    });
+    await waitUntil(() => errors.some((e) => !(e as { recoverable: boolean }).recoverable));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    stream.close();
+    await elevenlabs.close();
+  });
+
+  it('cancels the request when the caller aborts', async () => {
+    let requestSignal: AbortSignal | null | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      requestSignal = init?.signal;
+      return new Promise((_, reject) => {
+        requestSignal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      });
+    });
+    const elevenlabs = new TTS({ apiKey: 'test-key' });
+    const controller = new AbortController();
+
+    const stream = elevenlabs.synthesize('hello there', undefined, controller.signal);
+    await waitUntil(() => requestSignal !== undefined);
+    expect(requestSignal!.aborted).toBe(false);
+    controller.abort();
+
+    expect(requestSignal!.aborted).toBe(true);
+    expect((await waitFor(stream.next())).done).toBe(true);
+    await elevenlabs.close();
+  });
+});
+
 describe('ElevenLabs TTS websocket', () => {
   const audio = Buffer.alloc(4410).toString('base64');
 
