@@ -10,7 +10,6 @@ import {
   type TimedString,
   asError,
   createTimedString,
-  getJobContext,
   llm,
   log,
   shortuuid,
@@ -1297,26 +1296,6 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.conversationEnded = true;
     this.#logger.info(`Phonic ended the conversation: ${reason}`);
     this.emit('phonic_conversation_ended', { reason } satisfies PhonicConversationEndedEvent);
-
-    // End the agent session the same way an app-initiated shutdown would, letting the final
-    // reply play out. Whether the room is deleted is left to the room options. There is no
-    // public accessor for the job's primary session, so this reads the field
-    // `telemetry.primarySession()` uses.
-    const agentSession = getJobContext(false)?._primaryAgentSession;
-    let ownsConversation = false;
-    try {
-      ownsConversation =
-        agentSession?.currentAgent.getActivityOrThrow().realtimeLLMSession === this;
-    } catch {
-      // no running agent, so nothing owns this conversation yet
-    }
-    if (ownsConversation) {
-      agentSession!.shutdown({ drain: true });
-      return;
-    }
-
-    // Only the job's primary session can be shut down from here. Any other owner, such as a
-    // second session, learns of the end as an error.
     this.emitError(
       new APIError(`Phonic ended the conversation: ${reason}`, { retryable: false }),
       false,
