@@ -556,24 +556,45 @@ describe('RecorderIO close', () => {
     ).toBe(false);
   }, 15000);
 
-  it('accepts a frame that arrives after close sealed the open segment', async () => {
-    const { recorder, outWrapped, outputPath } = makeRecorder();
-    (recorder as unknown as { closePlayoutFlushTimeoutMs: number }).closePlayoutFlushTimeoutMs =
-      150;
-    await recorder.start(outputPath);
+  it('records a frame that arrives after close sealed the open segment', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recorder-io-test-'));
+    const recorder = new RecorderIO({ agentSession: {} as AgentSession });
+    recorder.recordInput(new FakeAudioInput());
+    const sink = new FakeAudioOutput();
+    const outWrapped = recorder.recordOutput(sink);
+    const sealSpy = vi.spyOn(outWrapped, '_sealOpenSegment');
+    const enqueueSpy = vi.spyOn(
+      recorder as unknown as { enqueue: (item: PlacedAudio) => void },
+      'enqueue',
+    );
+    await recorder.start(path.join(dir, 'audio.ogg'));
 
     await outWrapped.captureFrame(makeFrame(200));
-    const segmentsBeforeClose = outWrapped.capturedPlayoutSegments;
     const closePromise = recorder.close();
-    await vi.waitFor(() =>
-      expect((outWrapped as unknown as { currentSegment?: unknown }).currentSegment).toBe(
-        undefined,
-      ),
-    );
+    await vi.waitFor(() => expect(sealSpy).toHaveBeenCalled());
 
-    await expect(outWrapped.captureFrame(makeFrame(200))).resolves.toBeUndefined();
-    expect(outWrapped.capturedPlayoutSegments).toBe(segmentsBeforeClose + 1);
+    // the sink still has its segment open, so it reports one finish for both frames
+    await outWrapped.captureFrame(makeFrame(20));
+    outWrapped.flush();
+    expect(sink.capturedPlayoutSegments).toBe(1);
+    sink.onPlaybackFinished({ playbackPosition: 0.22, interrupted: true });
     await closePromise;
+
+    const played = enqueueSpy.mock.calls.map(([item]) => item).filter((i) => i.channel === 1);
+    expect(played.map((item) => frameDurationMs(item.frame))).toEqual([220]);
+  }, 15000);
+
+  it('accepts a frame after close settled a segment the sink dropped', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recorder-io-test-'));
+    const recorder = new RecorderIO({ agentSession: {} as AgentSession });
+    recorder.recordInput(new FakeAudioInput());
+    const outWrapped = recorder.recordOutput(new DroppingAudioOutput());
+    await recorder.start(path.join(dir, 'audio.ogg'));
+
+    await outWrapped.captureFrame(makeFrame(200, 24000));
+    await recorder.close();
+
+    await expect(outWrapped.captureFrame(makeFrame(20, 24000))).resolves.toBeUndefined();
   }, 15000);
 
   it('flushes trailing input audio on close', async () => {
