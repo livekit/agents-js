@@ -1135,6 +1135,7 @@ export class ChunkedStream extends tts.ChunkedStream {
     super(text, tts, connOptions, abortSignal);
     this.#tts = tts;
     this.#opts = opts;
+    if (abortSignal?.aborted) this.close();
   }
 
   protected async run(): Promise<void> {

@@ -16,6 +16,7 @@ import {
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ReadableStream } from 'node:stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -242,6 +243,30 @@ describe('ElevenLabs TTS synthesize', () => {
     expect(requestSignal!.aborted).toBe(true);
     expect((await waitFor(stream.next())).done).toBe(true);
     await elevenlabs.close();
+  });
+
+  it('sends no request when the signal is already aborted', async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(200, { 'Content-Type': 'audio/pcm' }).end(Buffer.alloc(4410));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const elevenlabs = new TTS({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}` });
+
+    try {
+      const aborted = elevenlabs.synthesize('hello there', undefined, AbortSignal.abort());
+      expect((await waitFor(aborted.next())).done).toBe(true);
+      // a request sent for the aborted stream would reach the server before this one finishes
+      const active = elevenlabs.synthesize('hello there');
+      expect((await waitFor(active.next())).done).toBe(false);
+      expect(requests).toBe(1);
+    } finally {
+      await elevenlabs.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
