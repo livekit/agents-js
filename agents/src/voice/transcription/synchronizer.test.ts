@@ -493,9 +493,8 @@ describe('TranscriptionSynchronizer captions follow the audio', () => {
   }
 
   /** A synchronizer fed the way StreamAdapter feeds it: each piece's audio, then its timed text. */
-  function captioning() {
+  function captioning(speaker = new MockAudioOutput()) {
     let shown = '';
-    const speaker = new MockAudioOutput();
     const captions = new (class extends MockTextOutput {
       override async captureText(text: string | TimedString) {
         shown += isTimedString(text) ? text.text : text;
@@ -649,8 +648,25 @@ describe('TranscriptionSynchronizer captions follow the audio', () => {
     expect(await finish({ playbackPosition: 0.18, interrupted: true })).toBe('Yes,');
   });
 
+  it('keeps pacing buffered words when a pause clears no audio', async () => {
+    const { say, shown, finish, output } = captioning();
+    await say({ ...stalled, seconds: 2 });
+    await play(300);
+    output.pause();
+    const before = shown();
+    await play(100);
+    output.resume();
+    await play(1000);
+    const after = shown();
+    await finish({ playbackPosition: 1.4, interrupted: true });
+
+    expect(after.length).toBeGreaterThan(before.length);
+  });
+
   it('drops audio cleared by a pause from the clock', async () => {
-    const { say, audio, shown, finish, output } = captioning();
+    const speaker = new MockAudioOutput();
+    vi.spyOn(speaker, '_pauseDiscardedMs', 'get').mockReturnValue(150);
+    const { say, audio, shown, finish, output } = captioning(speaker);
     await say({
       text: 'Yes, I can help you with your homework today.',
       seconds: 0.45,

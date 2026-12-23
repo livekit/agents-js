@@ -372,7 +372,7 @@ class SegmentSynchronizerImpl {
     }
   }
 
-  resume(): void {
+  resume(discardedMs: number): void {
     if (this.closed) {
       this.logger.warn('ignored resume after transcription sync closed');
       return;
@@ -382,10 +382,10 @@ class SegmentSynchronizerImpl {
         // max() guards the case where pause() ran before startWallTime was set
         // (e.g. a new impl is created while the synchronizer is already paused).
         this.pausedDuration += Date.now() - Math.max(this.startWallTime, this.pausedWallTime);
-        // The room output drops its queued audio on pause, so that audio won't play any more.
-        this.audioData.pushedDuration = Math.min(
-          this.audioData.pushedDuration,
-          this.synchronizedElapsedSeconds()!,
+        // Queued audio can keep playing if no frame reaches the paused output.
+        this.audioData.pushedDuration = Math.max(
+          0,
+          this.audioData.pushedDuration - discardedMs / 1000,
         );
       }
       this.pausedWallTime = undefined;
@@ -839,7 +839,7 @@ class SyncedAudioOutput extends AudioOutput {
     super.resume();
     this.synchronizer._paused = false;
     if (!this.synchronizer._impl.closed) {
-      this.synchronizer._impl.resume();
+      this.synchronizer._impl.resume(this._pauseDiscardedMs);
     }
   }
 

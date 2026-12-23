@@ -709,6 +709,23 @@ describe('ParticipantAudioOutput playback progress', () => {
     expect(progress[0]!.startedAt).toBeCloseTo(dryAt - 200);
   });
 
+  it('reports only audio cleared during the current pause', async () => {
+    const source = new QueuedAudioSource();
+    const { output } = makeProgressOutput(source);
+    await output.captureFrame(audioFrame(500));
+    source.queuedDuration = 200;
+    output.pause();
+    const held = output.captureFrame(audioFrame(100));
+    await nextTick();
+    output.resume();
+    await held;
+    expect(output._pauseDiscardedMs).toBe(200);
+
+    output.pause();
+    output.resume();
+    expect(output._pauseDiscardedMs).toBe(0);
+  });
+
   it('leaves a hole rather than a short tail when the queue is cleared', async () => {
     const source = new QueuedAudioSource();
     const { output, progress } = makeProgressOutput(source);
