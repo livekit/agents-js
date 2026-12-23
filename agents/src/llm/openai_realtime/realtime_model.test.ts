@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { APIError, Future, Task, llm, stream } from '../../index.js';
+import { APIError, Future, Task, llm, stream, voice } from '../../index.js';
 import type * as api_proto from './api_proto.js';
 import {
   RealtimeModel,
@@ -1466,6 +1466,7 @@ describe('processBaseURL', () => {
 type FunctionCallServerConnection = {
   socket: WebSocket;
   created: api_proto.ItemResource[];
+  updates: api_proto.SessionUpdateEvent['session'][];
 };
 
 async function startFunctionCallServer(
@@ -1481,14 +1482,16 @@ async function startFunctionCallServer(
 
   const connections: FunctionCallServerConnection[] = [];
   server.on('connection', (socket) => {
-    const connection: FunctionCallServerConnection = { socket, created: [] };
+    const connection: FunctionCallServerConnection = { socket, created: [], updates: [] };
     connections.push(connection);
     let previousItemId: string | null = null;
 
     socket.send(JSON.stringify({ type: 'session.created', event_id: 'ev_session', session: {} }));
     socket.on('message', (data) => {
       const event = JSON.parse(data.toString()) as api_proto.ClientEvent;
-      if (event.type === 'conversation.item.create') {
+      if (event.type === 'session.update') {
+        connection.updates.push(event.session);
+      } else if (event.type === 'conversation.item.create') {
         const item = event.item as api_proto.ItemResource;
         connection.created.push(item);
         if (
@@ -1563,6 +1566,107 @@ async function startFunctionCallServer(
     url: `ws://127.0.0.1:${address.port}/v1`,
   };
 }
+
+it.each([true, false])(
+  'reports realtime readiness once per connection (tools: %s)',
+  async (withTools) => {
+    const { server, connections, url } = await startFunctionCallServer('{}');
+    const model = new RealtimeModel({ apiKey: 'fake', baseURL: url });
+    const session = new voice.AgentSession({ llm: model, vad: null });
+    const agent = new voice.Agent({
+      instructions: 'Be brief',
+      tools: withTools
+        ? { lookup: llm.tool({ description: 'look up order', execute: async () => 'ok' }) }
+        : {},
+    });
+    const ready = vi.fn();
+    session.on(voice.AgentSessionEventTypes.RealtimeSessionReady, ready);
+    try {
+      await session.start({ agent });
+      const realtime = agent.getActivityOrThrow().realtimeLLMSession!;
+      for (let i = 0; i < 2; i++) {
+        await vi.waitFor(() =>
+          expect(connections[i]?.updates.length).toBeGreaterThan(withTools ? 1 : 0),
+        );
+        const { socket, updates } = connections[i]!;
+        const confirm = async (config: api_proto.SessionUpdateEvent['session']) => {
+          const received = once(realtime, 'openai_server_event_received');
+          socket.send(JSON.stringify({ type: 'session.updated', session: config }));
+          await received;
+        };
+        expect(ready).toHaveBeenCalledTimes(i);
+        const settings = updates[0]!;
+        const configured = withTools ? { ...settings, ...updates[1] } : settings;
+        await confirm({ ...configured, instructions: 'old instructions' });
+        expect(ready).toHaveBeenCalledTimes(i);
+        if (withTools) {
+          await confirm({ ...settings, tools: [] });
+          await confirm({ ...settings, tools: [] });
+          expect(ready).toHaveBeenCalledTimes(i);
+        }
+        await confirm(configured);
+        expect(ready).toHaveBeenCalledTimes(i + 1);
+        expect(ready).toHaveBeenLastCalledWith({
+          type: 'realtime_session_ready',
+          createdAt: expect.any(Number),
+        });
+        await confirm(configured);
+        expect(ready).toHaveBeenCalledTimes(i + 1);
+        if (i === 0) socket.close();
+      }
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
+
+it.each(['session.audio.input.format', null])(
+  'does not report readiness after rejected setup (param: %s) or close',
+  async (param) => {
+    const { server, connections, url } = await startFunctionCallServer('{}');
+    const session = new voice.AgentSession({
+      llm: new RealtimeModel({ apiKey: 'fake', baseURL: url }),
+      vad: null,
+    });
+    const agent = new voice.Agent({ instructions: 'Be brief' });
+    const ready = vi.fn();
+    session.on(voice.AgentSessionEventTypes.RealtimeSessionReady, ready);
+    try {
+      await session.start({ agent });
+      const realtime = agent.getActivityOrThrow().realtimeLLMSession!;
+      await vi.waitFor(() => expect(connections[0]?.updates.length).toBeGreaterThan(0));
+      const { socket } = connections[0]!;
+      const rejected = once(session, voice.AgentSessionEventTypes.Error);
+      socket.send(
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            param,
+            message: 'unsupported format',
+          },
+        }),
+      );
+      await rejected;
+      // A subsequent instructions-only update can still succeed.
+      const received = once(realtime, 'openai_server_event_received');
+      socket.send(
+        JSON.stringify({ type: 'session.updated', session: { instructions: 'Be brief' } }),
+      );
+      await received;
+      expect(ready).not.toHaveBeenCalled();
+      socket.close();
+      await vi.waitFor(() => expect(connections[1]?.updates.length).toBeGreaterThan(0));
+      await session.close();
+      expect(realtime.listenerCount('session_ready')).toBe(0);
+      expect(ready).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
 
 async function callWeather(session: RealtimeSession, args: string): Promise<llm.ChatContext> {
   const chatCtx = llm.ChatContext.empty();

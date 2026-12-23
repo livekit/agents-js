@@ -693,6 +693,14 @@ export class AgentActivity implements RecognitionHooks {
   private userTurnExceededLocked = false;
   private userTurnExceededTask?: Task<void>;
 
+  private readonly onRealtimeSessionReady = (): void => {
+    if (this.closed || this.agentSession._closing || this.agentSession._activity !== this) return;
+    this.agentSession.emit(AgentSessionEventTypes.RealtimeSessionReady, {
+      type: 'realtime_session_ready',
+      createdAt: Date.now(),
+    });
+  };
+
   private readonly onRealtimeGenerationCreated = (ev: GenerationCreatedEvent): void =>
     this.onGenerationCreated(ev);
 
@@ -990,6 +998,7 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       this.realtimeSpans = new Map<string, Span>();
+      this.realtimeSession!.on('session_ready', this.onRealtimeSessionReady);
       this.realtimeSession!.on('generation_created', this.onRealtimeGenerationCreated);
       this.realtimeSession!.on('input_speech_started', this.onRealtimeInputSpeechStarted);
       this.realtimeSession!.on('input_speech_stopped', this.onRealtimeInputSpeechStopped);
@@ -1247,6 +1256,7 @@ export class AgentActivity implements RecognitionHooks {
 
         if (reusable) {
           // detach: remove event listeners but don't close the session
+          this.realtimeSession.off('session_ready', this.onRealtimeSessionReady);
           this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
           this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
           this.realtimeSession.off('input_speech_stopped', this.onRealtimeInputSpeechStopped);
@@ -6826,6 +6836,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (this.realtimeSession) {
+      this.realtimeSession.off('session_ready', this.onRealtimeSessionReady);
       this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
       this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
       this.realtimeSession.off('input_speech_stopped', this.onRealtimeInputSpeechStopped);

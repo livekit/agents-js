@@ -277,7 +277,7 @@ export interface AgentDefinition<ProcessUserData = Record<string, unknown>> {
 // Warning: (ae-forgotten-export) The symbol "OverlappingSpeechEvent" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-export type AgentEvent = UserInputTranscribedEvent | UserTranscriptionTimeoutEvent | UserStateChangedEvent | AgentStateChangedEvent | MetricsCollectedEvent | SessionUsageUpdatedEvent | ConversationItemAddedEvent | FunctionToolsExecutedEvent | SpeechCreatedEvent | AgentFalseInterruptionEvent | OverlappingSpeechEvent | ErrorEvent_2 | CloseEvent_2;
+export type AgentEvent = UserInputTranscribedEvent | UserTranscriptionTimeoutEvent | UserStateChangedEvent | RealtimeSessionReadyEvent | AgentStateChangedEvent | MetricsCollectedEvent | SessionUsageUpdatedEvent | ConversationItemAddedEvent | FunctionToolsExecutedEvent | SpeechCreatedEvent | AgentFalseInterruptionEvent | OverlappingSpeechEvent | ErrorEvent_2 | CloseEvent_2;
 
 // @public (undocumented)
 export type AgentFalseInterruptionEvent = {
@@ -728,6 +728,7 @@ export enum AgentSessionEventTypes {
     MetricsCollected = "metrics_collected",
     // (undocumented)
     OverlappingSpeech = "overlapping_speech",
+    RealtimeSessionReady = "realtime_session_ready",
     // (undocumented)
     SessionUsageUpdated = "session_usage_updated",
     // (undocumented)
@@ -5735,6 +5736,8 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
     get connOptions(): APIConnectOptions;
     // (undocumented)
     protected _connOptions: APIConnectOptions;
+    // @internal
+    get error(): Error | undefined;
     protected get genAIOperationName(): string | undefined;
     // (undocumented)
     protected get llmRequestSpan(): Span | undefined;
@@ -7047,6 +7050,12 @@ export interface RealtimeSessionOptions {
     tools?: ToolContext;
     turnDetectionDisabled?: boolean;
 }
+
+// @public
+export type RealtimeSessionReadyEvent = {
+    type: 'realtime_session_ready';
+    createdAt: number;
+};
 
 // @public (undocumented)
 export interface RealtimeSessionReconnectedEvent {
@@ -10540,6 +10549,7 @@ declare namespace voice {
         SpeechSource,
         UserStateChangedEvent,
         createUserStateChangedEvent,
+        RealtimeSessionReadyEvent,
         AgentStateChangedEvent,
         createAgentStateChangedEvent,
         UserInputTranscribedEvent,
@@ -10887,12 +10897,12 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:475:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
-// src/voice/agent_session.ts:431:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
-// src/voice/agent_session.ts:1130:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
-// src/voice/agent_session.ts:1910:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
-// src/voice/events.ts:468:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:433:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// src/voice/agent_session.ts:1132:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1912:5 - (ae-forgotten-export) The symbol "STTError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1912:5 - (ae-forgotten-export) The symbol "TTSError" needs to be exported by the entry point index.d.ts
+// src/voice/agent_session.ts:1912:5 - (ae-forgotten-export) The symbol "LLMError" needs to be exported by the entry point index.d.ts
+// src/voice/events.ts:480:3 - (ae-forgotten-export) The symbol "InterruptionDetectionError" needs to be exported by the entry point index.d.ts
 // src/voice/room_io/_output.ts:258:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "segmentTags"
 // src/voice/testing/run_result.ts:94:5 - (ae-forgotten-export) The symbol "OutputSchema" needs to be exported by the entry point index.d.ts
 
