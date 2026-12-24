@@ -640,6 +640,28 @@ describe('Fish Audio STT wire protocol', () => {
     expect(transcripts[1]?.alternatives?.[0].text).toBe("Hi, I'd like to book a table.");
   });
 
+  it('sends the audio left below the chunk size when the input ends', async () => {
+    const { stream, socket, collector, messages } = await makeStream();
+    stream.pushFrame(silence(10));
+    stream.pushFrame(silence(10));
+    stream.pushFrame(silence(10));
+    stream.endInput();
+    await waitUntil(() => messages[0]!.some((message) => message.type === 'audio_done'));
+    expect(messages[0]!.slice(1).map((message) => message.type)).toEqual([
+      'audio',
+      'audio',
+      'finalize',
+      'audio_done',
+    ]);
+    expect((messages[0]![1]!.data as Uint8Array).byteLength).toBe(640);
+    expect((messages[0]![2]!.data as Uint8Array).byteLength).toBe(320);
+    socket.close(1000);
+    await collector.done;
+    expect(collector.events).toMatchObject([
+      { type: stt.SpeechEventType.RECOGNITION_USAGE, recognitionUsage: { audioDuration: 0.03 } },
+    ]);
+  });
+
   it('test_server_restart_starts_a_new_session_with_the_conversation', async () => {
     const { fish, socket, sockets, messages } = await makeStream();
     fish._pushConversationItem(assistant('What time?'));

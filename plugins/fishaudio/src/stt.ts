@@ -465,6 +465,12 @@ export class SpeechStream extends stt.SpeechStream {
     if (Object.keys(msg).length > 1) this.#sendControl(msg);
   }
 
+  /** Mark the input as ended and finalize the audio pushed so far. */
+  override endInput(): void {
+    this.flush();
+    super.endInput();
+  }
+
   /** Close the stream and its active WebSocket. */
   override close(): void {
     if (this.closed) return;

@@ -173,6 +173,7 @@ class RealtimeSession_2 extends realtime_2.RealtimeSession {
 export class SpeechStream extends stt.SpeechStream {
     constructor(sttInstance: STT, connOptions?: APIConnectOptions);
     close(): void;
+    endInput(): void;
     label: string;
     // @internal (undocumented)
     protected run(): Promise<void>;
