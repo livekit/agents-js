@@ -305,6 +305,18 @@ export function* processMessage(
       if (isEndToken(token)) {
         yield* sendEndpointTranscript(state, options);
       } else {
+        // A final transcript carries one speakerId, so end it where diarization changes speaker.
+        // Translation mode is left alone: its original tokens sit in a separate accumulator
+        // that would be emitted with the previous speaker's translation.
+        if (
+          !options.isTranslationMode &&
+          state.final.text &&
+          token.speaker !== undefined &&
+          state.final.speakerId !== undefined &&
+          String(token.speaker) !== state.final.speakerId
+        ) {
+          yield* sendEndpointTranscript(state, options);
+        }
         state.final.update(token);
       }
     } else {
