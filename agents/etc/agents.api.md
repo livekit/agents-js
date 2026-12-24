@@ -6852,6 +6852,8 @@ class RealtimeSession_3 extends RealtimeSession_2 {
     // (undocumented)
     protected handleResponseCreated(event: api_proto.ResponseCreatedEvent): void;
     // (undocumented)
+    protected handleResponseDone(event: api_proto.ResponseDoneEvent): void;
+    // (undocumented)
     protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void;
     // (undocumented)
     interrupt(): Promise<void>;

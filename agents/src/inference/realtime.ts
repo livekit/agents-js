@@ -204,6 +204,7 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   private readonly isXAI: boolean;
   private pendingTranscription?: apiProto.ConversationItemInputAudioTranscriptionCompletedEvent;
   private responseSpoke = false;
+  private flushTranscriptOnDone = false;
 
   constructor(realtimeModel: RealtimeModel, options?: llm.RealtimeSessionOptions) {
     super(realtimeModel, options);
@@ -289,8 +290,16 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       this.responseSpoke = false;
     }
     super.handleResponseCreated(event);
-    // A discarded response sends no delta, so settle the caller's held transcript now.
-    if (this.isXAI && this.currentGeneration instanceof DiscardedGeneration) {
+    this.flushTranscriptOnDone =
+      this.isXAI && this.currentGeneration instanceof DiscardedGeneration;
+  }
+
+  protected override handleResponseDone(event: apiProto.ResponseDoneEvent): void {
+    super.handleResponseDone(event);
+    // A discarded response sends no delta to flush the caller's transcript. Waiting for its end
+    // picks up revisions xAI still sends after the response was created.
+    if (this.flushTranscriptOnDone) {
+      this.flushTranscriptOnDone = false;
       this.flushInputTranscription();
     }
   }
@@ -298,6 +307,8 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   protected override handleInputAudioBufferSpeechStarted(
     event: apiProto.InputAudioBufferSpeechStartedEvent,
   ): void {
+    // The caller is still talking, so a revision may follow.
+    this.flushTranscriptOnDone = false;
     if (
       this.isXAI &&
       this.pendingTranscription &&

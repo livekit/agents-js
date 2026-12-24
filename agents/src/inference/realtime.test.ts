@@ -519,59 +519,84 @@ describe('inference RealtimeModel', () => {
     expect(session.currentGeneration).toBeInstanceOf(DiscardedGeneration);
   });
 
-  it('finalizes the held transcript when its response is discarded on hosted xAI', () => {
-    stubTaskRuntime();
-    const model = new RealtimeModel({
-      model: 'xai/grok-voice-3.0',
-      apiKey: 'key',
-      apiSecret: 'secret',
-    });
-    const realtimeSession = model.session();
-    const session = realtimeSession as unknown as {
-      currentGeneration?: ResponseGeneration | DiscardedGeneration;
-      discardedEventIds: Set<string>;
-      handleConversationItemInputAudioTranscriptionCompleted: (
-        event: apiProto.ConversationItemInputAudioTranscriptionCompletedEvent,
-      ) => void;
-      handleResponseCreated: (event: apiProto.ResponseCreatedEvent) => void;
-      remoteChatCtx: llm.RemoteChatContext;
-    };
-    session.remoteChatCtx.insert(
-      undefined,
-      new llm.ChatMessage({ id: 'item_1', role: 'user', content: [''] }),
-    );
-    const emitted: llm.InputTranscriptionCompleted[] = [];
-    realtimeSession.on('input_audio_transcription_completed', (event) => emitted.push(event));
-
-    session.handleConversationItemInputAudioTranscriptionCompleted({
-      type: 'conversation.item.input_audio_transcription.completed',
-      event_id: 'evt',
-      item_id: 'item_1',
-      content_index: 0,
-      transcript: 'Please hold on.',
-      status: 'completed',
-    });
-    session.discardedEventIds.add('stale_reply');
-    session.handleResponseCreated({
-      type: 'response.created',
-      event_id: 'evt',
-      response: {
+  it.each([
+    { resumes: false, finals: ['Please hold on a second.'] },
+    { resumes: true, finals: [] },
+  ])(
+    'finalizes the last revision once a discarded response ends on hosted xAI (caller resumes: $resumes)',
+    ({ resumes, finals }) => {
+      stubTaskRuntime();
+      const model = new RealtimeModel({
+        model: 'xai/grok-voice-3.0',
+        apiKey: 'key',
+        apiSecret: 'secret',
+      });
+      const realtimeSession = model.session();
+      const session = realtimeSession as unknown as {
+        currentGeneration?: ResponseGeneration | DiscardedGeneration;
+        discardedEventIds: Set<string>;
+        handleConversationItemInputAudioTranscriptionCompleted: (
+          event: apiProto.ConversationItemInputAudioTranscriptionCompletedEvent,
+        ) => void;
+        handleInputAudioBufferSpeechStarted: (
+          event: apiProto.InputAudioBufferSpeechStartedEvent,
+        ) => void;
+        handleResponseCreated: (event: apiProto.ResponseCreatedEvent) => void;
+        handleResponseDone: (event: apiProto.ResponseDoneEvent) => void;
+        remoteChatCtx: llm.RemoteChatContext;
+      };
+      session.remoteChatCtx.insert(
+        undefined,
+        new llm.ChatMessage({ id: 'item_1', role: 'user', content: [''] }),
+      );
+      const emitted: llm.InputTranscriptionCompleted[] = [];
+      realtimeSession.on('input_audio_transcription_completed', (event) => emitted.push(event));
+      const transcribe = (transcript: string) =>
+        session.handleConversationItemInputAudioTranscriptionCompleted({
+          type: 'conversation.item.input_audio_transcription.completed',
+          event_id: 'evt',
+          item_id: 'item_1',
+          content_index: 0,
+          transcript,
+          status: 'completed',
+        });
+      const response = {
         id: 'resp',
         object: 'realtime.response',
-        status: 'in_progress',
-        status_details: 'in_progress',
         output: [],
         metadata: { client_event_id: 'stale_reply' },
-      },
-    } as apiProto.ResponseCreatedEvent);
+      };
 
-    expect(session.currentGeneration).toBeInstanceOf(DiscardedGeneration);
-    expect(
-      emitted.filter((event) => event.isFinal).map((event) => [event.itemId, event.transcript]),
-    ).toEqual([['item_1', 'Please hold on.']]);
-    const item = session.remoteChatCtx.get('item_1')?.item as llm.ChatMessage;
-    expect(item.content).toEqual(['Please hold on.']);
-  });
+      transcribe('Please hold on.');
+      session.discardedEventIds.add('stale_reply');
+      session.handleResponseCreated({
+        type: 'response.created',
+        event_id: 'evt',
+        response: { ...response, status: 'in_progress', status_details: 'in_progress' },
+      } as unknown as apiProto.ResponseCreatedEvent);
+      expect(session.currentGeneration).toBeInstanceOf(DiscardedGeneration);
+      if (resumes) {
+        session.handleInputAudioBufferSpeechStarted({
+          type: 'input_audio_buffer.speech_started',
+          event_id: 'evt',
+          item_id: 'item_1',
+          audio_start_ms: 0,
+        });
+      }
+      transcribe('Please hold on a second.');
+      session.handleResponseDone({
+        type: 'response.done',
+        event_id: 'evt',
+        response: { ...response, status: 'cancelled', status_details: 'cancelled' },
+      } as unknown as apiProto.ResponseDoneEvent);
+
+      expect(emitted.filter((event) => event.isFinal).map((event) => event.transcript)).toEqual(
+        finals,
+      );
+      const item = session.remoteChatCtx.get('item_1')?.item as llm.ChatMessage;
+      expect(item.content).toEqual(resumes ? [''] : finals);
+    },
+  );
 
   it('appends items anchored to an unknown previous_item_id on non-xAI providers', () => {
     stubTaskRuntime();
