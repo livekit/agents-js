@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { LiveServerContent, UsageMetadata } from '@google/genai';
-import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
+import type { LiveServerContent, Session, UsageMetadata } from '@google/genai';
+import { Behavior, FunctionResponseScheduling, Live, ThinkingLevel } from '@google/genai';
 import { llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
+import type { ClientEvents } from './api_proto.js';
 import {
   RealtimeModel,
   RealtimeSession,
@@ -742,6 +743,136 @@ describe('Google Realtime model text parts', () => {
 
     expect(session.currentGeneration.textChannel.write.mock.calls).toEqual([['Hello there.']]);
     expect(session.currentGeneration.outputText).toBe('Hello there.');
+  });
+});
+
+/**
+ * A session with manual activity detection, connected to a server that accepts everything.
+ * `connections` lists what each connection was sent, in order.
+ */
+async function openManualActivitySession() {
+  const connections: unknown[][] = [];
+  const connect = vi.spyOn(Live.prototype, 'connect').mockImplementation(async (params) => {
+    params.callbacks.onopen?.();
+    const sent: unknown[] = [];
+    connections.push(sent);
+    return {
+      sendClientContent: (content: unknown) => sent.push(content),
+      sendRealtimeInput: (input: unknown) => sent.push(input),
+      sendToolResponse: (response: unknown) => sent.push(response),
+      close: () => {},
+    } as unknown as Session;
+  });
+  const session = new RealtimeModel({
+    model: 'gemini-3.8-live',
+    apiKey: 'fake-key',
+    toolBehavior: Behavior.BLOCKING,
+    realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+  }).session();
+  const internals = session as unknown as {
+    pendingToolCallIds: Set<string>;
+    pendingGenerationFut?: { resolve(event: llm.GenerationCreatedEvent): void };
+    sendClientEvent(event: ClientEvents): void;
+  };
+  await vi.waitFor(() => expect(connections).toHaveLength(1));
+  return {
+    session,
+    internals,
+    connections,
+    async requestReply(instructions?: string) {
+      const reply = session.generateReply(instructions);
+      // Long enough for the send task to empty its queue.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      internals.pendingGenerationFut?.resolve({} as llm.GenerationCreatedEvent);
+      await reply;
+    },
+    async close() {
+      await session.close();
+      connect.mockRestore();
+    },
+  };
+}
+
+describe('Google Realtime reply after a manual user activity', () => {
+  const activityStart = { activityStart: {} };
+  const activityEnd = { activityEnd: {} };
+  const turnComplete = { turnComplete: true };
+
+  it('ends an open user activity without requesting a second reply', async () => {
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
+
+    await requestReply();
+
+    expect(connections).toEqual([[activityStart, activityEnd]]);
+    await close();
+  });
+
+  it('still sends instructions after ending an open user activity', async () => {
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
+
+    await requestReply('Answer in one sentence.');
+
+    const turns = replyTurns('gemini-3.8-live', 'Answer in one sentence.');
+    expect(connections).toEqual([[activityStart, activityEnd, { turns, turnComplete: true }]]);
+    await close();
+  });
+
+  it('requests a reply when a blocking tool call holds back the activity end', async () => {
+    const { session, internals, connections, requestReply, close } =
+      await openManualActivitySession();
+    session.startUserActivity();
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    internals.pendingToolCallIds.add('call_1');
+
+    await requestReply();
+
+    expect(connections).toEqual([[activityStart, turnComplete]]);
+    await close();
+  });
+
+  it('requests one reply when a queued tool result lets the activity end through', async () => {
+    const { session, internals, connections, requestReply, close } =
+      await openManualActivitySession();
+    session.startUserActivity();
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    internals.pendingToolCallIds.add('call_1');
+    const functionResponses = [{ id: 'call_1', name: 'getWeather', response: { output: 'Sunny' } }];
+    internals.sendClientEvent({ type: 'tool_response', value: { functionResponses } });
+
+    await requestReply();
+
+    expect(connections).toEqual([[activityStart, { functionResponses }, activityEnd]]);
+    await close();
+  });
+
+  it('requests a reply when the activity began on a connection that was replaced', async () => {
+    const { session, connections, requestReply, close } = await openManualActivitySession();
+    session.startUserActivity();
+    await vi.waitFor(() => expect(connections[0]).toEqual([activityStart]));
+    const lookup = llm.tool({
+      name: 'lookup',
+      description: 'Looks something up.',
+      execute: async () => 'found',
+    });
+
+    // This model takes new tools only on a fresh connection.
+    await session.updateTools(new llm.ToolContext([lookup]));
+    await requestReply();
+
+    expect(connections).toHaveLength(2);
+    expect(connections[1]!.at(-1)).toEqual(turnComplete);
+    await close();
+  });
+
+  it('requests a reply with turnComplete when no user activity is open', async () => {
+    const { connections, requestReply, close } = await openManualActivitySession();
+
+    await requestReply();
+
+    expect(connections).toEqual([[turnComplete]]);
+    await close();
   });
 });
 
