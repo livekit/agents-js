@@ -467,7 +467,8 @@ export function processBaseURL({
  * This class is used to interact with the OpenAI Realtime API.
  * It is responsible for sending events to the OpenAI Realtime API and receiving events from it.
  *
- * It exposes two more events:
+ * It exposes these additional events:
+ * - session_ready: the provider confirmed the initial configuration for this connection
  * - openai_server_event_received: expose the raw server events from the OpenAI Realtime API
  * - openai_client_event_queued: expose the raw client events sent to the OpenAI Realtime API
  */
@@ -1447,6 +1448,20 @@ export class RealtimeSession extends llm.RealtimeSession {
     };
   }
 
+  private isSessionConfigured(session: api_proto.SessionResource | undefined): boolean {
+    // Settings and tools are sent separately. Check the effective session instead of
+    // counting acknowledgements, since later updates can repeat the same settings.
+    if (
+      !session ||
+      (this.instructions !== undefined && session.instructions !== this.instructions)
+    ) {
+      return false;
+    }
+    return Object.values(this._tools.functionTools).every((tool) =>
+      session.tools?.some((confirmed) => confirmed.name === tool.name),
+    );
+  }
+
   private async runWs(wsConn: WebSocket, sessionSignal: AbortSignal): Promise<void> {
     const forwardEvents = async (signal: AbortSignal): Promise<void> => {
       while (!this.#closed && wsConn.readyState === WebSocket.OPEN && !signal.aborted) {
@@ -1493,6 +1508,9 @@ export class RealtimeSession extends llm.RealtimeSession {
       wsCloseFuture.resolve();
     };
 
+    const isConnected = () =>
+      !this.#closed && !wsCloseFuture.done && wsConn.readyState === WebSocket.OPEN;
+    let awaitingReady = true;
     wsConn.onmessage = (message: MessageEvent) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const event: any = JSON.parse(message.data as string);
@@ -1510,6 +1528,12 @@ export class RealtimeSession extends llm.RealtimeSession {
 
       try {
         switch (event.type) {
+          case 'session.updated':
+            if (awaitingReady && isConnected() && this.isSessionConfigured(event.session)) {
+              awaitingReady = false;
+              this.emit('session_ready', isConnected);
+            }
+            break;
           case 'input_audio_buffer.speech_started':
             this.handleInputAudioBufferSpeechStarted(event);
             break;
@@ -1574,9 +1598,19 @@ export class RealtimeSession extends llm.RealtimeSession {
           case 'response.done':
             this.handleResponseDone(event);
             break;
-          case 'error':
+          case 'error': {
+            // The initial session.update has no event ID. If its rejection omits the
+            // parameter too, later partial updates cannot establish readiness.
+            const { param, event_id, type } = event.error;
+            if (
+              /^session(?:\.|$)/.test(param) ||
+              (type === 'invalid_request_error' && !param && !event_id)
+            ) {
+              awaitingReady = false;
+            }
             this.handleError(event);
             break;
+          }
           default:
             if (lkOaiDebug) {
               this.#logger.debug({ eventType: event.type }, 'ignored an unhandled realtime event');

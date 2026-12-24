@@ -25,6 +25,8 @@ import type { SpeechHandle } from './speech_handle.js';
 export enum AgentSessionEventTypes {
   UserInputTranscribed = 'user_input_transcribed',
   UserTranscriptionTimeout = 'user_transcription_timeout',
+  /** Emitted once per connection when the provider confirms setup and speech scheduling is active. */
+  RealtimeSessionReady = 'realtime_session_ready',
   AgentStateChanged = 'agent_state_changed',
   UserStateChanged = 'user_state_changed',
   ConversationItemAdded = 'conversation_item_added',
@@ -84,6 +86,16 @@ export const createUserStateChangedEvent = (
   speechTimestamp,
   createdAt,
 });
+
+/**
+ * An OpenAI-compatible provider reported the configured instructions and function tools
+ * in a session update. Providers that omit these details may never emit this event.
+ * Subscribe before calling AgentSession.start(). Reconnecting can emit another event.
+ */
+export type RealtimeSessionReadyEvent = {
+  type: 'realtime_session_ready';
+  createdAt: number;
+};
 
 export type AgentStateChangedEvent = {
   type: 'agent_state_changed';
@@ -510,6 +522,7 @@ export type AgentEvent =
   | UserInputTranscribedEvent
   | UserTranscriptionTimeoutEvent
   | UserStateChangedEvent
+  | RealtimeSessionReadyEvent
   | AgentStateChangedEvent
   | MetricsCollectedEvent
   | SessionUsageUpdatedEvent

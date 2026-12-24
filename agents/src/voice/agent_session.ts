@@ -111,6 +111,7 @@ import {
   type ErrorEvent,
   type FunctionToolsExecutedEvent,
   type MetricsCollectedEvent,
+  type RealtimeSessionReadyEvent,
   type SessionUsageUpdatedEvent,
   type ShutdownReason,
   type SpeechCreatedEvent,
@@ -306,6 +307,7 @@ export type TurnDetectionMode =
 export type AgentSessionCallbacks = {
   [AgentSessionEventTypes.UserInputTranscribed]: (ev: UserInputTranscribedEvent) => void;
   [AgentSessionEventTypes.UserTranscriptionTimeout]: (ev: UserTranscriptionTimeoutEvent) => void;
+  [AgentSessionEventTypes.RealtimeSessionReady]: (ev: RealtimeSessionReadyEvent) => void;
   [AgentSessionEventTypes.AgentStateChanged]: (ev: AgentStateChangedEvent) => void;
   [AgentSessionEventTypes.UserStateChanged]: (ev: UserStateChangedEvent) => void;
   [AgentSessionEventTypes.ConversationItemAdded]: (ev: ConversationItemAddedEvent) => void;
