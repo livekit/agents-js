@@ -1051,7 +1051,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.hasReceivedAudioInput = true;
 
     for (const f of this.resampleAudio(frame)) {
-      for (const nf of this.bstream.write(f.data.buffer as ArrayBuffer)) {
+      for (const nf of this.bstream.write(f.data)) {
         const realtimeInput: types.LiveClientRealtimeInput = {
           audio: {
             mimeType: 'audio/pcm',

@@ -320,7 +320,7 @@ export class SpeechStream extends stt.SpeechStream {
             frames = stream.flush();
             this.#audioDurationCollector.flush();
           } else {
-            frames = stream.write(data.data.buffer as ArrayBuffer);
+            frames = stream.write(data.data);
           }
 
           for (const frame of frames) {

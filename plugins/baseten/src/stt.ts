@@ -199,7 +199,7 @@ export class SpeechStream extends stt.SpeechStream {
                 `sample rate or channel count mismatch: expected ${sampleRate}Hz/1ch, got ${data.sampleRate}Hz/${data.channels}ch`,
               );
             }
-            frames = audioByteStream.write(data.data.buffer as ArrayBuffer);
+            frames = audioByteStream.write(data.data);
           }
 
           for (const frame of frames) {

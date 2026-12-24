@@ -369,6 +369,28 @@ describe('OpenAI STT file transcription context', () => {
     );
     expect(event.alternatives?.[0].language).toBe('fr');
   });
+
+  it('uploads only the frame view bytes when the frame data is a subarray', async () => {
+    const create = vi.fn().mockResolvedValue({ text: 'hello' });
+    const client = { audio: { transcriptions: { create } } } as unknown as OpenAI;
+    const openai = new STT({
+      apiKey: 'test-key',
+      client,
+      model: 'gpt-transcribe',
+      useRealtime: false,
+    });
+
+    // A zero-copy chunk of a larger buffer: byteOffset > 0 and the view is
+    // shorter than its backing ArrayBuffer.
+    const backing = new Int16Array(2000).fill(0x7fff);
+    const view = backing.subarray(100, 260);
+    await openai.recognize(new AudioFrame(view, 24000, 1, view.length));
+
+    const file = (create.mock.calls[0]![0] as { file: File }).file;
+    const wav = Buffer.from(await file.arrayBuffer());
+    expect(wav.byteLength).toBe(44 + view.byteLength);
+    expect(wav.subarray(44)).toEqual(Buffer.from(view.buffer, view.byteOffset, view.byteLength));
+  });
 });
 
 describe('OpenAI realtime STT context', () => {
