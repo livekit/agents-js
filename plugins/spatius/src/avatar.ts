@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { getJobContext, llm, log, voice } from '@livekit/agents';
+import { getJobContext, log, voice } from '@livekit/agents';
 import type { Room } from '@livekit/rtc-node';
 import {
   type PrismSession,
@@ -127,33 +127,6 @@ export class AvatarSession extends voice.AvatarSession {
       throw new Error('Start a Spectrum avatar before selecting an expression');
     if (!labels.includes(emotion)) throw new Error(`Choose an emotion from: ${labels.join(', ')}`);
     this.audio.selectExpression(speech, emotion);
-  }
-
-  /** Let the LLM choose from this Spectrum avatar's expressions for one reply. */
-  expressionTool(): llm.FunctionTool {
-    const labels = this.availableEmotions;
-    if (!labels.length)
-      throw new Error('Start a Spectrum avatar before creating its expression tool');
-    return llm.tool({
-      name: 'set_reply_expression',
-      description:
-        'Choose a facial expression before speaking this reply. Skip for the default expression.',
-      parameters: {
-        type: 'object',
-        properties: { emotion: { type: 'string', enum: [...labels] } },
-        required: ['emotion'],
-        additionalProperties: false,
-      },
-      execute: async ({ emotion }: { emotion: unknown }, { ctx }) => {
-        if (typeof emotion !== 'string') throw new llm.ToolError('Provide one emotion label');
-        try {
-          this.setReplyExpression(emotion, ctx.speechHandle);
-        } catch (error) {
-          throw new llm.ToolError((error as Error).message);
-        }
-        return `Selected ${emotion} for this reply. Continue with the spoken answer.`;
-      },
-    });
   }
 
   override async start(

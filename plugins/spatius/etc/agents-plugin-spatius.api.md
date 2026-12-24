@@ -47,8 +47,6 @@ export class AvatarSession extends voice.AvatarSession {
     get availableEmotions(): readonly string[];
     // (undocumented)
     get avatarIdentity(): string;
-    // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
-    expressionTool(): llm.FunctionTool;
     // (undocumented)
     get provider(): string;
     setReplyExpression(emotion: string, speech: voice.SpeechHandle): void;

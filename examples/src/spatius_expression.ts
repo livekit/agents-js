@@ -23,7 +23,6 @@ export default defineAgent({
     await avatar.start(session, ctx.room);
     const agent = Agent.create({
       instructions: 'You are a hotel concierge. Give guests short, practical answers.',
-      tools: [avatar.expressionTool()],
     });
     await session.start({ agent, room: ctx.room });
     session.generateReply({ instructions: 'Welcome the guest and ask how you can help.' });
