@@ -16,6 +16,7 @@ import {
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ReadableStream } from 'node:stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -197,6 +198,75 @@ describe('ElevenLabs TTS options', () => {
     });
 
     expect(new URL(`ws://127.0.0.1${requestUrl}`).searchParams.get('auto_mode')).toBe('true');
+  });
+});
+
+describe('ElevenLabs TTS synthesize', () => {
+  it('uses the retry settings passed to synthesize', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response('unavailable', { status: 503 }));
+    const elevenlabs = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    elevenlabs.on('error', (error) => errors.push(error));
+
+    const stream = elevenlabs.synthesize('hello there', {
+      maxRetry: 1,
+      retryIntervalMs: 0,
+      timeoutMs: 1000,
+    });
+    await waitUntil(() => errors.some((e) => !(e as { recoverable: boolean }).recoverable));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    stream.close();
+    await elevenlabs.close();
+  });
+
+  it('cancels the request when the caller aborts', async () => {
+    let requestSignal: AbortSignal | null | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      requestSignal = init?.signal;
+      return new Promise((_, reject) => {
+        requestSignal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      });
+    });
+    const elevenlabs = new TTS({ apiKey: 'test-key' });
+    const controller = new AbortController();
+
+    const stream = elevenlabs.synthesize('hello there', undefined, controller.signal);
+    await waitUntil(() => requestSignal !== undefined);
+    expect(requestSignal!.aborted).toBe(false);
+    controller.abort();
+
+    expect(requestSignal!.aborted).toBe(true);
+    expect((await waitFor(stream.next())).done).toBe(true);
+    await elevenlabs.close();
+  });
+
+  it('sends no request when the signal is already aborted', async () => {
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(200, { 'Content-Type': 'audio/pcm' }).end(Buffer.alloc(4410));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const elevenlabs = new TTS({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}` });
+
+    try {
+      const aborted = elevenlabs.synthesize('hello there', undefined, AbortSignal.abort());
+      expect((await waitFor(aborted.next())).done).toBe(true);
+      // a request sent for the aborted stream would reach the server before this one finishes
+      const active = elevenlabs.synthesize('hello there');
+      expect((await waitFor(active.next())).done).toBe(false);
+      expect(requests).toBe(1);
+    } finally {
+      await elevenlabs.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
