@@ -1,0 +1,21 @@
+plugins/elevenlabs/src/tts.ts
+  s_2e506674bae0a7::t_9fa865095305b6 35-36
+.changeset/elevenlabs-default-voice.md
+  s_2e506674bae0a7::t_9fa865095305b6 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e8de83b3aa433060ade3dbccffb46e239b6e89ef",
+  "prompts": {},
+  "sessions": {
+    "s_2e506674bae0a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a747-cdfd-79d0-8574-46fbf20eb576",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
