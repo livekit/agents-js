@@ -412,7 +412,8 @@ export class SpeechStream extends stt.SpeechStream {
       return;
     }
     if (type === 'configured') {
-      if (!msg.ok) this.#logger.warn({ message: msg.message }, 'Fish Audio rejected an update');
+      if (!msg.ok)
+        this.#logger.warn({ 'lk.pii.error': msg.message }, 'Fish Audio rejected an update');
       return;
     }
     if (type === 'error') {
@@ -1012,9 +1013,17 @@ function sanitizeTerms(terms: readonly string[]): string[] {
     seen.add(term);
     sanitized.push(term);
   }
-  if (tooLong) log().warn(`dropped ${tooLong} keyterm(s) longer than ${MAX_TERM_CHARS} characters`);
+  if (tooLong) {
+    log().warn(
+      { droppedCount: tooLong, maxTermChars: MAX_TERM_CHARS },
+      'keyterms are too long; dropping them',
+    );
+  }
   if (sanitized.length > MAX_TERMS) {
-    log().warn(`keeping the first ${MAX_TERMS} of ${sanitized.length} keyterms`);
+    log().warn(
+      { maxKeyterms: MAX_TERMS, keytermCount: sanitized.length },
+      'too many keyterms; keeping only the first ones',
+    );
     return sanitized.slice(0, MAX_TERMS);
   }
   return sanitized;
