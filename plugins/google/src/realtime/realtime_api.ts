@@ -293,7 +293,10 @@ export class RealtimeModel extends llm.RealtimeModel {
       model?: LiveAPIModels | string;
 
       /**
-       * Google Gemini API key. If not provided, will attempt to read from GOOGLE_API_KEY environment variable
+       * Google Gemini API key. If not provided, will attempt to read from GOOGLE_API_KEY environment variable.
+       * With `vertexai`, a Vertex AI API key used instead of Application Default Credentials; only a key
+       * passed here is used, never GOOGLE_API_KEY. Without a project, the key uses Vertex AI express
+       * mode on the global endpoint, so a regional `location` also needs a project.
        */
       apiKey?: string;
 
@@ -456,13 +459,32 @@ export class RealtimeModel extends llm.RealtimeModel {
       serverTurnDetection = false;
     }
     // Environment variable fallbacks
-    const apiKey = options.apiKey || process.env.GOOGLE_API_KEY;
-    const project = options.project || process.env.GOOGLE_CLOUD_PROJECT;
-    const location = options.location || process.env.GOOGLE_CLOUD_LOCATION || 'us-central1';
     const vertexai =
       options.vertexai ??
       (process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true' ||
         process.env.GOOGLE_GENAI_USE_VERTEXAI === '1');
+    // GOOGLE_API_KEY holds a Gemini API key, so Vertex AI only takes a key passed explicitly.
+    const apiKey = options.apiKey || (vertexai ? undefined : process.env.GOOGLE_API_KEY);
+    const project = options.project || process.env.GOOGLE_CLOUD_PROJECT;
+    const requestedLocation = options.location || process.env.GOOGLE_CLOUD_LOCATION;
+    const location = requestedLocation || 'us-central1';
+    // With an API key and no project, the SDK uses Vertex AI express mode on the global
+    // endpoint and ignores the location, so a requested region would silently not apply.
+    if (
+      vertexai &&
+      apiKey &&
+      !project &&
+      requestedLocation &&
+      requestedLocation !== 'global' &&
+      !options.httpOptions?.baseUrl &&
+      !process.env.GOOGLE_VERTEX_BASE_URL
+    ) {
+      throw new Error(
+        `Vertex AI with an API key and no project uses the global endpoint, not location ` +
+          `'${requestedLocation}'. Set project or GOOGLE_CLOUD_PROJECT to use that location, ` +
+          `or set location to 'global'.`,
+      );
+    }
     if (vertexai && options.toolResponseScheduling !== undefined) {
       warnVertexSchedulingUnsupported();
     }
@@ -690,6 +712,8 @@ export class RealtimeSession extends llm.RealtimeSession {
           vertexai: true,
           project,
           location,
+          // Without a key, the SDK authenticates with Application Default Credentials.
+          ...(apiKey ? { apiKey } : {}),
           httpOptions,
         }
       : {
@@ -1274,7 +1298,12 @@ export class RealtimeSession extends llm.RealtimeSession {
             // onerror is called for network-level errors (connection refused, DNS failure, TLS errors).
             // Application-level errors (e.g., invalid model name) come through onclose with error codes.
             onerror: (error: ErrorEvent) => {
-              this.#logger.error({ error: error }, 'Gemini Live session failed');
+              // Log only the underlying error: the event's target is the WebSocket, whose
+              // handshake request carries the API key or access token.
+              this.#logger.error(
+                { error: error.error ?? error.message },
+                'Gemini Live session failed',
+              );
               if (!connected.stale && !this.#closed && !this.sessionShouldClose.isSet) {
                 this.#sessionError = new APIConnectionError({
                   message: error.message || 'Gemini Live connection error',

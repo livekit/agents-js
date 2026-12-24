@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { LiveServerContent, UsageMetadata } from '@google/genai';
 import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
-import { llm, log } from '@livekit/agents';
-import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_API_CONNECT_OPTIONS, llm, log } from '@livekit/agents';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   RealtimeModel,
   RealtimeSession,
@@ -114,6 +116,133 @@ describe('Google Realtime model API compatibility', () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe('Google Realtime Vertex AI authentication', () => {
+  type ClientInternals = {
+    client: {
+      live: {
+        apiClient: {
+          clientOptions: { apiKey?: string };
+          getWebsocketBaseUrl(): string;
+        };
+      };
+    };
+  };
+
+  async function clientOf(options: ConstructorParameters<typeof RealtimeModel>[0]) {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const session = new RealtimeModel({ model: 'gemini-4-live', ...options }).session();
+    closeActiveSession.mockRestore();
+    const { apiClient } = (session as unknown as ClientInternals).client.live;
+    await session.close();
+    return apiClient;
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('passes an explicit API key to Vertex AI and keeps the regional endpoint', async () => {
+    const apiClient = await clientOf({
+      vertexai: true,
+      project: 'test-project',
+      location: 'eu',
+      apiKey: 'vertex-key',
+    });
+
+    expect(apiClient.clientOptions.apiKey).toBe('vertex-key');
+    expect(apiClient.getWebsocketBaseUrl()).toBe('wss://aiplatform.eu.rep.googleapis.com/');
+  });
+
+  it('never sends GOOGLE_API_KEY to Vertex AI', async () => {
+    vi.stubEnv('GOOGLE_API_KEY', 'gemini-key');
+
+    const apiClient = await clientOf({
+      vertexai: true,
+      project: 'test-project',
+      location: 'us-central1',
+    });
+
+    expect(apiClient.clientOptions.apiKey).toBeUndefined();
+  });
+
+  it('still reads GOOGLE_API_KEY for the Gemini API', async () => {
+    vi.stubEnv('GOOGLE_API_KEY', 'gemini-key');
+
+    const apiClient = await clientOf({});
+
+    expect(apiClient.clientOptions.apiKey).toBe('gemini-key');
+  });
+
+  it('rejects a regional location with an API key but no project', () => {
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', '');
+
+    expect(
+      () => new RealtimeModel({ vertexai: true, location: 'eu', apiKey: 'vertex-key' }),
+    ).toThrow(/uses the global endpoint, not location 'eu'/);
+  });
+
+  it.each([undefined, 'global'])(
+    'uses express mode on the global endpoint with an API key and location %s',
+    async (location) => {
+      vi.stubEnv('GOOGLE_CLOUD_PROJECT', '');
+      vi.stubEnv('GOOGLE_CLOUD_LOCATION', '');
+
+      const apiClient = await clientOf({ vertexai: true, location, apiKey: 'vertex-key' });
+
+      expect(apiClient.getWebsocketBaseUrl()).toBe('wss://aiplatform.googleapis.com/');
+    },
+  );
+
+  it('logs a rejected handshake without the API key', async () => {
+    const server = createServer();
+    server.on('upgrade', (_request, socket) => {
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const logError = vi.spyOn(log(), 'error').mockImplementation(() => undefined);
+    let failure: unknown;
+
+    try {
+      const session = new RealtimeModel({
+        model: 'gemini-4-live',
+        vertexai: true,
+        project: 'test-project',
+        location: 'eu',
+        apiKey: 'vertex-key',
+        httpOptions: { baseUrl: `http://127.0.0.1:${port}` },
+        connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 0 },
+      }).session();
+      await new Promise((resolve) => session.once('error', resolve));
+      await session.close();
+      failure = logError.mock.calls.find(([, msg]) => msg === 'Gemini Live session failed')?.[0];
+    } finally {
+      logError.mockRestore();
+      server.close();
+    }
+
+    expect(failure).toMatchObject({ error: { message: expect.stringMatching(/403/) } });
+    expect(loggableStrings(failure).filter((s) => s.includes('vertex-key'))).toEqual([]);
+  });
+});
+
+/** Strings a JSON logger can reach from `value`, which includes enumerable inherited fields. */
+function loggableStrings(value: unknown, seen = new WeakSet<object>()): string[] {
+  if (typeof value === 'string') return [value];
+  if (typeof value !== 'object' || value === null || seen.has(value)) return [];
+  seen.add(value);
+  const strings = value instanceof Error ? [value.message, value.stack ?? ''] : [];
+  for (const key in value) {
+    strings.push(...loggableStrings((value as Record<string, unknown>)[key], seen));
+  }
+  return strings;
+}
 
 describe('Google Realtime API version', () => {
   it.each([
