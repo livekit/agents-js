@@ -698,3 +698,47 @@ describe('TranscriptionSynchronizer captions follow the audio', () => {
     expect(shown()).toBe(text);
   });
 });
+
+describe('TranscriptionSynchronizer interrupted speech without audio', () => {
+  it('does not settle the next reply with the segment of a speech interrupted before any audio', async () => {
+    vi.useFakeTimers();
+    const audio = new MockAudioOutput();
+    const synchronizer = new TranscriptionSynchronizer(audio, new MockTextOutput(), {
+      ...defaultTextSyncOptions,
+      hyphenateWord: (word) => [word],
+    });
+    const frame = () => new AudioFrame(new Int16Array(8000), 8000, 1, 8000);
+
+    try {
+      await synchronizer.textOutput.captureText('hello there');
+      await synchronizer.textOutput.flush();
+      await synchronizer.audioOutput.captureFrame(frame());
+      synchronizer.audioOutput.flush();
+      audio.onPlaybackStarted(Date.now());
+      await vi.advanceTimersByTimeAsync(1000);
+      audio.onPlaybackFinished({ playbackPosition: 1, interrupted: false });
+      await synchronizer.audioOutput.waitForPlayout();
+
+      // interrupted before any frame was captured, so the downstream has nothing to finish
+      await synchronizer.textOutput.captureText('sure let me check');
+      await synchronizer.textOutput.flush();
+      synchronizer.audioOutput.clearBuffer();
+      await synchronizer.audioOutput.waitForPlayout();
+
+      await synchronizer.textOutput.captureText('one two three');
+      await synchronizer.textOutput.flush();
+      await synchronizer.audioOutput.captureFrame(frame());
+      synchronizer.audioOutput.flush();
+      audio.onPlaybackStarted(Date.now());
+      await vi.advanceTimersByTimeAsync(600);
+      audio.onPlaybackFinished({ playbackPosition: 0.6, interrupted: true });
+      await expect(synchronizer.audioOutput.waitForPlayout()).resolves.toMatchObject({
+        synchronizedTranscript: 'one two',
+      });
+    } finally {
+      await vi.runAllTimersAsync();
+      await synchronizer.close();
+      vi.useRealTimers();
+    }
+  });
+});
