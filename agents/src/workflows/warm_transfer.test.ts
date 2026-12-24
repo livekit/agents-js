@@ -9,9 +9,10 @@ import type { InferenceExecutor } from '../ipc/inference_executor.js';
 import * as job from '../job.js';
 import { JobContext, type JobProcess, type RunningJobInfo } from '../job.js';
 import { JobTokenClient } from '../job_token.js';
-import { ChatContext, type FunctionTool } from '../llm/index.js';
+import { ChatContext, type FunctionTool, ToolError } from '../llm/index.js';
 import { log } from '../log.js';
-import { AgentTask } from '../voice/agent.js';
+import { Future } from '../utils.js';
+import { Agent, AgentTask } from '../voice/agent.js';
 import { AgentSession } from '../voice/agent_session.js';
 import { BackgroundAudioPlayer } from '../voice/background_audio.js';
 import { SpeechHandle } from '../voice/speech_handle.js';
@@ -31,6 +32,7 @@ afterEach(() => {
 
 const createFakeTask = () => {
   let done = false;
+  const closingController = new AbortController();
   const complete = vi.fn(() => {
     done = true;
   });
@@ -50,6 +52,7 @@ const createFakeTask = () => {
     toolCtx: { tools: [] },
     chatCtx: ChatContext.empty(),
     session: {
+      _closingSignal: closingController.signal,
       stt: undefined,
       vad: undefined,
       llm: undefined,
@@ -72,6 +75,7 @@ const createFakeTask = () => {
   } as unknown as AgentTask<WarmTransferResult>;
   const create = vi.spyOn(AgentTask, 'create').mockReturnValue(task);
   return {
+    task,
     complete,
     create,
     setInputAudioEnabled,
@@ -169,7 +173,7 @@ describe('createWarmTransferTask', () => {
     const reason = new Error('application shutdown');
     controller.abort(reason);
     const { close, createSipParticipant, disconnect } = mockDial();
-    const { complete, create } = setupTransfer(controller.signal);
+    const { task, complete, create } = setupTransfer(controller.signal);
 
     await create.mock.calls[0]![0].onEnter!({} as never);
 
@@ -177,6 +181,7 @@ describe('createWarmTransferTask', () => {
     expect(createSipParticipant).not.toHaveBeenCalled();
     expect(disconnect).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
+    expect(task.done).toBe(true);
   });
 
   it('aborts a pending dial with the signal reason', async () => {
@@ -580,6 +585,7 @@ describe('createWarmTransferTask', () => {
       off: vi.fn(),
     } as unknown as Room;
     const callerSession = {
+      _closingSignal: new AbortController().signal,
       input: { audioEnabled: true, audio: null },
       output: {
         audioEnabled: true,
@@ -623,6 +629,111 @@ describe('createWarmTransferTask', () => {
       undefined,
     );
   });
+
+  it.each(['ringing', 'briefing'] as const)(
+    "ends the human agent leg when the caller's session closes during %s",
+    async (phase) => {
+      const callerRoom = new Room();
+      Object.defineProperties(callerRoom, {
+        name: { value: 'caller-room' },
+        localParticipant: { value: { identity: 'transfer-agent' } },
+      });
+      callerRoom.remoteParticipants.set('caller', {
+        identity: 'caller',
+        kind: ParticipantKind.STANDARD,
+      } as never);
+      const ctx = {
+        job: {},
+        room: callerRoom,
+        simulationContext: () => undefined,
+        info: { url: 'wss://example.livekit.cloud', apiKey: 'api-key', apiSecret: 'api-secret' },
+        deleteRoom: vi.fn().mockResolvedValue(undefined),
+        createParticipantToken: async () => 'token',
+        _initRecording: vi.fn().mockResolvedValue(undefined),
+      } as unknown as JobContext;
+      vi.spyOn(Room.prototype, 'connect').mockImplementation(async function () {
+        Object.defineProperties(this, {
+          name: { value: 'caller-room-human-agent' },
+          isConnected: { get: () => true },
+        });
+      });
+      vi.spyOn(Room.prototype, 'disconnect').mockResolvedValue();
+      vi.spyOn(BackgroundAudioPlayer.prototype, 'start').mockResolvedValue();
+      vi.spyOn(BackgroundAudioPlayer.prototype, 'close').mockResolvedValue();
+      const stopHoldAudio = vi.fn();
+      vi.spyOn(BackgroundAudioPlayer.prototype, 'play').mockReturnValue({
+        stop: stopHoldAudio,
+      } as never);
+
+      const dialing = new Future<void>();
+      const answered = new Future<void>();
+      const briefing = new Future<void>();
+      const outcome = new Future<unknown>();
+      const dialCancelled = vi.fn();
+      let shutdownHumanSession: ReturnType<typeof vi.spyOn> | undefined;
+      const task = createWarmTransferTask({
+        turnDetection: 'manual',
+        originateHumanAgent: async ({ signal }) => {
+          dialing.resolve();
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              dialCancelled();
+              reject(signal.reason);
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            void answered.await.then(() => {
+              signal.removeEventListener('abort', onAbort);
+              resolve();
+            }, reject);
+          });
+        },
+        greetingSpeech: (humanSession) => {
+          shutdownHumanSession = vi.spyOn(humanSession, 'shutdown');
+          briefing.resolve();
+          return completedSpeechHandle();
+        },
+      });
+      class CallerAgent extends Agent {
+        override async onEnter() {
+          try {
+            outcome.resolve(await task.run());
+          } catch (error) {
+            outcome.resolve(error);
+          }
+        }
+      }
+      const session = new AgentSession({ turnDetection: 'manual' });
+
+      try {
+        await job.runWithJobContextAsync(ctx, () =>
+          session.start({
+            agent: new CallerAgent({ instructions: 'caller agent', turnDetection: 'manual' }),
+            record: false,
+          }),
+        );
+        await dialing.await;
+        if (phase === 'briefing') {
+          answered.resolve();
+          await briefing.await;
+        }
+
+        await session.close();
+
+        expect(await outcome.await).toBeInstanceOf(ToolError);
+        expect(stopHoldAudio).toHaveBeenCalledOnce();
+        if (phase === 'ringing') {
+          expect(dialCancelled).toHaveBeenCalledOnce();
+          expect(shutdownHumanSession).toBeUndefined();
+        } else {
+          expect(dialCancelled).not.toHaveBeenCalled();
+          expect(shutdownHumanSession).toHaveBeenCalledOnce();
+        }
+      } finally {
+        if (!answered.done) answered.resolve();
+        await session.close();
+      }
+    },
+  );
 });
 
 describe('human agent room token', () => {
