@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, tts } from '@livekit/agents';
+import {
+  type APIConnectOptions,
+  APIStatusError,
+  DEFAULT_API_CONNECT_OPTIONS,
+  tts,
+} from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
 import { tts as testTts } from '@livekit/agents-plugins-test';
 import { decode, encode } from '@msgpack/msgpack';
@@ -105,6 +110,14 @@ async function synthesizeTurn(
   text: string,
   connOptions?: APIConnectOptions,
 ): Promise<tts.SynthesizedAudio[]> {
+  return (await synthesizeResult(fishAudio, text, connOptions)).events;
+}
+
+async function synthesizeResult(
+  fishAudio: TTS,
+  text: string,
+  connOptions?: APIConnectOptions,
+): Promise<{ events: tts.SynthesizedAudio[]; error?: Error }> {
   const stream = fishAudio.stream({ connOptions });
   stream.pushText(text);
   stream.endInput();
@@ -114,11 +127,41 @@ async function synthesizeTurn(
     for await (const event of stream) {
       if (event !== tts.SynthesizeStream.END_OF_STREAM) events.push(event);
     }
-    return events;
+    return { events, error: stream.error };
   } finally {
     stream.close();
   }
 }
+
+type FishScript = (ws: WebSocket, event: string) => void;
+
+async function createScriptedFishServer(...scripts: FishScript[]) {
+  const { wss, baseURL } = await startWebSocketServer();
+  let connectionCount = 0;
+  wss.on('connection', (ws) => {
+    const script = scripts[connectionCount++];
+    if (!script) throw new Error('missing Fish Audio server script');
+    ws.on('message', (raw) => {
+      const message = decode(Buffer.from(raw as ArrayBuffer)) as Record<string, unknown>;
+      script(ws, message.event as string);
+    });
+  });
+  return { wss, baseURL, connectionCount: () => connectionCount };
+}
+
+function answerStartWith(frame: Record<string, unknown>, thenClose = false): FishScript {
+  return (ws, event) => {
+    if (event !== 'start') return;
+    ws.send(encode(frame));
+    if (thenClose) ws.close();
+  };
+}
+
+const speaks: FishScript = (ws, event) => {
+  if (event !== 'stop') return;
+  ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+  ws.send(encode({ event: 'finish', reason: 'stop' }));
+};
 
 async function captureStartRequest(
   opts: ConstructorParameters<typeof TTS>[0] = {},
@@ -495,6 +538,161 @@ describe('FishAudio streaming', () => {
     } finally {
       await fishAudio.close();
       await closeWebSocketServer(wss);
+    }
+  });
+
+  it('fails the stream on an error event and discards the socket', async () => {
+    const frame = { event: 'error', error: 'Reference not found' };
+    const server = await createScriptedFishServer(answerStartWith(frame), speaks);
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: { error: Error; recoverable: boolean }[] = [];
+    fishAudio.on('error', ({ error, recoverable }) => errors.push({ error, recoverable }));
+
+    try {
+      const result = await synthesizeResult(fishAudio, 'Hello there.');
+
+      expect(result.error).toBeInstanceOf(APIStatusError);
+      expect(result.error).toMatchObject({
+        message: 'Fish Audio TTS reported an error: Reference not found',
+        retryable: false,
+        statusCode: -1,
+        body: frame,
+      });
+      expect(server.connectionCount()).toBe(1);
+      expect(errors).toEqual([{ error: result.error, recoverable: false }]);
+
+      expect(await synthesizeTurn(fishAudio, 'Hello again.')).not.toHaveLength(0);
+      expect(server.connectionCount()).toBe(2);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(server.wss);
+    }
+  });
+
+  it.each([
+    [
+      'invalid option',
+      'Invalid sample rate 12345 for format audio/pcm. Supported sample rates: 8000, 16000, 24000, 32000, 44100',
+    ],
+    ['invalid reference audio', 'Reference Audio is not valid, please check your reference audio'],
+    ['malformed voice id', 'reference_id must be 1..=128 chars of [A-Za-z0-9_-]'],
+  ])('does not retry a refused request: %s', async (_name, text) => {
+    const server = await createScriptedFishServer(
+      answerStartWith({ event: 'error', error: text }),
+      speaks,
+    );
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    fishAudio.on('error', () => {});
+
+    try {
+      const result = await synthesizeResult(fishAudio, 'Hello there.');
+      expect(result.error).toMatchObject({
+        message: `Fish Audio TTS reported an error: ${text}`,
+        retryable: false,
+      });
+      expect(server.connectionCount()).toBe(1);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(server.wss);
+    }
+  });
+
+  it('fails while the stream is still receiving text', async () => {
+    const server = await createScriptedFishServer(
+      answerStartWith({ event: 'error', error: 'Reference not found' }),
+    );
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: { recoverable: boolean }[] = [];
+    fishAudio.on('error', (error) => errors.push(error));
+    const stream = fishAudio.stream();
+
+    try {
+      stream.pushText('Hello there.');
+      expect(await waitFor(stream.next())).toEqual({ done: true, value: undefined });
+      expect(stream.error).toMatchObject({
+        message: 'Fish Audio TTS reported an error: Reference not found',
+      });
+      expect(server.connectionCount()).toBe(1);
+      expect(errors.map((error) => error.recoverable)).toEqual([false]);
+    } finally {
+      stream.close();
+      await fishAudio.close();
+      await closeWebSocketServer(server.wss);
+    }
+  });
+
+  it('fails on an error event after audio', async () => {
+    const speaksThenFails: FishScript = (ws, event) => {
+      if (event !== 'text') return;
+      ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+      ws.send(encode({ event: 'error', error: 'Failed to decode message' }));
+    };
+    const server = await createScriptedFishServer(speaksThenFails);
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: { recoverable: boolean }[] = [];
+    fishAudio.on('error', (error) => errors.push(error));
+
+    try {
+      const result = await synthesizeResult(fishAudio, 'Hello there.');
+      expect(result.error).toMatchObject({
+        message: 'Fish Audio TTS reported an error: Failed to decode message',
+        retryable: true,
+      });
+      expect(server.connectionCount()).toBe(1);
+      expect(errors.map((error) => error.recoverable)).toEqual([false]);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(server.wss);
+    }
+  });
+
+  it.each([
+    [
+      'concurrency refusal',
+      { event: 'error', error: 'Concurrency limit exceeded', max_concurrency: 8 },
+      true,
+      'Fish Audio TTS reported an error: Concurrency limit exceeded',
+    ],
+    [
+      'other text',
+      { event: 'error', error: 'Failed to decode message' },
+      false,
+      'Fish Audio TTS reported an error: Failed to decode message',
+    ],
+    ['no text', { event: 'error' }, false, 'Fish Audio TTS reported an error'],
+    [
+      'text is not a string',
+      { event: 'error', error: { code: 1 } },
+      false,
+      'Fish Audio TTS reported an error',
+    ],
+  ])('retries other error events: %s', async (_name, frame, thenClose, message) => {
+    const server = await createScriptedFishServer(answerStartWith(frame, thenClose), speaks);
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: server.baseURL });
+    fishAudio.on('error', () => {});
+
+    try {
+      const result = await synthesizeResult(fishAudio, 'Hello there.');
+      expect(result.events).not.toHaveLength(0);
+      expect(result.error).toBeUndefined();
+      expect(server.connectionCount()).toBe(2);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(server.wss);
+    }
+
+    const terminal = await createScriptedFishServer(answerStartWith(frame));
+    const terminalTts = new TTS({ apiKey: 'test-key', baseURL: terminal.baseURL });
+    terminalTts.on('error', () => {});
+    try {
+      const result = await synthesizeResult(terminalTts, 'Hello there.', {
+        ...DEFAULT_API_CONNECT_OPTIONS,
+        maxRetry: 0,
+      });
+      expect(result.error).toMatchObject({ message, retryable: true, body: frame });
+    } finally {
+      await terminalTts.close();
+      await closeWebSocketServer(terminal.wss);
     }
   });
 
