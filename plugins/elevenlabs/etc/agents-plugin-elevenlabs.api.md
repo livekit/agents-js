@@ -149,6 +149,7 @@ export interface STTOptions {
     model?: ElevenLabsSTTModels | string;
     // @deprecated (undocumented)
     modelId?: ElevenLabsSTTModels | string;
+    multilangMode?: boolean;
     // (undocumented)
     noVerbatim?: boolean;
     // (undocumented)
