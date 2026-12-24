@@ -1,18 +1,45 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { log, loggerOptions } from '@livekit/agents';
 import { fileURLToPath } from 'node:url';
-import { InferenceSession, Tensor } from 'onnxruntime-node';
+import { InferenceSession, Tensor, listSupportedBackends } from 'onnxruntime-node';
 
 export type SampleRate = 8000 | 16000;
 
-export const newInferenceSession = (forceCPU: boolean) => {
-  return InferenceSession.create(fileURLToPath(new URL('silero_vad.onnx', import.meta.url).href), {
+const createSession = (executionProviders: InferenceSession.ExecutionProviderConfig[]) =>
+  InferenceSession.create(fileURLToPath(new URL('silero_vad.onnx', import.meta.url).href), {
     interOpNumThreads: 1,
     intraOpNumThreads: 1,
     executionMode: 'sequential',
-    executionProviders: forceCPU ? [{ name: 'cpu' }] : undefined,
+    executionProviders,
   });
+
+// VAD.load() can run outside a worker, before initializeLogger().
+const warnCudaUnavailable = (error: unknown) => {
+  const message = 'CUDA is unavailable for Silero VAD inference, falling back to CPU';
+  if (loggerOptions()) {
+    log().warn({ error }, message);
+  } else {
+    console.warn(message, error);
+  }
+};
+
+/**
+ * Create the ONNX Runtime session for the Silero VAD model.
+ *
+ * @param forceCPU - Run on the CPU. When false, the session runs on the CUDA execution provider
+ * where this ONNX Runtime build has one, and on the CPU when CUDA cannot be initialized.
+ */
+export const newInferenceSession = async (forceCPU: boolean) => {
+  if (!forceCPU && listSupportedBackends().some((backend) => backend.name === 'cuda')) {
+    try {
+      return await createSession(['cuda', 'cpu']);
+    } catch (error) {
+      warnCudaUnavailable(error);
+    }
+  }
+  return createSession([{ name: 'cpu' }]);
 };
 
 export class OnnxModel {

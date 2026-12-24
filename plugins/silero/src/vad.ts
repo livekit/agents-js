@@ -29,7 +29,10 @@ export interface VADOptions {
   activationThreshold: number;
   /** Sample rate for the inference (only 8KHz and 16KHz are supported) */
   sampleRate: SampleRate;
-  /** Force the use of CPU for inference */
+  /**
+   * Run inference on the CPU. When false, inference runs on CUDA where ONNX Runtime supports it,
+   * and on the CPU when CUDA cannot be initialized.
+   */
   forceCPU: boolean;
 }
 
