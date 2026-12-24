@@ -16,6 +16,7 @@ on:
       - 'agents/**'
       - 'package.json'
       - 'plugins/openai/**'
+      - 'plugins/giggy/**'
       - 'plugins/test/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -49,6 +50,8 @@ jobs:
         run: pnpm build
       - name: Test agents
         run: pnpm test agents --silent
+      - name: Test Giggy TTS offline
+        run: pnpm test plugins/giggy/src/tts.test.ts --silent
       - name: Test OpenAI-compatible realtime models
         run: pnpm test plugins/openai/src/realtime plugins/xai/src/realtime --silent
       - name: Test LiveKit inference
