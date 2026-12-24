@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { LLM as InferenceLLM } from '../inference/llm.js';
 import { ChatContext, ChatMessage, FunctionCall } from '../llm/chat_context.js';
 import { LLM, type LLMStream } from '../llm/llm.js';
 import { initializeLogger, log } from '../log.js';
@@ -117,6 +118,14 @@ class RecordingLLM extends LLM {
     this.calls += 1;
     this.lastChatCtx = chatCtx;
     return new FakeStream(...result) as unknown as LLMStream;
+  }
+}
+
+class ClosableRecordingLLM extends RecordingLLM {
+  closed = 0;
+
+  override async aclose(): Promise<void> {
+    this.closed += 1;
   }
 }
 
@@ -411,6 +420,114 @@ describe('STT binding', () => {
     d.start(session, stt);
     expect(stt.pushed).toEqual([['Acme']]);
     await d.aclose();
+  });
+
+  it('swap stt starts detection when new stt supports keyterms', async () => {
+    const session = new FakeSession();
+    const fake = new RecordingLLM([[], ['Acme'], []]);
+    const d = detector({
+      staticKeyterms: ['Existing'],
+      options: { enabled: true, llm: fake },
+    });
+    d.start(session, new RecordingSTT({ supportsKeyterms: false }));
+    session.addUser('the Acme Company');
+    await drain(d);
+    expect(fake.calls).toBe(0);
+
+    const supported = new RecordingSTT();
+    d.swapStt(supported, session);
+    expect(supported.pushed).toEqual([['Existing']]);
+    session.addUser('the Acme Company');
+    await drain(d);
+    expect(fake.calls).toBe(1);
+    expect(supported.pushed[supported.pushed.length - 1]).toEqual(['Existing', 'Acme']);
+    await d.aclose();
+  });
+
+  it('swap stt stops detection when new stt loses keyterms', async () => {
+    const session = new FakeSession();
+    const fake = new RecordingLLM([[], ['Acme'], []]);
+    const d = detector({ options: { enabled: true, llm: fake } });
+    d.start(session, new RecordingSTT());
+    session.addUser('the Acme Company');
+    await drain(d);
+    expect(fake.calls).toBe(1);
+
+    d.swapStt(new RecordingSTT({ supportsKeyterms: false }), session);
+    session.addUser('another turn');
+    await drain(d);
+    expect(fake.calls).toBe(1);
+    await d.aclose();
+  });
+
+  it('swap stt to supported keeps single detection listener', async () => {
+    const session = new FakeSession();
+    const fake = new RecordingLLM([[], ['Acme'], []]);
+    const d = detector({ options: { enabled: true, llm: fake } });
+    d.start(session, new RecordingSTT());
+    const second = new RecordingSTT();
+    d.swapStt(second, session);
+    session.addUser('the Acme Company');
+    await drain(d);
+    expect(fake.calls).toBe(1);
+    expect(second.pushed[second.pushed.length - 1]).toEqual(['Acme']);
+    await d.aclose();
+  });
+
+  it('swap stt to undefined stops detection', async () => {
+    const received: LLMMetrics[] = [];
+    const session = new FakeSession();
+    const fake = new RecordingLLM([[], ['Acme'], []]);
+    const d = detector({ options: { enabled: true, llm: fake } });
+    d.on('metrics_collected', (metrics) => received.push(metrics));
+    d.start(session, new RecordingSTT());
+    d.swapStt(undefined, session);
+
+    session.addUser('the Acme Company');
+    await drain(d);
+    expect(fake.calls).toBe(0);
+
+    const metrics: LLMMetrics = {
+      type: 'llm_metrics',
+      label: fake.label(),
+      requestId: 'r1',
+      timestamp: 0,
+      durationMs: 0,
+      ttftMs: 0,
+      cancelled: false,
+      completionTokens: 1,
+      promptTokens: 2,
+      promptCachedTokens: 0,
+      totalTokens: 3,
+      tokensPerSecond: 0,
+    };
+    fake.emit('metrics_collected', metrics);
+    expect(received).toEqual([]);
+    await d.aclose();
+  });
+
+  it('swap stt reuses detection llm and closes owned client', async () => {
+    const owned = new ClosableRecordingLLM();
+    const factory = vi.spyOn(InferenceLLM, 'fromModelString').mockReturnValue(owned);
+    const session = new FakeSession();
+    const d = detector({ options: { enabled: true } });
+    d.start(session, new RecordingSTT());
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    d.swapStt(new RecordingSTT({ supportsKeyterms: false }), session);
+    d.swapStt(new RecordingSTT(), session);
+    expect(factory).toHaveBeenCalledTimes(1);
+
+    await d.aclose();
+    expect(owned.closed).toBe(1);
+  });
+
+  it('caller supplied llm is not closed on aclose', async () => {
+    const fake = new ClosableRecordingLLM();
+    const d = detector({ options: { enabled: true, llm: fake } });
+    d.start(new FakeSession(), new RecordingSTT());
+    await d.aclose();
+    expect(fake.closed).toBe(0);
   });
 
   it('static terms pushed without detection', async () => {
