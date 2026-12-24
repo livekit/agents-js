@@ -260,7 +260,7 @@ export interface InworldSTTOptions {
 export interface GoogleSTTOptions {
   /** BCP-47 language codes. Omit or pass an empty list to detect the language. */
   language_codes?: string[];
-  /** Up to 1000 terms that bias recognition. */
+  /** Up to 1000 terms that bias recognition, each 1 to 200 characters. */
   custom_vocabulary?: string[];
 }
 
@@ -348,6 +348,8 @@ function keytermsExtraForModel(
     key = 'keyterm';
   } else if (model.startsWith('assemblyai/')) {
     key = 'keyterms_prompt';
+  } else if (model.startsWith('google/')) {
+    key = 'custom_vocabulary';
   } else if (model.startsWith('meta/')) {
     key = 'keywords';
   }
@@ -358,11 +360,14 @@ function keytermsExtraForModel(
   // deepgram's keyterm may be a bare string; wrap it so it isn't splat char-by-char
   const rawUser = extraKwargs[key] ?? [];
   const existing = typeof rawUser === 'string' ? [rawUser] : Array.isArray(rawUser) ? rawUser : [];
-  if (model.startsWith('meta/')) {
+  if (key === 'custom_vocabulary' || model.startsWith('meta/')) {
+    // Configured terms take precedence. Google also requires each added term to be nonempty.
+    const minChars = key === 'custom_vocabulary' ? 1 : 0;
     const keywords = [...new Set(existing)] as unknown[];
     for (const term of sessionKeyterms) {
-      if (keywords.length >= META_MAX_KEYWORDS) break;
-      if (!keywords.includes(term) && Array.from(term).length <= META_MAX_KEYWORD_CHARS) {
+      if (keywords.length >= MAX_BOUNDED_KEYTERMS) break;
+      const chars = Array.from(term).length;
+      if (!keywords.includes(term) && chars >= minChars && chars <= MAX_BOUNDED_KEYTERM_CHARS) {
         keywords.push(term);
       }
     }
@@ -372,10 +377,10 @@ function keytermsExtraForModel(
         {
           dropped: dropped.length,
           total: sessionKeyterms.length,
-          maxKeywords: META_MAX_KEYWORDS,
-          maxKeywordChars: META_MAX_KEYWORD_CHARS,
+          maxKeywords: MAX_BOUNDED_KEYTERMS,
+          maxKeywordChars: MAX_BOUNDED_KEYTERM_CHARS,
         },
-        'dropped Muse session keyterms to fit keyword limits; configured keywords take priority',
+        'dropped excess or oversized session keyterms; configured keywords take priority',
       );
     }
     return { [key]: keywords };
@@ -383,9 +388,9 @@ function keytermsExtraForModel(
   return { [key]: [...new Set([...existing, ...sessionKeyterms])] };
 }
 
-// The gateway refuses a Muse session whose keywords break either limit.
-const META_MAX_KEYWORDS = 1000;
-const META_MAX_KEYWORD_CHARS = 200;
+// The gateway enforces these limits for Google custom vocabulary and Meta keywords.
+const MAX_BOUNDED_KEYTERMS = 1000;
+const MAX_BOUNDED_KEYTERM_CHARS = 200;
 
 // Models verified to carry word timings. Unknown models stay disabled until verified.
 const WORD_ALIGNED_MODELS = new Set([

@@ -18,6 +18,7 @@ import { withResolvers } from '../utils.js';
 import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
 import { createConversationItemAddedEvent } from '../voice/events.js';
 import {
+  type GoogleSTTOptions,
   SpeechStream as InferenceSpeechStream,
   type MetaSTTOptions,
   STT,
@@ -672,6 +673,23 @@ describe('STT session keyterms', () => {
     stream.close();
   });
 
+  it('fits Google session keyterms within the custom vocabulary limits', () => {
+    const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
+    const maxLengthTerm = 'é'.repeat(200);
+    const stt = makeStt({
+      model: 'google/gemini-transcribe-live-1',
+      modelOptions: { custom_vocabulary: configured } satisfies GoogleSTTOptions,
+    });
+    const stream = stt.stream();
+
+    stt._updateSessionKeyterms(['product-0', '', 'x'.repeat(201), maxLengthTerm, 'Overflow']);
+
+    expect(stream['opts'].modelOptions).toEqual({
+      custom_vocabulary: [...configured, maxLengthTerm],
+    });
+    stream.close();
+  });
+
   it('warns about dropped Meta session keyterms with counts only', () => {
     const warn = vi.spyOn(log(), 'warn');
     const configured = Array.from({ length: 999 }, (_, i) => `product-${i}`);
@@ -691,7 +709,7 @@ describe('STT session keyterms', () => {
     stt._updateSessionKeyterms(['Acme Support', 'Overflow']);
     expect(warn).toHaveBeenCalledWith(
       { dropped: 1, total: 2, maxKeywords: 1000, maxKeywordChars: 200 },
-      expect.stringContaining('dropped Muse session keyterms'),
+      expect.stringContaining('dropped excess or oversized session keyterms'),
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain('Overflow');
 
@@ -2322,6 +2340,85 @@ describe('Inference STT connection lifecycle', () => {
 
       expect(extra.additional_vocab).toEqual([userEntry, { content: 'LiveKit' }]);
     } finally {
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each(
+    ['google/gemini-transcribe-live-1', 'google/gemini-3.5-transcribe-live'].flatMap((model) =>
+      [
+        ['omitted-vocabulary', {}],
+        ['null-vocabulary', { custom_vocabulary: null }],
+        ['with-vocabulary', { custom_vocabulary: ['LiveKit'] }],
+      ].map(([name, modelOptions]) => [model, name, modelOptions] as const),
+    ),
+  )('sends %s session keyterms to the gateway with %s', async (model, _name, modelOptions) => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address() as AddressInfo;
+    const creates: Record<string, unknown>[] = [];
+    const updates: Record<string, unknown>[] = [];
+    let socket: WebSocket | undefined;
+
+    server.on('connection', (ws) => {
+      socket = ws;
+      ws.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as {
+          type: string;
+          settings?: { extra?: Record<string, unknown> };
+        };
+        if (event.type === 'session.create') {
+          creates.push(event.settings?.extra ?? {});
+        } else if (event.type === 'session.update') {
+          updates.push(event.settings?.extra ?? {});
+          ws.send(JSON.stringify({ type: 'session.updated', success: true }));
+        }
+      });
+    });
+
+    const stt = makeStt({
+      model,
+      modelOptions,
+      baseURL: `http://127.0.0.1:${address.port}`,
+      connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1_000 },
+    });
+    expect(stt.capabilities.keyterms).toBe(true);
+    stt._updateSessionKeyterms(['LiveKit', 'Initial']);
+    const stream = stt.stream();
+
+    try {
+      await vi.waitFor(() => expect(creates).toHaveLength(1));
+      expect(creates[0]?.custom_vocabulary).toEqual(['LiveKit', 'Initial']);
+
+      socket!.send(
+        JSON.stringify({ type: 'interim_transcript', transcript: 'hello', language: 'en' }),
+      );
+      await expect(stream.next()).resolves.toMatchObject({
+        value: { type: SpeechEventType.START_OF_SPEECH },
+      });
+
+      stt._updateSessionKeyterms(['Updated']);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(updates).toEqual([]);
+
+      socket!.send(
+        JSON.stringify({ type: 'final_transcript', transcript: 'hello', language: 'en' }),
+      );
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      stt._updateSessionKeyterms([]);
+      await vi.waitFor(() => expect(updates).toHaveLength(2));
+
+      const configured =
+        'custom_vocabulary' in modelOptions && Array.isArray(modelOptions.custom_vocabulary)
+          ? modelOptions.custom_vocabulary
+          : [];
+      expect(updates.map(({ custom_vocabulary }) => custom_vocabulary)).toEqual([
+        [...configured, 'Updated'],
+        configured,
+      ]);
+    } finally {
+      stream.close();
       for (const client of server.clients) client.terminate();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
