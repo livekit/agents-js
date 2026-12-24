@@ -207,8 +207,10 @@ interface RecognitionState {
   turnDetectionMode: string | undefined;
   vad: VAD | undefined;
   runEOUDetection: unknown;
+  endOfTurnTask: { cancel(): void };
   onSTTEvent(event: {
     type: SpeechEventType;
+    alternatives?: { text: string; language: string; confidence: number }[];
     speechStartTime?: number;
     speechEndTime?: number;
   }): Promise<void>;
@@ -955,6 +957,76 @@ describe('AMD machine silence', () => {
         await vad!.inject(vadEvent(VADEventType.START_OF_SPEECH, { speechDuration: 100 }));
         expect(state(detector).speechStartedAt).toBeDefined();
         expect(state(detector).speechSinceCommit).toBe(true);
+      }
+    },
+  );
+
+  it('zero wait timeout finishes immediately when idle', async () => {
+    const { detector, session, classifier } = await start({ waitTimeout: 0 });
+    await commit(detector, session, classifier);
+    classifier.prediction(1, AMDCategory.WAIT);
+    expect((await execute(detector, 10)).reason).toBe(AMDReason.WAIT_TIMEOUT);
+  });
+
+  it.each([true, false])('wait timeout pauses during endpointing (cancel %s)', async (cancel) => {
+    const { detector, session, classifier } = await start({
+      waitTimeout: 100,
+      sessionOptions: {
+        stt: new FakeSTT(),
+        turnHandling: { turnDetection: 'stt', endpointing: { minDelay: 500 } },
+      },
+    });
+    const hooks = await commit(detector, session, classifier);
+    classifier.prediction(1, AMDCategory.WAIT);
+    expect(await settle(hooks!.shouldReply(new ChatContext()))).toBe(false);
+    const recognition = recognitionOf(session);
+    await recognition.onSTTEvent({ type: SpeechEventType.START_OF_SPEECH });
+    await recognition.onSTTEvent({
+      type: SpeechEventType.FINAL_TRANSCRIPT,
+      alternatives: [{ text: 'Hello?', language: 'en', confidence: 1 }],
+    });
+    await recognition.onSTTEvent({ type: SpeechEventType.END_OF_SPEECH });
+    await sleep(200);
+    expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+    if (cancel) {
+      recognition.endOfTurnTask.cancel();
+      await sleep(50);
+      expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+      expect((await execute(detector, 100)).reason).toBe(AMDReason.WAIT_TIMEOUT);
+    } else {
+      const request = await settle(classifier.request());
+      expect(request.currentTurn.textContent).toBe('Hello?');
+      classifier.prediction(2, AMDCategory.HUMAN);
+      expect((await execute(detector)).category).toBe(AMDCategory.HUMAN);
+    }
+  });
+
+  it.each([true, false])(
+    'wait timeout pauses for the current AMD final (arrives %s)',
+    async (arrives) => {
+      const stt = new DrainingSTT();
+      const { detector, classifier } = await start({ stt, waitTimeout: 100 });
+      const stream = pushAudio(detector, stt);
+      const hooks = commitTurn(detector, endOfTurn(''));
+      stream.sendFinal('Please hold.');
+      await settle(classifier.request());
+      classifier.prediction(1, AMDCategory.WAIT);
+      expect(await settle(hooks.shouldReply(new ChatContext()))).toBe(false);
+      speechStarted(detector);
+      speechEnded(detector, 0);
+      commitTurn(detector, endOfTurn(''));
+      await sleep(200);
+      expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+      if (arrives) {
+        stream.sendFinal('Hello?');
+        const request = await settle(classifier.request());
+        expect(request.currentTurn.textContent).toBe('Hello?');
+        classifier.prediction(2, AMDCategory.HUMAN);
+        expect((await execute(detector)).category).toBe(AMDCategory.HUMAN);
+      } else {
+        await sleep(150);
+        expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+        expect((await execute(detector, 100)).reason).toBe(AMDReason.WAIT_TIMEOUT);
       }
     },
   );

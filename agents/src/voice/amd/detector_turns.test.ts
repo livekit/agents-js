@@ -802,8 +802,8 @@ describe('AMD detector turns', () => {
     expect(nextDeadline(detector)).toBeUndefined();
   });
 
-  it.each([0, -1])('nonpositive wait timeout is rejected (%s)', (waitTimeout) => {
-    expect(() => new AMD(new AgentSession(), { waitTimeout })).toThrow(/timeouts/);
+  it('negative wait timeout is rejected', () => {
+    expect(() => new AMD(new AgentSession(), { waitTimeout: -1 })).toThrow(/waitTimeout/);
   });
 
   it.each([0, -1])(

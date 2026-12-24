@@ -416,8 +416,10 @@ starts a new classification. Reaching `maxInferenceTimeouts` completes AMD
 after the current stage's silence requirement.
 Model errors and reused results use the same stage and silence rule.
 New speech cancels the idle timer. `idleTimeout` applies only when the latest prediction
-is not `wait`. A configured `waitTimeout` applies while waiting, and an empty turn that
-reuses `wait` keeps that interval in effect. Stage changes do not extend the overall limit.
+is not `wait`. Set `waitTimeout` to zero to finish as soon as AMD is idle after `wait`.
+The timer stays reset during endpointing and while a committed turn waits up to 300 ms
+for a missing AMD transcript. If the turn reuses `wait`, the full interval starts then.
+Stage changes do not extend the overall limit.
 The overall limit can end AMD during a silence wait. Without speech-end timing,
 the silence wait starts at EOT.
 

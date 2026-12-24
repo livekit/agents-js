@@ -209,8 +209,9 @@ export interface AMDOptions {
   voicemailIdleTimeout?: number;
   /**
    * Silent, inactive time after a `wait` prediction, in ms. Overrides the stage's idle
-   * timeout until the next prediction. By default, only the overall timeout applies while
-   * waiting.
+   * timeout until the next prediction. Zero completes as soon as AMD is idle.
+   * Active endpointing and collection of a late AMD final delay the timer.
+   * Disabled by default.
    */
   waitTimeout?: number | null;
   /**
@@ -400,6 +401,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
   private speechDuration = 0;
   private speechSinceCommit = false;
   private pendingTurn: Turn | undefined;
+  private awaitingAmdFinal = false;
   private latest: AMDPredictionEvent | null = null;
   private run: AMDResources | undefined;
   private speeches = new Set<SpeechHandle>();
@@ -458,10 +460,12 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
 
     if (
       Math.min(idleTimeout, voicemailIdleTimeout, timeout, inferenceTimeout) <= 0 ||
-      (waitTimeout !== null && waitTimeout <= 0) ||
       maxUncertainTurns < 1
     ) {
       throw new Error('amd timeouts and maxUncertainTurns must be positive');
+    }
+    if (waitTimeout !== null && waitTimeout < 0) {
+      throw new Error('waitTimeout must be non-negative');
     }
     if (maxInferenceTimeouts < 1) {
       throw new Error('maxInferenceTimeouts must be positive');
@@ -1034,6 +1038,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     };
     this.turns.set(turn.turnId, turn);
     this.voicemailTurnId = undefined;
+    this.awaitingAmdFinal = lateFinal !== undefined && !turnTranscript.transcript;
     if (turnTranscript.transcript) {
       this.startClassification(turn, lateFinal);
       this.addRealtimeTranscript(turn);
@@ -1091,6 +1096,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
       }
       return;
     }
+    this.awaitingAmdFinal = false;
     if (late !== undefined) {
       turn.transcript = new AMDTranscript(turn.transcript.session, late);
       if (turn.prediction === null) {
@@ -1738,6 +1744,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     }
     const busy =
       this.pendingTurn !== undefined ||
+      (this._shouldWait && (this.awaitingAmdFinal || activity?._isEndpointing)) ||
       replyHeld ||
       this.session.userState === 'speaking' ||
       this.speeches.size > 0 ||
