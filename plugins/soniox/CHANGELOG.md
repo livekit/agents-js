@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-soniox
 
+## 1.12.2
+
+### Patch Changes
+
+- Soniox STT no longer keeps every sent audio frame in memory until the stream closes - [#3285](https://github.com/livekit/agents-js/pull/3285) ([@anzemur](https://github.com/anzemur))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @livekit/agents-plugin-anam
 
+## 1.12.2
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
