@@ -249,6 +249,23 @@ describe('FishAudio streaming', () => {
     expect(request.features).toEqual(['quality-guard']);
   });
 
+  it('omits language by default', async () => {
+    const request = await captureStartRequest();
+    expect(request).not.toHaveProperty('language');
+  });
+
+  it('sets language from the constructor', async () => {
+    const request = await captureStartRequest({ language: 'es_mx' });
+    expect(request.language).toBe('es-MX');
+  });
+
+  it('sets language from updateOptions', async () => {
+    const request = await captureStartRequest({}, (fishAudio) => {
+      fishAudio.updateOptions({ language: 'zh-TW' });
+    });
+    expect(request.language).toBe('zh-TW');
+  });
+
   it('omits generation tuning by default', async () => {
     const request = await captureStartRequest();
     expect(request).not.toHaveProperty('max_new_tokens');

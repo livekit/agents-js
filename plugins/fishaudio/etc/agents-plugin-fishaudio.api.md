@@ -200,6 +200,7 @@ export class TTS extends tts.TTS {
     updateOptions(opts: {
         model?: TTSModels | string;
         voiceId?: string;
+        language?: string;
         latencyMode?: LatencyMode_2;
         chunkLength?: number;
         speed?: number;
@@ -229,6 +230,7 @@ export interface TTSOptions {
     chunkLength?: number;
     conditionOnPreviousChunks?: boolean;
     earlyStopThreshold?: number;
+    language?: string;
     // (undocumented)
     latencyMode?: LatencyMode_2;
     maxNewTokens?: number;
