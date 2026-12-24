@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { APIStatusError, Future, tts } from '@livekit/agents';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS, type TTSOptions, _Connection } from './tts.js';
@@ -100,6 +102,33 @@ afterEach(async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }),
   );
+});
+
+it('closes an in-progress prewarm connection', async () => {
+  const server = createServer();
+  const upgrading = new Promise<Duplex>((resolve) => {
+    server.once('upgrade', (_, socket) => resolve(socket));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  let socket: Duplex | undefined;
+  try {
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('expected a TCP address');
+    const synthesizer = createTTS({ websocketUrl: `ws://127.0.0.1:${address.port}` });
+    synthesizer.prewarm();
+    socket = await waitFor(upgrading);
+    socket.resume();
+    const disconnected = once(socket, 'end');
+
+    // The server has received the handshake but deliberately hasn't accepted it.
+    await synthesizer.close();
+    await waitFor(disconnected);
+  } finally {
+    socket?.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 describe('Soniox TTS WebSocket authentication', () => {

@@ -96,7 +96,7 @@ const toAPIStatusError = (
 
 interface TTSState {
   currentConnection?: _Connection;
-  connectionPromise?: Promise<_Connection>;
+  connecting?: { connection: _Connection; promise: Promise<_Connection> };
   streams: Set<SynthesizeStream>;
 }
 
@@ -169,9 +169,11 @@ export class TTS extends tts.TTS {
     }
     state.streams.clear();
 
-    await state.currentConnection?.close();
+    const current = state.currentConnection;
+    const connecting = state.connecting?.connection;
     state.currentConnection = undefined;
-    state.connectionPromise = undefined;
+    state.connecting = undefined;
+    await Promise.all([current?.close(), connecting?.close()]);
   }
 }
 
@@ -195,16 +197,16 @@ const currentConnection = async (
     return current;
   }
 
-  if (state.connectionPromise !== undefined) {
-    return state.connectionPromise;
+  if (state.connecting !== undefined) {
+    return state.connecting.promise;
   }
 
   if (current !== undefined && !current.closed) {
     current.markNonCurrent();
   }
 
-  state.connectionPromise = new Promise<_Connection>((resolve, reject) => {
-    const connection = new _Connection(websocketUrl, apiKey);
+  const connection = new _Connection(websocketUrl, apiKey);
+  const promise = new Promise<_Connection>((resolve, reject) => {
     const timeout = setTimeout(() => {
       void connection.close();
       reject(new APITimeoutError({ message: 'Timeout connecting to Soniox TTS API' }));
@@ -214,6 +216,10 @@ const currentConnection = async (
       .connect()
       .then(() => {
         clearTimeout(timeout);
+        if (state.connecting?.connection !== connection) {
+          reject(new APIConnectionError({ message: 'Soniox TTS connection closed' }));
+          return;
+        }
         state.currentConnection = connection;
         resolve(connection);
       })
@@ -222,10 +228,13 @@ const currentConnection = async (
         reject(error);
       });
   }).finally(() => {
-    state.connectionPromise = undefined;
+    if (state.connecting?.connection === connection) {
+      state.connecting = undefined;
+    }
   });
 
-  return state.connectionPromise;
+  state.connecting = { connection, promise };
+  return promise;
 };
 
 /** @public */
@@ -495,6 +504,9 @@ export class _Connection {
       this.#ws!.once('error', (error) => reject(error));
       this.#ws!.once('close', (code) => reject(new Error(`WebSocket returned ${code}`)));
     });
+    if (this.#closed) {
+      throw new APIConnectionError({ message: 'Soniox TTS connection closed' });
+    }
 
     this.#ws.on('message', (data) => this.#handleMessage(data.toString()));
     this.#ws.on('error', (error) => {
@@ -613,7 +625,7 @@ export class _Connection {
       this.#keepalive = undefined;
     }
     await this.#sendTask?.catch(() => undefined);
-    if (this.#ws !== undefined && this.#ws.readyState === WebSocket.OPEN) {
+    if (this.#ws !== undefined && this.#ws.readyState < WebSocket.CLOSING) {
       this.#ws.close();
     }
   }
