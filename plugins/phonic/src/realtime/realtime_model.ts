@@ -18,9 +18,18 @@ import { AudioFrame, AudioResampler } from '@livekit/rtc-node';
 import type { Phonic } from 'phonic';
 import { PhonicClient } from 'phonic';
 import type { ServerEvent, Voice } from './api_proto.js';
+import { decodeMuLaw, encodeMuLaw } from './mulaw.js';
 
-const PHONIC_INPUT_SAMPLE_RATE = 24000;
-const PHONIC_OUTPUT_SAMPLE_RATE = 24000;
+type AudioFormat = Phonic.ConfigOptions.InputFormat | Phonic.ConfigOptions.OutputFormat;
+
+const DEFAULT_AUDIO_FORMAT = 'pcm_24000';
+const SAMPLE_RATES: Record<AudioFormat, number> = {
+  pcm_44100: 44100,
+  pcm_24000: 24000,
+  pcm_16000: 16000,
+  pcm_8000: 8000,
+  mulaw_8000: 8000,
+};
 const PHONIC_NUM_CHANNELS = 1;
 const PHONIC_INPUT_FRAME_MS = 20;
 const DEFAULT_MODEL = 'merritt';
@@ -46,6 +55,8 @@ export interface RealtimeModelOptions {
   additionalLanguages?: string[];
   multilingualMode?: 'auto' | 'request';
   audioSpeed?: number;
+  inputFormat?: Phonic.ConfigOptions['input_format'];
+  outputFormat?: Phonic.ConfigOptions['output_format'];
   phonicTools?: string[];
   boostedKeywords?: string[];
   minWordsToInterrupt?: number;
@@ -86,8 +97,8 @@ export interface RealtimeModelOptions {
  * Phonic config fields that can be changed mid-session via `RealtimeModel.updateOptions` /
  * `RealtimeSession.updateOptions` — every field is optional so an update carries only what changes.
  * Connection-level fields (`apiKey`, `model`, `connOptions`, `baseUrl`), fields fixed for the
- * conversation (`externalId`, `dataRetentionPolicy`, `externalStoragePolicy`) and `instructions`
- * (managed through the Agent handoff) are excluded.
+ * conversation (`inputFormat`, `outputFormat`, `externalId`, `dataRetentionPolicy`,
+ * `externalStoragePolicy`) and `instructions` (managed through the Agent handoff) are excluded.
  */
 export type PhonicConfig = Partial<
   Omit<
@@ -96,6 +107,8 @@ export type PhonicConfig = Partial<
     | 'model'
     | 'connOptions'
     | 'baseUrl'
+    | 'inputFormat'
+    | 'outputFormat'
     | 'externalId'
     | 'dataRetentionPolicy'
     | 'externalStoragePolicy'
@@ -218,6 +231,15 @@ export class RealtimeModel extends llm.RealtimeModel {
        * Audio playback speed
        */
       audioSpeed?: number;
+      /**
+       * Format of the audio sent to Phonic. Input audio is converted to it. Defaults to `pcm_24000`
+       */
+      inputFormat?: Phonic.ConfigOptions['input_format'];
+      /**
+       * Format of the audio received from Phonic, which also sets the sample rate of the agent's
+       * audio frames. Defaults to `pcm_24000`
+       */
+      outputFormat?: Phonic.ConfigOptions['output_format'];
       /**
        * Phonic tool names available to the assistant
        */
@@ -414,6 +436,8 @@ export class RealtimeModel extends llm.RealtimeModel {
       additionalLanguages,
       multilingualMode: options.multilingualMode,
       audioSpeed: options.audioSpeed,
+      inputFormat: options.inputFormat,
+      outputFormat: options.outputFormat,
       phonicTools: options.phonicTools,
       boostedKeywords: options.boostedKeywords,
       minWordsToInterrupt: options.minWordsToInterrupt,
@@ -506,6 +530,9 @@ export class RealtimeSession extends llm.RealtimeSession {
   private options: RealtimeModelOptions;
   // Per session, not in the options object that the model and its sessions share.
   private instructions?: string;
+  // Fixed for the conversation, so a mid-session reset resends the same formats.
+  private readonly inputFormat: AudioFormat;
+  private readonly outputFormat: AudioFormat;
   private bstream: AudioByteStream;
   private inputResampler?: AudioResampler;
   private inputResamplerInputRate?: number;
@@ -545,10 +572,13 @@ export class RealtimeSession extends llm.RealtimeSession {
       baseUrl: this.options.baseUrl,
       reconnectConversationOnAbnormalDisconnect: true,
     });
+    this.inputFormat = this.options.inputFormat ?? DEFAULT_AUDIO_FORMAT;
+    this.outputFormat = this.options.outputFormat ?? DEFAULT_AUDIO_FORMAT;
+    const inputSampleRate = SAMPLE_RATES[this.inputFormat];
     this.bstream = new AudioByteStream(
-      PHONIC_INPUT_SAMPLE_RATE,
+      inputSampleRate,
       PHONIC_NUM_CHANNELS,
-      (PHONIC_INPUT_SAMPLE_RATE * PHONIC_INPUT_FRAME_MS) / 1000,
+      (inputSampleRate * PHONIC_INPUT_FRAME_MS) / 1000,
     );
 
     // Phonic sends its config after it has the instructions and the tools. Seeded options are the
@@ -882,7 +912,10 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     for (const resampledFrame of this.resampleAudio(frame)) {
       for (const chunk of this.bstream.write(resampledFrame.data.buffer as ArrayBuffer)) {
-        const bytes = Buffer.from(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength);
+        const bytes =
+          this.inputFormat === 'mulaw_8000'
+            ? encodeMuLaw(chunk.data)
+            : Buffer.from(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength);
         const payload: Phonic.AudioChunkPayload = {
           type: 'audio_chunk',
           audio: bytes.toString('base64'),
@@ -1142,7 +1175,8 @@ export class RealtimeSession extends llm.RealtimeSession {
     let audioDurationSec = 0;
 
     if (message.audio) {
-      const bytes = Buffer.from(message.audio, 'base64');
+      const encoded = Buffer.from(message.audio, 'base64');
+      const bytes = this.outputFormat === 'mulaw_8000' ? decodeMuLaw(encoded) : encoded;
       const sampleCount = Math.floor(bytes.byteLength / Int16Array.BYTES_PER_ELEMENT);
       if (sampleCount > 0) {
         const pcm = new Int16Array(
@@ -1151,13 +1185,14 @@ export class RealtimeSession extends llm.RealtimeSession {
             bytes.byteOffset + sampleCount * Int16Array.BYTES_PER_ELEMENT,
           ),
         );
+        const sampleRate = SAMPLE_RATES[this.outputFormat];
         audioFrame = new AudioFrame(
           pcm,
-          PHONIC_OUTPUT_SAMPLE_RATE,
+          sampleRate,
           PHONIC_NUM_CHANNELS,
           sampleCount / PHONIC_NUM_CHANNELS,
         );
-        audioDurationSec = audioFrame.samplesPerChannel / PHONIC_OUTPUT_SAMPLE_RATE;
+        audioDurationSec = audioFrame.samplesPerChannel / sampleRate;
       }
     }
 
@@ -1338,8 +1373,8 @@ export class RealtimeSession extends llm.RealtimeSession {
       generate_welcome_message: this.options.generateWelcomeMessage,
       system_prompt: systemPrompt,
       voice_id: this.options.voice,
-      input_format: 'pcm_24000',
-      output_format: 'pcm_24000',
+      input_format: this.inputFormat,
+      output_format: this.outputFormat,
       ...(this.options.defaultLanguage !== undefined && {
         default_language: this.options.defaultLanguage,
       }),
@@ -1402,13 +1437,14 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
     }
 
+    const inputSampleRate = SAMPLE_RATES[this.inputFormat];
     if (
       this.inputResampler === undefined &&
-      (frame.sampleRate !== PHONIC_INPUT_SAMPLE_RATE || frame.channels !== PHONIC_NUM_CHANNELS)
+      (frame.sampleRate !== inputSampleRate || frame.channels !== PHONIC_NUM_CHANNELS)
     ) {
       this.inputResampler = new AudioResampler(
         frame.sampleRate,
-        PHONIC_INPUT_SAMPLE_RATE,
+        inputSampleRate,
         PHONIC_NUM_CHANNELS,
       );
       this.inputResamplerInputRate = frame.sampleRate;
