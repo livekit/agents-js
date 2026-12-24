@@ -1004,6 +1004,24 @@ describe('RealtimeModelFallbackAdapter', () => {
   });
 
   describe('metrics and close', () => {
+    it('forwards a transcript the child reports on close', async () => {
+      const primary = new FakeRealtimeModel();
+      const session = new RealtimeModelFallbackAdapter({
+        models: [primary],
+      }).session() as RealtimeFallbackSession;
+      primary.activeSession.closingTranscript = {
+        itemId: 'item_open_at_close',
+        transcript: 'thank you, take care',
+        isFinal: true,
+      };
+      const seen: string[] = [];
+      session.on('input_audio_transcription_completed', (ev) => seen.push(ev.transcript));
+
+      await session.close();
+
+      expect(seen).toEqual(['thank you, take care']);
+    });
+
     it('forwards metrics the child reports on close', async () => {
       const primary = new FakeRealtimeModel();
       const session = new RealtimeModelFallbackAdapter({
