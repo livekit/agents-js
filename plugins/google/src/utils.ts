@@ -267,3 +267,30 @@ export function toToolsConfig({
   tools.push(...providerTools);
   return [tools.length > 0 ? tools : undefined, hasFunctionTools && providerTools.length > 0];
 }
+
+const DEFAULT_GEMINI_API_VERSION = 'v1beta';
+
+/**
+ * Keep Gemini Developer API clients on `v1beta`, the default before `@google/genai` 3
+ * moved it to `v1`.
+ *
+ * An explicit `apiVersion` or `httpOptions.apiVersion` wins, then `GOOGLE_GENAI_API_VERSION`
+ * (`beta` means `v1beta`). Vertex AI clients keep their previous `v1beta1` default
+ * independently of the environment setting.
+ *
+ * @internal
+ */
+export function withDefaultApiVersion(options: types.GoogleGenAIOptions): types.GoogleGenAIOptions {
+  if (options.apiVersion || options.httpOptions?.apiVersion) return options;
+  // same backend choice as the SDK: explicit flags, then GOOGLE_GENAI_USE_ENTERPRISE,
+  // then GOOGLE_GENAI_USE_VERTEXAI
+  const env = (process.env.GOOGLE_GENAI_USE_ENTERPRISE ?? process.env.GOOGLE_GENAI_USE_VERTEXAI)
+    ?.trim()
+    .toLowerCase();
+  const enterprise = options.enterprise ?? options.vertexai ?? env === 'true';
+  const envVersion = process.env.GOOGLE_GENAI_API_VERSION?.trim();
+  const developerApiVersion =
+    !envVersion || envVersion === 'beta' ? DEFAULT_GEMINI_API_VERSION : envVersion;
+  const apiVersion = enterprise ? 'v1beta1' : developerApiVersion;
+  return { ...options, httpOptions: { ...options.httpOptions, apiVersion } };
+}

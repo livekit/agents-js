@@ -334,6 +334,23 @@ export class Agent<UserData = any> {
     return this._turnHandling;
   }
 
+  /** @internal The agent's own interruption setting; `undefined` uses the session's. */
+  get _interruptionEnabled(): boolean | undefined {
+    return this._turnHandling?.interruption?.enabled;
+  }
+
+  /** @internal Set or clear (`undefined`) the agent's own interruption setting. */
+  _setInterruptionEnabled(enabled: boolean | undefined): void {
+    const { enabled: _previous, ...interruption } = this._turnHandling?.interruption ?? {};
+    const { interruption: _interruption, ...turnHandling } = this._turnHandling ?? {};
+    if (enabled !== undefined) {
+      Object.assign(interruption, { enabled });
+    }
+    const next: Partial<TurnHandlingOptions> =
+      Object.keys(interruption).length > 0 ? { ...turnHandling, interruption } : turnHandling;
+    this._turnHandling = Object.keys(next).length > 0 ? next : undefined;
+  }
+
   get minConsecutiveSpeechDelay(): number | undefined {
     return this._minConsecutiveSpeechDelay;
   }
@@ -349,6 +366,13 @@ export class Agent<UserData = any> {
     return Agent.default.transcriptionNode(this, text, modelSettings);
   }
 
+  /**
+   * Called when the user's turn ends. Preemptive inference may already have started.
+   *
+   * In a pipeline session, throw {@link StopResponse} to discard the turn and cancel its
+   * pending reply. The session skips the automatic reply and omits the user message from
+   * conversation history. It can still emit `AgentSessionEventTypes.UserInputTranscribed`.
+   */
   async onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void> {}
 
   async onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void> {
@@ -826,7 +850,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
 
               // If the Task finished before the AgentTask was completed, complete it with an error.
               this.#logger.error(
-                `The Task finished before ${this.constructor.name} was completed.`,
+                { agentTask: this.constructor.name },
+                'task finished before the agent task completed',
               );
               this.complete(
                 new Error(`The Task finished before ${this.constructor.name} was completed.`),
@@ -840,8 +865,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
             !oldActivity.llm.capabilities.manualFunctionCalls
           ) {
             this.#logger.error(
-              `Realtime model does not support resuming function calls from chat context, ` +
-                `using AgentTask inside a function tool may have unexpected behavior.`,
+              { hint: 'avoid using AgentTask inside a tool with this model' },
+              'realtime model cannot resume tool calls from chat context',
             );
           }
 
@@ -904,8 +929,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
                 await pendingOnEnterTask.result;
               } catch (error) {
                 this.#logger.error(
-                  { error },
-                  `error in onEnter task of agent ${this.constructor.name}`,
+                  { error, agentName: this.constructor.name },
+                  'agent onEnter task failed',
                 );
               }
             }
@@ -914,8 +939,8 @@ export class AgentTask<ResultT = unknown, UserData = any> extends Agent<UserData
               // The activity never started because close owns the previous activity.
             } else if (session.currentAgent !== this) {
               this.#logger.warn(
-                `${this.constructor.name} completed, but the agent has changed in the meantime. ` +
-                  `Ignoring handoff to the previous agent, likely due to AgentSession.updateAgent being invoked.`,
+                { agentName: this.constructor.name },
+                'agent task completed after the active agent changed; skipping handoff',
               );
               // Shutdown closes the parent after this task returns. Closing it here
               // would wait for the tool that is currently awaiting this task.

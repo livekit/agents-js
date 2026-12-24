@@ -85,7 +85,8 @@ export function encodeChatItem(item: ChatItem): pb.ChatContext_ChatItem {
             callId: item.callId,
             name: item.name,
             arguments: item.args,
-            extra: Object.fromEntries(Object.entries(item.extra).map(([k, v]) => [k, String(v)])),
+            // TODO: @chenghao-mou FunctionCall.extra can contain private provider metadata.
+            // Omit it until we define a serialization and redaction policy.
             createdAt: msToTimestamp(item.createdAt),
           }),
         },

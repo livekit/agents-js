@@ -1,18 +1,10 @@
 {
   "name": "@livekit/agents-plugin-fishaudio",
-  "version": "1.9.5",
-  "description": "Agent Framework plugin for voice synthesis and speech recognition with Fish Audio's API.",
-  "keywords": [
-    "voice",
-    "ai",
-    "realtime",
-    "audio",
-    "video",
-    "livekit",
-    "fishaudio",
-    "stt",
-    "tts"
-  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "version": "1.12.1",
+  "description": "Fish Audio plugin for LiveKit Node Agents",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
   "types": "dist/index.d.ts",
@@ -60,6 +52,7 @@
   },
   "peerDependencies": {
     "@livekit/agents": "workspace:*",
+    "@livekit/agents-plugin-openai": "workspace:*",
     "@livekit/rtc-node": "catalog:"
   }
 }

@@ -5,10 +5,23 @@ import { ParticipantKind, type RemoteParticipant } from '@livekit/rtc-node';
 import { describe, expect, it, vi } from 'vitest';
 import { APIConnectionError } from '../_exceptions.js';
 import { type JobContext, runWithJobContext } from '../job.js';
+import { ChatContext } from '../llm/chat_context.js';
+import type { STTMetrics } from '../metrics/base.js';
+import { filterZeroValues } from '../metrics/model_usage.js';
 import type { STTError } from '../stt/stt.js';
 import { Future } from '../utils.js';
-import { AgentSession, resolveRecordingOptions } from './agent_session.js';
-import { AgentSessionEventTypes, CloseReason, createUserInputTranscribedEvent } from './events.js';
+import { AgentSession, jobLogFileIsExported, resolveRecordingOptions } from './agent_session.js';
+import {
+  AgentSessionEventTypes,
+  CloseReason,
+  type MetricsCollectedEvent,
+  type SessionUsageUpdatedEvent,
+  createCloseEvent,
+  createMetricsCollectedEvent,
+  createSessionUsageUpdatedEvent,
+  createUserInputTranscribedEvent,
+} from './events.js';
+import { createSessionReport, sessionReportToJSON } from './report.js';
 import { SpeechHandle } from './speech_handle.js';
 
 type AgentSessionInternals = AgentSession & {
@@ -22,6 +35,7 @@ type AgentSessionCloseInternals = {
   started: boolean;
   closingTask: Promise<void> | null;
   sessionHost?: { close: () => Promise<void> };
+  ownsSessionHost: boolean;
 };
 
 describe('AgentSession close', () => {
@@ -36,6 +50,7 @@ describe('AgentSession close', () => {
     });
     internals.started = true;
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
 
     session._closeSoon({ reason: CloseReason.PARTICIPANT_DISCONNECTED });
     await closeStarted.await;
@@ -66,6 +81,7 @@ describe('AgentSession close', () => {
     const closeRoomIO = vi.fn(async () => {});
     internals.started = true;
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
     internals._roomIO = { close: closeRoomIO };
     session.on(AgentSessionEventTypes.Close, () => {
       throw new Error('listener exploded');
@@ -90,6 +106,7 @@ describe('AgentSession close', () => {
     const closeRoomIO = vi.fn(async () => {});
     const closeActivity = vi.fn(async () => {});
     internals.sessionHost = { close: closeSessionHost };
+    internals.ownsSessionHost = true;
     internals._roomIO = { close: closeRoomIO };
     // an activity that was never started (no drain to run), still to be closed
     internals.started = false;
@@ -204,6 +221,19 @@ describe('AgentSession.run', () => {
   });
 });
 
+describe('jobLogFileIsExported', () => {
+  it.each([
+    [false, false, true],
+    [false, true, true],
+    [true, true, true],
+    [true, { audio: false }, true],
+    [true, false, false],
+    [true, { logs: false }, false],
+  ] as const)('record given %s as %j exports %s', (recordIsGiven, record, exported) => {
+    expect(jobLogFileIsExported(recordIsGiven, resolveRecordingOptions(record))).toBe(exported);
+  });
+});
+
 describe('resolveRecordingOptions', () => {
   it('treats a boolean as all-on or all-off', () => {
     expect(resolveRecordingOptions(true)).toEqual({
@@ -298,6 +328,62 @@ describe('AgentSession recording state', () => {
     session.sessionOptions.recordingOptions = resolveRecordingOptions(false);
     expect(session._enableRecording).toBe(false);
   });
+
+  it.each([true, { audio: false, transcript: true }] as const)(
+    'excludes live metrics and usage from reports when record is %j',
+    (record) => {
+      const session = new AgentSession({ vad: null });
+      session.sessionOptions.recordingOptions = resolveRecordingOptions(record);
+      const metricsEvents: MetricsCollectedEvent[] = [];
+      const usageEvents: SessionUsageUpdatedEvent[] = [];
+      session.on(AgentSessionEventTypes.MetricsCollected, (event) => metricsEvents.push(event));
+      session.on(AgentSessionEventTypes.SessionUsageUpdated, (event) => usageEvents.push(event));
+
+      for (let i = 0; i < 3; i += 1) {
+        const metrics: STTMetrics = {
+          type: 'stt_metrics',
+          label: 'stt',
+          requestId: String(i),
+          timestamp: Date.now(),
+          durationMs: 0,
+          audioDurationMs: 1000,
+          streamed: true,
+        };
+        session._usageCollector.collect(metrics);
+        session.emit(
+          AgentSessionEventTypes.MetricsCollected,
+          createMetricsCollectedEvent({ metrics }),
+        );
+        session.emit(
+          AgentSessionEventTypes.SessionUsageUpdated,
+          createSessionUsageUpdatedEvent({ usage: session.usage }),
+        );
+      }
+      session.emit(AgentSessionEventTypes.Close, createCloseEvent(CloseReason.USER_INITIATED));
+
+      const report = createSessionReport({
+        jobId: 'job',
+        roomId: 'room-id',
+        room: 'room',
+        options: session.sessionOptions,
+        events: session._recordedEvents,
+        chatHistory: ChatContext.empty(),
+        modelUsage: session._usageCollector.flatten(),
+      });
+
+      expect(metricsEvents).toHaveLength(3);
+      expect(usageEvents).toHaveLength(3);
+      expect(report.events.at(-1)?.type).toBe('close');
+      expect(report.events.every((event) => event.type !== 'metrics_collected')).toBe(true);
+      expect(report.events.every((event) => event.type !== 'session_usage_updated')).toBe(true);
+      expect(report.modelUsage?.map(filterZeroValues)).toEqual(
+        usageEvents.at(-1)?.usage.modelUsage,
+      );
+      expect(sessionReportToJSON(report).usage).toEqual([
+        { type: 'stt_usage', provider: '', model: '', audio_duration: 3 },
+      ]);
+    },
+  );
 });
 
 describe('AgentSession user input transcription', () => {

@@ -131,8 +131,8 @@ export class LoopMonitorThresholds {
     if (warn <= 0) return undefined;
     if (error < warn) {
       log().warn(
-        { errorThreshold: error, warnThreshold: warn },
-        `${ENV_ERROR_THRESHOLD_MS} is below ${ENV_WARN_THRESHOLD_MS}; using the warn threshold for both`,
+        { errorThresholdMs: error, warnThresholdMs: warn },
+        'event loop error threshold is below the warning threshold; using the warning threshold for both',
       );
       error = warn;
     }
@@ -146,8 +146,13 @@ function envMilliseconds(env: NodeJS.ProcessEnv, name: string, defaultValue: num
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0) {
     log().warn(
-      { value: raw },
-      `invalid ${name}, expected a finite number >= 0; using ${defaultValue}ms`,
+      {
+        value: raw,
+        option: name,
+        defaultMs: defaultValue,
+        hint: 'use a finite number of milliseconds greater than or equal to zero',
+      },
+      'invalid event loop monitor threshold; using the default',
     );
     return defaultValue;
   }
@@ -648,34 +653,36 @@ export class EventLoopMonitor {
   #emitLog(report: BlockedReport): void {
     const round = (value: number) => Math.round(value * 10) / 10;
     const fields = {
-      duration: round(report.duration),
-      threshold: report.warnThreshold,
-      gcTime: round(report.gcTime),
-      cpuTime: round(report.cpuTime),
+      durationMs: round(report.duration),
+      thresholdMs: report.warnThreshold,
+      gcTimeMs: round(report.gcTime),
+      cpuTimeMs: round(report.cpuTime),
       cpuScope: report.cpuScope,
-      watchdogGap: round(report.watchdogGap),
+      watchdogGapMs: round(report.watchdogGap),
       cause: report.cause,
       loop: this.#name,
-      ...(report.location ? { location: report.location } : {}),
-      ...(report.stack ? { stack: report.stack } : {}),
     };
+    if (report.location || report.stack) {
+      log().debug(
+        { loop: this.#name, location: report.location, stack: report.stack },
+        'event loop stall stack sample',
+      );
+    }
     if (report.cause === 'host') {
       log().warn(
         fields,
         'process not scheduled; the host did not run the agent for the whole stall (CPU contention or a container CPU quota), which delays audio and turn handling like blocking code would. Check the CPU limit and co-located load',
       );
     } else if (this.watchdogActive) {
-      const where = report.location ? ` at ${report.location}` : '';
       log().warn(
         fields,
-        `event loop blocked${where}; synchronous work on the agent loop delays audio and turn handling, move it to a worker thread or an async API`,
+        'event loop blocked; move synchronous audio or turn processing work to a worker thread or an async API',
       );
     } else {
       // without the watchdog a stall could as well be the host not scheduling the process
-      const where = report.location ? ` at ${report.location}` : '';
       log().warn(
         fields,
-        `event loop stalled${where}; either synchronous work on the agent loop (move it to a worker thread or an async API) or the host did not schedule the process (CPU contention or quota)`,
+        'event loop stalled; check for synchronous work on the agent loop or CPU contention on the host',
       );
     }
   }

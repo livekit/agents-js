@@ -12,7 +12,14 @@ import { blingfire } from '../tokenize/index.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Task, cancelAndWait } from '../utils.js';
 import { StreamAdapter } from './stream_adapter.js';
-import { ChunkedStream, SynthesizeStream, TTS, type TTSCapabilities } from './tts.js';
+import {
+  ChunkedStream,
+  type FallbackActivatedEvent,
+  SynthesizeStream,
+  type SynthesizedAudio,
+  TTS,
+  type TTSCapabilities,
+} from './tts.js';
 
 /**
  * Internal status tracking for each TTS instance.
@@ -21,6 +28,8 @@ import { ChunkedStream, SynthesizeStream, TTS, type TTSCapabilities } from './tt
 interface TTSStatus {
   available: boolean;
   recoveringTask: Task<void> | null;
+  /** User attempts in flight; recovery probes discard their audio, so their notices aren't forwarded. */
+  serving: number;
 }
 
 /**
@@ -139,6 +148,7 @@ export class FallbackAdapter extends TTS {
     this._status = opts.ttsInstances.map(() => ({
       available: true,
       recoveringTask: null,
+      serving: 0,
     }));
     this.setupEventForwarding();
   }
@@ -167,11 +177,21 @@ export class FallbackAdapter extends TTS {
    */
   private readonly absorbChildError = () => {};
 
+  private readonly fallbackForwarders: ((event: FallbackActivatedEvent) => void)[] = [];
+
   private setupEventForwarding(): void {
-    for (const tts of this.ttsInstances) {
+    this.ttsInstances.forEach((tts, i) => {
+      const status = this._status[i]!;
+      const forwardFallbackActivated = (event: FallbackActivatedEvent) => {
+        if (status.serving > 0) {
+          this.emit('fallback_activated', event);
+        }
+      };
+      this.fallbackForwarders.push(forwardFallbackActivated);
       tts.on('metrics_collected', this.forwardMetrics);
       tts.on('error', this.absorbChildError);
-    }
+      tts.on('fallback_activated', forwardFallbackActivated);
+    });
   }
 
   /**
@@ -200,7 +220,8 @@ export class FallbackAdapter extends TTS {
     const tts = this.ttsInstances[index]!;
     if (this.sampleRate !== tts.sampleRate) {
       this._logger.debug(
-        `resampling ${tts.label} from ${tts.sampleRate}Hz to ${this.sampleRate}Hz`,
+        { tts: tts.label, inputSampleRateHz: tts.sampleRate, outputSampleRateHz: this.sampleRate },
+        'resampling TTS audio',
       );
       return new AudioResampler(tts.sampleRate, this.sampleRate, tts.numChannels);
     }
@@ -326,10 +347,11 @@ export class FallbackAdapter extends TTS {
 
     // Remove only our own listeners: the instances belong to the caller, who
     // may have subscribed to them directly.
-    for (const tts of this.ttsInstances) {
+    this.ttsInstances.forEach((tts, i) => {
       tts.off('metrics_collected', this.forwardMetrics);
       tts.off('error', this.absorbChildError);
-    }
+      tts.off('fallback_activated', this.fallbackForwarders[i]!);
+    });
 
     // Close all TTS instances
     await ThrowsPromise.all(this.ttsInstances.map((tts) => tts.close()));
@@ -393,6 +415,29 @@ class FallbackChunkedStream extends ChunkedStream {
 
   label: string = 'tts.FallbackChunkedStream';
 
+  // StreamAdapter synthesizes the next sentence while the caller is still reading the previous
+  // one. Until the caller first reads this stream, its audio waits here, so a failed attempt can
+  // still be replaced by the next instance without the caller hearing any of it.
+  private unread: SynthesizedAudio[] | undefined = [];
+
+  private forwardAudio(audio: SynthesizedAudio): void {
+    if (this.unread) this.unread.push(audio);
+    else this.queue.put(audio);
+  }
+
+  private releaseAudio(): void {
+    if (!this.unread) return;
+    if (!this.abortSignal.aborted && !this.queue.closed) {
+      for (const audio of this.unread) this.queue.put(audio);
+    }
+    this.unread = undefined;
+  }
+
+  override next(): Promise<IteratorResult<SynthesizedAudio>> {
+    this.releaseAudio();
+    return super.next();
+  }
+
   protected override get responseModel(): string {
     return this.servedTts?.model ?? this.adapter.model;
   }
@@ -423,7 +468,7 @@ class FallbackChunkedStream extends ChunkedStream {
     let lastRequestId: string = '';
     let lastSegmentId: string = '';
     if (allTTSFailed) {
-      this._logger.warn('All fallback TTS instances failed, retrying from first...');
+      this._logger.warn('all fallback TTS instances failed, retrying from first');
     }
     for (let i = 0; i < this.adapter.ttsInstances.length; i++) {
       if (this.abortSignal.aborted) return;
@@ -441,8 +486,10 @@ class FallbackChunkedStream extends ChunkedStream {
       // 0.13.25) could otherwise mask a silent failure as a success.
       let sawRawAudio = false;
       let audioPushed = false;
+      let pendingFinal: SynthesizedAudio | undefined;
       let closeStream: () => void = () => {};
 
+      status.serving++;
       try {
         this._logger.debug({ tts: tts.label }, 'attempting TTS synthesis');
         const connOptions: APIConnectOptions = {
@@ -463,14 +510,21 @@ class FallbackChunkedStream extends ChunkedStream {
 
           if (resampler) {
             for (const frame of resampler.push(audio.frame)) {
-              this.queue.put({
-                ...audio,
-                frame,
-              });
-              audioPushed = true;
+              // A final input can still leave audio in the resampler. Only hold its last frame.
+              if (pendingFinal) {
+                this.forwardAudio({ ...pendingFinal, final: false });
+                audioPushed = true;
+                pendingFinal = undefined;
+              }
+              if (audio.final) {
+                pendingFinal = { ...audio, frame };
+              } else {
+                this.forwardAudio({ ...audio, frame });
+                audioPushed = true;
+              }
             }
           } else {
-            this.queue.put(audio);
+            this.forwardAudio(audio);
             audioPushed = true;
           }
           lastRequestId = audio.requestId;
@@ -483,12 +537,17 @@ class FallbackChunkedStream extends ChunkedStream {
         // flush() can return phantom frames that would mask a silent failure
         // from the primary provider.
         if (resampler && sawRawAudio) {
-          for (const frame of resampler.flush()) {
-            this.queue.put({
+          const tail = resampler.flush();
+          if (pendingFinal) {
+            this.forwardAudio({ ...pendingFinal, final: tail.length === 0 });
+            audioPushed = true;
+          }
+          for (const [index, frame] of tail.entries()) {
+            this.forwardAudio({
               requestId: lastRequestId || '',
               segmentId: lastSegmentId || '',
               frame,
-              final: true,
+              final: index === tail.length - 1,
             });
             audioPushed = true;
           }
@@ -502,7 +561,7 @@ class FallbackChunkedStream extends ChunkedStream {
           });
         }
 
-        // Audio already went out, so another instance would replay it: fail
+        // If the caller already read some audio, another instance would replay it: fail
         // without retrying instead, so the session learns speech was lost.
         if (stream.error) {
           providerError = stream.error;
@@ -512,13 +571,17 @@ class FallbackChunkedStream extends ChunkedStream {
           });
         }
 
+        this.releaseAudio();
         this._logger.debug({ tts: tts.label }, 'TTS synthesis succeeded');
         this.servedTts = tts;
         recordFallbackServed(tts, i, this.ttsRequestSpan, this.callerSpan);
         return;
       } catch (error) {
         if (this.abortSignal.aborted) return;
-        if (sawRawAudio) {
+        // audio the caller hasn't read yet can still be dropped and replaced
+        const unread = this.unread !== undefined;
+        if (this.unread) this.unread.length = 0;
+        if (sawRawAudio && !unread) {
           this._logger.error(
             { tts: tts.label, error: providerError ?? error },
             'TTS failed after audio pushed, cannot fallback mid-utterance',
@@ -545,6 +608,7 @@ class FallbackChunkedStream extends ChunkedStream {
         }
         this.abortSignal.removeEventListener('abort', closeStream);
         closeStream();
+        status.serving--;
         resampler?.close();
       }
     }
@@ -593,7 +657,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
     if (this.abortSignal.aborted) return;
     const allTTSFailed = this.adapter.status.every((s) => !s.available);
     if (allTTSFailed) {
-      this._logger.warn('All fallback TTS instances failed, retrying from first...');
+      this._logger.warn('all fallback TTS instances failed, retrying from first');
     }
     let textReceived = false;
     let inputEnded = false;
@@ -605,7 +669,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           if (typeof input === 'string' && input.trim().length > 0) textReceived = true;
         }
       } catch (error) {
-        this._logger.debug({ error }, 'Error reading input LLM stream');
+        this._logger.debug({ error }, 'error reading input LLM stream');
         throw error;
       } finally {
         this.tokenBuffer.push(SynthesizeStream.END_OF_STREAM);
@@ -638,6 +702,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
       // back to another TTS (markStarted only takes effect once).
       let captureStartedTime: () => void = () => {};
 
+      status.serving++;
       try {
         resampler = this.adapter.createResamplerForTTS(i);
         this._logger.debug({ tts: originalTts.label }, 'attempting TTS stream');
@@ -821,6 +886,7 @@ class FallbackSynthesizeStream extends SynthesizeStream {
           throw error;
         }
       } finally {
+        status.serving--;
         // the stream may have received text and failed before emitting audio;
         // its started time must still anchor the fallback's ttfb
         captureStartedTime();
