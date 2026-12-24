@@ -563,6 +563,134 @@ describe('ElevenLabs STT', () => {
     },
   );
 
+  it.each([0, -0.1, 0.9, 1, Number.NaN])(
+    'requires preflight threshold %s to be below the turn-end threshold',
+    (preflightThreshold) => {
+      expect(
+        () =>
+          new STT({
+            apiKey: 'test-key',
+            model: 'scribe_v3_live',
+            commitStrategy: 'turn_prediction',
+            preflightThreshold,
+          }),
+      ).toThrow('preflightThreshold must be greater than 0');
+    },
+  );
+
+  it.each(['manual', 'vad'] as const)(
+    'requires turn prediction for preflight with strategy %s',
+    (commitStrategy) => {
+      expect(
+        () =>
+          new STT({
+            apiKey: 'test-key',
+            model: 'scribe_v3_live',
+            commitStrategy,
+            preflightThreshold: 0.7,
+          }),
+      ).toThrow('preflightThreshold requires commitStrategy');
+    },
+  );
+
+  it('emits opt-in preflight events after probability and transcript changes', async () => {
+    const messages = [
+      { ...partialTranscript('hello'), turn_probability: 0.69 },
+      { ...partialTranscript(''), turn_probability: 0.95 },
+      { ...partialTranscript('hello'), turn_probability: 0.7 },
+      { ...partialTranscript('hello'), turn_probability: 0.8 },
+      { ...partialTranscript('hello'), turn_probability: 0.6 },
+      { ...partialTranscript('hello'), turn_probability: 0.8 },
+      { ...partialTranscript('hello there'), turn_probability: 0.83 },
+      { ...partialTranscript('hello there'), turn_probability: 0.85 },
+      committedTranscript('hello there'),
+      committedTranscript('hello there', { withTimestamps: true }),
+      { ...partialTranscript('hello there'), turn_probability: 0.8 },
+    ];
+    const events = await processStreamEvents(messages, 10, null, {
+      model: 'scribe_v3_live',
+      commitStrategy: 'turn_prediction',
+      preflightThreshold: 0.7,
+    });
+
+    expect(events.map((event) => event.type)).toEqual([
+      sttLib.SpeechEventType.START_OF_SPEECH,
+      sttLib.SpeechEventType.INTERIM_TRANSCRIPT,
+      sttLib.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+      sttLib.SpeechEventType.INTERIM_TRANSCRIPT,
+      sttLib.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+      sttLib.SpeechEventType.FINAL_TRANSCRIPT,
+      sttLib.SpeechEventType.END_OF_SPEECH,
+      sttLib.SpeechEventType.START_OF_SPEECH,
+      sttLib.SpeechEventType.INTERIM_TRANSCRIPT,
+      sttLib.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+    ]);
+    expect(
+      events.flatMap((event) =>
+        event.type === sttLib.SpeechEventType.PREFLIGHT_TRANSCRIPT
+          ? [event.alternatives?.[0]?.text]
+          : [],
+      ),
+    ).toEqual(['hello', 'hello there', 'hello there']);
+  });
+
+  it.each([0.69, 0.8])(
+    'waits for the previous segment final before preflight at probability %s',
+    async (probability) => {
+      const { wss, baseURL } = await startWebSocketServer();
+      wss.on('connection', (ws) => {
+        ws.once('message', () => {
+          ws.send(
+            JSON.stringify({ ...partialTranscript('still speaking'), turn_probability: 0.5 }),
+          );
+          ws.send(JSON.stringify(committedTranscript('still speaking')));
+          ws.send(
+            JSON.stringify({
+              ...partialTranscript('and continuing'),
+              turn_probability: probability,
+            }),
+          );
+          ws.send(JSON.stringify(committedTranscript('still speaking', { withTimestamps: true })));
+        });
+      });
+      const stream = new STT({
+        apiKey: 'test-key',
+        baseURL,
+        model: 'scribe_v3_live',
+        commitStrategy: 'turn_prediction',
+        preflightThreshold: 0.7,
+        vad: new StuckSpeakingVAD(),
+        includeTimestamps: true,
+        includeLanguageDetection: false,
+        audioChunkDuration: 35300,
+      }).stream();
+      const { events } = collectAllEvents(stream);
+      try {
+        stream.pushFrame(makeFrame(564800));
+        await waitUntil(
+          () => events.some((event) => event.type === sttLib.SpeechEventType.FINAL_TRANSCRIPT),
+          2000,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        if (probability < 0.7) {
+          expect(events.at(-1)?.type).toBe(sttLib.SpeechEventType.FINAL_TRANSCRIPT);
+        } else {
+          expect(events.at(-2)?.type).toBe(sttLib.SpeechEventType.FINAL_TRANSCRIPT);
+          expect(events.at(-1)?.type).toBe(sttLib.SpeechEventType.PREFLIGHT_TRANSCRIPT);
+          expect(events.at(-1)?.alternatives?.[0]).toMatchObject({
+            text: 'and continuing',
+            startTime: 0,
+            endTime: 0,
+          });
+        }
+      } finally {
+        stream.close();
+        await closeWebSocketServer(wss);
+      }
+    },
+  );
+
   it.each([
     ['scribe_v3_live', 'turn_prediction', false, undefined, true],
     ['scribe_v3_live', 'turn_prediction', false, {}, true],
