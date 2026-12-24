@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { EventEmitter } from 'node:events';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ChatContext, ChatMessage, FunctionCall } from '../llm/chat_context.js';
 import { LLM, type LLMStream } from '../llm/llm.js';
-import { initializeLogger } from '../log.js';
+import { initializeLogger, log } from '../log.js';
 import type { LLMMetrics } from '../metrics/base.js';
 import type { SpeechEvent, SpeechStream } from '../stt/stt.js';
 import { STT } from '../stt/stt.js';
+import { ATTR_KEYTERMS_ADDED, ATTR_KEYTERMS_REMOVED } from '../telemetry/trace_types.js';
 import type { AudioBuffer } from '../utils.js';
 import { Future } from '../utils.js';
 import { createConversationItemAddedEvent } from './events.js';
@@ -336,7 +337,10 @@ describe('keyterm state machine', () => {
 // -- STT binding --
 
 describe('STT binding', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('push only on applied change', async () => {
+    const debug = vi.spyOn(log(), 'debug');
     const stt = new RecordingSTT();
     const session = new FakeSession();
     const d = detector({
@@ -356,6 +360,10 @@ describe('STT binding', () => {
     session.addUser('u2');
     await drain(d); // confirm Foo: push
     expect(stt.pushed[stt.pushed.length - 1]).toEqual(['Acme', 'Foo']);
+    const records = debug.mock.calls.filter(([, message]) => message === 'keyterms changed');
+    expect(records).toEqual([
+      [{ [ATTR_KEYTERMS_ADDED]: 1, [ATTR_KEYTERMS_REMOVED]: 0 }, 'keyterms changed'],
+    ]);
     await d.aclose();
   });
 

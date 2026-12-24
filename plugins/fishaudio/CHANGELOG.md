@@ -1,5 +1,29 @@
 # @livekit/agents-plugin-fishaudio
 
+## 1.12.1
+
+### Patch Changes
+
+- Add Fish Audio's speech-to-speech Realtime API model. - [#3210](https://github.com/livekit/agents-js/pull/3210) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add the `s3-pro` TTS model and make it the default. - [#3219](https://github.com/livekit/agents-js/pull/3219) ([@davidzhao](https://github.com/davidzhao))
+- Updated dependencies: @livekit/agents@1.12.1, @livekit/agents-plugin-openai@1.12.1
+
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.0
+
+## 1.11.1
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

@@ -78,6 +78,8 @@ export type XAIModels =
   | 'xai/grok-4.3'
   | 'xai/grok-4.5';
 
+export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+
 type ChatCompletionPredictionContentParam =
   Expand<OpenAI.Chat.Completions.ChatCompletionPredictionContent>;
 type WebSearchOptions = Expand<OpenAI.Chat.Completions.ChatCompletionCreateParams.WebSearchOptions>;
@@ -124,6 +126,7 @@ export type LLMModels =
   | DeepSeekModels
   | ZAIModels
   | XAIModels
+  | MetaModels
   | AnyString;
 
 const REASONING_UNSUPPORTED_PARAMS = new Set([
@@ -188,6 +191,10 @@ function dropUnsupportedParams(
  */
 export interface InferenceLLMOptions {
   model: LLMModels;
+  /**
+   * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+   * Omit this option to let LiveKit route requests and use fallback providers.
+   */
   provider?: string;
   baseURL: string;
   apiKey: string;
@@ -211,6 +218,10 @@ export class LLM extends llm.LLM {
 
   constructor(opts: {
     model: LLMModels;
+    /**
+     * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+     * Omit this option to let LiveKit route requests and use fallback providers.
+     */
     provider?: string;
     baseURL?: string;
     apiKey?: string;
@@ -384,6 +395,7 @@ export class LLMStream extends llm.LLMStream {
   private modelOptions: Record<string, unknown>;
   private strictToolSchema: boolean;
   private inferenceClass?: InferenceClass;
+  private streamReadTimeoutMs?: number;
 
   private gatewayOptions?: GatewayOptions;
   private toolCallId?: string;
@@ -406,6 +418,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt,
       strictToolSchema,
       inferenceClass,
+      streamReadTimeoutMs,
     }: {
       model: LLMModels;
       provider?: string;
@@ -418,6 +431,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt?: llm.ProviderFormat;
       strictToolSchema: boolean;
       inferenceClass?: InferenceClass;
+      streamReadTimeoutMs?: number;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -429,12 +443,15 @@ export class LLMStream extends llm.LLMStream {
     this.model = model;
     this.strictToolSchema = strictToolSchema;
     this.inferenceClass = inferenceClass;
+    this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
     let retryable = true;
+    let readTimer: NodeJS.Timeout | undefined;
+    let readError: APITimeoutError | undefined;
     this.toolCallId = this.fncName = this.fncRawArguments = this.toolIndex = undefined;
     this.toolExtra = undefined;
 
@@ -479,7 +496,7 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      // Dynamically set the access token for the LiveKit Agent Gateway API
+      // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
           this.gatewayOptions.apiKey,
@@ -521,7 +538,27 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
-      const stream = await this.client.chat.completions.create(requestBody, {
+      let client = this.client;
+      const readTimeoutMs = this.streamReadTimeoutMs;
+      if (readTimeoutMs !== undefined) {
+        // The SDK clone uses the current key string unless we pass the original callback.
+        const apiKey = client['_options']?.apiKey;
+        client = client.withOptions(typeof apiKey === 'function' ? { apiKey } : {});
+        // The SDK owns the timeout until headers arrive. Use its per-attempt
+        // controller for the body, which the SDK may read before create() returns.
+        client.fetchWithTimeout = async (url, init, timeout, controller) => {
+          clearTimeout(readTimer);
+          readError = undefined;
+          const response = await this.client.fetchWithTimeout(url, init, timeout, controller);
+          readTimer = setTimeout(() => {
+            readError = new APITimeoutError({ options: { retryable } });
+            controller.abort();
+          }, readTimeoutMs);
+          return response;
+        };
+      }
+
+      const stream = await client.chat.completions.create(requestBody, {
         headers: extraHeaders,
         query: extraQuery,
         timeout: this.connOptions.timeoutMs,
@@ -536,10 +573,12 @@ export class LLMStream extends llm.LLMStream {
         ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
       );
 
+      readTimer?.refresh();
       for await (const chunk of stream) {
-        if (this.abortController.signal.aborted) {
+        if (this.abortController.signal.aborted || readError) {
           break;
         }
+        readTimer?.refresh();
 
         for (const choice of chunk.choices) {
           const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
@@ -565,29 +604,41 @@ export class LLMStream extends llm.LLMStream {
           });
         }
       }
+      if (readError) throw readError;
     } catch (error) {
       if (this.abortController.signal.aborted) {
         return;
       }
+      if (readError) throw readError;
 
-      if (error instanceof OpenAI.APIConnectionTimeoutError) {
+      // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
+      const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
+      if (sdkError.constructor.name === 'APIConnectionTimeoutError') {
         throw new APITimeoutError({ options: { retryable } });
-      } else if (error instanceof OpenAI.APIError) {
+      } else if (
+        sdkError instanceof OpenAI.APIError ||
+        typeof sdkError.status === 'number' ||
+        sdkError.error !== undefined ||
+        sdkError.requestID !== undefined
+      ) {
         throw new APIStatusError({
-          message: error.message,
+          message: sdkError.message,
           options: {
-            statusCode: error.status,
-            body: error.error,
-            requestId: error.requestID,
+            statusCode: sdkError.status,
+            body: sdkError.error,
+            requestId: sdkError.requestID,
+            retryAfter: sdkError.headers?.get('retry-after'),
             retryable,
           },
         });
       } else {
         throw new APIConnectionError({
-          message: toError(error).message,
+          message: sdkError.message,
           options: { retryable },
         });
       }
+    } finally {
+      clearTimeout(readTimer);
     }
   }
 

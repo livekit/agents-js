@@ -19,6 +19,7 @@ import {
 
 export interface Userdata {
   cal: Calendar;
+  appointmentBooked?: boolean;
 }
 
 export class FrontDeskAgent extends voice.Agent {
@@ -85,6 +86,8 @@ export class FrontDeskAgent extends voice.Agent {
               }
               throw error;
             }
+
+            ctx.userData.appointmentBooked = true;
 
             const local = new Date(slot.startTime.toLocaleString('en-US', { timeZone: this.tz }));
             const formatted = local.toLocaleDateString('en-US', {
@@ -206,7 +209,7 @@ export default defineAgent({
 
     await cal.initialize();
 
-    const userdata: Userdata = { cal };
+    const userdata: Userdata = { cal, appointmentBooked: false };
 
     const session = new voice.AgentSession({
       stt: new deepgram.STT(),
@@ -218,6 +221,15 @@ export default defineAgent({
       voiceOptions: {
         maxToolSteps: 1,
       },
+    });
+
+    // tag the outcome when this session closes; the report is uploaded after that
+    session.on(voice.AgentSessionEventTypes.Close, () => {
+      if (session.userData.appointmentBooked) {
+        ctx.tagger.success();
+      } else {
+        ctx.tagger.fail('Appointment was not booked');
+      }
     });
 
     await session.start({

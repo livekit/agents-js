@@ -794,15 +794,17 @@ describe('AMD with realtime models', () => {
         amdStt,
         beforeStart: (detector) => {
           warn = vi.spyOn(
-            (detector as unknown as { logger: { warn: (message: string) => void } }).logger,
+            (detector as unknown as { logger: { warn: (fields: object, message: string) => void } })
+              .logger,
             'warn',
           );
           warn.mockClear();
         },
       });
       expect(
-        warn?.mock.calls.some(([message]) =>
-          String(message).includes("amd classifies the realtime model's own transcript"),
+        warn?.mock.calls.some(
+          ([, message]) =>
+            message === 'AMD waits for the realtime model transcript, which arrives late',
         ),
       ).toBe(source === 'model');
       const greeting = 'Hi, you have reached Sam. Leave a message.';

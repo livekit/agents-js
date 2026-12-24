@@ -242,10 +242,8 @@ export class ProcPool {
     }
 
     log().error(
-      { jobId: info.job.id },
-      lastFailedStep === 'dispatch'
-        ? `failed to launch job on process after ${MAX_LAUNCH_ATTEMPTS} attempts`
-        : `failed to acquire process for job after ${MAX_LAUNCH_ATTEMPTS} attempts`,
+      { jobId: info.job.id, failedStep: lastFailedStep, maxAttempts: MAX_LAUNCH_ATTEMPTS },
+      'failed to start job after exhausting retries',
     );
     throw lastError ?? new Error(`failed to launch job ${info.job.id}`);
   }
@@ -279,8 +277,8 @@ export class ProcPool {
       attempts++;
       if (attempts >= MAX_ACQUIRE_ATTEMPTS) {
         log().error(
-          { jobId: handle.jobId },
-          `failed to acquire process for job after ${MAX_ACQUIRE_ATTEMPTS} attempts`,
+          { jobId: handle.jobId, maxAttempts: MAX_ACQUIRE_ATTEMPTS },
+          'failed to acquire process for job after exhausting retries',
         );
         exhausted.abort(
           new Error(`no process became available after ${MAX_ACQUIRE_ATTEMPTS} attempts`),

@@ -458,7 +458,7 @@ describe.sequential('event loop monitor', () => {
       bare['report'](report);
       bare.stop();
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]![1]).toContain('did not schedule the process');
+      expect(warn.mock.calls[0]![1]).toContain('CPU contention on the host');
     });
   });
 });

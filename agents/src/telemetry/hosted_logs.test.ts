@@ -16,7 +16,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stdSerializers } from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APIStatusError } from '../_exceptions.js';
 import { version } from '../version.js';
 import {
   HANDED_OFF_ENV,
@@ -190,6 +192,39 @@ describe('job output', () => {
     const line = JSON.parse(readFileSync(join(jobsDir, 'job-AJ_1.export.log'), 'utf8'));
     expect(line.err.message).toBe('boom');
     expect(line.err.stack).toContain('boom');
+  });
+
+  it.each([true, false])('keeps HTTP failure diagnostics (redaction=%s)', (redaction) => {
+    const out = newOutput();
+    const error = stdSerializers.err(
+      new APIStatusError({
+        message: 'provider message',
+        options: {
+          statusCode: 429,
+          requestId: 'request-123',
+          retryAfterMs: 2000,
+          body: { detail: 'provider body' },
+        },
+      }),
+    );
+    out.decide({ logs: true, redaction });
+    out.write('stdout', record({ msg: 'avatar gateway request failed', error, err: 'raw error' }));
+    out.close();
+
+    const line = JSON.parse(readFileSync(join(jobsDir, 'job-AJ_1.export.log'), 'utf8'));
+    expect(line.error).toEqual(
+      redaction
+        ? {
+            type: 'APIStatusError',
+            message: 'exception details redacted',
+            statusCode: 429,
+            requestId: 'request-123',
+            retryable: true,
+            retryAfterMs: 2000,
+          }
+        : JSON.parse(JSON.stringify(error)),
+    );
+    expect(line.err).toBe(redaction ? 'exception details redacted' : 'raw error');
   });
 
   it('opens the decided file when the rename fails', () => {

@@ -5,6 +5,10 @@ import type { JsonValue } from '@bufbuild/protobuf';
 import type { RunningJobInfo } from '../job.js';
 import type { LoggerOptions } from '../log.js';
 
+export type InferenceResponse = {
+  requestId: string;
+} & ({ data: unknown; error?: never } | { error: string; data?: never });
+
 export type IPCMessage =
   | {
       case: 'initializeRequest';
@@ -50,7 +54,7 @@ export type IPCMessage =
     }
   | {
       case: 'inferenceResponse';
-      value: { requestId: string; data: unknown; error?: Error };
+      value: InferenceResponse;
     }
   | {
       // the job asks the worker for a token with these claims (token mode)

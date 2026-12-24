@@ -8,7 +8,6 @@ import {
   APIStatusError,
   APITimeoutError,
   type AudioBuffer,
-  Future,
   log,
   stt,
   waitForAbort,
@@ -162,12 +161,6 @@ export class SpeechStream extends stt.SpeechStream {
   #opts: STTOptions;
   #logger = log();
   #ws?: WebSocket;
-  /**
-   * The input read still waiting for a frame. It outlives a failed attempt, so the next
-   * attempt picks it up instead of starting a second reader that would take every other
-   * frame.
-   */
-  #pendingInput?: ReturnType<typeof this.input.next>;
   label = 'soniox.SpeechStream';
 
   constructor(stt: STT, opts: STTOptions, connOptions?: APIConnectOptions) {
@@ -301,7 +294,6 @@ export class SpeechStream extends stt.SpeechStream {
           if (content.error_code || content.error_message) {
             const statusCode = parseStatusCode(content.error_code);
             const errorMessage = content.error_message ?? 'Unknown Soniox STT error';
-            this.#logger.error(`WebSocket error: ${content.error_code ?? ''} - ${errorMessage}`);
             reject(
               new APIStatusError({
                 message: `Soniox STT error: ${content.error_code ?? ''} - ${errorMessage}`,
@@ -332,8 +324,8 @@ export class SpeechStream extends stt.SpeechStream {
     // connection (per Soniox protocol: an empty frame ends the session). We then
     // let `listenTask` observe that final response rather than tearing down the
     // moment the input runs dry.
-    const attemptEnded = new Future<void>();
-    const sendTask = this.#sendAudio(ws, attemptEnded.await);
+    const attempt = new AbortController();
+    const sendTask = this.#sendAudio(ws, AbortSignal.any([this.abortSignal, attempt.signal]));
     const finalize = sendTask.then(() => {
       if (this.abortSignal.aborted || ws.readyState !== WebSocket.OPEN) {
         return;
@@ -353,24 +345,23 @@ export class SpeechStream extends stt.SpeechStream {
       ]);
     } finally {
       closing = true;
-      attemptEnded.resolve();
+      attempt.abort();
       clearInterval(keepalive);
       ws.close();
     }
   }
 
-  async #sendAudio(ws: WebSocket, attemptEnded: Promise<void>): Promise<void> {
-    const abortPromise = waitForAbort(this.abortSignal);
-    const ended = attemptEnded.then(() => 'ended' as const);
+  async #sendAudio(ws: WebSocket, signal: AbortSignal): Promise<void> {
     while (!this.closed) {
-      this.#pendingInput ??= this.input.next();
-      const result = await Promise.race([this.#pendingInput, abortPromise, ended]);
-      if (result === 'ended') {
-        // Leave the pending read to the next attempt.
-        return;
+      let result: Awaited<ReturnType<typeof this.input.next>>;
+      try {
+        // A cancelled read leaves the next frame in the queue for the next attempt.
+        result = await this.input.next({ signal });
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
       }
-      this.#pendingInput = undefined;
-      if (result === undefined || result.done) {
+      if (result.done) {
         break;
       }
 

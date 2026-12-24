@@ -8,16 +8,14 @@ import { extname } from 'node:path';
 import { InferenceRunner } from '../inference_runner.js';
 import { shortuuid } from '../utils.js';
 import type { InferenceExecutor } from './inference_executor.js';
-import type { IPCMessage } from './message.js';
+import type { IPCMessage, InferenceResponse } from './message.js';
 import { type ProcOpts, SupervisedProc } from './supervised_proc.js';
 
 class PendingInference {
-  promise = new ThrowsPromise<{ requestId: string; data: unknown; error?: Error }, never>(
-    (resolve) => {
-      this.resolve = resolve;
-    },
-  );
-  resolve(arg: { requestId: string; data: unknown; error?: Error }) {
+  promise = new ThrowsPromise<InferenceResponse, never>((resolve) => {
+    this.resolve = resolve;
+  });
+  resolve(arg: InferenceResponse) {
     arg;
   }
 }
@@ -105,7 +103,7 @@ export class InferenceProcExecutor extends SupervisedProc implements InferenceEx
     this.#activeRequests[requestId] = fut;
 
     const res = await fut.promise;
-    if (res.error) {
+    if (res.error !== undefined) {
       throw new Error(`inference of ${method} failed: ${res.error}`);
     }
     return res.data;
