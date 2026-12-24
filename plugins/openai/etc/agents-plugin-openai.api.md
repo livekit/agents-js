@@ -977,6 +977,18 @@ export class LLM extends llm.LLM {
         temperature?: number;
         client: OpenAI;
     }>): LLM;
+    static withVLMRun(opts?: Partial<{
+        model: string | VLMRunChatModels;
+        apiKey: string;
+        baseURL: string;
+        client: OpenAI;
+        temperature: number;
+        topP: number;
+        parallelToolCalls: boolean;
+        toolChoice: llm.ToolChoice;
+        maxCompletionTokens: number;
+        extraBody: Record<string, unknown>;
+    }>): LLM;
     static withXAI(opts?: Partial<{
         model: string | XAIChatModels;
         apiKey?: string;
@@ -2471,6 +2483,9 @@ interface UserItemCreate {
 //
 // @public (undocumented)
 export type VertexModels = 'google/gemini-2.0-flash-exp' | 'google/gemini-1.5-flash' | 'google/gemini-1.5-pro' | 'google/gemini-1.0-pro-vision' | 'google/gemini-1.0-pro-vision-001' | 'google/gemini-1.0-pro-002' | 'google/gemini-1.0-pro-001' | 'google/gemini-1.0-pro';
+
+// @public
+export type VLMRunChatModels = 'qwen/qwen3.8-27b' | 'qwen/qwen4-35b-a3b' | 'qwen/qwen3.5-0.8b' | 'google/gemma4-26b-a4b-it' | 'google/diffusiongemma-26b-a4b-it' | 'thinkingmachines/inkling-2-mini';
 
 // Warning: (ae-missing-release-tag) "Voice" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //

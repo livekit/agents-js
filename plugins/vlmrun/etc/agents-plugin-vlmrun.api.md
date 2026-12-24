@@ -4,10 +4,10 @@
 
 ```ts
 
-import { AgentInference } from '@livekit/protocol';
 import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
+import { ClientOptions } from 'ws';
 import { Context } from '@opentelemetry/api';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
@@ -17,12 +17,10 @@ import { JsonObject } from '@bufbuild/protobuf';
 import type { JSONSchema7 } from 'json-schema';
 import { Logger } from 'pino';
 import { NoiseCancellationOptions } from '@livekit/rtc-node';
-import { OpenAI } from 'openai';
 import { Participant } from '@livekit/rtc-node';
 import { ParticipantKind } from '@livekit/rtc-node';
 import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
-import type { Reasoning as Reasoning_2 } from 'openai/resources/shared.js';
 import { RemoteParticipant } from '@livekit/rtc-node';
 import { Room } from '@livekit/rtc-node';
 import { Span } from '@opentelemetry/api';
@@ -33,12 +31,12 @@ import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
-import { WebSocket as WebSocket_2 } from 'ws';
+import { default as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
 
 // @public
-export type ChatModels = 'qwen/qwen3.8-27b' | 'qwen/qwen3.5-0.8b' | 'google/gemma-4-26b-a4b-it' | 'google/diffusiongemma-26b-a4b-it' | 'google/gemini-3.5-flash-lite' | 'google/gemini-3.7-flash' | 'google/gemini-3.8-flash' | 'google/gemini-4-argon' | 'google/gemini-4-carbon' | 'google/gemini-robotics-er-2-preview' | 'moonshotai/kimi-k3' | 'minimax/minimax-m3' | 'meta/muse-glimmer-30b' | 'meta/muse-spark-1.2';
+export type ChatModels = VLMRunChatModels;
 
 // Warning: (ae-forgotten-export) The symbol "llm" needs to be exported by the entry point index.d.ts
 //
@@ -76,13 +74,24 @@ export interface DecisionModelOptions {
 // @public
 export type DecisionModels = 'qwen/qwen3.8-27b' | 'qwen/qwen3.5-0.8b' | 'google/gemma-4-26b-a4b-it' | 'google/diffusiongemma-26b-a4b-it';
 
-// Warning: (ae-forgotten-export) The symbol "LLM_3" needs to be exported by the entry point index.d.ts
-//
 // @public
-export class LLM extends LLM_3 {
+interface ImageEncodeOptions_2 {
+    // (undocumented)
+    height?: number;
+    // (undocumented)
+    quality?: number;
+    // (undocumented)
+    width?: number;
+}
+export { ImageEncodeOptions_2 as ImageEncodeOptions }
+
+// @public
+export class LLM extends llm.LLM {
     constructor(options?: LLMOptions);
-    // Warning: (ae-forgotten-export) The symbol "LLMStream_2" needs to be exported by the entry point index.d.ts
-    //
+    // (undocumented)
+    aclose(): Promise<void>;
+    // @internal (undocumented)
+    answerContext(image: llm.ImageContent, turn: llm.ChatMessage | undefined, chatCtx: llm.ChatContext, timeoutMs: number, signal: AbortSignal): Promise<string>;
     // (undocumented)
     chat(input: {
         chatCtx: llm.ChatContext;
@@ -91,15 +100,20 @@ export class LLM extends LLM_3 {
         parallelToolCalls?: boolean;
         toolChoice?: llm.ToolChoice;
         extraKwargs?: Record<string, unknown>;
-    }): LLMStream_2;
-    // @internal (undocumented)
-    get _defaultTimeoutMs(): number | undefined;
-    // @internal (undocumented)
-    get _honorRetryAfter(): boolean;
+    }): llm.LLMStream;
     // (undocumented)
     label(): string;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
     // @internal (undocumented)
-    protected get _streamReadTimeoutEnabled(): boolean;
+    get unusableImage(): string | undefined;
+    set unusableImage(id: string | undefined);
+    // @internal (undocumented)
+    warnNoImage(): void;
+    // @internal (undocumented)
+    warnTools(): void;
 }
 
 // @public
@@ -108,25 +122,37 @@ export interface LLMOptions {
     apiKey?: string;
     // (undocumented)
     baseURL?: string;
-    // (undocumented)
-    client?: OpenAI;
-    // (undocumented)
+    // @deprecated (undocumented)
+    client?: unknown;
+    // @deprecated (undocumented)
     extraBody?: Record<string, unknown>;
     // (undocumented)
+    imageEncodeOptions?: ImageEncodeOptions_2;
+    // @deprecated (undocumented)
     maxCompletionTokens?: number;
-    // (undocumented)
+    // @deprecated (undocumented)
     maxRetries?: number;
     // (undocumented)
-    model?: string | ChatModels;
+    maxTokens?: number;
     // (undocumented)
+    model?: VisionModels | string;
+    // @deprecated (undocumented)
     parallelToolCalls?: boolean;
-    // (undocumented)
+    // @deprecated (undocumented)
     temperature?: number;
-    // (undocumented)
+    // @deprecated (undocumented)
     toolChoice?: llm.ToolChoice;
-    // (undocumented)
+    // @deprecated (undocumented)
     topP?: number;
+    // @internal
+    webSocketFactory?: (url: string, options: ClientOptions) => WebSocket_2;
 }
+
+// @public
+export type VisionModels = 'google/gemma4-e2b-it:realtime' | 'vlm-run/live-preview';
+
+// @public
+export type VLMRunChatModels = 'qwen/qwen3.8-27b' | 'qwen/qwen4-35b-a3b' | 'qwen/qwen3.5-0.8b' | 'google/gemma4-26b-a4b-it' | 'google/diffusiongemma-26b-a4b-it' | 'thinkingmachines/inkling-2-mini';
 
 // Warnings were encountered during analysis:
 //
