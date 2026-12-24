@@ -204,7 +204,7 @@ export class STT extends stt.STT {
 }
 
 // @public
-export type STTModels = 'transcribe-stream-1';
+export type STTModels = 'transcribe-stream-1' | 'transcribe-stream-2';
 
 // @public
 export interface STTOptions {

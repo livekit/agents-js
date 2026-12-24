@@ -23,7 +23,7 @@ import type { IncomingMessage } from 'node:http';
 import { type RawData, WebSocket } from 'ws';
 import type { STTModels, TurnDetectionMode } from './models.js';
 
-const DEFAULT_STT_MODEL: STTModels = 'transcribe-stream-1';
+const DEFAULT_STT_MODEL: STTModels = 'transcribe-stream-2';
 const DEFAULT_BASE_URL = 'https://api.fish.audio';
 const SAMPLE_RATES = new Set([8000, 12000, 16000, 22050, 24000, 32000, 44100, 48000]);
 const PROTOCOL_VERSION = 1;
@@ -85,7 +85,7 @@ interface Turn {
 export interface STTOptions {
   /** Fish Audio API key. Defaults to `FISH_API_KEY`. */
   apiKey?: string;
-  /** Realtime ASR model. Defaults to `transcribe-stream-1`. */
+  /** Realtime ASR model. Defaults to `transcribe-stream-2`. */
   model?: STTModels | string;
   /** Audio sample rate in Hz. Defaults to 16000. */
   sampleRate?: number;

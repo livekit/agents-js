@@ -419,6 +419,16 @@ describe('Fish Audio STT turn events', () => {
 });
 
 describe('Fish Audio STT options', () => {
+  it('test_default_model', async () => {
+    const { fish, wss } = await makeStream();
+    expect(fish.model).toBe('transcribe-stream-2');
+    const headers: unknown[] = [];
+    wss.on('connection', (_socket, request) => headers.push(request.headers.model));
+    fish.stream();
+    await waitUntil(() => headers.length === 1);
+    expect(headers).toEqual(['transcribe-stream-2']);
+  });
+
   it('test_default_config', async () => {
     const { messages } = await makeStream();
     expect(messages[0]![0]).toEqual({

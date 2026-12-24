@@ -6,7 +6,7 @@
 export type TTSModels = 's1' | 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
 
 /** Fish Audio realtime speech-to-text models. @public */
-export type STTModels = 'transcribe-stream-1';
+export type STTModels = 'transcribe-stream-1' | 'transcribe-stream-2';
 
 /** How Fish Audio detects the end of a user turn. @public */
 export type TurnDetectionMode = 'auto' | 'vad' | 'manual';
