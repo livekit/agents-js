@@ -264,6 +264,11 @@ class InputQueue<T extends AudioFrame | symbol> extends AsyncIterableQueue<T> {
   #lastPushedAt = 0;
   #queuedDuration = 0;
 
+  /** Whether the input ended and all of its audio was read. */
+  get drained(): boolean {
+    return this.closed && this.#pushedAt.length === 0;
+  }
+
   override put(item: T): void {
     super.put(item);
     if (typeof item === 'symbol') return;
@@ -371,13 +376,21 @@ export class SpeechStream extends stt.SpeechStream {
 
       this.#closeOpenTurn();
       if (!this.#madeProgress && this.#lastCloseCode !== MAX_DURATION_CLOSE_CODE) {
-        throw new APIConnectionError({ message: 'fish audio stt session ended by the server' });
+        throw new APIConnectionError({
+          message: 'fish audio stt session ended by the server',
+          options: { retryable: this.#retryable },
+        });
       }
       this.#logger.debug(
         { sessionId: this.#sessionId, closeCode: this.#lastCloseCode },
         'fish audio stt session ended by the server, reconnecting',
       );
     }
+  }
+
+  /** A retry can't recover the audio once all of it was read; it would end as if it had. */
+  get #retryable(): boolean {
+    return !this.#inputQueue.drained;
   }
 
   #config(): WireMessage {
@@ -622,12 +635,19 @@ export class SpeechStream extends stt.SpeechStream {
         if (result.done) return false;
         const event = result.value;
         if (event.type === 'close') {
-          if (closingWs || this.abortSignal.aborted) return false;
+          if (this.abortSignal.aborted) return false;
+          // the server commits the open turn before it closes with one of these codes
+          if (closingWs && (event.code === 1000 || RECONNECT_CLOSE_CODES.has(event.code))) {
+            return false;
+          }
           if (RECONNECT_CLOSE_CODES.has(event.code)) return true;
           // A transport that disappears before accepting the initial config is a connection
           // failure. Once the provider has made progress, preserve Fish's close status instead.
           if (!this.#madeProgress && event.code === 1006) {
-            throw new APIConnectionError({ message: 'fish audio stt connection lost' });
+            throw new APIConnectionError({
+              message: 'fish audio stt connection lost',
+              options: { retryable: this.#retryable },
+            });
           }
           throw new APIStatusError({
             message: 'fish audio stt connection closed unexpectedly',
@@ -635,14 +655,15 @@ export class SpeechStream extends stt.SpeechStream {
               statusCode: _closeCodeToStatus(event.code),
               requestId: this.#requestId,
               body: event.reason.toString(),
+              retryable: this.#retryable,
             },
           });
         }
         if (event.type === 'error') {
-          if (closingWs || this.abortSignal.aborted) return false;
+          if (this.abortSignal.aborted) return false;
           throw new APIConnectionError({
             message: 'fish audio stt connection lost',
-            options: { body: event.error.name },
+            options: { body: event.error.name, retryable: this.#retryable },
           });
         }
         if (!event.isBinary) {
@@ -650,7 +671,10 @@ export class SpeechStream extends stt.SpeechStream {
           continue;
         }
         try {
-          this.#processMessage(decode(rawDataToUint8Array(event.data)) as WireMessage);
+          const msg = decode(rawDataToUint8Array(event.data)) as WireMessage;
+          this.#processMessage(msg);
+          // the last message of a session after audio_done
+          if (closingWs && msg.type === 'session_done') return false;
         } catch (error) {
           if (error instanceof APIError) throw error;
           this.#logger.error({ error }, 'failed to process fish audio stt message');
@@ -766,7 +790,7 @@ export class SpeechStream extends stt.SpeechStream {
     return sent.catch((error: unknown) => {
       throw new APIConnectionError({
         message: 'fish audio stt connection lost',
-        options: { body: errorName(error) },
+        options: { body: errorName(error), retryable: this.#retryable },
       });
     });
   }
@@ -920,6 +944,7 @@ export class SpeechStream extends stt.SpeechStream {
         statusCode: numberValue(msg.code, -1),
         requestId: optionalString(msg.request_id),
         body: errorType ?? null,
+        retryable: this.#retryable,
       },
     });
   }

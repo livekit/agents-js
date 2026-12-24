@@ -662,6 +662,38 @@ describe('Fish Audio STT wire protocol', () => {
     ]);
   });
 
+  it.each([
+    ['close code 1011', (socket: WebSocket) => socket.close(1011), [{ statusCode: -1 }]],
+    ['close code 4500', (socket: WebSocket) => socket.close(4500), [{ statusCode: 500 }]],
+    ['a lost connection', (socket: WebSocket) => socket.terminate(), [{ retryable: false }]],
+    ['close code 1000', (socket: WebSocket) => socket.close(1000), []],
+    ['close code 1012', (socket: WebSocket) => socket.close(1012), []],
+    [
+      'a connection lost after session_done',
+      (socket: WebSocket) => {
+        send(socket, { type: 'session_done', stats: { audio_ms: 20, turns: 0 } });
+        socket.terminate();
+      },
+      [],
+    ],
+  ])('reports whether the input was transcribed on %s', async (_name, end, expected) => {
+    const { fish, stream, wss, sockets, socket, collector, messages } = await makeStream(
+      {},
+      { ...DEFAULT_API_CONNECT_OPTIONS, retryIntervalMs: 0 },
+    );
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    stream.pushFrame(silence(20));
+    stream.endInput();
+    await waitUntil(() => messages[0]!.some((message) => message.type === 'audio_done'));
+    // a retry has no audio left to send, so it would end like a complete transcript
+    wss.on('connection', (retry) => retry.on('message', () => retry.close(1000)));
+    end(socket);
+    await collector.done;
+    expect(errors).toMatchObject(expected);
+    expect(sockets).toHaveLength(1);
+  });
+
   it('test_server_restart_starts_a_new_session_with_the_conversation', async () => {
     const { fish, socket, sockets, messages } = await makeStream();
     fish._pushConversationItem(assistant('What time?'));
