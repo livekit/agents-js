@@ -248,7 +248,7 @@ export class RecorderIO {
     try {
       if (!this.started) return;
 
-      // No further frames can reach the output once we are closing, so seal the open segment.
+      // Seal the open segment: at most a last frame already on its way can still reach it.
       // A segment the downstream output never accepted can then settle immediately instead of
       // stalling teardown for the full flush timeout and warning about audio it was never
       // going to keep.
@@ -736,13 +736,11 @@ class RecorderAudioOutput extends AudioOutput {
     this.segments.shift();
     if (this.currentSegment === segment) {
       this.currentSegment = undefined;
-      if (!segment.flushed) {
-        // Settled on the sink's own finish rather than at a flush boundary, so the base class
-        // still has this segment latched open. Release the latch, otherwise the next
-        // `captureFrame` neither counts a new base segment nor finds one of ours to attribute
-        // the frame to and throws `recorder capture has no active segment`.
-        this.abandonOpenSegment();
-      }
+      // Settled before a `flush()`, so the base class still has this segment latched open.
+      // Release the latch, otherwise the next `captureFrame` neither counts a new base segment
+      // nor finds one of ours to attribute the frame to and throws
+      // `recorder capture has no active segment`.
+      this.abandonOpenSegment();
     }
 
     segment.playbackEvent = options;
@@ -908,18 +906,19 @@ class RecorderAudioOutput extends AudioOutput {
   }
 
   /**
-   * Mark the currently open segment as flushed because no more frames can arrive for it.
+   * Mark the currently open segment as flushed because we are closing.
    *
    * Called by {@link RecorderIO.close}. Unlike {@link flush} this does not notify the base class
    * or the wrapped output — closing is not a segment boundary they need to hear about, it just
-   * means our own segment can never grow again, which is the guarantee `drainFinishes` needs
-   * before it may settle a segment the downstream output never accepted. A segment with a
+   * lets `drainFinishes` settle a segment the downstream output never accepted. A segment with a
    * capture still in flight is unaffected: `drainFinishes` continues to hold it.
+   *
+   * The segment stays current until it settles: a forced interrupt can close us while a last
+   * frame is still on its way, and the wrapped output counts that frame in the same segment.
    */
   _sealOpenSegment(): void {
     if (this.currentSegment) {
       this.currentSegment.flushed = true;
-      this.currentSegment = undefined;
     }
     this.drainFinishes();
   }
