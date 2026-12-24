@@ -104,6 +104,45 @@ export function isPIIAttribute(key: string): boolean {
   return key.startsWith(traceTypes.ATTR_GEN_AI_PROMPT_VARIABLE);
 }
 
+function isAttributeMapping(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function filterAttributeValue(value: unknown): unknown {
+  if (isAttributeMapping(value)) return filterAttributes(value);
+  if (Array.isArray(value)) return value.map(filterAttributeValue);
+  return value;
+}
+
+function valueContainsPii(value: unknown): boolean {
+  if (isAttributeMapping(value)) return containsPii(value);
+  if (Array.isArray(value)) return value.some(valueContainsPii);
+  return false;
+}
+
+export function filterAttributes(
+  attributes: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  const redacted: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(attributes ?? {})) {
+    if (isPIIAttribute(key) || key === traceTypes.ATTR_EXCEPTION_TRACE) continue;
+    redacted[key] =
+      key === traceTypes.ATTR_EXCEPTION_MESSAGE
+        ? REDACTED_EXCEPTION_MESSAGE
+        : filterAttributeValue(value);
+  }
+  return redacted;
+}
+
+export function containsPii(attributes: Readonly<Record<string, unknown>> | undefined): boolean {
+  return Object.entries(attributes ?? {}).some(
+    ([key, value]) =>
+      isPIIAttribute(key) || REDACTED_EXCEPTION_ATTRIBUTES.has(key) || valueContainsPii(value),
+  );
+}
+
 const ALLOW_PII_ENV_VAR = 'LIVEKIT_TELEMETRY_ALLOW_PII';
 const FALSY = new Set(['0', 'false', 'no', 'off']);
 
@@ -163,25 +202,11 @@ export function stashPii(span: SdkSpan): void {
  * carries no stash, so LiveKit Cloud's exporter cannot put the payload back.
  */
 export function redactReadableSpan(span: ReadableSpan): ReadableSpan {
-  const attributes: Attributes = {};
-  for (const [key, value] of Object.entries(span.attributes)) {
-    if (key === traceTypes.ATTR_EXCEPTION_MESSAGE) {
-      attributes[key] = REDACTED_EXCEPTION_MESSAGE;
-    } else if (!isPIIAttribute(key) && !REDACTED_EXCEPTION_ATTRIBUTES.has(key)) {
-      attributes[key] = value;
-    }
-  }
+  const attributes = filterAttributes(span.attributes) as Attributes;
   const events: TimedEvent[] = span.events
     .filter((event) => !PII_EVENT_NAMES.has(event.name))
     .map((event) => {
-      const attrs: Attributes = {};
-      for (const [key, value] of Object.entries(event.attributes ?? {})) {
-        if (key === traceTypes.ATTR_EXCEPTION_MESSAGE) {
-          attrs[key] = REDACTED_EXCEPTION_MESSAGE;
-        } else if (!isPIIAttribute(key) && !REDACTED_EXCEPTION_ATTRIBUTES.has(key)) {
-          attrs[key] = value;
-        }
-      }
+      const attrs = filterAttributes(event.attributes) as Attributes;
       return { ...event, attributes: attrs };
     });
   const status: SpanStatus =

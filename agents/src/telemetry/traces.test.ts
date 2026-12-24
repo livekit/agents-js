@@ -758,6 +758,50 @@ describe('uploadSessionReport metadata', () => {
     expect(keytermsOptions.keyterms).toEqual(['Acme Corp']);
   });
 
+  it.each([false, true])(
+    'redacts nested PII options from exported session-report logs when redaction is %s',
+    async (redaction) => {
+      const exportSpy = vi
+        .spyOn(SimpleOTLPHttpLogExporter.prototype, 'export')
+        .mockResolvedValue(undefined);
+      const report = makeReport({
+        audio: false,
+        traces: true,
+        logs: false,
+        transcript: false,
+        redaction,
+      });
+      report.options = {
+        ...report.options,
+        keytermsOptions: {
+          keyterms: ['PatientJaneDoe', 'ProjectNightfall'],
+          keytermDetection: { enabled: true },
+        },
+      };
+
+      await uploadSessionReport({
+        agentName: 'support',
+        observabilityUrl: 'https://example.livekit.cloud',
+        report,
+        metadata: redaction ? { 'lk.redaction.enabled': true } : undefined,
+      });
+
+      const records = exportSpy.mock.calls[0]?.[0] ?? [];
+      const options = records[0]?.attributes['session.options'] as Record<string, unknown>;
+      const keytermsOptions = options.keytermsOptions as Record<string, unknown>;
+      expect(keytermsOptions.keytermDetection).toEqual({ enabled: true });
+      const wire = JSON.stringify(records);
+      if (redaction) {
+        expect(keytermsOptions).not.toHaveProperty('lk.pii.keyterms');
+        expect(wire).not.toContain('PatientJaneDoe');
+        expect(wire).not.toContain('ProjectNightfall');
+      } else {
+        expect(keytermsOptions['lk.pii.keyterms']).toEqual(['PatientJaneDoe', 'ProjectNightfall']);
+        expect(wire).toContain('PatientJaneDoe');
+      }
+    },
+  );
+
   it('uses Python-compatible room and agent_name fields in exported session-report logs', async () => {
     let scopeAttributes: Record<string, unknown> | undefined;
     let records: Parameters<SimpleOTLPHttpLogExporter['export']>[0] = [];
