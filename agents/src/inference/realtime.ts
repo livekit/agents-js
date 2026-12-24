@@ -5,6 +5,13 @@ import { type WebSocket } from 'ws';
 import * as llm from '../llm/index.js';
 import type * as apiProto from '../llm/openai_realtime/api_proto.js';
 import {
+  FISH_DEFAULT_VOICE,
+  applyFishCapabilities,
+  fishDefaultTurnDetection,
+  fishInputTranscription,
+  withFishRealtimeSession,
+} from '../llm/openai_realtime/fishaudio.js';
+import {
   DiscardedGeneration,
   RealtimeModel as OpenAIRealtimeModel,
   RealtimeSession as OpenAIRealtimeSession,
@@ -38,7 +45,13 @@ export type GoogleRealtimeModels =
 
 export type XAIRealtimeModels = 'xai/grok-voice' | 'xai/grok-voice-latest' | 'xai/grok-voice-3.0';
 
-export type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels;
+export type FishAudioRealtimeModels = 'fishaudio/realtime-1-mini';
+
+export type RealtimeModels =
+  | OpenAIRealtimeModels
+  | GoogleRealtimeModels
+  | XAIRealtimeModels
+  | FishAudioRealtimeModels;
 
 // retired ids the gateway still accepts; they stay realtime so `llm: '...'` keeps working
 const DEPRECATED_REALTIME_MODELS: ReadonlyMap<string, RealtimeModels> = new Map([
@@ -59,6 +72,7 @@ const REALTIME_MODEL_IDS: ReadonlySet<string> = new Set<string>([
     'xai/grok-voice',
     'xai/grok-voice-latest',
     'xai/grok-voice-3.0',
+    'fishaudio/realtime-1-mini',
   ] satisfies RealtimeModels[]),
   ...DEPRECATED_REALTIME_MODELS.keys(),
 ]);
@@ -111,6 +125,7 @@ interface InferenceOptions {
   apiKey: string;
   apiSecret: string;
   isXAI: boolean;
+  isFish: boolean;
 }
 
 /** OpenAI-compatible realtime model authenticated through LiveKit Inference. */
@@ -144,19 +159,32 @@ export class RealtimeModel extends OpenAIRealtimeModel {
     const credentials = resolveCredentials(options.apiKey, options.apiSecret);
     const isXAI = options.model.startsWith('xai/');
     const isGoogle = options.model.startsWith('google/');
+    const isFish = options.model.startsWith('fishaudio/');
     const turnDetectionWasDefaulted = options.turnDetection === undefined;
 
     super({
       model: options.model,
       baseURL: options.baseURL || getDefaultInferenceUrl(),
       apiKey: 'livekit-inference',
-      ...(options.voice !== undefined ? { voice: options.voice } : isXAI ? { voice: 'eve' } : {}),
-      ...(options.modalities !== undefined ? { modalities: options.modalities } : {}),
+      ...(options.voice !== undefined
+        ? { voice: options.voice }
+        : isXAI
+          ? { voice: 'eve' }
+          : isFish
+            ? { voice: FISH_DEFAULT_VOICE }
+            : {}),
+      ...(options.modalities !== undefined
+        ? { modalities: options.modalities }
+        : isFish
+          ? { modalities: ['audio', 'text'] as apiProto.Modality[] }
+          : {}),
       ...(options.inputAudioTranscription !== undefined
         ? { inputAudioTranscription: options.inputAudioTranscription }
         : isXAI
           ? { inputAudioTranscription: XAI_DEFAULT_INPUT_AUDIO_TRANSCRIPTION }
-          : {}),
+          : isFish
+            ? { inputAudioTranscription: fishInputTranscription(true) }
+            : {}),
       ...(options.inputAudioNoiseReduction !== undefined
         ? { inputAudioNoiseReduction: options.inputAudioNoiseReduction }
         : {}),
@@ -164,14 +192,18 @@ export class RealtimeModel extends OpenAIRealtimeModel {
         ? { turnDetection: options.turnDetection }
         : isXAI
           ? { turnDetection: XAI_DEFAULT_TURN_DETECTION }
-          : {}),
+          : isFish
+            ? { turnDetection: fishDefaultTurnDetection() }
+            : {}),
       ...(options.toolChoice !== undefined ? { toolChoice: options.toolChoice } : {}),
       ...(options.speed !== undefined ? { speed: options.speed } : {}),
       ...(options.tracing !== undefined ? { tracing: options.tracing } : {}),
       ...(options.reasoning !== undefined ? { reasoning: options.reasoning } : {}),
       ...(options.maxSessionDuration !== undefined
         ? { maxSessionDuration: options.maxSessionDuration }
-        : {}),
+        : isFish
+          ? { maxSessionDuration: null }
+          : {}),
       connOptions: options.connOptions || DEFAULT_API_CONNECT_OPTIONS,
     });
 
@@ -183,11 +215,15 @@ export class RealtimeModel extends OpenAIRealtimeModel {
       // keeps its own turn detection, as the Google plugin does.
       this.capabilities.canDisableTurnDetection = false;
     }
+    if (isFish) {
+      applyFishCapabilities(this, { turnDetectionGiven: !turnDetectionWasDefaulted });
+    }
     this._inferenceOptions = {
       provider: options.provider,
       apiKey: credentials.apiKey,
       apiSecret: credentials.apiSecret,
       isXAI,
+      isFish,
     };
   }
 
@@ -196,7 +232,9 @@ export class RealtimeModel extends OpenAIRealtimeModel {
   }
 
   override session(options?: llm.RealtimeSessionOptions): RealtimeSession {
-    return new RealtimeSession(this, options);
+    return this._inferenceOptions.isFish
+      ? new FishInferenceRealtimeSession(this, options)
+      : new RealtimeSession(this, options);
   }
 }
 
@@ -208,6 +246,10 @@ export class RealtimeSession extends OpenAIRealtimeSession {
   constructor(realtimeModel: RealtimeModel, options?: llm.RealtimeSessionOptions) {
     super(realtimeModel, options);
     this.isXAI = realtimeModel._inferenceOptions.isXAI;
+  }
+
+  protected handoffQuiet(): boolean {
+    return true;
   }
 
   protected override resetInputTurnState(): void {
@@ -445,6 +487,7 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       const state = this.socketHandoffState;
       return (
         state.canObserveTurns &&
+        this.handoffQuiet() &&
         !state.responsePending &&
         !userSpeaking &&
         pendingTranscriptions.size === 0 &&
@@ -520,5 +563,13 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       }
     }
     return super.isFatalError(error);
+  }
+}
+
+const FishInferenceRealtimeSessionBase = withFishRealtimeSession(RealtimeSession);
+
+class FishInferenceRealtimeSession extends FishInferenceRealtimeSessionBase {
+  protected override handoffQuiet(): boolean {
+    return !this.awaitingToolContinuation;
   }
 }
