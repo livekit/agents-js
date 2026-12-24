@@ -3381,12 +3381,15 @@ export class AgentActivity implements RecognitionHooks {
     const stateLease = this.createAgentStateLease(handle);
 
     if (this.llm instanceof RealtimeModel) {
+      const userInput = userMessage?.rawTextContent;
+      const userExtra = userMessage ? { ...userMessage.extra } : undefined;
       this.createSpeechTask({
         taskFn: (abortController: AbortController) =>
           this.realtimeReplyTask({
             stateLease,
             // TODO(brian): support llm.ChatMessage for the realtime model
-            userInput: userMessage?.rawTextContent,
+            userInput,
+            userExtra,
             instructions,
             tools: resolvedTools,
             modelSettings: {
@@ -5919,6 +5922,7 @@ export class AgentActivity implements RecognitionHooks {
     modelSettings,
     tools,
     userInput,
+    userExtra,
     instructions,
     abortController,
     checkUserTurn = false,
@@ -5928,6 +5932,7 @@ export class AgentActivity implements RecognitionHooks {
     abortController: AbortController;
     tools?: ToolContextEntry[];
     userInput?: string;
+    userExtra?: Record<string, unknown>;
     instructions?: string | Instructions;
     checkUserTurn?: boolean;
   }): Promise<void> {
@@ -5994,6 +5999,7 @@ export class AgentActivity implements RecognitionHooks {
       const message = chatCtx.addMessage({
         role: 'user',
         content: userInput,
+        extra: userExtra,
       });
       try {
         await this.realtimeSession.updateChatCtx(chatCtx);
