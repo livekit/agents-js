@@ -26,7 +26,7 @@ interface GoogleFormatData {
 }
 
 type ThinkingConfig = Omit<types.ThinkingConfig, 'thinkingLevel'> & {
-  thinkingLevel?: types.ThinkingLevel | 'xhigh' | 'XHIGH';
+  thinkingLevel?: types.ThinkingLevel | 'minimal' | 'MINIMAL' | 'xhigh' | 'XHIGH';
 };
 
 function isGemini3Model(model: string): boolean {
@@ -35,7 +35,8 @@ function isGemini3Model(model: string): boolean {
 }
 
 function isGemini4Model(model: string): boolean {
-  return model.toLowerCase().includes('gemini-4');
+  const modelLower = model.toLowerCase();
+  return modelLower.includes('gemini-4') || modelLower.includes('gemini-helium');
 }
 
 function putUserTurnBeforeOpeningToolCall(contents: types.Content[]): void {
@@ -60,7 +61,9 @@ function supportsThinkingLevel(model: string): boolean {
 
 function supportsXHighThinking(model: string): boolean {
   const modelLower = model.toLowerCase();
-  return modelLower.includes('gemini-4-hydrogen') || modelLower.includes('gemini-4-neon');
+  return ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-helium', 'gemini-4-helium'].some((name) =>
+    modelLower.includes(name),
+  );
 }
 
 function validateThinkingLevel(
@@ -139,7 +142,7 @@ export interface LLMOptions {
   presencePenalty?: number;
   frequencyPenalty?: number;
   thinkingConfig?: Omit<types.ThinkingConfig, 'thinkingLevel'> & {
-    thinkingLevel?: types.ThinkingLevel | 'xhigh' | 'XHIGH';
+    thinkingLevel?: types.ThinkingLevel | 'minimal' | 'MINIMAL' | 'xhigh' | 'XHIGH';
   };
   automaticFunctionCallingConfig?: types.AutomaticFunctionCallingConfig;
   geminiTools?: LLMTools;
