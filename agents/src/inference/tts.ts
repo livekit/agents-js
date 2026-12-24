@@ -37,10 +37,12 @@ import {
 } from './api_protos.js';
 import {
   type AnyString,
+  type RegionRestriction,
   connectWs,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 
 export type { FallbackActivatedEvent } from '../tts/tts.js';
@@ -425,6 +427,7 @@ export interface InferenceTTSOptions<TModel extends TTSModels> {
  */
 export class TTS<TModel extends TTSModels> extends BaseTTS {
   private opts: InferenceTTSOptions<TModel>;
+  private readonly regionRestriction?: RegionRestriction;
   private streams: Set<SynthesizeStream<TModel>> = new Set();
   pool: ConnectionPool<WebSocket>;
 
@@ -449,6 +452,8 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
      */
     disableSystemDefaultFallback?: boolean;
     connOptions?: APIConnectOptions;
+    /** Region whose provider endpoints may serve this model and its fallbacks. */
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
   }) {
     const sampleRate = opts?.sampleRate ?? DEFAULT_SAMPLE_RATE;
     const initialAligned = hasAlignedTranscriptWithFallback(
@@ -470,6 +475,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       fallback,
       disableSystemDefaultFallback = false,
       connOptions,
+      regionRestrictions,
     } = opts || {};
 
     const lkBaseURL = baseURL || getDefaultInferenceUrl();
@@ -510,6 +516,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
       disableSystemDefaultFallback,
       connOptions: connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
     };
+    this.regionRestriction = resolveRegionRestrictions(regionRestrictions);
 
     this.#alignedTranscript = hasAlignedTranscriptWithFallback(
       nextModel,
@@ -669,7 +676,7 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     }
 
     this.#logger.debug({ url }, 'inference.TTS creating new websocket connection (pool miss)');
-    const socket = await connectWs(url, headers, timeout);
+    const socket = await connectWs(url, headers, timeout, undefined, this.regionRestriction);
     const state: TtsSocketState = { inUse: false };
     ttsSocketStates.set(socket, state);
     socket.on('message', (raw) => {

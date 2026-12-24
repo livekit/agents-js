@@ -15,10 +15,12 @@ import type { APIConnectOptions } from '../types.js';
 import {
   type AnyString,
   INFERENCE_PROVIDER_HEADER,
+  type RegionRestriction,
   buildMetadataHeaders,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 
 export type { DecisionEventEnvelope } from '../llm/openai_realtime/gpt_live_types.js';
@@ -96,12 +98,15 @@ export interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
   /** Recycle the connection after this many milliseconds. */
   maxSessionDuration?: number | null;
   connOptions?: APIConnectOptions;
+  /** Region whose provider endpoints may serve this model and its fallbacks. */
+  regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
 }
 
 interface InferenceOptions {
   provider?: string;
   apiKey: string;
   apiSecret: string;
+  regionRestriction?: RegionRestriction;
 }
 
 /** Full-duplex voice model, served through LiveKit Inference. */
@@ -124,6 +129,10 @@ export class DuplexModel<
       throw new Error(`unsupported modelOptions for ${model}: ${unknown.join(', ')}`);
     }
     const { delegation, responsesOptions, decisionsOptions, triggers } = modelOptions;
+    const regionRestriction = resolveRegionRestrictions(options.regionRestrictions);
+    if (regionRestriction && (delegation === 'decisions' || (triggers?.length ?? 0) > 0)) {
+      throw new Error('regionRestrictions does not support decisions or triggers');
+    }
     const serviceTier = (responsesOptions as ResponsesDelegationOptions | undefined)?.serviceTier;
     if (serviceTier !== undefined && serviceTier !== 'default') {
       throw new Error('LiveKit Inference runs GPT-Live delegation on the default tier only');
@@ -148,6 +157,7 @@ export class DuplexModel<
       provider: options.provider,
       apiKey: credentials.apiKey,
       apiSecret: credentials.apiSecret,
+      regionRestriction,
     };
   }
 
@@ -181,7 +191,9 @@ export class DuplexSession extends BaseGPTLiveSession {
     const model = this.inferenceModel;
     const options = model._inferenceOptions;
     url.searchParams.set('model', model.model);
-    const headers = buildMetadataHeaders();
+    const headers = buildMetadataHeaders(undefined, {
+      regionRestriction: options.regionRestriction,
+    });
     // signed per connection, so a reconnect never presents an expired token
     headers.Authorization = `Bearer ${await createAccessToken(options.apiKey, options.apiSecret)}`;
     if (options.provider) {

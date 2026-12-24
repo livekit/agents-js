@@ -1269,6 +1269,31 @@ describe('Inference STT handoff replay', () => {
 });
 
 describe('Inference STT connection lifecycle', () => {
+  it('sends the region restriction when connecting', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    let deploymentTags: string | undefined;
+    server.on('connection', (socket, request) => {
+      deploymentTags = request.headers['x-livekit-deployment-tags'] as string | undefined;
+      socket.close();
+    });
+    const stt = makeStt({
+      baseURL: `http://127.0.0.1:${port}`,
+      regionRestrictions: 'eu',
+    });
+    let socket: WebSocket | undefined;
+    try {
+      socket = await stt.connectWs(1_000);
+      await vi.waitFor(() => expect(deploymentTags).toBe('eu'));
+    } finally {
+      socket?.terminate();
+      for (const client of server.clients) client.terminate();
+      await stt.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('keeps a VAD finalize after partial audio across handoff', async () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');

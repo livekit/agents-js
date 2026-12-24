@@ -3212,12 +3212,13 @@ interface DecisionModelOptions {
     fetch?: typeof globalThis.fetch;
     // (undocumented)
     model?: DecisionModels;
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
 }
 
 // Warning: (ae-forgotten-export) The symbol "AnyString" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-type DecisionModels = 'openai/gpt-6-luna-decisions' | 'google/gemini-decision-2' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
+type DecisionModels = 'openai/gpt-6-luna-decisions' | 'openai-eu/gpt-6-luna-decisions' | 'google/gemini-decision-2' | 'microsoft/decision-1' | 'microsoft-eu/decision-1' | AnyString;
 
 // @public (undocumented)
 export class DecisionResponse {
@@ -3492,6 +3493,7 @@ interface DuplexModelOptions<TModel extends DuplexModels | AnyString> {
     modelOptions?: DuplexOptions<TModel>;
     // @deprecated (undocumented)
     provider?: string;
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
     voice?: string;
 }
 
@@ -4719,6 +4721,7 @@ declare namespace inference {
         ZAIModels,
         llmFromModelString,
         InferenceClass,
+        RegionRestriction,
         RealtimeModel_2 as RealtimeModel,
         RealtimeSession_3 as RealtimeSession,
         isRealtimeModel,
@@ -5603,6 +5606,7 @@ class LLM_2 extends llm_2.LLM {
         modelOptions?: InferenceLLMOptions['modelOptions'];
         strictToolSchema?: boolean;
         inferenceClass?: InferenceClass;
+        regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
     });
     // (undocumented)
     chat(input: {
@@ -5735,6 +5739,8 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
     get connOptions(): APIConnectOptions;
     // (undocumented)
     protected _connOptions: APIConnectOptions;
+    // @internal
+    get error(): Error | undefined;
     protected get genAIOperationName(): string | undefined;
     // (undocumented)
     protected get llmRequestSpan(): Span | undefined;
@@ -6935,6 +6941,7 @@ interface RealtimeModelOptions {
     provider?: string;
     // (undocumented)
     reasoning?: api_proto.Reasoning;
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
     // (undocumented)
     speed?: number;
     // (undocumented)
@@ -7089,6 +7096,9 @@ const REDACTED_EXCEPTION_MESSAGE = "exception details redacted";
 
 // @public
 function redactionEnabled(spanAttributes?: Attributes): boolean;
+
+// @public
+type RegionRestriction = 'us' | 'eu' | 'india' | 'japan';
 
 // @public (undocumented)
 export function rejectOnAbort(signal: AbortSignal): Promise<never>;
@@ -8556,6 +8566,7 @@ class STT_2<TModel extends STTModels> extends STT {
         connOptions?: APIConnectOptions;
         vad?: VAD;
         externalEndpointing?: boolean;
+        regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
     });
     // (undocumented)
     connectWs(timeout: number, opts?: InferenceSTTOptions<TModel>, sessionKeyterms?: string[], handoffProbeId?: string, extraHeaders?: Record<string, string>): Promise<WebSocket_2>;
@@ -9920,6 +9931,7 @@ class TTS_2<TModel extends TTSModels> extends TTS {
         fallback?: TTSFallbackModelType | TTSFallbackModelType[];
         disableSystemDefaultFallback?: boolean;
         connOptions?: APIConnectOptions;
+        regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
     });
     // (undocumented)
     get capabilities(): {
@@ -10879,7 +10891,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 //
 // src/_exceptions.ts:96:5 - (ae-forgotten-export) The symbol "APIStatusErrorOptions" needs to be exported by the entry point index.d.ts
 // src/_exceptions.ts:155:5 - (ae-forgotten-export) The symbol "APIErrorOptions" needs to be exported by the entry point index.d.ts
-// src/inference/tts.ts:439:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
+// src/inference/tts.ts:442:5 - (ae-forgotten-export) The symbol "TTSEncoding" needs to be exported by the entry point index.d.ts
 // src/llm/chat_context.ts:80:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "audio"
 // src/llm/tool_context.ts:740:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector

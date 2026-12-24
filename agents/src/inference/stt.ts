@@ -30,11 +30,13 @@ import {
 } from './api_protos.js';
 import {
   type AnyString,
+  type RegionRestriction,
   buildMetadataHeaders,
   connectWs,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 import { VAD as InferenceVAD } from './vad.js';
 
@@ -606,6 +608,7 @@ function mergeSTTOptions<TModel extends STTModels>(
  */
 export class STT<TModel extends STTModels> extends BaseSTT {
   private opts: InferenceSTTOptions<TModel>;
+  private readonly regionRestriction?: RegionRestriction;
   private streams: Set<SpeechStream<TModel>> = new Set();
   private vad?: VAD;
   private configuredVad?: VAD;
@@ -649,6 +652,8 @@ export class STT<TModel extends STTModels> extends BaseSTT {
      * `modelOptions`, for example `{ mode: 'manual' }` for U3.7 Realtime Agent.
      */
     externalEndpointing?: boolean;
+    /** Region whose provider endpoints may serve this model and its fallbacks. */
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
   }) {
     const modelOptions = (opts?.modelOptions ?? {}) as STTOptions<TModel>;
     const initialModel =
@@ -720,6 +725,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
       connOptions: connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
       externalEndpointing,
     };
+    this.regionRestriction = resolveRegionRestrictions(opts?.regionRestrictions);
   }
 
   get label(): string {
@@ -968,7 +974,7 @@ export class STT<TModel extends STTModels> extends BaseSTT {
     const url = `${baseURL}/stt?model=${encodeURIComponent(opts.model ?? 'auto')}`;
     const headers: Record<string, string> = {
       ...extraHeaders,
-      ...buildMetadataHeaders(),
+      ...buildMetadataHeaders(undefined, { regionRestriction: this.regionRestriction }),
       Authorization: `Bearer ${token}`,
     };
 

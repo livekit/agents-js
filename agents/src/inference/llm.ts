@@ -20,11 +20,13 @@ import {
   INFERENCE_PRIORITY_HEADER,
   INFERENCE_PROVIDER_HEADER,
   type InferenceClass,
+  type RegionRestriction,
   accessTokenAvailable,
   buildMetadataHeaders,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 
 export type OpenAIModels =
@@ -204,6 +206,8 @@ export interface InferenceLLMOptions {
   inferenceClass?: InferenceClass;
 }
 
+const modelRegionRestrictions = new WeakMap<LLM, RegionRestriction | undefined>();
+
 export interface GatewayOptions {
   apiKey: string;
   apiSecret: string;
@@ -229,6 +233,8 @@ export class LLM extends llm.LLM {
     modelOptions?: InferenceLLMOptions['modelOptions'];
     strictToolSchema?: boolean;
     inferenceClass?: InferenceClass;
+    /** Region whose provider endpoints may serve this model and its fallbacks. */
+    regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
   }) {
     super();
 
@@ -241,6 +247,7 @@ export class LLM extends llm.LLM {
       modelOptions,
       strictToolSchema = false,
       inferenceClass,
+      regionRestrictions,
     } = opts;
 
     const lkBaseURL = baseURL || getDefaultInferenceUrl();
@@ -256,6 +263,7 @@ export class LLM extends llm.LLM {
       strictToolSchema,
       inferenceClass,
     };
+    modelRegionRestrictions.set(this, resolveRegionRestrictions(regionRestrictions));
 
     this.client = new OpenAI({
       baseURL: this.opts.baseURL,
@@ -395,6 +403,7 @@ export class LLMStream extends llm.LLMStream {
   private modelOptions: Record<string, unknown>;
   private strictToolSchema: boolean;
   private inferenceClass?: InferenceClass;
+  private regionRestriction?: RegionRestriction;
   private streamReadTimeoutMs?: number;
 
   private gatewayOptions?: GatewayOptions;
@@ -443,6 +452,7 @@ export class LLMStream extends llm.LLMStream {
     this.model = model;
     this.strictToolSchema = strictToolSchema;
     this.inferenceClass = inferenceClass;
+    this.regionRestriction = modelRegionRestrictions.get(llm);
     this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
@@ -519,7 +529,10 @@ export class LLMStream extends llm.LLMStream {
       // simulation forcing low priority) outrank the model's configured class.
       Object.assign(
         extraHeaders,
-        buildMetadataHeaders(undefined, { includeWorkerToken: Boolean(this.gatewayOptions) }),
+        buildMetadataHeaders(undefined, {
+          includeWorkerToken: Boolean(this.gatewayOptions),
+          regionRestriction: this.regionRestriction,
+        }),
       );
       delete requestOptions.extra_headers;
       delete requestOptions.extra_body;
