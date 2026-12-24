@@ -14,8 +14,9 @@ import { stt as testStt } from '@livekit/agents-plugins-test';
 import { AudioFrame } from '@livekit/rtc-node';
 import { decode, encode } from '@msgpack/msgpack';
 import { once } from 'node:events';
+import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { STT, type SpeechStream, _closeCodeToStatus } from './stt.js';
 
@@ -621,6 +622,90 @@ describe('Fish Audio STT wire protocol', () => {
     socket.close(4413);
     await waitUntil(() => sockets.length === 2 && (messages[1]?.length ?? 0) >= 1);
     expect(messages[1]![0]!.type).toBe('config');
+  });
+
+  it('reports why Fish Audio refused the connection', async () => {
+    const server = createHttpServer();
+    server.on('upgrade', (_request, socket) => {
+      socket.end('HTTP/1.1 402 Payment Required\r\nx-request-id: req-1\r\n\r\n');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    cleanups.push(() => void server.close());
+    const { port } = server.address() as AddressInfo;
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    cleanups.push(() => void process.off('uncaughtException', uncaught));
+
+    const fish = new STT({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}` });
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    const collector = new EventCollector(fish.stream({ connOptions: noRetry() }));
+    await collector.done;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(errors).toMatchObject([{ statusCode: 402, requestId: 'req-1' }]);
+    expect(uncaught).not.toHaveBeenCalled();
+  });
+
+  it('reports a handshake that times out', async () => {
+    const server = createHttpServer();
+    server.on('upgrade', () => {});
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    cleanups.push(() => void server.close());
+    const { port } = server.address() as AddressInfo;
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    cleanups.push(() => void process.off('uncaughtException', uncaught));
+
+    const fish = new STT({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}` });
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    const collector = new EventCollector(fish.stream({ connOptions: noRetry(50) }));
+    await collector.done;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(errors).toHaveLength(1);
+    expect(uncaught).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1012, 2, []],
+    [4402, 1, [{ statusCode: 402 }]],
+  ])('follows close code %i while audio is being sent', async (code, sessions, expected) => {
+    const { fish, stream, socket, sockets, collector } = await makeStream({}, noRetry());
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    sendUserTurn(socket);
+    send(socket, committed());
+    await collector.waitFor(3);
+    // the server's close frame arrives, but the connection stays half open for a while
+    const raw = (socket as unknown as { _socket: { end: () => void } })._socket;
+    raw.end = () => {};
+    socket.close(code);
+    const timer = setInterval(() => {
+      try {
+        stream.pushFrame(silence(20));
+      } catch {
+        clearInterval(timer);
+      }
+    }, 5);
+    cleanups.push(() => clearInterval(timer));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.terminate();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(errors).toMatchObject(expected);
+    expect(sockets).toHaveLength(sessions);
+  });
+
+  it('reports the usage of a stream closed early', async () => {
+    const { fish, stream, messages } = await makeStream();
+    const durations: number[] = [];
+    fish.on('metrics_collected', (metrics) => durations.push(metrics.audioDurationMs));
+    stream.pushFrame(silence(100));
+    await waitUntil(() => messages[0]!.filter((message) => message.type === 'audio').length === 5);
+    await fish.close();
+    await waitUntil(() => durations.length > 0);
+    expect(durations).toEqual([100]);
   });
 
   it('test_closing_the_stt_closes_its_streams', async () => {

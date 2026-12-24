@@ -29,7 +29,7 @@ const SAMPLE_RATES = new Set([8000, 12000, 16000, 22050, 24000, 32000, 44100, 48
 const PROTOCOL_VERSION = 1;
 const CHUNK_DURATION_MS = 20;
 const KEEPALIVE_INTERVAL_MS = 10_000;
-const USAGE_REPORT_INTERVAL_SECONDS = 5;
+const USAGE_REPORT_INTERVAL_IN_S = 5;
 const MAX_TERMS = 100;
 const MAX_TERM_CHARS = 32;
 const MAX_HISTORY_ITEMS = 32;
@@ -273,7 +273,7 @@ export class SpeechStream extends stt.SpeechStream {
   #speaking = false;
   #turn: Turn | null = null;
   #madeProgress = false;
-  #unreportedAudioDuration = 0;
+  #unreportedAudioDurationInS = 0;
   #inputStartedAt?: number;
   #connectionInputStartedAt?: number;
   #providerStartTimeOffset = 0;
@@ -313,11 +313,6 @@ export class SpeechStream extends stt.SpeechStream {
       this.#connectionInputStartedAt = undefined;
       this.#providerStartTimeOffset = this.startTimeOffset;
       try {
-        try {
-          await this.#send(ws, this.#config());
-        } catch {
-          throw new APIConnectionError({ message: 'fish audio stt connection lost' });
-        }
         const reconnect = await this.#runWebSocket(ws);
         if (!reconnect) return;
       } catch (error) {
@@ -427,6 +422,8 @@ export class SpeechStream extends stt.SpeechStream {
   /** Close the stream and its active WebSocket. */
   override close(): void {
     if (this.closed) return;
+    // closing the queue would drop the usage that hasn't been reported yet
+    this.#reportUsage();
     super.close();
     this.#controlWaiter?.();
     this.#controlWaiter = undefined;
@@ -489,7 +486,19 @@ export class SpeechStream extends stt.SpeechStream {
     ws.on('pong', onActivity);
     armLiveness();
 
+    // False when the server closed the session first; receiveTask reports why.
+    const write = async (msg: WireMessage): Promise<boolean> => {
+      try {
+        await this.#send(ws, msg);
+        return true;
+      } catch (error) {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        throw error;
+      }
+    };
+
     const sendTask = async () => {
+      await this.#send(ws, this.#config());
       const samplesPerChunk = Math.floor((this.#opts.sampleRate * CHUNK_DURATION_MS) / 1000);
       const audio = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerChunk);
       while (!taskAbort.signal.aborted) {
@@ -502,7 +511,7 @@ export class SpeechStream extends stt.SpeechStream {
         }
         if (result.done) {
           closingWs = true;
-          await this.#send(ws, { type: 'audio_done' });
+          await write({ type: 'audio_done' });
           return;
         }
         const frames =
@@ -516,11 +525,11 @@ export class SpeechStream extends stt.SpeechStream {
             this.#connectionInputStartedAt = frameStartedAt;
             this.#providerStartTimeOffset = (frameStartedAt - this.#inputStartedAt) / 1000;
           }
-          await this.#send(ws, { type: 'audio', data: frame.data });
+          if (!(await write({ type: 'audio', data: frame.data }))) return;
           this.#addUsage(frame.samplesPerChannel / frame.sampleRate);
         }
-        if (result.value === SpeechStream.FLUSH_SENTINEL) {
-          await this.#send(ws, { type: 'finalize' });
+        if (result.value === SpeechStream.FLUSH_SENTINEL && !(await write({ type: 'finalize' }))) {
+          return;
         }
       }
     };
@@ -529,12 +538,12 @@ export class SpeechStream extends stt.SpeechStream {
       while (!taskAbort.signal.aborted && !closingWs) {
         const msg = this.#controlQueue.shift();
         if (msg) {
-          await this.#send(ws, msg);
+          if (!(await write(msg))) return;
           continue;
         }
         const timedOut = await this.#waitForControl(taskAbort.signal);
         if (timedOut && !closingWs && !taskAbort.signal.aborted) {
-          await this.#send(ws, { type: 'keepalive' });
+          if (!(await write({ type: 'keepalive' }))) return;
         }
       }
     };
@@ -596,14 +605,9 @@ export class SpeechStream extends stt.SpeechStream {
     const control = controlTask();
     const receive = receiveTask();
     try {
-      const first = await Promise.race([
-        send.then(() => 'send' as const),
-        control.then(() => 'control' as const),
-        receive.then(() => 'receive' as const),
-      ]);
-      if (first === 'send') return await receive;
-      if (first === 'control') return await receive;
-      return await receive;
+      // surface a failure to send; otherwise wait for the server to close the session
+      const failed = (task: Promise<void>) => task.then(() => receive);
+      return await Promise.race([failed(send), failed(control), receive]);
     } finally {
       taskAbort.abort();
       this.#controlWaiter?.();
@@ -632,6 +636,8 @@ export class SpeechStream extends stt.SpeechStream {
         },
         handshakeTimeout: this.#connectTimeoutMs,
       });
+      // Giving up on a connection makes ws emit one more error, which would be uncaught.
+      ws.on('error', () => {});
       // Publish a connecting socket so close() can abort a blocked handshake.
       this.#ws = ws;
     } catch (error) {
@@ -908,19 +914,19 @@ export class SpeechStream extends stt.SpeechStream {
     return this.#inputStartedAt + this.#providerStartTimeOffset * 1000 + audioMs;
   }
 
-  #addUsage(durationSeconds: number): void {
-    this.#unreportedAudioDuration += durationSeconds;
-    if (this.#unreportedAudioDuration >= USAGE_REPORT_INTERVAL_SECONDS) this.#reportUsage();
+  #addUsage(durationInS: number): void {
+    this.#unreportedAudioDurationInS += durationInS;
+    if (this.#unreportedAudioDurationInS >= USAGE_REPORT_INTERVAL_IN_S) this.#reportUsage();
   }
 
   #reportUsage(): void {
-    if (this.#unreportedAudioDuration <= 0) return;
+    if (this.#unreportedAudioDurationInS <= 0) return;
     this.#put({
       type: stt.SpeechEventType.RECOGNITION_USAGE,
       requestId: this.#requestId,
-      recognitionUsage: { audioDuration: this.#unreportedAudioDuration },
+      recognitionUsage: { audioDuration: this.#unreportedAudioDurationInS },
     });
-    this.#unreportedAudioDuration = 0;
+    this.#unreportedAudioDurationInS = 0;
   }
 
   #put(event: stt.SpeechEvent): void {
