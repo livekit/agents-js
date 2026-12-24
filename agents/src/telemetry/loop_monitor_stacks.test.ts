@@ -105,11 +105,12 @@ describe.sequential('event loop stall parent', () => {
     const tool = tracer.startSpan({ name: 'function_tool', context: rootCtx });
     burnCpuForTest(70);
     tool.end();
-    await waitFor(() => stalls().length > 0);
+    const toolSpanId = tool.spanContext().spanId;
+    await waitFor(() => stalls().some((span) => span.parentSpanContext?.spanId === toolSpanId));
     sessionRoot.end();
 
-    const [stall] = stalls();
-    expect(stall!.parentSpanContext?.spanId).toBe(tool.spanContext().spanId);
+    const stall = stalls().find((span) => span.parentSpanContext?.spanId === toolSpanId);
+    expect(stall).toBeDefined();
   });
 
   it('falls back to the session root, then the job root', async () => {

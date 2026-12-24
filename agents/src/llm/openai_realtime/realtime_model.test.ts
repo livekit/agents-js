@@ -1766,3 +1766,58 @@ it('retries a failed WebSocket handshake', async () => {
     });
   }
 });
+
+it('reconnects when the connection closes during the reconnect wait', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  let connectionCount = 0;
+
+  server.on('connection', (socket) => {
+    connectionCount++;
+    socket.send(JSON.stringify({ type: 'session.created', event_id: 'e', session: {} }));
+    socket.on('message', (data) => {
+      const event = JSON.parse(data.toString()) as api_proto.ClientEvent;
+      if (event.type !== 'response.create') return;
+
+      socket.send(
+        JSON.stringify({
+          type: 'response.created',
+          event_id: 'e',
+          response: {
+            id: 'resp_a',
+            object: 'realtime.response',
+            status: 'in_progress',
+            output: [],
+            metadata: event.response?.metadata,
+          },
+        }),
+      );
+      // The reconnect wait starts, then the provider closes before response.done.
+      setTimeout(() => socket.close(), 100);
+    });
+  });
+
+  const session = new RealtimeModel({
+    apiKey: 'test-key',
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    maxSessionDuration: 50,
+    connOptions: { maxRetry: 3, retryIntervalMs: 10, timeoutMs: 5000 },
+  }).session();
+  const reconnected = vi.fn();
+  const errors: llm.RealtimeModelError[] = [];
+  session.on('session_reconnected', reconnected);
+  session.on('error', (error) => errors.push(error));
+  try {
+    await session.generateReply();
+    await vi.waitFor(() => expect(connectionCount).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+    expect(reconnected).toHaveBeenCalled();
+    expect(errors[0]?.recoverable).toBe(true);
+  } finally {
+    await session.close();
+    server.clients.forEach((socket) => socket.terminate());
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
