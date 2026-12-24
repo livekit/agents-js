@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { inference, initializeLogger, llm, voice } from '@livekit/agents';
+import { inference, initializeLogger, voice } from '@livekit/agents';
 import { AudioFrame, type Room } from '@livekit/rtc-node';
 import {
   AvatarSDKError,
@@ -129,7 +129,6 @@ it.each([undefined, 'spectrum'] as const)(
       } else {
         token = vi.mocked(newPrismSession).mock.calls[0]![0].livekitEgress!.apiToken!;
         expect(avatar.availableEmotions).toEqual([]);
-        expect(() => avatar.expressionTool()).toThrow('Spectrum');
         expect(newPrismSession).toHaveBeenCalledWith(
           expect.objectContaining({
             livekitEgress: expect.objectContaining({
@@ -354,51 +353,19 @@ it('rejects changes after the first frame of a scripted reply', async () => {
   }
 });
 
-it('applies the expression tool only to the handle that called it', async () => {
-  const lookup = llm.tool({
-    name: 'lookup',
-    description: 'Check booking.',
-    execute: async () => 'confirmed',
-  });
-  const model = new voice.testing.FakeLLM([
-    {
-      input: 'Hello',
-      content: 'Let me check.',
-      toolCalls: [{ name: 'lookup', args: {} }],
-    },
-    {
-      input: JSON.stringify('confirmed'),
-      toolCalls: [{ name: 'set_reply_expression', args: { emotion: 'Warm Welcome' } }],
-    },
-    {
-      input: JSON.stringify(
-        'Selected Warm Welcome for this reply. Continue with the spoken answer.',
-      ),
-      content: 'Welcome!',
-    },
-  ]);
-  const session = new voice.AgentSession({ llm: model, turnHandling: { turnDetection: 'manual' } });
-  const { avatar, acknowledge } = await setup({ model: 'spectrum' }, session);
-  const tool = avatar.expressionTool();
-  expect(tool.parameters).toMatchObject({
-    properties: { emotion: { enum: ['Neutral', 'Warm Welcome'] } },
-  });
-  class Concierge extends voice.Agent {
-    override async ttsNode(text: AsyncIterable<string>) {
-      let reply = '';
-      for await (const chunk of text) reply += chunk;
-      return ReadableStream.from(reply ? [frame] : []);
-    }
-  }
+it('applies a manual expression only to the selected reply', async () => {
+  const { avatar, agent: session, acknowledge } = await setup();
+  expect(avatar.availableEmotions).toEqual(['Neutral', 'Warm Welcome']);
   sdk.sendAudio.mockImplementation(async (_, end) => {
     if (end) await acknowledge();
     return 'id';
   });
-  await session.start({
-    agent: new Concierge({ instructions: 'Greet guests.', tools: [lookup, tool] }),
-  });
+  await session.start({ agent: new voice.Agent({ instructions: 'Greet guests.' }) });
   try {
-    await session.generateReply({ userInput: 'Hello' }).waitForPlayout();
+    await session.say('Let me check.', { audio: ReadableStream.from([frame]) }).waitForPlayout();
+    const reply = session.say('Welcome!', { audio: ReadableStream.from([frame]) });
+    avatar.setReplyExpression('Warm Welcome', reply);
+    await reply.waitForPlayout();
     expect(sdk.beginReply).toHaveBeenCalledWith({ expressions: ['Warm Welcome'] });
     expect(sdk.sendAudio.mock.calls.map(([, end]) => end)).toEqual([false, true, false, true]);
     const begin = sdk.beginReply.mock.invocationCallOrder[0]!;
