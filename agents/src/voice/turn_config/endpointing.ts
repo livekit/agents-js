@@ -216,7 +216,8 @@ export class DynamicEndpointing extends BaseEndpointing {
         interruptionDelay <= this.minDelay &&
         turnDelay > 0 &&
         turnDelay <= this.maxDelay &&
-        betweenUtteranceDelay > 0;
+        betweenUtteranceDelay > 0 &&
+        betweenUtteranceDelay <= this.maxDelay;
 
       if (isImmediateInterruption) {
         // User resumed almost immediately after the agent started, so the prior pause was probably
@@ -226,9 +227,13 @@ export class DynamicEndpointing extends BaseEndpointing {
     } else {
       const noAgentSpeechAroundPause =
         this.#agentSpeechEndedAt === undefined && this.#agentSpeechStartedAt === undefined;
-      if (betweenUtteranceDelay > 0 && noAgentSpeechAroundPause) {
-        // User continued before any agent speech happened. Learn the pause as part of the user's
-        // natural speaking rhythm.
+      if (
+        betweenUtteranceDelay > 0 &&
+        betweenUtteranceDelay <= this.maxDelay &&
+        noAgentSpeechAroundPause
+      ) {
+        // User continued before any agent speech happened and within maxDelay. Learn the pause as
+        // part of the user's natural speaking rhythm; longer pauses represent separate turns.
         this.#utterancePause.apply(1, betweenUtteranceDelay);
       }
     }
