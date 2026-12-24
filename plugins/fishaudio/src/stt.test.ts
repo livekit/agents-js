@@ -200,11 +200,64 @@ describe('Fish Audio STT turn events', () => {
     expect(events[0]!.createdAt).toBeGreaterThanOrEqual(audioStartedAt - 50 + 256);
     expect(events[0]!.createdAt).toBeLessThanOrEqual(audioStartedAt + 50 + 256);
     const final = events[1]!.alternatives![0];
-    expect(final.startTime).toBe(2.5);
-    expect(final.endTime).toBe(4.5);
-    expect(final.words?.[0]?.startTime).toBe(2.5);
+    expect(final.startTime).toBeCloseTo(2.5, 1);
+    expect(final.endTime).toBeCloseTo(4.5, 1);
+    expect(final.words?.[0]?.startTime).toBeCloseTo(2.5, 1);
     expect(events[2]!.speechEndTime).toBeGreaterThanOrEqual(audioStartedAt - 50 + 2500);
     expect(events[2]!.speechEndTime).toBeLessThanOrEqual(audioStartedAt + 50 + 2500);
+  });
+
+  it.each([
+    ['the connection is slow', 300, 0, 0],
+    ['the audio pauses while connecting', 300, 200, 0],
+    ['the first connection fails', 0, 0, 1],
+  ])('times speech from when it was pushed: %s', async (_name, delayMs, pauseMs, refusals) => {
+    const server = createHttpServer();
+    const wss = new WebSocketServer({ noServer: true });
+    let attempts = 0;
+    server.on('upgrade', (request, socket, head) => {
+      if (attempts++ < refusals) {
+        socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+        return;
+      }
+      setTimeout(() => wss.handleUpgrade(request, socket, head, onOpen), delayMs);
+    });
+    const onOpen = (socket: WebSocket) => {
+      socket.on('message', (raw) => {
+        if ((decode(raw as Buffer) as WireMessage).type !== 'finalize') return;
+        send(socket, { type: 'speech_start', turn_index: 0, audio_ms: 0 });
+        send(socket, committed());
+      });
+    };
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fish = new STT({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}` });
+    const stream = fish.stream({
+      connOptions: { ...DEFAULT_API_CONNECT_OPTIONS, retryIntervalMs: 300 },
+    });
+    const collector = new EventCollector(stream);
+    cleanups.push(async () => {
+      await fish.close();
+      await collector.done;
+      for (const socket of wss.clients) socket.terminate();
+      server.close();
+    });
+
+    // 20 ms of audio is captured before each push
+    const inputStartedAt = Date.now() - 20;
+    stream.startTimeOffset = 0.02;
+    stream.pushFrame(silence(20));
+    if (pauseMs) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    stream.pushFrame(silence(20));
+    stream.flush();
+
+    const events = await collector.waitFor(3);
+    const final = events[1]!.alternatives![0];
+    const toleranceMs = 60;
+    expect(Math.abs(events[0]!.createdAt! - inputStartedAt - 256)).toBeLessThan(toleranceMs);
+    expect(Math.abs(final.startTime * 1000 - 500)).toBeLessThan(toleranceMs);
+    expect(Math.abs(events[2]!.speechEndTime! - inputStartedAt - 2500)).toBeLessThan(toleranceMs);
   });
 
   it('test_auto_mode_ignores_turns_that_are_not_the_users', async () => {
@@ -695,6 +748,20 @@ describe('Fish Audio STT wire protocol', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(errors).toMatchObject(expected);
     expect(sockets).toHaveLength(sessions);
+  });
+
+  it('reports why Fish Audio closed a session at once', async () => {
+    const server = await createServer();
+    server.wss.on('connection', (socket) => socket.close(4402));
+    const fish = new STT({ apiKey: 'test-key', baseURL: server.baseURL });
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    const collector = new EventCollector(
+      fish.stream({ connOptions: { ...noRetry(), maxRetry: 2 } }),
+    );
+    await collector.done;
+    expect(errors).toMatchObject([{ statusCode: 402 }]);
+    expect(server.sockets).toHaveLength(1);
   });
 
   it('reports the usage of a stream closed early', async () => {

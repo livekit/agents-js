@@ -176,6 +176,8 @@ export class SpeechStream extends stt.SpeechStream {
     label: string;
     // @internal (undocumented)
     protected run(): Promise<void>;
+    get startTimeOffset(): number;
+    set startTimeOffset(value: number);
 }
 
 // @public

@@ -255,6 +255,39 @@ export class STT extends stt.STT {
   }
 }
 
+/** Input queue that knows when the audio it hands out was captured. */
+class InputQueue<T extends AudioFrame | symbol> extends AsyncIterableQueue<T> {
+  /** Wall-clock time the capture of the last read frame started. */
+  frameStartedAt = 0;
+  /** Push time of each queued frame, in queue order. */
+  readonly #pushedAt: number[] = [];
+  #lastPushedAt = 0;
+  #queuedDuration = 0;
+
+  override put(item: T): void {
+    super.put(item);
+    if (typeof item === 'symbol') return;
+    this.#lastPushedAt = Date.now();
+    this.#pushedAt.push(this.#lastPushedAt);
+    this.#queuedDuration += frameDuration(item);
+  }
+
+  override async next(options: { signal?: AbortSignal } = {}): Promise<IteratorResult<T>> {
+    const result = await super.next(options);
+    if (result.done || typeof result.value === 'symbol') return result;
+    const duration = frameDuration(result.value);
+    // A frame is pushed after it is captured, so its capture started at most its own push minus
+    // its duration (exact across pauses in the input) and at most the last push minus all queued
+    // audio (exact for a burst).
+    this.frameStartedAt = Math.min(
+      this.#pushedAt.shift()! - duration,
+      this.#lastPushedAt - this.#queuedDuration,
+    );
+    this.#queuedDuration -= duration;
+    return result;
+  }
+}
+
 /** A Fish Audio realtime transcription stream. @public */
 export class SpeechStream extends stt.SpeechStream {
   /** Provider label used in metrics and logs. */
@@ -264,6 +297,7 @@ export class SpeechStream extends stt.SpeechStream {
   readonly #history: HistoryItem[];
   readonly #streams: Set<SpeechStream>;
   readonly #logger = log();
+  readonly #inputQueue = new InputQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>();
   readonly #controlQueue: WireMessage[] = [];
   #controlWaiter?: () => void;
   #ws: WebSocket | null = null;
@@ -286,6 +320,7 @@ export class SpeechStream extends stt.SpeechStream {
     const state = sttStates.get(sttInstance);
     if (!state) throw new Error('Fish Audio STT is not initialized');
     super(sttInstance, state.opts.sampleRate, connOptions);
+    this.input = this.#inputQueue;
     this.#opts = state.opts;
     this.#apiKey = state.apiKey;
     this.#history = [...state.agentHistory];
@@ -301,6 +336,16 @@ export class SpeechStream extends stt.SpeechStream {
       this.#streams.delete(this);
       streamControls.delete(this);
     });
+  }
+
+  /** Seconds between the start of the caller's timeline and now, when set. */
+  override get startTimeOffset(): number {
+    return super.startTimeOffset;
+  }
+
+  override set startTimeOffset(value: number) {
+    super.startTimeOffset = value;
+    this.#inputStartedAt = Date.now() - value * 1000;
   }
 
   /** @internal */
@@ -498,7 +543,7 @@ export class SpeechStream extends stt.SpeechStream {
     };
 
     const sendTask = async () => {
-      await this.#send(ws, this.#config());
+      if (!(await write(this.#config()))) return;
       const samplesPerChunk = Math.floor((this.#opts.sampleRate * CHUNK_DURATION_MS) / 1000);
       const audio = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerChunk);
       while (!taskAbort.signal.aborted) {
@@ -514,17 +559,21 @@ export class SpeechStream extends stt.SpeechStream {
           await write({ type: 'audio_done' });
           return;
         }
+        if (
+          result.value !== SpeechStream.FLUSH_SENTINEL &&
+          this.#connectionInputStartedAt === undefined
+        ) {
+          // Fish Audio counts from the first frame each connection reads.
+          this.#connectionInputStartedAt = this.#inputQueue.frameStartedAt;
+          this.#inputStartedAt ??= this.#connectionInputStartedAt;
+          this.#providerStartTimeOffset =
+            (this.#connectionInputStartedAt - this.#inputStartedAt) / 1000;
+        }
         const frames =
           result.value === SpeechStream.FLUSH_SENTINEL
             ? audio.flush()
             : audio.write(result.value.data);
         for (const frame of frames) {
-          if (this.#connectionInputStartedAt === undefined) {
-            const frameStartedAt = Date.now() - (frame.samplesPerChannel / frame.sampleRate) * 1000;
-            this.#inputStartedAt ??= frameStartedAt - this.startTimeOffset * 1000;
-            this.#connectionInputStartedAt = frameStartedAt;
-            this.#providerStartTimeOffset = (frameStartedAt - this.#inputStartedAt) / 1000;
-          }
           if (!(await write({ type: 'audio', data: frame.data }))) return;
           this.#addUsage(frame.samplesPerChannel / frame.sampleRate);
         }
@@ -851,8 +900,8 @@ export class SpeechStream extends stt.SpeechStream {
     const message = optionalString(msg.message) ?? 'unknown error from fish audio stt';
     if (msg.recoverable || (errorType && RECONNECT_ERROR_TYPES.has(errorType))) {
       this.#logger.warn(
-        { errorType, requestId: msg.request_id },
-        `fish audio stt error: ${message}`,
+        { errorType, requestId: msg.request_id, 'lk.pii.error': message },
+        'fish audio stt error',
       );
       return;
     }
@@ -932,6 +981,10 @@ export class SpeechStream extends stt.SpeechStream {
   #put(event: stt.SpeechEvent): void {
     if (!this.queue.closed) this.queue.put(event);
   }
+}
+
+function frameDuration(frame: AudioFrame): number {
+  return (frame.samplesPerChannel / frame.sampleRate) * 1000;
 }
 
 function validateSilenceTimeout(mode: TurnDetectionMode, timeoutMs: number): void {
