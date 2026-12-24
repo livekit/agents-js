@@ -1063,6 +1063,14 @@ function compareUnicodeCodePoints(left: string, right: string): number {
 }
 
 /**
+ * The tagger's tags, sorted by Unicode code point like the Python SDK.
+ * @internal
+ */
+export function sortedTags(tagger: Tagger | undefined): string[] {
+  return tagger ? [...tagger.tags].sort(compareUnicodeCodePoints) : [];
+}
+
+/**
  * Upload session report to LiveKit Cloud observability.
  * @param options - Configuration with agentName, observabilityUrl, and report
  */
@@ -1113,8 +1121,7 @@ export async function uploadSessionReport(
   };
 
   const usage = report.modelUsage?.map(filterZeroValues) || null;
-  // Match Python's Unicode code point order.
-  const tags = tagger ? [...tagger.tags].sort(compareUnicodeCodePoints) : [];
+  const tags = sortedTags(tagger);
   const reason = tagger?.outcomeReason;
 
   logRecords.push({
@@ -1259,10 +1266,11 @@ export async function uploadSessionReport(
     redactionEnabled: metadata[ATTRIBUTE_REDACTION_ENABLED] === true,
     // Agent evals read this to pick sessions. Schema: evalschema/session-summary.schema.json in
     // livekit/cloud-protocol.
-    // A report built outside the job may lack agentName; the upload's own name fills it in.
+    // A report built outside the job may lack agentName and tags; the upload's own name and
+    // tagger fill them in.
     sessionSummary: JSON.stringify(
       sessionReportToJSON(
-        { ...report, agentName: report.agentName ?? agentName },
+        { ...report, agentName: report.agentName ?? agentName, tags: report.tags ?? tags },
         { includeChatHistory: false, includeEvents: false },
       ),
     ),
