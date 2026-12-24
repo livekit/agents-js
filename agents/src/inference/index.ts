@@ -58,6 +58,7 @@ export {
   type OpenAIRealtimeModels,
   type RealtimeModelOptions,
   type RealtimeModels,
+  type GoogleRealtimeModels,
   type XAIRealtimeModels,
 } from './realtime.js';
 
@@ -65,6 +66,7 @@ export {
   DuplexModel,
   DuplexSession,
   isDuplexModel,
+  isGoogleDuplexModel,
   type DuplexModelOptions,
   type DuplexModels,
   type DuplexOptions,
@@ -73,7 +75,16 @@ export {
   type DecisionEventEnvelope,
   type OpenAIDuplexOptions,
   type OpenAIResponsesOptions,
+  type GoogleDuplexModels,
 } from './duplex.js';
+
+export {
+  GeminiLiveDuplexModel,
+  GeminiLiveDuplexSession,
+  type GeminiLiveDuplexImageEncodeOptions,
+  type GeminiLiveDuplexModelOptions,
+  type GeminiLiveDuplexThinkingLevel,
+} from './gemini_live_duplex.js';
 
 export {
   normalizeSTTFallback,
