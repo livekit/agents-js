@@ -201,6 +201,52 @@ describe('tokenizer', () => {
       expect(tokenizer.tokenize(TEXT).every((x, i) => EXPECTED_MIN_20[i] === x)).toBeTruthy();
     });
 
+    it('should split Hindi sentences on the danda (।)', () => {
+      const text =
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है। ' +
+        'मुझे गरम चाय के साथ समोसे बहुत पसंद हैं। ' +
+        'शाम को हम सब पार्क में टहलने जाएंगे।';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।',
+        'मुझे गरम चाय के साथ समोसे बहुत पसंद हैं।',
+        'शाम को हम सब पार्क में टहलने जाएंगे।',
+      ]);
+    });
+
+    it('should keep closing quotes with the Hindi sentence they end', () => {
+      const text =
+        'वह बोली “आज मौसम बहुत अच्छा है।” फिर हम पार्क में टहलने गए। ' +
+        'उन्होंने कहा “शांति ही सबसे बड़ा धर्म है॥” इसके बाद सब चुप हो गए और ध्यान करने लगे॥';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'वह बोली “आज मौसम बहुत अच्छा है।”',
+        'फिर हम पार्क में टहलने गए।',
+        'उन्होंने कहा “शांति ही सबसे बड़ा धर्म है॥”',
+        'इसके बाद सब चुप हो गए और ध्यान करने लगे॥',
+      ]);
+    });
+
+    it('should not consume a straight quote opening the next Hindi sentence', () => {
+      const opening =
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।"चलो पार्क चलते हैं" कहकर वह बाहर निकल गई।';
+      expect(tokenizer.tokenize(opening)).toStrictEqual([
+        'आज मौसम बहुत अच्छा है और धूप भी निकली है।',
+        '"चलो पार्क चलते हैं" कहकर वह बाहर निकल गई।',
+      ]);
+      const closing = 'वह बोली "आज मौसम बहुत अच्छा है।" फिर हम पार्क में टहलने गए।';
+      expect(tokenizer.tokenize(closing)).toStrictEqual([
+        'वह बोली "आज मौसम बहुत अच्छा है।"',
+        'फिर हम पार्क में टहलने गए।',
+      ]);
+    });
+
+    it('should keep nested straight closing quotes with the Hindi sentence they end', () => {
+      const text = 'उसने कहा, "माँ ने कहा, \'समय पर घर आ जाना।\'" फिर वह काम पर चला गया।';
+      expect(tokenizer.tokenize(text)).toStrictEqual([
+        'उसने कहा, "माँ ने कहा, \'समय पर घर आ जाना।\'"',
+        'फिर वह काम पर चला गया।',
+      ]);
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;
