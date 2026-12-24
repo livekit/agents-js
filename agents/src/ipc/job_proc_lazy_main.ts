@@ -45,6 +45,7 @@ import { preload } from './_preload.js';
 import type { InferenceExecutor } from './inference_executor.js';
 import { joinTiming, monotonicUs, startJobSpan } from './job_trace.js';
 import type { IPCMessage, InferenceResponse } from './message.js';
+import { disposeNativeResources } from './native_dispose.js';
 
 const ORPHANED_TIMEOUT = 15 * 1000;
 const EXIT_REASON = {
@@ -528,12 +529,8 @@ const startJob = (
     // Without this, process.exit() can kill the process while native threads are
     // still running, causing: "mutex lock failed: Invalid argument"
     // See: https://github.com/livekit/node-sdks/issues/564
-    try {
-      await dispose();
-      logger.debug('native resources disposed');
-    } catch (error) {
-      logger.warn({ error }, 'failed to dispose native resources');
-    }
+    // Bound the wait so a hung native handle cannot keep the child alive forever.
+    await disposeNativeResources(dispose, logger);
 
     logger.debug('job process shutdown');
     process.exit(Number((job as JobTask | undefined)?.failed ?? false));
