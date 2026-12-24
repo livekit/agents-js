@@ -3533,6 +3533,7 @@ export abstract class DuplexSession<Events extends EventMap = Record<never, neve
     duplexModel: DuplexModel);
     abstract _appendItems(items: ChatItem[]): Promise<void>;
     abstract get audioStream(): ReadableStream_2<DuplexAudioFrame>;
+    get backgroundWorkRunning(): boolean;
     get capabilities(): DuplexCapabilities;
     close(): Promise<void>;
     protected abstract closeConnection(): Promise<void>;
@@ -6953,6 +6954,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
+    get backgroundWorkRunning(): boolean;
     get capabilities(): RealtimeCapabilities;
     // (undocumented)
     abstract get chatCtx(): ChatContext;

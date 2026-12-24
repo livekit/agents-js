@@ -467,6 +467,10 @@ export class DuplexRealtimeSession extends RealtimeSession {
     return this.duplexSession.tools;
   }
 
+  get backgroundWorkRunning(): boolean {
+    return this.duplexSession.backgroundWorkRunning;
+  }
+
   async _updateSession(
     instructions?: string,
     chatCtx?: ChatContext,

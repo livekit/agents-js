@@ -323,6 +323,10 @@ export class RealtimeFallbackSession extends RealtimeSession {
     return this.active.tools;
   }
 
+  override get backgroundWorkRunning(): boolean {
+    return this.active.backgroundWorkRunning;
+  }
+
   private ensureExtraForwarder(event: string | symbol): void {
     if (NOT_EXTRA.has(event) || this.extraForwarders.has(event)) return;
     const forwarder = (...args: unknown[]) => this.emit(event, ...args);
