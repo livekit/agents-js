@@ -8231,6 +8231,8 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     protected input: AsyncIterableQueue<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
     // (undocumented)
     abstract label: string;
+    // @internal
+    protected _madeProgress(attemptDurationMs: number): boolean;
     get manualFlush(): boolean;
     protected markProviderProgress(): void;
     // (undocumented)
@@ -8400,6 +8402,10 @@ class StreamAdapter extends STT {
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): StreamAdapterWrapper;
+    // @internal
+    _streamWithFailover(options: {
+        connOptions: APIConnectOptions;
+    }): StreamAdapterWrapper;
     // (undocumented)
     _updateSessionKeyterms(keyterms: string[]): void;
 }
@@ -8436,6 +8442,8 @@ class StreamAdapterWrapper extends SpeechStream {
     constructor(stt: STT, vad: VAD, connOptions?: APIConnectOptions);
     // (undocumented)
     close(): void;
+    // @internal
+    _failOnRecognizeError: boolean;
     // (undocumented)
     label: string;
     // (undocumented)
