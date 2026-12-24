@@ -14,7 +14,7 @@ export class RateLimiter {
 
   allow(now: number): boolean {
     const windowStart = now - 60_000;
-    while (this.#events.length && this.#events[0]! < windowStart) this.#events.shift();
+    while (this.#events.length && this.#events[0]! <= windowStart) this.#events.shift();
     if (this.#events.length >= this.#limit) {
       this.#suppressed++;
       return false;
