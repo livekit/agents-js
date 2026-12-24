@@ -537,8 +537,10 @@ export class SpeechStream extends stt.SpeechStream {
         await this.#send(ws, msg);
         return true;
       } catch (error) {
-        if (ws.readyState !== WebSocket.OPEN) return false;
-        throw error;
+        if (ws.readyState === WebSocket.OPEN) throw error;
+        // ws reports the close only once the connection ends, which can take 30 seconds
+        ws.terminate();
+        return false;
       }
     };
 

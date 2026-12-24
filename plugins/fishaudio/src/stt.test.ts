@@ -732,16 +732,19 @@ describe('Fish Audio STT wire protocol', () => {
   });
 
   it.each([
-    [1012, 2, []],
-    [4402, 1, [{ statusCode: 402 }]],
-  ])('follows close code %i while audio is being sent', async (code, sessions, expected) => {
+    [1012, 'ends late', 2, []],
+    [1012, 'stays open', 2, []],
+    [4402, 'ends late', 1, [{ statusCode: 402 }]],
+    [4402, 'stays open', 1, [{ statusCode: 402 }]],
+  ])('follows close code %i while audio is being sent and the connection %s', async (...args) => {
+    const [code, connection, sessions, expected] = args;
     const { fish, stream, socket, sockets, collector } = await makeStream({}, noRetry());
     const errors: Error[] = [];
     fish.on('error', ({ error }) => errors.push(error));
     sendUserTurn(socket);
     send(socket, committed());
     await collector.waitFor(3);
-    // the server's close frame arrives, but the connection stays half open for a while
+    // the server's close frame arrives, but the connection stays half open
     const raw = (socket as unknown as { _socket: { end: () => void } })._socket;
     raw.end = () => {};
     socket.close(code);
@@ -754,7 +757,7 @@ describe('Fish Audio STT wire protocol', () => {
     }, 5);
     cleanups.push(() => clearInterval(timer));
     await new Promise((resolve) => setTimeout(resolve, 100));
-    socket.terminate();
+    if (connection === 'ends late') socket.terminate();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(errors).toMatchObject(expected);
     expect(sockets).toHaveLength(sessions);
