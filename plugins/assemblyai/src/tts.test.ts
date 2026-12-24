@@ -6,6 +6,7 @@ import {
   APIConnectionError,
   APIStatusError,
   DEFAULT_API_CONNECT_OPTIONS,
+  log,
   tokenize,
   type tts,
 } from '@livekit/agents';
@@ -19,7 +20,7 @@ import {
   type TTSOptions,
   _InputText,
   _MAX_REQUEST_CHARS,
-  _WORD_BOUNDARIES_GRACE,
+  _WORD_TIMESTAMPS_GRACE,
   _errorFromFrame,
   _requestSeparator,
   _splitRequestText,
@@ -103,6 +104,10 @@ function wordUnits(text: string, language: string): string[] {
   return tokens.flatMap(tokenUnits);
 }
 
+function boolParam(value: string | undefined): boolean | undefined {
+  return value === undefined ? undefined : ['true', '1'].includes(value.toLowerCase());
+}
+
 function sessionModel(params: Record<string, string>): string {
   const model = params.model_id;
   return model === undefined || model === 'latest' ? DEFAULT_MODEL : model;
@@ -161,25 +166,27 @@ interface Session {
   authorization?: string;
   received: Json[];
   ws: WebSocket;
+  wordTimingsFrame?: 'WordTimestamps' | 'WordBoundaries';
 }
 
 interface FakeServerOptions {
   framesPerRequest?: number;
   frameDelay?: number;
-  wordBoundaries?: boolean;
-  dropWordBoundaries?: boolean | Set<number>;
+  wordTimestamps?: boolean;
+  dropWordTimestamps?: boolean | Set<number>;
   connectError?: Json;
   errorAfterBegin?: Json;
   tailFramesAfterCancel?: number;
   cancelledDelay?: number;
-  lateWordBoundaries?: boolean;
-  holdLateWordBoundaries?: boolean;
+  lateWordTimestamps?: boolean;
+  holdLateWordTimestamps?: boolean;
   errorAfterFlushDones?: [number, Json];
   beginDelay?: number;
   flushIdModel?: FlushIdModel;
   sessionSeconds?: number;
-  wordBoundariesAfterCancelled?: boolean;
+  wordTimestampsAfterCancelled?: boolean;
   silentTexts?: Set<string>;
+  legacyNames?: boolean;
 }
 
 interface WorkItem {
@@ -203,39 +210,41 @@ class FakeServer {
   flushDones = 0;
   baseUrl = '';
 
-  readonly #wordBoundaries: boolean;
-  readonly #dropWordBoundaries: boolean | Set<number>;
+  readonly #wordTimestamps: boolean;
+  readonly #dropWordTimestamps: boolean | Set<number>;
   readonly #connectError?: Json;
   readonly #errorAfterBegin?: Json;
   readonly #tailFramesAfterCancel: number;
-  readonly #lateWordBoundaries: boolean;
-  readonly #holdLateWordBoundaries: boolean;
+  readonly #lateWordTimestamps: boolean;
+  readonly #holdLateWordTimestamps: boolean;
   readonly #errorAfterFlushDones?: [number, Json];
   readonly #beginDelay: number;
   readonly #flushIdModel: FlushIdModel;
   readonly #sessionSeconds: number;
   readonly #silentTexts: Set<string>;
-  #wordBoundariesAfterCancelled: boolean;
-  readonly #heldWordBoundaries: Json[] = [];
+  readonly #legacyNames: boolean;
+  #wordTimestampsAfterCancelled: boolean;
+  readonly #heldWordTimestamps: Json[] = [];
   #wss?: WebSocketServer;
 
   constructor(options: FakeServerOptions = {}) {
     this.framesPerRequest = options.framesPerRequest ?? 3;
     this.frameDelay = options.frameDelay ?? 0;
-    this.#wordBoundaries = options.wordBoundaries ?? true;
-    this.#dropWordBoundaries = options.dropWordBoundaries ?? false;
+    this.#wordTimestamps = options.wordTimestamps ?? true;
+    this.#dropWordTimestamps = options.dropWordTimestamps ?? false;
     this.#connectError = options.connectError;
     this.#errorAfterBegin = options.errorAfterBegin;
     this.#tailFramesAfterCancel = options.tailFramesAfterCancel ?? 0;
     this.cancelledDelay = options.cancelledDelay ?? 0;
-    this.#lateWordBoundaries = options.lateWordBoundaries ?? false;
-    this.#holdLateWordBoundaries = options.holdLateWordBoundaries ?? false;
+    this.#lateWordTimestamps = options.lateWordTimestamps ?? false;
+    this.#holdLateWordTimestamps = options.holdLateWordTimestamps ?? false;
     this.#errorAfterFlushDones = options.errorAfterFlushDones;
     this.#beginDelay = options.beginDelay ?? 0;
     this.#flushIdModel = options.flushIdModel ?? 'live';
     this.#sessionSeconds = options.sessionSeconds ?? 3600;
     this.#silentTexts = options.silentTexts ?? new Set();
-    this.#wordBoundariesAfterCancelled = options.wordBoundariesAfterCancelled ?? false;
+    this.#legacyNames = options.legacyNames ?? false;
+    this.#wordTimestampsAfterCancelled = options.wordTimestampsAfterCancelled ?? false;
   }
 
   async start(): Promise<this> {
@@ -279,6 +288,14 @@ class FakeServer {
       return;
     }
 
+    const timestamps = this.#legacyNames ? undefined : boolParam(session.params.word_timestamps);
+    const boundaries = boolParam(session.params.word_boundaries);
+    const name = timestamps === undefined ? 'word_boundaries' : 'word_timestamps';
+    const requested = timestamps ?? boundaries ?? true;
+    if (this.#wordTimestamps && requested) {
+      session.wordTimingsFrame = timestamps === undefined ? 'WordBoundaries' : 'WordTimestamps';
+    }
+
     await delay(this.#beginDelay);
     if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(
@@ -293,7 +310,8 @@ class FakeServer {
           sample_rate: Number(session.params.sample_rate ?? SAMPLE_RATE),
           encoding: session.params.encoding,
           inactivity_timeout: null,
-          word_boundaries: this.#wordBoundaries && session.params.word_boundaries === 'true',
+          [name]: session.wordTimingsFrame !== undefined,
+          [`${name}_requested`]: requested,
           voice_clone: false,
           voice_clone_preprocess: false,
         },
@@ -310,7 +328,6 @@ class FakeServer {
     }
 
     const state: ServerState = { flushId: 0, timelineMs: 0, inFlight: 0 };
-    const language = session.params.language ?? 'english';
     let buffer: string[] = [];
     let queue: WorkItem[] = [];
     let workerAbort = new AbortController();
@@ -319,7 +336,7 @@ class FakeServer {
       ws,
       () => queue.shift(),
       state,
-      language,
+      session,
       workerAbort.signal,
       () =>
         new Promise<void>((resolve) => {
@@ -361,16 +378,16 @@ class FakeServer {
             state.flushId++;
             await delay(this.cancelledDelay);
             this.#send(ws, { type: 'Cancelled', audio_duration_seconds: 0 });
-            if (this.#wordBoundariesAfterCancelled) {
-              this.#wordBoundariesAfterCancelled = false;
-              for (const held of this.#heldWordBoundaries) this.#send(ws, held);
+            if (this.#wordTimestampsAfterCancelled) {
+              this.#wordTimestampsAfterCancelled = false;
+              for (const held of this.#heldWordTimestamps) this.#send(ws, held);
             }
             workerAbort = new AbortController();
             worker = this.#synthesize(
               ws,
               () => queue.shift(),
               state,
-              language,
+              session,
               workerAbort.signal,
               () =>
                 new Promise<void>((resolve) => {
@@ -393,15 +410,16 @@ class FakeServer {
     ws: WebSocket,
     take: () => WorkItem | undefined,
     state: ServerState,
-    language: string,
+    session: Session,
     signal: AbortSignal,
     wait: () => Promise<void>,
   ): Promise<void> {
+    const language = session.params.language ?? 'english';
     let late: Json | undefined;
     while (!signal.aborted) {
       let item = take();
       if (!item) {
-        if (late && !this.#holdLateWordBoundaries) {
+        if (late && !this.#holdLateWordTimestamps) {
           this.#send(ws, late);
           late = undefined;
         }
@@ -446,17 +464,17 @@ class FakeServer {
         return;
       }
 
-      const dropped = this.#dropWordBoundaries;
+      const dropped = this.#dropWordTimestamps;
       if (
-        this.#wordBoundaries &&
+        session.wordTimingsFrame !== undefined &&
         frameCount > 0 &&
         dropped !== true &&
         !(dropped instanceof Set && dropped.has(flushId))
       ) {
         const tokens = wordUnits(item.text, language);
         const step = Math.floor(durationMs / Math.max(tokens.length, 1));
-        const boundaries: Json = {
-          type: 'WordBoundaries',
+        const wordTimestamps: Json = {
+          type: session.wordTimingsFrame,
           flush_id: flushId,
           audio_start_ms: audioStartMs,
           words: tokens.map((word, i) => ({
@@ -466,9 +484,9 @@ class FakeServer {
             confidence: 0.9,
           })),
         };
-        if (this.#wordBoundariesAfterCancelled) this.#heldWordBoundaries.push(boundaries);
-        else if (this.#lateWordBoundaries) late = boundaries;
-        else this.#send(ws, boundaries);
+        if (this.#wordTimestampsAfterCancelled) this.#heldWordTimestamps.push(wordTimestamps);
+        else if (this.#lateWordTimestamps) late = wordTimestamps;
+        else this.#send(ws, wordTimestamps);
       }
     }
   }
@@ -848,7 +866,7 @@ describe('AssemblyAI TTS streaming', () => {
           language: 'english',
           sample_rate: '24000',
           encoding: 'pcm_s16le',
-          word_boundaries: 'true',
+          word_timestamps: 'true',
         });
         expect(server.frames('Generate').map((frame) => frame.text)).toEqual([
           'Hi, thanks for calling.',
@@ -934,8 +952,8 @@ describe('AssemblyAI TTS streaming', () => {
     },
   );
 
-  it('falls back to sentence timing when word boundaries are missing', async () => {
-    await withServer({ dropWordBoundaries: true }, async (server) => {
+  it('falls back to sentence timing when word timestamps are missing', async () => {
+    await withServer({ dropWordTimestamps: true }, async (server) => {
       const engine = makeTts(server);
       try {
         const { timed } = await speak(engine, [
@@ -953,8 +971,8 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('keeps transcript order when one request misses word boundaries', async () => {
-    await withServer({ dropWordBoundaries: new Set([0]) }, async (server) => {
+  it('keeps transcript order when one request misses word timestamps', async () => {
+    await withServer({ dropWordTimestamps: new Set([0]) }, async (server) => {
       const engine = makeTts(server);
       try {
         const { timed } = await speak(engine, [
@@ -972,30 +990,71 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('paces per sentence when the session has no word boundaries', async () => {
-    await withServer({ wordBoundaries: false }, async (server) => {
+  it.each([false, true])('supports word timings under %s names', async (legacyNames) => {
+    await withServer({ legacyNames }, async (server) => {
+      const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
       const engine = makeTts(server);
       try {
-        const { timed } = await speak(engine, [
-          'The first sentence is right here. The second one is over there.',
+        const { timed } = await speak(engine, ['The first sentence. The second one.']);
+        const session = server.sessions[0]!;
+        expect(session.params.word_timestamps).toBe('true');
+        expect(session.params.word_boundaries).toBeUndefined();
+        expect(session.wordTimingsFrame).toBe(legacyNames ? 'WordBoundaries' : 'WordTimestamps');
+        expect(timed.map((word) => word.text)).toEqual([
+          'The ',
+          'first ',
+          'sentence. ',
+          'The ',
+          'second ',
+          'one. ',
         ]);
-        expect(timed.map((value) => value.text)).toEqual([
-          'The first sentence is right here. ',
-          'The second one is over there. ',
-        ]);
+        expect(warn).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('cannot supply word timings'),
+        );
       } finally {
         await engine.close();
+        warn.mockRestore();
       }
     });
   });
 
-  it('can disable word timestamps', async () => {
-    await withServer({}, async (server) => {
+  it.each([false, true])(
+    'paces per sentence when the session has no word timestamps (legacy=%s)',
+    async (legacyNames) => {
+      await withServer({ wordTimestamps: false, legacyNames }, async (server) => {
+        const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+        const engine = makeTts(server);
+        try {
+          const { timed } = await speak(engine, [
+            'The first sentence is right here. The second one is over there.',
+          ]);
+          expect(timed.map((value) => value.text)).toEqual([
+            'The first sentence is right here. ',
+            'The second one is over there. ',
+          ]);
+          expect(warn).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.stringContaining('cannot supply word timings'),
+          );
+        } finally {
+          await engine.close();
+          warn.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each([false, true])('can disable word timestamps (legacy=%s)', async (legacyNames) => {
+    await withServer({ legacyNames }, async (server) => {
       const engine = makeTts(server, { wordTimestamps: false });
       try {
         expect(engine.capabilities.alignedTranscript).toBe(false);
         const { timed } = await speak(engine, ['Nothing timed here.']);
-        expect(server.sessions[0]!.params.word_boundaries).toBe('false');
+        expect(server.sessions[0]!.params.word_timestamps).toBe('false');
+        expect(server.sessions[0]!.wordTimingsFrame).toBe(
+          legacyNames ? 'WordBoundaries' : undefined,
+        );
         expect(timed).toEqual([]);
       } finally {
         await engine.close();
@@ -1209,9 +1268,9 @@ describe('AssemblyAI TTS streaming', () => {
 
   it.each([false, true])(
     'keeps original sentence spacing with word timings disabled=%s',
-    async (dropWordBoundaries) => {
+    async (dropWordTimestamps) => {
       const text = '您的订单已经确认。\n明天就会送达。\nYour order is confirmed.\n请留意配送通知。';
-      await withServer({ dropWordBoundaries }, async (server) => {
+      await withServer({ dropWordTimestamps }, async (server) => {
         const engine = makeTts(server, {
           language: 'zh',
           tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
@@ -1228,7 +1287,7 @@ describe('AssemblyAI TTS streaming', () => {
 
   it.each([false, true])(
     'keeps the input spacing across sentence boundaries with word timings disabled=%s',
-    async (dropWordBoundaries) => {
+    async (dropWordTimestamps) => {
       const cases: Array<[string, string, string]> = [
         [
           'ja',
@@ -1252,7 +1311,7 @@ describe('AssemblyAI TTS streaming', () => {
         ],
       ];
       for (const [language, text, expected] of cases) {
-        await withServer({ dropWordBoundaries }, async (server) => {
+        await withServer({ dropWordTimestamps }, async (server) => {
           const engine = makeTts(server, {
             language,
             tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
@@ -1270,8 +1329,8 @@ describe('AssemblyAI TTS streaming', () => {
 
   it.each([false, true])(
     'drops whitespace introduced by the tokenizer with word timings disabled=%s',
-    async (dropWordBoundaries) => {
-      await withServer({ dropWordBoundaries }, async (server) => {
+    async (dropWordTimestamps) => {
+      await withServer({ dropWordTimestamps }, async (server) => {
         const engine = makeTts(server, {
           language: 'zh',
           tokenizer: new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: 1 }),
@@ -1353,8 +1412,8 @@ describe('AssemblyAI TTS streaming', () => {
 
   it.each([false, true])(
     'falls back after a tokenizer rewrite with word timings disabled=%s',
-    async (dropWordBoundaries) => {
-      await withServer({ dropWordBoundaries }, async (server) => {
+    async (dropWordTimestamps) => {
+      await withServer({ dropWordTimestamps }, async (server) => {
         const engine = makeTts(server, {
           language: 'zh',
           tokenizer: new EagerTokenizer((text) => text.replaceAll('&', 'and')),
@@ -1447,10 +1506,10 @@ describe('AssemblyAI TTS streaming', () => {
   );
 
   it.each<FlushIdModel>(['live', 'documented'])(
-    'drops word boundaries arriving after Cancelled (%s ids)',
+    'drops word timestamps arriving after Cancelled (%s ids)',
     async (flushIdModel) => {
       await cancelAfterCompletedRequestCase({
-        wordBoundariesAfterCancelled: true,
+        wordTimestampsAfterCancelled: true,
         flushIdModel,
       });
     },
@@ -1480,7 +1539,7 @@ describe('AssemblyAI TTS streaming', () => {
             }
           })(),
           delay(2000).then(() => {
-            throw new Error('timed out waiting for word boundaries');
+            throw new Error('timed out waiting for word timestamps');
           }),
         ]);
         stream.endInput();
@@ -1493,8 +1552,8 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('ignores word boundaries from the previous stream', async () => {
-    await withServer({ lateWordBoundaries: true, holdLateWordBoundaries: true }, async (server) => {
+  it('ignores word timestamps from the previous stream', async () => {
+    await withServer({ lateWordTimestamps: true, holdLateWordTimestamps: true }, async (server) => {
       const engine = makeTts(server);
       try {
         await speak(engine, ['The first reply.']);
@@ -1507,8 +1566,8 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('handles word boundaries trailing the next request audio', async () => {
-    await withServer({ lateWordBoundaries: true }, async (server) => {
+  it('handles word timestamps trailing the next request audio', async () => {
+    await withServer({ lateWordTimestamps: true }, async (server) => {
       const engine = makeTts(server);
       try {
         const { timed } = await speak(engine, [
@@ -1528,8 +1587,8 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('does not hold back audio while word boundaries are missing', async () => {
-    await withServer({ dropWordBoundaries: true }, async (server) => {
+  it('does not hold back audio while word timestamps are missing', async () => {
+    await withServer({ dropWordTimestamps: true }, async (server) => {
       const engine = makeTts(server);
       const stream = engine.stream({ connOptions: CONN_OPTIONS });
       try {
@@ -1546,7 +1605,7 @@ describe('AssemblyAI TTS streaming', () => {
           }
         }
         expect(allAudioAt).toBeDefined();
-        expect(allAudioAt!).toBeLessThan(_WORD_BOUNDARIES_GRACE / 2);
+        expect(allAudioAt!).toBeLessThan(_WORD_TIMESTAMPS_GRACE / 2);
       } finally {
         stream.close();
         await engine.close();
@@ -1629,7 +1688,7 @@ async function cancelAfterCompletedRequestCase(options: FakeServerOptions): Prom
       const expected = server.audioByRequest.at(-1)!;
       expect(stripPadding(result.audio, expected.length)).toEqual(expected);
       expect(timedText(result.timed)).toBe('A fresh reply. ');
-      if (options.wordBoundariesAfterCancelled) {
+      if (options.wordTimestampsAfterCancelled) {
         expect(result.timed[0]!.startTime).toBeCloseTo(0);
       }
     } finally {
