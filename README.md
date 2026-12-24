@@ -70,6 +70,7 @@ Currently, only the following plugins are supported:
 | [@livekit/agents-plugin-zoom](https://www.npmjs.com/package/@livekit/agents-plugin-zoom)             | Decisions     |
 | [@livekit/agents-plugin-deepgram](https://www.npmjs.com/package/@livekit/agents-plugin-deepgram)     | STT, TTS      |
 | [@livekit/agents-plugin-elevenlabs](https://www.npmjs.com/package/@livekit/agents-plugin-elevenlabs) | TTS           |
+| [@livekit/agents-plugin-breezeblue](https://www.npmjs.com/package/@livekit/agents-plugin-breezeblue) | TTS           |
 | [@livekit/agents-plugin-cartesia](https://www.npmjs.com/package/@livekit/agents-plugin-cartesia)     | STT, TTS      |
 | [@livekit/agents-plugin-neuphonic](https://www.npmjs.com/package/@livekit/agents-plugin-neuphonic)   | TTS           |
 | [@livekit/agents-plugin-resemble](https://www.npmjs.com/package/@livekit/agents-plugin-resemble)     | TTS           |
