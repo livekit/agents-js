@@ -167,6 +167,68 @@ class RealtimeSession_2 extends realtime_2.RealtimeSession {
     updateInstructions(instructions: string): Promise<void>;
 }
 
+// Warning: (ae-forgotten-export) The symbol "stt" needs to be exported by the entry point index.d.ts
+//
+// @public
+export class SpeechStream extends stt.SpeechStream {
+    constructor(sttInstance: STT, connOptions?: APIConnectOptions);
+    close(): void;
+    endInput(): void;
+    label: string;
+    // @internal (undocumented)
+    protected run(): Promise<void>;
+    get startTimeOffset(): number;
+    set startTimeOffset(value: number);
+}
+
+// @public
+export class STT extends stt.STT {
+    constructor(opts?: STTOptions);
+    close(): Promise<void>;
+    label: string;
+    get model(): string;
+    get provider(): string;
+    // Warning: (ae-forgotten-export) The symbol "ConversationItemAddedEvent" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    _pushConversationItem(ev: ConversationItemAddedEvent): void;
+    // Warning: (ae-forgotten-export) The symbol "AudioBuffer_2" needs to be exported by the entry point index.d.ts
+    //
+    // @internal (undocumented)
+    protected _recognize(_buffer: AudioBuffer_2): Promise<stt.SpeechEvent>;
+    stream(options?: {
+        connOptions?: APIConnectOptions;
+    }): SpeechStream;
+    updateOptions(opts: STTUpdateOptions): void;
+    // @internal (undocumented)
+    _updateSessionKeyterms(keyterms: string[]): void;
+}
+
+// @public
+export type STTModels = 'transcribe-stream-1' | 'transcribe-stream-2';
+
+// @public
+export interface STTOptions {
+    apiKey?: string;
+    baseURL?: string;
+    eagerEot?: boolean;
+    interimResults?: boolean;
+    keyterms?: string[];
+    model?: STTModels | string;
+    sampleRate?: number;
+    silenceTimeoutMs?: number;
+    tagAudioEvents?: boolean;
+    turnDetectionMode?: TurnDetectionMode;
+}
+
+// @public
+export interface STTUpdateOptions {
+    eagerEot?: boolean;
+    keyterms?: string[];
+    silenceTimeoutMs?: number;
+    tagAudioEvents?: boolean;
+}
+
 // @public (undocumented)
 export class SynthesizeStream extends tts.SynthesizeStream {
     constructor(tts: TTS, opts: ResolvedTTSOptions, connOptions?: APIConnectOptions);
@@ -251,6 +313,9 @@ export interface TTSOptions {
     voiceId?: string;
     volume?: number;
 }
+
+// @public
+export type TurnDetectionMode = 'auto' | 'vad' | 'manual';
 
 // (No @packageDocumentation comment for this package)
 

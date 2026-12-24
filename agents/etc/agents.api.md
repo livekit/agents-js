@@ -1026,6 +1026,7 @@ export class APIConnectionError extends APIError {
 
 // @public
 export interface APIConnectOptions {
+    livenessTimeoutMs?: number;
     maxRetry: number;
     retryIntervalMs: number;
     timeoutMs: number;
@@ -1889,6 +1890,8 @@ export abstract class AudioOutput extends EventEmitter_2 {
     onPlaybackProgressed(ev: PlaybackProgressedEvent): void;
     onPlaybackStarted(createdAt: number): void;
     pause(): void;
+    // @internal
+    get _pauseDiscardedMs(): number;
     // @internal
     get pendingPlayoutSegments(): number;
     // @internal
@@ -5735,6 +5738,8 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
     get connOptions(): APIConnectOptions;
     // (undocumented)
     protected _connOptions: APIConnectOptions;
+    // @internal
+    get error(): Error | undefined;
     protected get genAIOperationName(): string | undefined;
     // (undocumented)
     protected get llmRequestSpan(): Span | undefined;
@@ -6447,6 +6452,8 @@ export class ParticipantAudioOutput extends AudioOutput {
     flush(): void;
     // (undocumented)
     pause(): void;
+    // @internal (undocumented)
+    get _pauseDiscardedMs(): number;
     // (undocumented)
     resume(): void;
     setTrackName(trackName: string): Promise<void>;
@@ -8262,6 +8269,8 @@ abstract class SpeechStream implements AsyncIterableIterator<SpeechEvent> {
     get terminalError(): Error | undefined;
     // (undocumented)
     updateInputStream(audioStream: ReadableStream_2<AudioFrame>): void;
+    // @internal
+    _waitClosed(): Promise<void>;
 }
 
 // @public (undocumented)
@@ -10885,7 +10894,7 @@ export const zipFunctionCallsAndOutputs: (event: FunctionToolsExecutedEvent) => 
 // src/llm/tool_context.ts:787:3 - (ae-unresolved-link) The @link reference could not be resolved: The reference is ambiguous because "ToolFlag" has more than one declaration; you need to add a TSDoc member reference selector
 // src/metrics/base.ts:226:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsInputTokenDetails" needs to be exported by the entry point index.d.ts
 // src/metrics/base.ts:230:3 - (ae-forgotten-export) The symbol "RealtimeModelMetricsOutputTokenDetails" needs to be exported by the entry point index.d.ts
-// src/stt/stt.ts:396:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
+// src/stt/stt.ts:402:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "STT"
 // src/utils.ts:475:3 - (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "cancelled"
 // src/voice/agent_session.ts:431:3 - (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 // src/voice/agent_session.ts:1130:5 - (ae-forgotten-export) The symbol "RecordingOptions" needs to be exported by the entry point index.d.ts
