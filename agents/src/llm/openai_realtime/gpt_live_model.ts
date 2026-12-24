@@ -29,6 +29,7 @@ import type {
   ResponsesConfig,
   ResponsesEvent,
   ServerEvent,
+  SpeechEagerness,
   DecisionsTrigger as WireDecisionsTrigger,
 } from './gpt_live_types.js';
 
@@ -114,6 +115,11 @@ export interface GPTLiveModelOptions {
    * Names pass through unchanged.
    */
   voice?: GPTLiveVoices | (string & NonNullable<unknown>) | Record<string, unknown>;
+  /**
+   * How readily the model starts to reply when the caller pauses. Low waits longer and high
+   * replies earlier. Unset uses the service default, medium. Fixed at startup.
+   */
+  speechEagerness?: SpeechEagerness;
   /** Fixed at startup. Client and Decisions delegation require an agent with no tools. */
   delegation?: DelegationTarget;
   /** Backend configuration when delegation is responses (the default). */
@@ -132,14 +138,18 @@ export interface GPTLiveModelOptions {
   connOptions?: APIConnectOptions;
 }
 
-type LiveOptions = Required<GPTLiveModelOptions>;
+type LiveOptions = Omit<Required<GPTLiveModelOptions>, 'speechEagerness'> & {
+  speechEagerness?: SpeechEagerness;
+  isAzure: boolean;
+  entraToken?: string;
+};
 
 /** OpenAI GPT-Live full-duplex voice model, ready to pass to AgentSession.
  * @public
  */
 export class GPTLiveModel extends llm.DuplexModel {
   /** @internal */
-  readonly _opts: Required<GPTLiveModelOptions>;
+  readonly _opts: LiveOptions;
 
   /** Configure a voice model. Throws when no OpenAI API key is available. */
   constructor(options: GPTLiveModelOptions = {}) {
@@ -164,6 +174,7 @@ export class GPTLiveModel extends llm.DuplexModel {
     this._opts = {
       model: options.model ?? DEFAULT_MODEL,
       voice: options.voice ?? 'marin',
+      speechEagerness: options.speechEagerness,
       delegation,
       responsesOptions: { ...options.responsesOptions },
       decisionsOptions: { ...options.decisionsOptions },
@@ -176,7 +187,76 @@ export class GPTLiveModel extends llm.DuplexModel {
       baseURL: options.baseURL ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
       maxSessionDuration: options.maxSessionDuration ?? null,
       connOptions: { ...(options.connOptions ?? DEFAULT_API_CONNECT_OPTIONS) },
+      isAzure: false,
     };
+  }
+
+  /** Create a GPT-Live model served by Azure OpenAI. */
+  static withAzure({
+    azureDeployment,
+    azureEndpoint,
+    apiKey,
+    entraToken,
+    baseURL,
+    voice,
+    speechEagerness,
+    delegation = 'responses',
+    responsesOptions,
+    decisionsOptions,
+    triggers,
+    maxSessionDuration,
+    connOptions,
+  }: {
+    azureDeployment: string;
+    azureEndpoint?: string;
+    apiKey?: string;
+    entraToken?: string;
+    baseURL?: string;
+    voice?: GPTLiveModelOptions['voice'];
+    speechEagerness?: SpeechEagerness;
+    delegation?: DelegationTarget;
+    responsesOptions?: ResponsesDelegationOptions;
+    decisionsOptions?: DecisionsOptions;
+    triggers?: DecisionsTrigger[];
+    maxSessionDuration?: number | null;
+    connOptions?: APIConnectOptions;
+  }): GPTLiveModel {
+    if (baseURL !== undefined && azureEndpoint !== undefined)
+      throw new Error('baseURL and azureEndpoint are mutually exclusive');
+    if (!azureDeployment)
+      throw new Error('Azure needs azureDeployment, the voice model deployment name');
+    if (apiKey && entraToken) throw new Error('apiKey and entraToken are mutually exclusive');
+    const credential = entraToken ?? apiKey ?? process.env.AZURE_OPENAI_API_KEY;
+    if (!credential)
+      throw new Error(
+        'Missing Azure credentials: pass apiKey or entraToken, or set AZURE_OPENAI_API_KEY',
+      );
+    const endpoint = baseURL ?? azureEndpoint ?? process.env.AZURE_OPENAI_ENDPOINT;
+    if (!endpoint)
+      throw new Error(
+        'Missing Azure endpoint: pass azureEndpoint or baseURL, or set AZURE_OPENAI_ENDPOINT',
+      );
+    if (delegation === 'responses' && !responsesOptions?.model)
+      throw new Error(
+        'Azure responses delegation needs responsesOptions.model, the Responses deployment name; or use delegation="client"',
+      );
+
+    const model = new this({
+      model: azureDeployment,
+      ...(voice !== undefined ? { voice } : {}),
+      ...(speechEagerness !== undefined ? { speechEagerness } : {}),
+      delegation,
+      ...(responsesOptions !== undefined ? { responsesOptions } : {}),
+      ...(decisionsOptions !== undefined ? { decisionsOptions } : {}),
+      ...(triggers !== undefined ? { triggers } : {}),
+      ...(maxSessionDuration !== undefined ? { maxSessionDuration } : {}),
+      ...(connOptions !== undefined ? { connOptions } : {}),
+      apiKey: credential,
+      baseURL: endpoint,
+    });
+    model._opts.isAzure = true;
+    model._opts.entraToken = entraToken;
+    return model;
   }
 
   /** Voice model identifier used for sessions and metrics. */
@@ -420,6 +500,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
           format: { type: 'audio/pcm', rate: SAMPLE_RATE },
           output: { voice: this.opts.voice },
         },
+        speech_eagerness: this.opts.speechEagerness,
         delegation: this.buildDelegation(),
         triggers: this.opts.triggers.length
           ? this.opts.triggers.map(
@@ -513,12 +594,20 @@ export class GPTLiveSession extends llm.DuplexSession<{
     url.protocol =
       url.protocol === 'https:' ? 'wss:' : url.protocol === 'http:' ? 'ws:' : url.protocol;
     url.pathname = url.pathname.replace(/\/$/, '');
+    if (this.opts.isAzure && ['', '/openai'].includes(url.pathname)) url.pathname = '/openai/v1';
     if (!url.pathname.endsWith('/live/sessions')) url.pathname += '/live/sessions';
     url.search = '';
     url.hash = '';
     return {
       url,
-      headers: { 'User-Agent': 'LiveKit Agents', Authorization: `Bearer ${this.opts.apiKey}` },
+      headers: {
+        'User-Agent': 'LiveKit Agents',
+        ...(this.opts.isAzure
+          ? this.opts.entraToken
+            ? { Authorization: `Bearer ${this.opts.entraToken}` }
+            : { 'api-key': this.opts.apiKey }
+          : { Authorization: `Bearer ${this.opts.apiKey}` }),
+      },
     };
   }
 

@@ -589,6 +589,7 @@ type GenerationFinishedReason = 'stop' | 'max_tokens' | 'content_filter' | 'inte
 declare namespace GPTLive {
     export {
         DelegationTarget,
+        SpeechEagerness,
         InputRole,
         InputItem,
         ResponsesConfig,
@@ -630,6 +631,7 @@ interface GPTLiveModelOptions {
     maxSessionDuration?: number | null;
     model?: string;
     responsesOptions?: ResponsesDelegationOptions;
+    speechEagerness?: SpeechEagerness;
     triggers?: DecisionsTrigger[];
     voice?: GPTLiveVoices | (string & NonNullable<unknown>) | Record<string, unknown>;
 }
@@ -2101,6 +2103,8 @@ interface SessionConfig {
     // (undocumented)
     model: string;
     // (undocumented)
+    speech_eagerness?: SpeechEagerness;
+    // (undocumented)
     triggers?: DecisionsTrigger_2[];
 }
 
@@ -2189,6 +2193,9 @@ interface SessionUpdateEvent extends BaseClientEvent {
     // (undocumented)
     type: 'session.update';
 }
+
+// @public
+type SpeechEagerness = 'low' | 'medium' | 'high';
 
 // Warning: (ae-missing-release-tag) "State" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
