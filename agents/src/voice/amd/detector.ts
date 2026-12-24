@@ -208,6 +208,12 @@ export interface AMDOptions {
    */
   voicemailIdleTimeout?: number;
   /**
+   * Silent, inactive time after a `wait` prediction, in ms. Overrides the stage's idle
+   * timeout until the next prediction. By default, only the overall timeout applies while
+   * waiting.
+   */
+  waitTimeout?: number | null;
+  /**
    * Hard limit from the start of listening, in ms. Defaults to 60 s. Lower it when AMD
    * only needs to distinguish a person from a machine; raise it for screeners, IVR menus,
    * or hold queues.
@@ -234,6 +240,7 @@ export interface AMDOptions {
 interface ResolvedOptions {
   idleTimeout: number;
   voicemailIdleTimeout: number;
+  waitTimeout: number | null;
   timeout: number;
   inferenceTimeout: number;
   machineSilenceThreshold: number;
@@ -438,6 +445,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
       openingInstructions = null,
       idleTimeout = 10_000,
       voicemailIdleTimeout = 10_000,
+      waitTimeout = null,
       timeout = 60_000,
       inferenceTimeout = 2_000,
       machineSilenceThreshold = MACHINE_SILENCE_THRESHOLD,
@@ -450,6 +458,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
 
     if (
       Math.min(idleTimeout, voicemailIdleTimeout, timeout, inferenceTimeout) <= 0 ||
+      (waitTimeout !== null && waitTimeout <= 0) ||
       maxUncertainTurns < 1
     ) {
       throw new Error('amd timeouts and maxUncertainTurns must be positive');
@@ -519,6 +528,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     this.options = {
       idleTimeout,
       voicemailIdleTimeout,
+      waitTimeout,
       timeout,
       inferenceTimeout,
       machineSilenceThreshold,
@@ -1728,7 +1738,6 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     }
     const busy =
       this.pendingTurn !== undefined ||
-      this._shouldWait || // hold music or an advertisement; the hard timeout still applies
       replyHeld ||
       this.session.userState === 'speaking' ||
       this.speeches.size > 0 ||
@@ -1737,11 +1746,15 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (busy) {
       this.idleDeadline = undefined;
     } else if (this.idleDeadline === undefined) {
-      const timeout =
-        this._state === AMDCategory.MACHINE_VM
-          ? this.options.voicemailIdleTimeout
-          : this.options.idleTimeout;
-      this.idleDeadline = now + timeout;
+      let timeout: number | null = this.options.idleTimeout;
+      if (this._shouldWait) {
+        timeout = this.options.waitTimeout;
+      } else if (this._state === AMDCategory.MACHINE_VM) {
+        timeout = this.options.voicemailIdleTimeout;
+      }
+      if (timeout !== null) {
+        this.idleDeadline = now + timeout;
+      }
     }
     this.armTimer(now);
   }
@@ -1779,7 +1792,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
       if (this.inferenceDeadline !== undefined && now >= this.inferenceDeadline) {
         this.timeoutInference();
       } else if (this.idleDeadline !== undefined && now >= this.idleDeadline) {
-        this.finish(AMDReason.IDLE_TIMEOUT);
+        this.finish(this._shouldWait ? AMDReason.WAIT_TIMEOUT : AMDReason.IDLE_TIMEOUT);
       }
       this.predictionChanged.set();
       this._updateIdle();

@@ -802,6 +802,10 @@ describe('AMD detector turns', () => {
     expect(nextDeadline(detector)).toBeUndefined();
   });
 
+  it.each([0, -1])('nonpositive wait timeout is rejected (%s)', (waitTimeout) => {
+    expect(() => new AMD(new AgentSession(), { waitTimeout })).toThrow(/timeouts/);
+  });
+
   it.each([0, -1])(
     'nonpositive voicemail idle timeout is rejected (%s)',
     (voicemailIdleTimeout) => {
