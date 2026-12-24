@@ -1,5 +1,13 @@
 # @livekit/agents-plugin-google
 
+## 1.12.2
+
+### Patch Changes
+
+- Use the verified Gemini Decision v2 model identifier and make it the default for the Google plugin. - [#3245](https://github.com/livekit/agents-js/pull/3245) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Send Vertex AI decision requests to the configured project and location URL. - [#3252](https://github.com/livekit/agents-js/pull/3252) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
