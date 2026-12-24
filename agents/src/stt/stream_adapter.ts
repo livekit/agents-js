@@ -47,6 +47,12 @@ export class StreamAdapter extends STT {
     await super.close();
   }
 
+  // The wrapped STT emits metrics for batch recognition, which are forwarded above.
+  // Bypass the base implementation so the adapter does not emit a duplicate measurement.
+  override recognize(frame: AudioFrame, abortSignal?: AbortSignal): Promise<SpeechEvent> {
+    return this.#stt.recognize(frame, abortSignal);
+  }
+
   _recognize(frame: AudioFrame, abortSignal?: AbortSignal): Promise<SpeechEvent> {
     return this.#stt.recognize(frame, abortSignal);
   }
