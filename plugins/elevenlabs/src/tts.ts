@@ -32,7 +32,8 @@ import {
 
 const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
-const DEFAULT_VOICE_ID = 'bIHbv24MWmeRgasZH58o';
+// ElevenLabs Free plans cannot use Warren via the API.
+const DEFAULT_VOICE_ID = '7QN34D2r3hCNwbOYIeK0';
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
 const WS_INACTIVITY_TIMEOUT = 180;
