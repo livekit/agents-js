@@ -4232,6 +4232,18 @@ interface FishAudioOptions {
     volume?: number;
 }
 
+// @public (undocumented)
+type FishAudioSTTModels = 'fishaudio/transcribe-stream-2';
+
+// @public
+interface FishAudioSTTOptions {
+    eager_eot?: boolean;
+    keyterms?: string[];
+    silence_timeout_ms?: number;
+    tag_audio_events?: boolean;
+    turn_detection_mode?: 'auto' | 'vad';
+}
+
 // @public
 export class FixedGate implements AudioGate {
     constructor(silence: number, options?: AudioGateOptions);
@@ -8601,6 +8613,7 @@ declare namespace stt_2 {
         GoogleSTTModels,
         MetaSTTModels,
         MicrosoftSTTModels,
+        FishAudioSTTModels,
         CartesiaOptions,
         DeepgramOptions,
         DeepgramFluxOptions,
@@ -8610,6 +8623,7 @@ declare namespace stt_2 {
         InworldSTTOptions,
         GoogleSTTOptions,
         MetaSTTOptions,
+        FishAudioSTTOptions,
         STTLanguages,
         STTModels,
         ModelWithLanguage,
@@ -8687,7 +8701,7 @@ export type STTModelUsage = {
 };
 
 // @public (undocumented)
-type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : Record<string, unknown>;
+type STTOptions<TModel extends STTModels> = TModel extends DeepgramFluxModels ? DeepgramFluxOptions : TModel extends DeepgramModels ? DeepgramOptions : TModel extends CartesiaModels ? CartesiaOptions : TModel extends AssemblyaiModels ? AssemblyAIOptions : TModel extends XaiSTTModels ? XaiOptions : TModel extends SpeechmaticsModels ? SpeechmaticsOptions : TModel extends InworldSTTModels ? InworldSTTOptions : TModel extends GoogleSTTModels ? GoogleSTTOptions : TModel extends MetaSTTModels ? MetaSTTOptions : TModel extends FishAudioSTTModels ? FishAudioSTTOptions : Record<string, unknown>;
 
 // @public
 function supportedNonverbals(provider: string): Partial<Record<NonverbalField, string[]>>;

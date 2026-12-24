@@ -18,6 +18,7 @@ import { withResolvers } from '../utils.js';
 import { VAD, type VADEvent, VADEventType, VADStream } from '../vad.js';
 import { createConversationItemAddedEvent } from '../voice/events.js';
 import {
+  type FishAudioSTTOptions,
   SpeechStream as InferenceSpeechStream,
   type MetaSTTOptions,
   STT,
@@ -574,6 +575,9 @@ describe('STT aligned transcript capability', () => {
     expect(makeStt({ model: 'assemblyai/universal-3-6-pro' }).capabilities.alignedTranscript).toBe(
       'word',
     );
+    expect(makeStt({ model: 'fishaudio/transcribe-stream-2' }).capabilities.alignedTranscript).toBe(
+      'word',
+    );
     expect(
       makeStt({ model: 'assemblyai/assemblyai-stt-3-7-realtime-agent' }).capabilities
         .alignedTranscript,
@@ -642,6 +646,42 @@ describe('STT aligned transcript capability', () => {
 });
 
 describe('STT session keyterms', () => {
+  it('maps Fish Audio keyterms to keyterms', () => {
+    const modelOptions: FishAudioSTTOptions = {
+      keyterms: ['LiveKit'],
+      turn_detection_mode: 'vad',
+    };
+    const stt = makeStt({ model: 'fishaudio/transcribe-stream-2', modelOptions });
+    const mergeStt = makeStt({
+      model: 'fishaudio/transcribe-stream-2',
+      modelOptions: { keyterms: 'LiveKit' },
+    });
+    const stream = mergeStt.stream();
+
+    mergeStt._updateSessionKeyterms(['LiveKit', 'Aura']);
+
+    expect(stt['opts'].modelOptions).toEqual(modelOptions);
+    expect(stt.capabilities.keyterms).toBe(true);
+    expect(stt.capabilities.alignedTranscript).toBe('word');
+    expect(stream['opts'].modelOptions).toEqual({ keyterms: ['LiveKit', 'Aura'] });
+    stream.close();
+  });
+
+  it('fits Fish Audio session keyterms within the keyterm limits', () => {
+    const configured = Array.from({ length: 99 }, (_, i) => `product-${i}`);
+    const maxLengthTerm = 'x'.repeat(32);
+    const stt = makeStt({
+      model: 'fishaudio/transcribe-stream-2',
+      modelOptions: { keyterms: configured } satisfies FishAudioSTTOptions,
+    });
+    const stream = stt.stream();
+
+    stt._updateSessionKeyterms(['product-0', '', 'x'.repeat(33), maxLengthTerm, 'Overflow']);
+
+    expect(stream['opts'].modelOptions).toEqual({ keyterms: [...configured, maxLengthTerm] });
+    stream.close();
+  });
+
   it('maps Meta keyterms to keywords', () => {
     const modelOptions: MetaSTTOptions = { keywords: ['LiveKit'] };
     const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0', modelOptions });
@@ -691,7 +731,7 @@ describe('STT session keyterms', () => {
     stt._updateSessionKeyterms(['Acme Support', 'Overflow']);
     expect(warn).toHaveBeenCalledWith(
       { dropped: 1, total: 2, maxKeywords: 1000, maxKeywordChars: 200 },
-      expect.stringContaining('dropped Muse session keyterms'),
+      expect.stringContaining('dropped excess or oversized session keyterms'),
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain('Overflow');
 
