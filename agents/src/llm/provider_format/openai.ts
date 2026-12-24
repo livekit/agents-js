@@ -18,8 +18,11 @@ function filterExtra(extra: Record<string, unknown>): Record<string, unknown> {
   return filtered;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export async function toChatCtx(chatCtx: ChatContext, injectDummyUserMessage: boolean = true) {
+export async function toChatCtx(
+  chatCtx: ChatContext,
+  _injectDummyUserMessage: boolean = true,
+  minimax = false,
+) {
   const itemGroups = groupToolCalls(chatCtx);
   const messages: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -27,7 +30,7 @@ export async function toChatCtx(chatCtx: ChatContext, injectDummyUserMessage: bo
     if (group.isEmpty) continue;
 
     const message: Record<string, any> = group.message // eslint-disable-line @typescript-eslint/no-explicit-any
-      ? await toChatItem(group.message)
+      ? await toChatItem(group.message, minimax)
       : { role: 'assistant' };
 
     const toolCalls = group.toolCalls.map((toolCall) => {
@@ -61,20 +64,30 @@ export async function toChatCtx(chatCtx: ChatContext, injectDummyUserMessage: bo
   return messages;
 }
 
-async function toChatItem(item: ChatItem) {
+async function toChatItem(item: ChatItem, minimax = false) {
   if (item.type === 'message') {
     const listContent: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     let textContent = '';
 
+    const ordered =
+      minimax && item.content.some((c) => typeof c !== 'string' && c.type === 'image_content');
     for (const content of item.content) {
-      if (typeof content === 'string') {
-        if (textContent) textContent += '\n';
-        textContent += content;
-      } else if (isInstructions(content)) {
-        if (textContent) textContent += '\n';
-        textContent += content.value;
+      if (typeof content === 'string' || isInstructions(content)) {
+        const text = typeof content === 'string' ? content : content.value;
+        if (ordered) {
+          if (text) listContent.push({ type: 'text', text });
+        } else {
+          if (textContent) textContent += '\n';
+          textContent += text;
+        }
       } else if (content.type === 'image_content') {
-        listContent.push(await toImageContent(content));
+        const part = await toImageContent(content);
+        if (minimax && part.image_url.detail === 'auto') {
+          // The native MiniMax default is selected by omitting OpenAI's "auto".
+          listContent.push({ type: 'image_url', image_url: { url: part.image_url.url } });
+        } else {
+          listContent.push(part);
+        }
       } else {
         throw new Error(`Unsupported content type: ${content.type}`);
       }
