@@ -970,6 +970,7 @@ export interface AMDOptions {
     timeout?: number;
     voicemailIdleTimeout?: number;
     voicemailInstructions?: string | null;
+    waitTimeout?: number | null;
     waitUntilAnswered?: boolean;
 }
 
@@ -1004,7 +1005,8 @@ export enum AMDReason {
     PARTICIPANT_MISSING = "participant_missing",
     PREDICTION = "prediction",
     REUSED = "reused",
-    TIMEOUT = "timeout"
+    TIMEOUT = "timeout",
+    WAIT_TIMEOUT = "wait_timeout"
 }
 
 // Warning: (ae-forgotten-export) The symbol "JSONObject" needs to be exported by the entry point index.d.ts

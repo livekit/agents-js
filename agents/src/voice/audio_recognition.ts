@@ -168,6 +168,7 @@ export interface RecognitionHooks {
   onInterimTranscript: (ev: SpeechEvent, speaking: boolean | undefined) => void;
   onFinalTranscript: (ev: SpeechEvent, speaking: boolean | undefined) => void;
   onTranscriptionTimeout: (speechDuration: number, turnStart: number) => void;
+  onEndpointingStarted?: (task: Task<void>) => void;
   onEndOfTurn: (info: EndOfTurnInfo) => Promise<boolean>;
   onEotPrediction: (ev: EotPredictionEvent) => void;
   onAgentBackchannelOpportunity: (ev: _AgentBackchannelOpportunityEvent) => void;
@@ -2106,6 +2107,7 @@ export class AudioRecognition {
       bounceEOUTask(lastSpeakingTime, lastFinalTranscriptTime, speechStartTime),
     );
 
+    this.hooks.onEndpointingStarted?.(this.bounceEOUTask);
     this.bounceEOUTask.result
       .then(() => {
         this.logger.debug('EOU detection task completed');
