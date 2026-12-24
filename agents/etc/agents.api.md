@@ -1191,27 +1191,6 @@ const ATTR_AGENT_PARENT_TURN_ID = "lk.parent_generation_id";
 // @public
 const ATTR_AGENT_TURN_ID = "lk.generation_id";
 
-// @public (undocumented)
-const ATTR_AMD_CATEGORY = "lk.amd.category";
-
-// @public
-const ATTR_AMD_DELAY = "lk.amd.delay";
-
-// @public (undocumented)
-const ATTR_AMD_INTERRUPT_ON_MACHINE = "lk.amd.interrupt_on_machine";
-
-// @public (undocumented)
-const ATTR_AMD_IS_MACHINE = "lk.amd.is_machine";
-
-// @public (undocumented)
-const ATTR_AMD_REASON = "lk.amd.reason";
-
-// @public
-const ATTR_AMD_SPEECH_DURATION = "lk.amd.speech_duration";
-
-// @public (undocumented)
-const ATTR_AMD_TRANSCRIPT = "lk.pii.amd.transcript";
-
 // @public
 const ATTR_BLOCKING_CAUSE = "lk.blocking.cause";
 
@@ -1358,9 +1337,6 @@ const ATTR_FIRST_FRAME_DELAY = "lk.first_frame_delay";
 
 // @public (undocumented)
 const ATTR_FUNCTION_TOOL_ARGS = "lk.pii.function_tool.arguments";
-
-// @public (undocumented)
-const ATTR_FUNCTION_TOOL_ID = "lk.function_tool.id";
 
 // @public (undocumented)
 const ATTR_FUNCTION_TOOL_IS_ERROR = "lk.function_tool.is_error";
@@ -1600,16 +1576,10 @@ const ATTR_PARTICIPANT_KIND = "lk.participant_kind";
 const ATTR_PLAYOUT_POSITION = "lk.playout.position";
 
 // @public (undocumented)
-const ATTR_PRE_CONNECT_AUDIO_DURATION = "lk.pre_connect_audio.duration";
-
-// @public (undocumented)
 const ATTR_PREVIOUS_AGENT_LABEL = "lk.previous_agent_label";
 
 // @public
 const ATTR_PROVIDER_REQUEST_IDS = "lk.provider_request_ids";
-
-// @public (undocumented)
-const ATTR_PROVIDER_TOOLS = "lk.provider_tools";
 
 // @public (undocumented)
 const ATTR_REALTIME_MODEL_METRICS = "lk.realtime_model_metrics";
@@ -1708,9 +1678,6 @@ const ATTR_START_TIME = "lk.start_time";
 const ATTR_STT_EVENTS = "lk.stt.events";
 
 // @public (undocumented)
-const ATTR_TOOL_SETS = "lk.tool_sets";
-
-// @public (undocumented)
 const ATTR_TRACK_SID = "lk.track_sid";
 
 // @public (undocumented)
@@ -1721,9 +1688,6 @@ const ATTR_TRANSCRIPT_CONFIDENCE = "lk.transcript_confidence";
 
 // @public
 const ATTR_TRANSCRIPTION_DELAY = "lk.transcription_delay";
-
-// @public (undocumented)
-const ATTR_TTS_INPUT_TEXT = "lk.pii.input_text";
 
 // @public (undocumented)
 const ATTR_TTS_LABEL = "lk.tts.label";
@@ -9408,7 +9372,6 @@ declare namespace traceTypes {
         ATTR_TRACK_SID,
         ATTR_TRACK_SOURCE,
         ATTR_FIRST_FRAME_DELAY,
-        ATTR_PRE_CONNECT_AUDIO_DURATION,
         ATTR_CONNECTION_STATE,
         ATTR_DISCONNECT_REASON,
         ATTR_OLD_STATE,
@@ -9436,20 +9399,16 @@ declare namespace traceTypes {
         ATTR_SPEECH_INTERRUPTED,
         ATTR_CHAT_CTX,
         ATTR_FUNCTION_TOOLS,
-        ATTR_PROVIDER_TOOLS,
-        ATTR_TOOL_SETS,
         ATTR_RESPONSE_TEXT,
         ATTR_RESPONSE_FUNCTION_CALLS,
         ATTR_RESPONSE_TTFT,
         ATTR_INPUT_DELTA,
         ATTR_INPUT_BASE_SPAN_ID,
         ATTR_INPUT_DROPPED_FROM_BASE,
-        ATTR_FUNCTION_TOOL_ID,
         ATTR_FUNCTION_TOOL_NAME,
         ATTR_FUNCTION_TOOL_ARGS,
         ATTR_FUNCTION_TOOL_IS_ERROR,
         ATTR_FUNCTION_TOOL_OUTPUT,
-        ATTR_TTS_INPUT_TEXT,
         ATTR_TTS_STREAMING,
         ATTR_TTS_LABEL,
         ATTR_RESPONSE_TTFB,
@@ -9474,13 +9433,6 @@ declare namespace traceTypes {
         ATTR_TRANSCRIPT_CONFIDENCE,
         ATTR_TRANSCRIPTION_DELAY,
         ATTR_END_OF_TURN_DELAY,
-        ATTR_AMD_CATEGORY,
-        ATTR_AMD_REASON,
-        ATTR_AMD_IS_MACHINE,
-        ATTR_AMD_INTERRUPT_ON_MACHINE,
-        ATTR_AMD_SPEECH_DURATION,
-        ATTR_AMD_DELAY,
-        ATTR_AMD_TRANSCRIPT,
         ATTR_INTERRUPTION_SOURCE,
         ATTR_PLAYOUT_POSITION,
         ATTR_PREVIOUS_AGENT_LABEL,
