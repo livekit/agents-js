@@ -29,6 +29,7 @@ describe('Google Gemini TTS integration', () => {
 });
 
 describe('Google Gemini TTS', () => {
+  beforeEach(() => vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', undefined));
   afterEach(() => vi.unstubAllEnvs());
 
   it('keeps the Gemini Developer API client on v1beta', () => {
@@ -38,6 +39,15 @@ describe('Google Gemini TTS', () => {
       apiKey: 'test-api-key',
       httpOptions: { apiVersion: 'v1beta' },
     });
+  });
+
+  it('keeps the Vertex default and honors explicitly selected models', () => {
+    const vertexOptions = { vertexai: true, project: 'test-project' };
+    expect(new TTS(vertexOptions).opts.model).toBe('gemini-3.1-flash-tts-preview');
+
+    const model = 'gemini-3.8-flash-lite-tts';
+    expect(new TTS({ vertexai: false, apiKey: 'test-api-key', model }).opts.model).toBe(model);
+    expect(new TTS({ ...vertexOptions, model }).opts.model).toBe(model);
   });
 
   it('synthesizes audio from a streamed Gemini response', async () => {
@@ -56,6 +66,9 @@ describe('Google Gemini TTS', () => {
     }
 
     expect(generateContentStream).toHaveBeenCalledOnce();
+    expect(generateContentStream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'gemini-3.8-flash-tts' }),
+    );
     expect(audioCount).toBeGreaterThan(0);
   });
 });
