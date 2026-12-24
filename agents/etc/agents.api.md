@@ -1891,6 +1891,7 @@ export abstract class AudioOutput extends EventEmitter_2 {
     onPlaybackProgressed(ev: PlaybackProgressedEvent): void;
     onPlaybackStarted(createdAt: number): void;
     pause(): void;
+    // @internal
     get pendingPlayoutSegments(): number;
     // @internal
     get _playbackStartIsEstimated(): boolean;
