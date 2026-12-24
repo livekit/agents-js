@@ -32,6 +32,8 @@ import type * as api_proto from './realtime/api_proto.js';
 const REALTIME_SAMPLE_RATE = 24000;
 const REALTIME_NUM_CHANNELS = 1;
 const DEFAULT_REALTIME_MODEL = 'gpt-realtime-whisper';
+const DEFAULT_OPENAI_BATCH_MODEL = 'gpt-transcribe';
+const DEFAULT_COMPATIBLE_BATCH_MODEL = 'whisper-1';
 const REALTIME_ONLY_MODELS = ['gpt-realtime-whisper', 'gpt-live-transcribe'];
 const CONTEXT_HINT_MODELS = ['gpt-transcribe', 'gpt-live-transcribe'];
 
@@ -81,6 +83,10 @@ const DEFAULT_REALTIME_TURN_DETECTION: api_proto.TurnDetectionType = {
   prefix_padding_ms: 600,
   silence_duration_ms: 350,
 };
+function isNativeOpenAI(baseURL: string): boolean {
+  return URL.canParse(baseURL) && new URL(baseURL).origin === 'https://api.openai.com';
+}
+
 function isRealtimeOnly(model: string): boolean {
   return REALTIME_ONLY_MODELS.some((candidate) => model.startsWith(candidate));
 }
@@ -347,21 +353,27 @@ export class STT extends stt.STT {
    * @remarks
    * `apiKey` must be set to your OpenAI API key, either using the argument or by setting the
    * `OPENAI_API_KEY` environment variable.
+   *
+   * With `useRealtime: false`, the default model is `gpt-transcribe` on OpenAI's
+   * API and `whisper-1` on compatible endpoints. An explicit model takes precedence.
    */
   constructor(opts: Partial<STTOptions> = defaultSTTOptions) {
+    const apiKey = opts.apiKey ?? defaultSTTOptions.apiKey;
+    if (apiKey === undefined) {
+      throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
+    }
+    const client = opts.client ?? new OpenAI({ baseURL: opts.baseURL, maxRetries: 0, apiKey });
     const useRealtime = opts.useRealtime ?? defaultSTTOptions.useRealtime;
-    const model = opts.model ?? (useRealtime ? DEFAULT_REALTIME_MODEL : 'whisper-1');
+    const batchDefault = isNativeOpenAI(client.baseURL)
+      ? DEFAULT_OPENAI_BATCH_MODEL
+      : DEFAULT_COMPATIBLE_BATCH_MODEL;
+    const model = opts.model ?? (useRealtime ? DEFAULT_REALTIME_MODEL : batchDefault);
     super({
       streaming: useRealtime,
       interimResults: useRealtime,
       alignedTranscript: false,
       keyterms: supportsContextHints(model),
     });
-
-    const apiKey = opts.apiKey ?? defaultSTTOptions.apiKey;
-    if (apiKey === undefined) {
-      throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
-    }
 
     const turnDetection = _normalizeRealtimeTurnDetection(
       model,
@@ -407,13 +419,7 @@ export class STT extends stt.STT {
       temperature,
     };
 
-    this.#client =
-      this.#opts.client ||
-      new OpenAI({
-        baseURL: this.#opts.baseURL,
-        maxRetries: 0,
-        apiKey: this.#opts.apiKey,
-      });
+    this.#client = client;
   }
 
   /**
