@@ -37,14 +37,19 @@ Use STT turn detection on the `AgentSession` to treat server commits as turn bou
 `serverVad` is optional and configures the VAD fallback. Other models do not support
 `turn_prediction`.
 
+For `scribe_v3_live` with `turn_prediction`, the plugin requests word timestamps by default so
+LiveKit can measure the endpointing delay from the last word. Pass `includeTimestamps: false` when
+creating the STT instance to opt out.
+
 > **Warning:** With `scribe_v3_live` and `turn_prediction`, the server can force a segment commit
 > after approximately 36 seconds of audio while the user is still speaking. Without a local `vad`
 > passed to `STT`, the plugin treats that commit as end of speech and can trigger an early response.
 
 The optional local `vad` helps detect forced segment commits during long turns. The plugin keeps
 the turn open when the last turn probability is below 0.9, 34-38 seconds of audio have been sent
-since the previous server commit, and local VAD still detects speech. The final transcript is
-emitted immediately. This is a heuristic because the provider does not report why it committed.
+since the previous server commit, and local VAD still detects speech. The plugin still emits a
+final transcript for that segment. This is a heuristic because the provider does not report why it
+committed.
 
 If no new segment text arrives, the plugin emits end of speech after the server silence threshold
 plus 0.5 seconds (2 seconds with the server default). New segment text cancels this fallback and

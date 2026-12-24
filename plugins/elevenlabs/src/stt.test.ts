@@ -406,7 +406,6 @@ describe('ElevenLabs STT integration', () => {
         serverVad: { vadSilenceThresholdSecs: 2 },
         vad: new StuckSpeakingVAD(),
         languageCode: 'en',
-        includeTimestamps: true,
         includeLanguageDetection: false,
       }).stream({ connOptions: { maxRetry: 2, retryIntervalMs: 2000, timeoutMs: 10000 } });
       const feed = createPacedFeeder(stream, makeIntegrationSpeech());
@@ -462,6 +461,28 @@ describe('ElevenLabs STT', () => {
       const url = await realtimeConnectionUrl(options);
       expect(url.searchParams.get('commit_strategy')).toBe(expected);
       expect(instance.capabilities.manualFlush).toBe(expected === 'manual');
+    },
+  );
+
+  it.each([
+    ['scribe_v3_live', 'turn_prediction', undefined, true],
+    ['scribe_v3_live', 'turn_prediction', false, false],
+    ['scribe_v3_live', 'vad', undefined, false],
+    ['scribe_v3_live', 'manual', undefined, false],
+    ['scribe_v2_realtime', 'vad', undefined, false],
+    ['scribe_v2_realtime', 'vad', true, true],
+  ] as const)(
+    'sets timestamps for model=%s strategy=%s includeTimestamps=%s to %s',
+    async (model, commitStrategy, includeTimestamps, expected) => {
+      const options: STTOptions = {
+        model,
+        commitStrategy,
+        ...(includeTimestamps !== undefined && { includeTimestamps }),
+      };
+      const instance = new STT({ apiKey: 'test-key', ...options });
+      const url = await realtimeConnectionUrl(options);
+      expect(url.searchParams.get('include_timestamps')).toBe(expected ? 'true' : null);
+      expect(instance.capabilities.alignedTranscript).toBe(expected ? 'word' : false);
     },
   );
 
@@ -907,6 +928,9 @@ describe('ElevenLabs STT', () => {
 
       sockets[0]!.send(JSON.stringify(partialTranscript('late old connection')));
       sockets[0]!.send(JSON.stringify(committedTranscript('late old connection')));
+      sockets[0]!.send(
+        JSON.stringify(committedTranscript('late old connection', { withTimestamps: true })),
+      );
       await new Promise((resolve) => setTimeout(resolve, 20));
       const releaseCleanup = allowCleanup;
       allowCleanup = undefined;
@@ -915,6 +939,9 @@ describe('ElevenLabs STT', () => {
       await waitUntil(() => sockets.length === 2);
       sockets[1]!.send(JSON.stringify(partialTranscript('new connection')));
       sockets[1]!.send(JSON.stringify(committedTranscript('new connection')));
+      sockets[1]!.send(
+        JSON.stringify(committedTranscript('new connection', { withTimestamps: true })),
+      );
 
       const events = await eventsPromise;
       expect(events.map((event) => event.type)).toEqual([
@@ -1027,11 +1054,15 @@ describe('ElevenLabs STT', () => {
           retryable,
         });
         const providerLog = logged.mock.calls.find(
-          (call) => call[1] === 'ElevenLabs STT rejected the stream',
+          (call) => call[1] === 'ElevenLabs STT returned an error',
         );
         expect(providerLog?.[0]).toEqual({
           messageType,
-          'lk.pii.error': 'customer transcript',
+          'lk.pii.error': expect.objectContaining({
+            message_type: messageType,
+            message: 'customer transcript',
+            details: 'provider credential',
+          }),
         });
         expect(providerLog?.[1]).not.toContain('customer transcript');
         expect(providerLog?.[1]).not.toContain('provider credential');
@@ -1281,6 +1312,7 @@ describe('ElevenLabs STT', () => {
       ws.once('message', () => {
         ws.send(JSON.stringify({ ...partialTranscript('hello'), turn_probability: 0 }));
         ws.send(JSON.stringify(committedTranscript('hello')));
+        ws.send(JSON.stringify(committedTranscript('hello', { withTimestamps: true })));
       });
     });
     const stream = new STT({
@@ -1548,6 +1580,9 @@ describe('ElevenLabs STT', () => {
         await audioReceived;
         if (afterCommit) {
           socket.send(JSON.stringify(committedTranscript('Tell me a story.')));
+          socket.send(
+            JSON.stringify(committedTranscript('Tell me a story.', { withTimestamps: true })),
+          );
           await waitUntil(() =>
             events.some((event) => event.type === sttLib.SpeechEventType.END_OF_SPEECH),
           );
@@ -1567,8 +1602,10 @@ describe('ElevenLabs STT', () => {
           sttLib.SpeechEventType.END_OF_SPEECH,
         ]);
         expect(events.at(-1)?.alternatives).toBeUndefined();
-        socket.send(JSON.stringify(committedTranscript('')));
-        socket.send(JSON.stringify(committedTranscript('Next real turn')));
+        for (const text of ['', 'Next real turn']) {
+          socket.send(JSON.stringify(committedTranscript(text)));
+          socket.send(JSON.stringify(committedTranscript(text, { withTimestamps: true })));
+        }
         await waitUntil(() => finalTexts(events).length === 1);
         expect(turnEvents(events).map((event) => event.type)).toEqual([
           sttLib.SpeechEventType.START_OF_SPEECH,
