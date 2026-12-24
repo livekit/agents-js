@@ -27,6 +27,10 @@ export const connectionPools = new WeakMap<TTS, RimePool>();
 export const connectionError = () =>
   new APIConnectionError({ message: 'Rime WebSocket transport failed' });
 
+// Rime closes WS3 sockets after about 30 seconds without a request, but clients only discover
+// that on the next write. Refreshing this clock on checkout retires sockets after long pauses.
+const WS3_MAX_SESSION_DURATION = 20_000;
+
 export async function bounded<T>(
   operation: Promise<T>,
   signal: AbortSignal,
@@ -305,7 +309,7 @@ export class RimePool {
     private onClosed?: () => void,
   ) {
     this.pool = new ConnectionPool({
-      maxSessionDuration: 300_000,
+      maxSessionDuration: protocol ? 300_000 : WS3_MAX_SESSION_DURATION,
       markRefreshedOnGet: true,
       connectCb: (timeout) => {
         const signal = this.closeController.signal;
