@@ -29,6 +29,26 @@
         "default": "./dist/llm/openai_realtime/*.cjs"
       }
     },
+    "./llm/meta_realtime": {
+      "import": {
+        "types": "./dist/llm/meta_realtime/index.d.ts",
+        "default": "./dist/llm/meta_realtime/index.js"
+      },
+      "require": {
+        "types": "./dist/llm/meta_realtime/index.d.cts",
+        "default": "./dist/llm/meta_realtime/index.cjs"
+      }
+    },
+    "./llm/meta_realtime/*": {
+      "import": {
+        "types": "./dist/llm/meta_realtime/*.d.ts",
+        "default": "./dist/llm/meta_realtime/*.js"
+      },
+      "require": {
+        "types": "./dist/llm/meta_realtime/*.d.cts",
+        "default": "./dist/llm/meta_realtime/*.cjs"
+      }
+    },
     "./llm/systemone": {
       "import": {
         "types": "./dist/llm/systemone.d.ts",
