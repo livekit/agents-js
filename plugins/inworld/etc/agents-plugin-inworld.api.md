@@ -130,6 +130,7 @@ export class TTS extends tts.TTS {
     //
     // (undocumented)
     get pool(): WSConnectionPool;
+    get sampleRate(): number;
     // (undocumented)
     stream(options?: {
         connOptions?: APIConnectOptions;
