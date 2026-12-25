@@ -107,10 +107,11 @@ class FakeRealtimeSession extends RealtimeSession {
 class FakeRealtimeModel extends RealtimeModel {
   readonly activeSession: FakeRealtimeSession;
 
-  constructor(turnDetection = false) {
+  constructor(turnDetection = false, supportsOverlappingSpeech = false) {
     const capabilities: RealtimeCapabilities = {
       messageTruncation: false,
       turnDetection,
+      supportsOverlappingSpeech,
       userTranscription: false,
       autoToolReplyGeneration: false,
       audioOutput: false,
@@ -244,8 +245,9 @@ describe('Realtime message metrics', () => {
 describe('Realtime end-to-end latency', () => {
   async function assistantReplies(
     turns: (llm: FakeRealtimeModel, session: AgentSession, said: () => number) => Promise<void>,
+    supportsOverlappingSpeech = false,
   ): Promise<ChatMessage[]> {
-    const llm = new FakeRealtimeModel(true);
+    const llm = new FakeRealtimeModel(true, supportsOverlappingSpeech);
     const session = new AgentSession({ llm, vad: null });
     const replies: ChatMessage[] = [];
     session.on(AgentSessionEventTypes.ConversationItemAdded, (ev) => {
@@ -323,7 +325,7 @@ describe('Realtime end-to-end latency', () => {
     expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
   });
 
-  it('does not take a speech event sent around a reply for the user\'s end of speech', async () => {
+  it("does not take a speech event sent around a reply for the user's end of speech", async () => {
     // Gemini Live sends input_speech_started when it creates a reply and input_speech_stopped
     // when the reply is done.
     const replies = await assistantReplies(async (llm, session, said) => {
@@ -334,6 +336,42 @@ describe('Realtime end-to-end latency', () => {
       // a reply for audio input with no speech in between: the stop above was the first reply's end
       await session.generateReply({ inputModality: 'audio' }).waitForPlayout();
     });
+
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metrics.e2eLatency).toBeUndefined();
+    expect(replies[1]?.metrics.e2eLatency).toBeUndefined();
+  });
+
+  it('measures a speech that began before the reply to an earlier one and ended after it', async () => {
+    const replies = await assistantReplies(async (llm, _session, said) => {
+      userSpeaks(llm);
+      await delay(20);
+      llm.activeSession.emit('input_speech_started', {});
+      await delay(20);
+      // the reply to the first speech, while the user already speaks again
+      await serverReplies(llm, said);
+      await delay(20);
+      llm.activeSession.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+      await delay(40);
+      await serverReplies(llm, said);
+    }, true);
+
+    expect(replies).toHaveLength(2);
+    expect(replies[0]?.metrics.e2eLatency).toBeUndefined();
+    expect(replies[1]?.metrics.e2eLatency).toBeGreaterThanOrEqual(0.035);
+  });
+
+  it('does not measure the next reply from a late end of a speech already answered', async () => {
+    // GPT-Live sends input_speech_stopped after 800 ms of silence, when its reply may have begun.
+    const replies = await assistantReplies(async (llm, _session, said) => {
+      llm.activeSession.emit('input_speech_started', {});
+      await delay(20);
+      await serverReplies(llm, said);
+      await delay(20);
+      llm.activeSession.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+      await delay(20);
+      await serverReplies(llm, said);
+    }, true);
 
     expect(replies).toHaveLength(2);
     expect(replies[0]?.metrics.e2eLatency).toBeUndefined();

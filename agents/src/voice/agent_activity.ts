@@ -635,6 +635,9 @@ export class AgentActivity implements RecognitionHooks {
   // latency; the end is undefined while the user speaks
   private realtimeUserSpeechStartedAt?: number;
   private realtimeUserSpeechEndedAt?: number;
+  // the end of a speech that had no reply yet when the user spoke again (ms), for a model that
+  // supports overlapping speech
+  private realtimeEarlierSpeechEndedAt?: number;
   // when the latest user input got its reply (ms), so one speech counts for one reply
   private realtimeUserInputAnsweredAt = 0;
   private logger = log();
@@ -1963,6 +1966,13 @@ export class AgentActivity implements RecognitionHooks {
   }
 
   private onRealtimeUserSpeechStarted(startedAt: number): void {
+    if (
+      this.rtOverlappingSpeechEnabled &&
+      this.realtimeUserSpeechEndedAt !== undefined &&
+      this.realtimeUserSpeechEndedAt > this.realtimeUserInputAnsweredAt
+    ) {
+      this.realtimeEarlierSpeechEndedAt = this.realtimeUserSpeechEndedAt;
+    }
     this.realtimeUserSpeechStartedAt = startedAt;
     this.realtimeUserSpeechEndedAt = undefined;
   }
@@ -5221,8 +5231,19 @@ export class AgentActivity implements RecognitionHooks {
           e2eLatency = (startedAt - speechEndedAt) / 1000; // ms -> seconds
           span.setAttribute(traceTypes.ATTR_E2E_LATENCY, e2eLatency);
         }
-        // a late end of speech must not make the same speech count for another reply
-        this.realtimeUserInputAnsweredAt = Math.max(this.realtimeUserInputAnsweredAt, startedAt);
+        // A reply that starts while the user speaks again answers the earlier speech, if that one
+        // still waited for its reply: the current speech then counts for the next reply. Otherwise
+        // the reply answers the current speech, whose end may come late (GPT-Live sends it after
+        // 800 ms of silence) and must not make the same speech count for another reply.
+        const earlierEndedAt = this.realtimeEarlierSpeechEndedAt;
+        const answersEarlierSpeech =
+          speechEndedAt === undefined &&
+          earlierEndedAt !== undefined &&
+          earlierEndedAt > this.realtimeUserInputAnsweredAt;
+        this.realtimeUserInputAnsweredAt = answersEarlierSpeech
+          ? earlierEndedAt
+          : Math.max(this.realtimeUserInputAnsweredAt, startedAt);
+        this.realtimeEarlierSpeechEndedAt = undefined;
       }
       if (this.audioRecognition) {
         this.audioRecognition.onStartOfAgentSpeech(startedAt);
