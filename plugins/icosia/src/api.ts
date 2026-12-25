@@ -310,18 +310,18 @@ export class IcosiaAPIClient {
           options.signal && options.retrySignal
             ? AbortSignal.any([options.signal, options.retrySignal])
             : options.signal ?? options.retrySignal;
+        let retryCancelled = false;
         try {
           await sleep(delayMs, sleepSignal);
         } catch {
-          if (options.retrySignal?.aborted && !options.signal?.aborted) {
-            break;
+          if (options.signal?.aborted || !options.retrySignal?.aborted) {
+            throw new IcosiaError(`ICOSIA API ${method} ${endpoint} aborted`);
           }
-          throw new IcosiaError(`ICOSIA API ${method} ${endpoint} aborted`);
+          retryCancelled = true;
         }
-        if (options.retrySignal?.aborted) {
-          break;
+        if (!retryCancelled && !options.retrySignal?.aborted) {
+          continue;
         }
-        continue;
       }
 
       const errObj = isRecord(parsed.error) ? parsed.error : {};

@@ -229,6 +229,35 @@ describe('IcosiaAPIClient', () => {
     expect(attempts).toBe(1);
   });
 
+  it('surfaces the real HTTP error when retrySignal aborts during retry backoff sleep', async () => {
+    let attempts = 0;
+    const retryAbort = new AbortController();
+    const mockFetch: typeof fetch = async () => {
+      attempts++;
+      setTimeout(() => retryAbort.abort(), 15);
+      return jsonResponse({ error: { code: 'rate_limit', message: 'Too many requests' } }, 429, {
+        'Retry-After': '5',
+      });
+    };
+
+    const client = new IcosiaAPIClient({
+      apiKey: 'ico_test_12345678',
+      maxRetries: 2,
+      fetch: mockFetch,
+    });
+
+    const started = Date.now();
+    const err = await client
+      .createSession({ quality: '720p', retrySignal: retryAbort.signal })
+      .catch((e: unknown) => e);
+    const elapsed = Date.now() - started;
+
+    expect(attempts).toBe(1);
+    expect(elapsed).toBeLessThan(500);
+    expect(err).toBeInstanceOf(IcosiaAPIError);
+    expect(err).toMatchObject({ status: 429, code: 'rate_limit' });
+  });
+
   it('redacts Bearer tokens and API keys from error messages', async () => {
     const secret = 'ico_live_should_never_leak_987654';
     expect(redactSensitiveText(`Authorization: Bearer ${secret}`)).toBe(

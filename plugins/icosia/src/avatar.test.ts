@@ -169,6 +169,7 @@ async function startMockIcosiaServer(
 class StubAudioOutput extends voice.AudioOutput {
   capturedFrames = 0;
   flushedCount = 0;
+  deferFinish = false;
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
     await super.captureFrame(frame);
@@ -181,10 +182,17 @@ class StubAudioOutput extends voice.AudioOutput {
   override flush(): void {
     super.flush();
     this.flushedCount++;
-    this.onPlaybackFinished({ playbackPosition: 0.02, interrupted: false });
+    if (!this.deferFinish) {
+      this.onPlaybackFinished({ playbackPosition: 0.02, interrupted: false });
+    }
   }
 
-  clearBuffer(): void {}
+  clearBuffer(): void {
+    if (this.pendingPlayoutSegments > 0) {
+      super.flush();
+      this.onPlaybackFinished({ playbackPosition: 0.01, interrupted: true });
+    }
+  }
 }
 
 class WrapperAudioOutput extends voice.AudioOutput {
@@ -397,6 +405,24 @@ describe('AvatarSession', () => {
     expect(playoutAfterUnmute.interrupted).toBe(false);
     expect(previousAudio.capturedFrames).toBe(2);
     expect(previousAudio.flushedCount).toBe(2);
+
+    // Interrupting an in-flight fallback segment while muted still settles playout
+    previousAudio.deferFinish = true;
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    wrapper.onDetached();
+    wrapper.clearBuffer();
+    wrapper.onAttached();
+    const interruptedPlayout = await wrapper.waitForPlayout();
+    expect(interruptedPlayout.interrupted).toBe(true);
+
+    // Subsequent reply after unmuting completes normally
+    previousAudio.deferFinish = false;
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const finalPlayout = await wrapper.waitForPlayout();
+    expect(finalPlayout.interrupted).toBe(false);
+    expect(previousAudio.capturedFrames).toBe(4);
   });
 
   it('does not overwrite an independently replaced audio sink on teardown', async () => {

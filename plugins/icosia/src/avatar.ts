@@ -141,7 +141,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
 
   override onDetached(): void {
     if (this.fallbackOutput !== null) {
-      this.unbindFallbackListeners();
       this.fallbackOutput.onDetached();
     }
     super.onDetached();
