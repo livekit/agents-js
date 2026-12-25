@@ -88,21 +88,32 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
    */
   _attachFallbackOutput(fallback: voice.AudioOutput): void {
     if (this.fallbackOutput === fallback) {
+      this.bindFallbackListeners();
       return;
     }
-    this.detachFallbackOutput();
+    this.unbindFallbackListeners();
+    if (this.fallbackOutput !== null) {
+      this.fallbackOutput.onDetached();
+    }
     this.fallbackOutput = fallback;
+    this.bindFallbackListeners();
+    fallback.onAttached();
+  }
+
+  private bindFallbackListeners(): void {
+    if (this.fallbackOutput === null || this.fallbackListeners !== null) {
+      return;
+    }
     const started = (ev: voice.PlaybackStartedEvent) => this.onPlaybackStarted(ev.createdAt);
     const finished = (ev: voice.PlaybackFinishedEvent) => this.onPlaybackFinished(ev);
     const progressed = (ev: voice.PlaybackProgressedEvent) => this.onPlaybackProgressed(ev);
     this.fallbackListeners = { started, finished, progressed };
-    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
-    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, finished);
-    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_PROGRESSED, progressed);
-    fallback.onAttached();
+    this.fallbackOutput.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
+    this.fallbackOutput.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, finished);
+    this.fallbackOutput.on(voice.AudioOutput.EVENT_PLAYBACK_PROGRESSED, progressed);
   }
 
-  private detachFallbackOutput(): void {
+  private unbindFallbackListeners(): void {
     if (this.fallbackOutput !== null && this.fallbackListeners !== null) {
       this.fallbackOutput.off(
         voice.AudioOutput.EVENT_PLAYBACK_STARTED,
@@ -116,14 +127,23 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         voice.AudioOutput.EVENT_PLAYBACK_PROGRESSED,
         this.fallbackListeners.progressed,
       );
-      this.fallbackOutput.onDetached();
     }
     this.fallbackListeners = null;
-    this.fallbackOutput = null;
+  }
+
+  override onAttached(): void {
+    if (this.fallbackOutput !== null) {
+      this.bindFallbackListeners();
+      this.fallbackOutput.onAttached();
+    }
+    super.onAttached();
   }
 
   override onDetached(): void {
-    this.detachFallbackOutput();
+    if (this.fallbackOutput !== null) {
+      this.unbindFallbackListeners();
+      this.fallbackOutput.onDetached();
+    }
     super.onDetached();
   }
 
@@ -455,6 +475,7 @@ export class AvatarSession extends voice.AvatarSession {
   private readyInfoValue: SessionReadyInfo | null = null;
   private startAbortController: AbortController | null = null;
   private pendingCreatePromise: Promise<SessionInfo | null> | null = null;
+  private readonly deletePromises = new Map<string, Promise<void>>();
   private closePromise: Promise<void> | null = null;
   private closeRequested = false;
   private closed = false;
@@ -536,28 +557,36 @@ export class AvatarSession extends voice.AvatarSession {
       );
     }
 
-    const lkToken = await this.buildLivekitPublisherToken({
-      roomName,
-      livekitApiKey: lkKey || undefined,
-      livekitApiSecret: lkSecret || undefined,
-    });
-
-    this.agentSessionRef = agentSession;
-    const onClose = () => {
-      this.closeRequested = true;
-      this.startAbortController?.abort();
-      if (!this.closed && this.closePromise === null) {
-        void this.aclose().catch(() => undefined);
-      }
-    };
-    this.closeHandler = onClose;
-    agentSession.on(voice.AgentSessionEventTypes.Close, onClose);
-
     const abortController = new AbortController();
     this.startAbortController = abortController;
 
     try {
+      const lkToken = await this.buildLivekitPublisherToken({
+        roomName,
+        livekitApiKey: lkKey || undefined,
+        livekitApiSecret: lkSecret || undefined,
+      });
+
+      if (this.closeRequested || this.closed || this.closePromise !== null) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
+
+      this.agentSessionRef = agentSession;
+      const onClose = () => {
+        this.closeRequested = true;
+        this.startAbortController?.abort();
+        if (!this.closed && this.closePromise === null) {
+          void this.aclose().catch(() => undefined);
+        }
+      };
+      this.closeHandler = onClose;
+      agentSession.on(voice.AgentSessionEventTypes.Close, onClose);
+
       await super.start(agentSession, room);
+
+      if (this.closeRequested || this.closed || this.closePromise !== null) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
 
       let resolvedAvatarId = this.avatarId;
       if (!resolvedAvatarId) {
@@ -569,15 +598,29 @@ export class AvatarSession extends voice.AvatarSession {
         resolvedAvatarId = readyAvatar.id;
       }
 
+      if (this.closeRequested || this.closed || this.closePromise !== null) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
+
       // Do not abort the in-flight createSession HTTP request on teardown so that if
-      // ICOSIA allocates a session, closeImpl() can capture its ID and DELETE it.
+      // ICOSIA allocates a session, teardown (or the late continuation) can DELETE it.
+      // Pass retrySignal so no new retry attempts start once shutdown begins.
       const createPromise = this.client.createSession({
         quality: this.quality,
         waitS: 2,
         idleTimeoutS: this.idleTimeoutS,
         maxDurationS: this.maxDurationS,
+        retrySignal: abortController.signal,
       });
-      const trackedCreate = createPromise.catch(() => null);
+      const trackedCreate = createPromise.then(
+        (session) => {
+          if (session.id && (this.closed || this.closeRequested)) {
+            void this.deleteSessionOnce(session.id);
+          }
+          return session;
+        },
+        () => null,
+      );
       this.pendingCreatePromise = trackedCreate;
 
       const created = await raceWithAbort(createPromise, abortController.signal);
@@ -802,11 +845,24 @@ export class AvatarSession extends voice.AvatarSession {
     if (this.sessionIdValue !== null) {
       const sid = this.sessionIdValue;
       this.sessionIdValue = null;
-      await this.client.endSession(sid).catch(() => undefined);
+      await this.deleteSessionOnce(sid);
     }
 
     await this.client.aclose().catch(() => undefined);
     await super.aclose().catch(() => undefined);
+  }
+
+  private deleteSessionOnce(sessionId: string): Promise<void> {
+    const existing = this.deletePromises.get(sessionId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const promise = this.client.endSession(sessionId).then(
+      () => undefined,
+      () => undefined,
+    );
+    this.deletePromises.set(sessionId, promise);
+    return promise;
   }
 
   private restoreAudioOutput(): void {

@@ -208,6 +208,27 @@ describe('IcosiaAPIClient', () => {
     expect(elapsed).toBeLessThan(180);
   });
 
+  it('stops starting new createSession retries once retrySignal is aborted', async () => {
+    let attempts = 0;
+    const retryAbort = new AbortController();
+    const mockFetch: typeof fetch = async () => {
+      attempts++;
+      retryAbort.abort();
+      return jsonResponse({ error: { code: 'unavailable', message: 'busy' } }, 503);
+    };
+
+    const client = new IcosiaAPIClient({
+      apiKey: 'ico_test_12345678',
+      maxRetries: 2,
+      fetch: mockFetch,
+    });
+
+    await expect(
+      client.createSession({ quality: '720p', retrySignal: retryAbort.signal }),
+    ).rejects.toBeInstanceOf(IcosiaAPIError);
+    expect(attempts).toBe(1);
+  });
+
   it('redacts Bearer tokens and API keys from error messages', async () => {
     const secret = 'ico_live_should_never_leak_987654';
     expect(redactSensitiveText(`Authorization: Bearer ${secret}`)).toBe(

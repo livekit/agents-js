@@ -387,6 +387,16 @@ describe('AvatarSession', () => {
     expect(playout.interrupted).toBe(false);
     expect(previousAudio.capturedFrames).toBe(1);
     expect(previousAudio.flushedCount).toBe(1);
+
+    // Toggling mute (onDetached -> onAttached) preserves the fallback sink
+    wrapper.onDetached();
+    wrapper.onAttached();
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const playoutAfterUnmute = await wrapper.waitForPlayout();
+    expect(playoutAfterUnmute.interrupted).toBe(false);
+    expect(previousAudio.capturedFrames).toBe(2);
+    expect(previousAudio.flushedCount).toBe(2);
   });
 
   it('does not overwrite an independently replaced audio sink on teardown', async () => {
@@ -440,6 +450,39 @@ describe('AvatarSession', () => {
     await avatar.aclose();
     await expect(startPromise).rejects.toThrow(IcosiaError);
     expect(srv.deletedSessions).toEqual(['ses_live_1']);
+  });
+
+  it('does not allocate a session if aclose() runs while minting the LiveKit token', async () => {
+    let createCalls = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/v1/sessions') && init?.method === 'POST') {
+        createCalls++;
+      }
+      return new Response(JSON.stringify({ id: 'ses_should_not_exist', state: 'ready' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const agentSession = createFakeAgentSession(null);
+    const room = createFakeRoom('token-abort-room');
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_token_abort_key',
+      baseUrl: 'https://api.icosia.ai',
+      keepaliveIntervalMs: 0,
+      fetch: mockFetch,
+    });
+
+    const startPromise = avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+    // Close synchronously before the async AccessToken.toJwt() resolves.
+    await avatar.aclose();
+    await expect(startPromise).rejects.toThrow(IcosiaError);
+    expect(createCalls).toBe(0);
   });
 
   it('does not leave playout blocked when openAudioClip fails before a subsequent reply', async () => {

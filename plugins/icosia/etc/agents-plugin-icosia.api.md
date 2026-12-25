@@ -122,6 +122,7 @@ export interface CreateSessionOptions {
     maxDurationS?: number;
     // (undocumented)
     quality?: SessionQuality;
+    retrySignal?: AbortSignal;
     // (undocumented)
     waitS?: number;
 }
@@ -229,6 +230,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     clearBuffer(): void;
     // (undocumented)
     flush(): void;
+    // (undocumented)
+    onAttached(): void;
     // (undocumented)
     onDetached(): void;
     // (undocumented)

@@ -31,6 +31,11 @@ export interface CreateSessionOptions {
   waitS?: number;
   idleTimeoutS?: number;
   maxDurationS?: number;
+  /**
+   * Optional signal that suppresses further retry attempts once aborted,
+   * without aborting an already-in-flight HTTP attempt.
+   */
+  retrySignal?: AbortSignal;
 }
 
 /** Options for polling a queued session via {@link IcosiaAPIClient.waitForSessionSlot}. @public */
@@ -120,6 +125,7 @@ export class IcosiaAPIClient {
       jsonBody: body,
       idempotent: true,
       signal,
+      retrySignal: options.retrySignal,
     });
     return parseSessionInfo(data);
   }
@@ -230,6 +236,7 @@ export class IcosiaAPIClient {
       idempotent?: boolean;
       idempotencyKey?: string;
       signal?: AbortSignal;
+      retrySignal?: AbortSignal;
     } = {},
   ): Promise<Record<string, unknown>> {
     const url = `${this.baseUrl}${endpoint}`;
@@ -290,7 +297,8 @@ export class IcosiaAPIClient {
 
       const retryable =
         (resp.status === 429 || resp.status === 502 || resp.status === 503) &&
-        attempt < this.maxRetries;
+        attempt < this.maxRetries &&
+        !options.retrySignal?.aborted;
       if (retryable) {
         const retryAfterRaw = resp.headers.get('retry-after');
         const retryAfterSec =
@@ -298,7 +306,21 @@ export class IcosiaAPIClient {
             ? Number.parseFloat(retryAfterRaw.trim())
             : null;
         const delayMs = retryAfterSec !== null ? retryAfterSec * 1_000 : 400 * Math.pow(2, attempt);
-        await sleep(delayMs, options.signal);
+        const sleepSignal =
+          options.signal && options.retrySignal
+            ? AbortSignal.any([options.signal, options.retrySignal])
+            : options.signal ?? options.retrySignal;
+        try {
+          await sleep(delayMs, sleepSignal);
+        } catch {
+          if (options.retrySignal?.aborted && !options.signal?.aborted) {
+            break;
+          }
+          throw new IcosiaError(`ICOSIA API ${method} ${endpoint} aborted`);
+        }
+        if (options.retrySignal?.aborted) {
+          break;
+        }
         continue;
       }
 
