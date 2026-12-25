@@ -1,0 +1,776 @@
+// SPDX-FileCopyrightText: 2026 LiveKit, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+import { getJobContext, voice } from '@livekit/agents';
+import type { AudioFrame, Room } from '@livekit/rtc-node';
+import type { VideoGrant } from 'livekit-server-sdk';
+import { AccessToken } from 'livekit-server-sdk';
+import { IcosiaAPIClient } from './api.js';
+import { Pcm24kMonoResampler } from './audio.js';
+import { IcosiaError, redactSensitiveText } from './errors.js';
+import { log } from './log.js';
+import { IcosiaRealtimeController, type OpenAudioClipResult } from './realtime.js';
+import {
+  type AspectRatio,
+  type CameraMode,
+  type CommandReceipt,
+  type ConversationalState,
+  DEFAULT_AVATAR_IDENTITY,
+  DEFAULT_AVATAR_NAME,
+  ICOSIA_SAMPLE_RATE,
+  ICOSIA_SAMPLE_WIDTH_BYTES,
+  type IdleMode,
+  type Intensity,
+  type InterruptMode,
+  type SessionProfile,
+  type SessionQuality,
+  type SessionReadyInfo,
+} from './types.js';
+
+/** Options for {@link IcosiaAudioOutput}. @public */
+export interface IcosiaAudioOutputOptions {
+  /** Interrupt fade duration in milliseconds. Defaults to `120`. */
+  interruptFadeMs?: number;
+  /** Maximum binary WebSocket chunk size in bytes. Defaults to `4800` (100 ms at 24 kHz PCM16). */
+  chunkBytes?: number;
+  /** Maximum time in milliseconds to wait for clip completion after `flush()`. Defaults to `30000`. */
+  clipDoneTimeoutMs?: number;
+}
+
+interface ActiveClip {
+  clipId: string;
+  startedAtMs: number;
+  clip: OpenAudioClipResult;
+  bytesSent: number;
+  flushed: boolean;
+  finished: boolean;
+  finishTask?: Promise<void>;
+}
+
+/**
+ * LiveKit {@link voice.AudioOutput} that resamples and streams agent TTS audio
+ * to ICOSIA ICO-1 over the `icosia.v1` control WebSocket.
+ * @public
+ */
+export class IcosiaAudioOutput extends voice.AudioOutput {
+  private readonly controller: IcosiaRealtimeController;
+  private readonly interruptFadeMs: number;
+  private readonly chunkBytes: number;
+  private readonly clipDoneTimeoutMs: number;
+  private readonly resampler: Pcm24kMonoResampler;
+  private activeClip: ActiveClip | null = null;
+  private closed = false;
+  private closedSegmentActive = false;
+  private readonly bgTasks = new Set<Promise<void>>();
+
+  constructor(controller: IcosiaRealtimeController, options: IcosiaAudioOutputOptions = {}) {
+    super(ICOSIA_SAMPLE_RATE, undefined, { pause: false });
+    this.controller = controller;
+    this.interruptFadeMs = options.interruptFadeMs ?? 120;
+    const rawChunk = options.chunkBytes ?? 4_800;
+    this.chunkBytes = Math.max(2, rawChunk - (rawChunk % 2));
+    this.clipDoneTimeoutMs = options.clipDoneTimeoutMs ?? 30_000;
+    this.resampler = new Pcm24kMonoResampler(ICOSIA_SAMPLE_RATE);
+  }
+
+  override async captureFrame(frame: AudioFrame): Promise<void> {
+    if (this.closed) {
+      await super.captureFrame(frame);
+      this.closedSegmentActive = true;
+      return;
+    }
+
+    if (
+      this.activeClip !== null &&
+      this.activeClip.flushed &&
+      !this.activeClip.finished &&
+      this.activeClip.finishTask !== undefined
+    ) {
+      await this.activeClip.finishTask;
+    }
+
+    await super.captureFrame(frame);
+
+    if (this.activeClip === null) {
+      this.resampler.reset();
+      const clip = await this.controller.openAudioClip({
+        when: 'now',
+        waitForDone: true,
+      });
+      const nowMs = Date.now();
+      this.activeClip = {
+        clipId: clip.clipId,
+        startedAtMs: nowMs,
+        clip,
+        bytesSent: 0,
+        flushed: false,
+        finished: false,
+      };
+      this.onPlaybackStarted(nowMs);
+    }
+
+    const pcm = this.resampler.push(frame);
+    if (pcm.byteLength > 0) {
+      await this.sendChunked(this.activeClip, pcm);
+    }
+  }
+
+  override flush(): void {
+    if (this.closedSegmentActive || (this.closed && this.pendingPlayoutSegments > 0)) {
+      super.flush();
+      this.closedSegmentActive = false;
+      queueMicrotask(() => this.finishClosedSegments());
+      return;
+    }
+
+    const clip = this.activeClip;
+    if (clip === null || clip.flushed) {
+      return;
+    }
+    super.flush();
+    clip.flushed = true;
+    const tail = this.resampler.flush();
+    clip.finishTask = this.spawn(() => this.finishClip(clip, tail));
+  }
+
+  override clearBuffer(): void {
+    if (this.closedSegmentActive || (this.activeClip === null && this.pendingPlayoutSegments > 0)) {
+      super.flush();
+      this.closedSegmentActive = false;
+      this.finishClosedSegments();
+      return;
+    }
+
+    const clip = this.activeClip;
+    if (clip !== null && !clip.flushed) {
+      super.flush();
+      clip.flushed = true;
+    }
+
+    this.resampler.reset();
+
+    if (clip !== null && !clip.finished) {
+      const played = this.estimatedPlayedS(clip);
+      clip.clip.cancel('Audio clip interrupted');
+      this.completeClip(clip, played, true);
+    }
+
+    if (!this.closed) {
+      this.spawn(() => this.sendInterrupt());
+    }
+  }
+
+  async aclose(): Promise<void> {
+    this.closed = true;
+    const clip = this.activeClip;
+    if (clip !== null && !clip.finished) {
+      if (!clip.flushed) {
+        super.flush();
+        clip.flushed = true;
+      }
+      const played = this.estimatedPlayedS(clip);
+      clip.clip.cancel('Audio output closed');
+      this.completeClip(clip, played, true);
+    }
+    this.resampler.reset();
+    await Promise.allSettled(Array.from(this.bgTasks));
+    this.bgTasks.clear();
+  }
+
+  private spawn(fn: () => Promise<void>): Promise<void> {
+    const task = fn().finally(() => {
+      this.bgTasks.delete(task);
+    });
+    this.bgTasks.add(task);
+    return task;
+  }
+
+  private async sendChunked(clip: ActiveClip, pcm: Uint8Array): Promise<void> {
+    for (let offset = 0; offset < pcm.byteLength; offset += this.chunkBytes) {
+      const chunk = pcm.subarray(offset, Math.min(offset + this.chunkBytes, pcm.byteLength));
+      await this.controller.sendAudioBytes(chunk);
+      clip.bytesSent += chunk.byteLength;
+    }
+  }
+
+  private async finishClip(clip: ActiveClip, tail: Uint8Array): Promise<void> {
+    try {
+      if (tail.byteLength > 0 && !clip.finished) {
+        await this.controller.sendAudioBytes(tail);
+        clip.bytesSent += tail.byteLength;
+      }
+      if (!clip.finished) {
+        await this.controller.closeAudioClip(clip.clipId);
+      }
+      if (!clip.finished) {
+        await awaitWithTimeout(clip.clip.donePromise, this.clipDoneTimeoutMs);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log().debug(
+        { clipId: clip.clipId, error: redactSensitiveText(message) },
+        'ICOSIA audio clip completion notice',
+      );
+      this.completeClip(clip, this.estimatedPlayedS(clip), true);
+      return;
+    }
+    this.completeClip(clip, this.clipDurationS(clip.bytesSent), false);
+  }
+
+  private async sendInterrupt(): Promise<void> {
+    try {
+      await this.controller.sendCommand(
+        {
+          event: 'intervene.interrupt',
+          mode: 'hard',
+          fade_ms: this.interruptFadeMs,
+        },
+        { waitFor: 'accepted' },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log().debug({ error: redactSensitiveText(message) }, 'ICOSIA interrupt command error');
+    }
+  }
+
+  private clipDurationS(byteCount: number): number {
+    return byteCount / (ICOSIA_SAMPLE_RATE * ICOSIA_SAMPLE_WIDTH_BYTES);
+  }
+
+  private estimatedPlayedS(clip: ActiveClip): number {
+    const submitted = this.clipDurationS(clip.bytesSent);
+    const elapsed = Math.max(0, (Date.now() - clip.startedAtMs) / 1000);
+    return Math.min(submitted, elapsed);
+  }
+
+  private completeClip(clip: ActiveClip, playbackPosition: number, interrupted: boolean): void {
+    if (clip.finished) {
+      return;
+    }
+    clip.finished = true;
+    if (this.activeClip === clip) {
+      this.activeClip = null;
+    }
+    this.onPlaybackFinished({ playbackPosition, interrupted });
+  }
+
+  private finishClosedSegments(): void {
+    while (this.pendingPlayoutSegments > 0) {
+      this.onPlaybackFinished({ playbackPosition: 0, interrupted: true });
+    }
+  }
+}
+
+/** Options for configuring an {@link AvatarSession}. @public */
+export interface AvatarSessionOptions {
+  /** ICOSIA avatar ID (`av_...`). If omitted, selects the first `ready` avatar on the account. */
+  avatarId?: string;
+  /** ICOSIA API key. Falls back to `ICOSIA_API_KEY`. */
+  apiKey?: string;
+  /** Base URL for the ICOSIA REST API. Falls back to `ICOSIA_BASE_URL` or `https://api.icosia.ai`. */
+  baseUrl?: string;
+  /** Output video quality. Defaults to `'720p'`. */
+  quality?: SessionQuality;
+  /** Session rendering profile. Defaults to `'interactive_stream'`. */
+  profile?: SessionProfile;
+  /** Idle behavior when not speaking. Defaults to `'silent_listen'`. */
+  idleMode?: IdleMode;
+  /** Optional output video aspect ratio. */
+  aspectRatio?: AspectRatio;
+  /** Optional scene prompt describing the background or setting. */
+  scenePrompt?: string;
+  /** LiveKit participant identity for the avatar. Defaults to `'ico-avatar'`. */
+  avatarParticipantIdentity?: string;
+  /** LiveKit participant display name for the avatar. Defaults to `'ICOSIA Avatar'`. */
+  avatarParticipantName?: string;
+  /** Whether to enable the LiveKit data channel on the avatar output. Defaults to `true`. */
+  dataChannel?: boolean;
+  /** Interval in milliseconds for REST session keepalive calls. Set to `0` to disable. Defaults to `20000`. */
+  keepaliveIntervalMs?: number;
+  /** Optional server-side idle timeout in seconds. */
+  idleTimeoutS?: number;
+  /** Optional maximum session duration in seconds. */
+  maxDurationS?: number;
+  /** Custom `fetch` implementation for the API client (primarily for testing). */
+  fetch?: typeof globalThis.fetch;
+}
+
+/** Optional LiveKit credentials for {@link AvatarSession.start}. @public */
+export interface StartOptions {
+  livekitUrl?: string;
+  livekitApiKey?: string;
+  livekitApiSecret?: string;
+}
+
+/** Options for {@link AvatarSession.perform}. @public */
+export interface PerformOptions {
+  presets?: string[];
+  text?: string;
+  item?: string;
+  holdWindows?: number;
+  endKeyframe?: string;
+  when?: string;
+  camera?: CameraMode;
+}
+
+/** Options for {@link AvatarSession.showcaseProduct}. @public */
+export interface ShowcaseProductOptions {
+  text?: string;
+  holdWindows?: number;
+}
+
+/** Options for {@link AvatarSession.setState}. @public */
+export interface SetStateOptions {
+  intensity?: Intensity;
+  camera?: CameraMode;
+}
+
+/** Options for {@link AvatarSession.setPose}. @public */
+export interface SetPoseOptions {
+  keyframe?: string;
+  item?: string;
+  camera?: CameraMode;
+}
+
+/** Options for {@link AvatarSession.interrupt}. @public */
+export interface InterruptOptions {
+  mode?: InterruptMode;
+  fadeMs?: number;
+}
+
+/**
+ * Native LiveKit Agents avatar session backed by ICOSIA ICO-1 BYO LiveKit output.
+ * @public
+ */
+export class AvatarSession extends voice.AvatarSession {
+  private readonly avatarId?: string;
+  private readonly quality: SessionQuality;
+  private readonly profile: SessionProfile;
+  private readonly idleMode: IdleMode;
+  private readonly aspectRatio?: AspectRatio;
+  private readonly scenePrompt?: string;
+  private readonly avatarParticipantIdentity: string;
+  private readonly avatarParticipantName: string;
+  private readonly dataChannel: boolean;
+  private readonly keepaliveIntervalMs: number;
+  private readonly idleTimeoutS?: number;
+  private readonly maxDurationS?: number;
+
+  private readonly client: IcosiaAPIClient;
+  private sessionIdValue: string | null = null;
+  private controller: IcosiaRealtimeController | null = null;
+  private audioOutputValue: IcosiaAudioOutput | null = null;
+  private previousAudioOutput: voice.AudioOutput | null = null;
+  private agentSessionRef: voice.AgentSession | null = null;
+  private closeHandler: (() => void) | null = null;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private readyInfoValue: SessionReadyInfo | null = null;
+  private startAbortController: AbortController | null = null;
+  private closePromise: Promise<void> | null = null;
+  private closeRequested = false;
+  private closed = false;
+
+  constructor(options: AvatarSessionOptions = {}) {
+    super();
+    this.avatarId = options.avatarId;
+    this.quality = options.quality ?? '720p';
+    this.profile = options.profile ?? 'interactive_stream';
+    this.idleMode = options.idleMode ?? 'silent_listen';
+    this.aspectRatio = options.aspectRatio;
+    this.scenePrompt = options.scenePrompt;
+    this.avatarParticipantIdentity = options.avatarParticipantIdentity ?? DEFAULT_AVATAR_IDENTITY;
+    this.avatarParticipantName = options.avatarParticipantName ?? DEFAULT_AVATAR_NAME;
+    this.dataChannel = options.dataChannel ?? true;
+    this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? 20_000;
+    this.idleTimeoutS = options.idleTimeoutS;
+    this.maxDurationS = options.maxDurationS;
+
+    this.client = new IcosiaAPIClient({
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+      fetch: options.fetch,
+    });
+  }
+
+  override get avatarIdentity(): string {
+    return this.avatarParticipantIdentity;
+  }
+
+  override get provider(): string {
+    return 'icosia';
+  }
+
+  /** ICOSIA session ID once provisioned, otherwise `null`. */
+  get sessionId(): string | null {
+    return this.sessionIdValue;
+  }
+
+  /** Metadata emitted by `session.ready` once started, otherwise `null`. */
+  get readyInfo(): SessionReadyInfo | null {
+    return this.readyInfoValue;
+  }
+
+  /** Attached {@link IcosiaAudioOutput} sink once started, otherwise `null`. */
+  get audioOutput(): IcosiaAudioOutput | null {
+    return this.audioOutputValue;
+  }
+
+  /**
+   * Starts the ICOSIA avatar, connects it directly to the LiveKit room via BYO
+   * LiveKit output, and binds the agent session's audio output.
+   */
+  override async start(
+    agentSession: voice.AgentSession,
+    room: Room,
+    options: StartOptions = {},
+  ): Promise<SessionReadyInfo> {
+    if (this.closeRequested || this.closed) {
+      throw new IcosiaError('AvatarSession is already closed');
+    }
+
+    const lkUrl = (options.livekitUrl ?? process.env.LIVEKIT_URL ?? '').trim();
+    const lkKey = (options.livekitApiKey ?? process.env.LIVEKIT_API_KEY ?? '').trim();
+    const lkSecret = (options.livekitApiSecret ?? process.env.LIVEKIT_API_SECRET ?? '').trim();
+    const jobCtx = getJobContext(false);
+
+    if (!lkUrl || (!jobCtx && (!lkKey || !lkSecret))) {
+      throw new IcosiaError(
+        'LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET are required to publish ' +
+          'the ICOSIA avatar directly into your LiveKit room.',
+      );
+    }
+
+    const roomName = room.name || jobCtx?.job.room?.name || '';
+    if (!roomName) {
+      throw new IcosiaError(
+        'Room name is required; connect the room before starting AvatarSession.',
+      );
+    }
+
+    const lkToken = await this.buildLivekitPublisherToken({
+      roomName,
+      livekitApiKey: lkKey || undefined,
+      livekitApiSecret: lkSecret || undefined,
+    });
+
+    this.agentSessionRef = agentSession;
+    const onClose = () => {
+      this.closeRequested = true;
+      this.startAbortController?.abort();
+      if (!this.closed && this.closePromise === null) {
+        void this.aclose().catch(() => undefined);
+      }
+    };
+    this.closeHandler = onClose;
+    agentSession.on(voice.AgentSessionEventTypes.Close, onClose);
+
+    const abortController = new AbortController();
+    this.startAbortController = abortController;
+
+    try {
+      await super.start(agentSession, room);
+
+      let resolvedAvatarId = this.avatarId;
+      if (!resolvedAvatarId) {
+        const avatars = await this.client.listAvatars(abortController.signal);
+        const readyAvatar = avatars.find((a) => a.status === 'ready' && typeof a.id === 'string');
+        if (!readyAvatar?.id) {
+          throw new IcosiaError('No ready avatars found on this ICOSIA account.');
+        }
+        resolvedAvatarId = readyAvatar.id;
+      }
+
+      const created = await this.client.createSession(
+        {
+          quality: this.quality,
+          waitS: 2,
+          idleTimeoutS: this.idleTimeoutS,
+          maxDurationS: this.maxDurationS,
+        },
+        abortController.signal,
+      );
+      this.sessionIdValue = created.id;
+
+      if (this.closeRequested || this.closed) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
+
+      if (created.state === 'queued') {
+        await this.client.waitForSessionSlot(created.id, {
+          signal: abortController.signal,
+        });
+      }
+
+      if (this.closeRequested || this.closed) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
+
+      const controller = new IcosiaRealtimeController(this.client, created.id);
+      this.controller = controller;
+      const ready = await controller.startAvatar({
+        avatarId: resolvedAvatarId,
+        profile: this.profile,
+        idleMode: this.idleMode,
+        aspectRatio: this.aspectRatio,
+        scenePrompt: this.scenePrompt,
+        outputs: [
+          {
+            type: 'livekit',
+            id: 'lk-room',
+            url: lkUrl,
+            token: lkToken,
+            identity: this.avatarParticipantIdentity,
+            data_channel: this.dataChannel,
+          },
+        ],
+      });
+
+      if (this.closeRequested || this.closed) {
+        throw new IcosiaError('AvatarSession closed while starting');
+      }
+
+      this.readyInfoValue = ready;
+      this.audioOutputValue = new IcosiaAudioOutput(controller);
+      this.previousAudioOutput = agentSession.output.audio;
+      agentSession.output.audio = this.audioOutputValue;
+
+      if (this.keepaliveIntervalMs > 0) {
+        this.keepaliveTimer = setInterval(() => {
+          const sid = this.sessionIdValue;
+          if (!sid || this.closed) return;
+          void this.client.keepaliveSession(sid).catch((err) => {
+            const message = err instanceof Error ? err.message : String(err);
+            log().warn(
+              { sessionId: sid, error: redactSensitiveText(message) },
+              'ICOSIA keepalive failed',
+            );
+          });
+        }, this.keepaliveIntervalMs);
+        this.keepaliveTimer.unref?.();
+      }
+
+      return ready;
+    } catch (err) {
+      await this.aclose().catch(() => undefined);
+      throw err;
+    } finally {
+      this.startAbortController = null;
+    }
+  }
+
+  /** Triggers a gesture preset, natural-language action, or product showcase. */
+  async perform(options: PerformOptions = {}): Promise<CommandReceipt> {
+    const ctrl = this.requireController();
+    const ev: Record<string, unknown> = { event: 'intervene.perform' };
+    if (options.presets && options.presets.length > 0) {
+      ev.presets = options.presets;
+    }
+    if (options.text) {
+      ev.text = options.text;
+    }
+    if (options.item) {
+      ev.item = options.item;
+    }
+    if (options.holdWindows !== undefined) {
+      ev.hold_windows = options.holdWindows;
+    }
+    if (options.endKeyframe) {
+      ev.pin = { end: { keyframe: options.endKeyframe } };
+    }
+    if (options.when) {
+      ev.when = options.when;
+    }
+    if (options.camera) {
+      ev.camera = options.camera;
+    }
+    return ctrl.sendCommand(ev, { waitFor: 'accepted' });
+  }
+
+  /** Has the avatar hold up and showcase a registered product (`pr_...`). */
+  async showcaseProduct(
+    item: string,
+    options: ShowcaseProductOptions = {},
+  ): Promise<CommandReceipt> {
+    return this.perform({
+      item,
+      text: options.text,
+      holdWindows: options.holdWindows ?? 2,
+    });
+  }
+
+  /** Updates the avatar's conversational listening or reaction state. */
+  async setState(
+    state: ConversationalState,
+    options: SetStateOptions = {},
+  ): Promise<CommandReceipt> {
+    const ctrl = this.requireController();
+    const ev: Record<string, unknown> = { event: 'intervene.state', state };
+    if (options.intensity) {
+      ev.intensity = options.intensity;
+    }
+    if (options.camera) {
+      ev.camera = options.camera;
+    }
+    return ctrl.sendCommand(ev, { waitFor: 'accepted' });
+  }
+
+  /** Changes the idle anchor pose (`kf_...`) or held item (`pr_...`). */
+  async setPose(options: SetPoseOptions = {}): Promise<CommandReceipt> {
+    const ctrl = this.requireController();
+    const state: Record<string, unknown> = {};
+    if (options.keyframe) {
+      state.keyframe = options.keyframe;
+    }
+    if (options.item) {
+      state.item = options.item;
+    }
+    const ev: Record<string, unknown> = { event: 'anchor.set', state };
+    if (options.camera) {
+      ev.camera = options.camera;
+    }
+    return ctrl.sendCommand(ev, { waitFor: 'accepted' });
+  }
+
+  /** Resets the avatar back to its default idle anchor. */
+  async resetAnchor(): Promise<CommandReceipt> {
+    const ctrl = this.requireController();
+    return ctrl.sendCommand({ event: 'anchor.reset' }, { waitFor: 'accepted' });
+  }
+
+  /** Interrupts active avatar speech immediately. */
+  async interrupt(options: InterruptOptions = {}): Promise<CommandReceipt> {
+    const ctrl = this.requireController();
+    return ctrl.sendCommand(
+      {
+        event: 'intervene.interrupt',
+        mode: options.mode ?? 'hard',
+        fade_ms: options.fadeMs ?? 120,
+      },
+      { waitFor: 'accepted' },
+    );
+  }
+
+  /** Closes the control WebSocket, restores audio output, and ends the ICOSIA session. */
+  override async aclose(): Promise<void> {
+    this.closeRequested = true;
+    this.startAbortController?.abort();
+    if (this.closePromise !== null) {
+      return this.closePromise;
+    }
+    this.closePromise = this.closeImpl();
+    return this.closePromise;
+  }
+
+  private async closeImpl(): Promise<void> {
+    this.closed = true;
+
+    if (this.closeHandler !== null && this.agentSessionRef !== null) {
+      try {
+        this.agentSessionRef.off(voice.AgentSessionEventTypes.Close, this.closeHandler);
+      } catch {
+        // Ignore listener detachment errors.
+      }
+      this.closeHandler = null;
+    }
+
+    if (this.keepaliveTimer !== null) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+
+    this.restoreAudioOutput();
+    this.agentSessionRef = null;
+
+    if (this.audioOutputValue !== null) {
+      const audio = this.audioOutputValue;
+      this.audioOutputValue = null;
+      await audio.aclose().catch(() => undefined);
+    }
+
+    if (this.controller !== null) {
+      const ctrl = this.controller;
+      this.controller = null;
+      await ctrl.aclose().catch(() => undefined);
+    }
+
+    if (this.sessionIdValue !== null) {
+      const sid = this.sessionIdValue;
+      this.sessionIdValue = null;
+      await this.client.endSession(sid).catch(() => undefined);
+    }
+
+    await this.client.aclose().catch(() => undefined);
+    await super.aclose().catch(() => undefined);
+  }
+
+  private restoreAudioOutput(): void {
+    const output = this.agentSessionRef?.output;
+    const audio = this.audioOutputValue;
+    const prev = this.previousAudioOutput;
+    this.previousAudioOutput = null;
+    if (output && audio && output.audio === audio) {
+      output.audio = prev;
+    }
+  }
+
+  private requireController(): IcosiaRealtimeController {
+    if (this.controller === null) {
+      throw new IcosiaError('AvatarSession is not started. Call await avatar.start(...) first.');
+    }
+    return this.controller;
+  }
+
+  private async buildLivekitPublisherToken(params: {
+    roomName: string;
+    livekitApiKey?: string;
+    livekitApiSecret?: string;
+  }): Promise<string> {
+    const jobCtx = getJobContext(false);
+    if (jobCtx) {
+      return jobCtx.createParticipantToken({
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: {
+          roomJoin: true,
+          room: params.roomName,
+          canPublish: true,
+          canPublishData: true,
+          canSubscribe: false,
+        },
+        apiKey: params.livekitApiKey,
+        apiSecret: params.livekitApiSecret,
+      });
+    }
+
+    const token = new AccessToken(params.livekitApiKey, params.livekitApiSecret, {
+      identity: this.avatarParticipantIdentity,
+      name: this.avatarParticipantName,
+    });
+    token.addGrant({
+      roomJoin: true,
+      room: params.roomName,
+      canPublish: true,
+      canPublishData: true,
+      canSubscribe: false,
+    } as VideoGrant);
+    return token.toJwt();
+  }
+}
+
+function awaitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new IcosiaError(`Timed out waiting for clip completion after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
+}
