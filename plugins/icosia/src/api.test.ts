@@ -175,6 +175,39 @@ describe('IcosiaAPIClient', () => {
     expect(info.state).toBe('ready');
   });
 
+  it('enforces queue deadline across slow polls and rejects late ready responses with queue_timeout', async () => {
+    const mockFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve(jsonResponse({ id: 'ses_slow', state: 'ready', quality: '720p' }));
+        }, 200);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+
+    const client = new IcosiaAPIClient({
+      apiKey: 'ico_test_12345678',
+      timeoutMs: 5_000,
+      fetch: mockFetch,
+    });
+
+    const started = Date.now();
+    const err = await client
+      .waitForSessionSlot('ses_slow', { timeoutMs: 40, pollIntervalMs: 10 })
+      .catch((e: unknown) => e);
+    const elapsed = Date.now() - started;
+
+    expect(err).toBeInstanceOf(IcosiaAPIError);
+    expect(err).toMatchObject({ status: 504, code: 'queue_timeout' });
+    expect(elapsed).toBeLessThan(180);
+  });
+
   it('redacts Bearer tokens and API keys from error messages', async () => {
     const secret = 'ico_live_should_never_leak_987654';
     expect(redactSensitiveText(`Authorization: Bearer ${secret}`)).toBe(

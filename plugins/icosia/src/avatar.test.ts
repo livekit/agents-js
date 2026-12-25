@@ -9,7 +9,13 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
-import { AvatarSession, IcosiaError } from './index.js';
+import {
+  AvatarSession,
+  IcosiaAPIClient,
+  IcosiaAudioOutput,
+  IcosiaError,
+  IcosiaRealtimeController,
+} from './index.js';
 
 interface MockIcosiaServer {
   baseUrl: string;
@@ -24,6 +30,7 @@ async function startMockIcosiaServer(
   options: {
     initialState?: 'ready' | 'queued';
     failWsStart?: boolean;
+    createSessionDelayMs?: number;
   } = {},
 ): Promise<MockIcosiaServer> {
   const deletedSessions: string[] = [];
@@ -50,11 +57,17 @@ async function startMockIcosiaServer(
     }
 
     if (req.method === 'POST' && url === '/v1/sessions') {
-      sendJson(200, {
-        id: 'ses_live_1',
-        state: options.initialState ?? 'ready',
-        quality: '720p',
-      });
+      const respond = () =>
+        sendJson(200, {
+          id: 'ses_live_1',
+          state: options.initialState ?? 'ready',
+          quality: '720p',
+        });
+      if (options.createSessionDelayMs) {
+        setTimeout(respond, options.createSessionDelayMs);
+      } else {
+        respond();
+      }
       return;
     }
 
@@ -154,7 +167,44 @@ async function startMockIcosiaServer(
 }
 
 class StubAudioOutput extends voice.AudioOutput {
+  capturedFrames = 0;
+  flushedCount = 0;
+
+  override async captureFrame(frame: AudioFrame): Promise<void> {
+    await super.captureFrame(frame);
+    this.capturedFrames++;
+    if (this.capturedFrames === 1) {
+      this.onPlaybackStarted(Date.now());
+    }
+  }
+
+  override flush(): void {
+    super.flush();
+    this.flushedCount++;
+    this.onPlaybackFinished({ playbackPosition: 0.02, interrupted: false });
+  }
+
   clearBuffer(): void {}
+}
+
+class WrapperAudioOutput extends voice.AudioOutput {
+  constructor(nextInChain: voice.AudioOutput) {
+    super(nextInChain.sampleRate, nextInChain, { pause: true });
+  }
+
+  override async captureFrame(frame: AudioFrame): Promise<void> {
+    await super.captureFrame(frame);
+    await this.nextInChain!.captureFrame(frame);
+  }
+
+  override flush(): void {
+    super.flush();
+    this.nextInChain!.flush();
+  }
+
+  override clearBuffer(): void {
+    this.nextInChain!.clearBuffer();
+  }
 }
 
 function createFakeAgentSession(initialAudio: voice.AudioOutput | null = null) {
@@ -227,6 +277,13 @@ describe('AvatarSession', () => {
     expect(outputs[0]?.identity).toBe('ico-avatar');
     expect(typeof outputs[0]?.token).toBe('string');
 
+    // Verify standalone LiveKit token sets participant kind to 'agent'
+    const tokenParts = String(outputs[0]?.token).split('.');
+    const jwtPayload = JSON.parse(Buffer.from(tokenParts[1]!, 'base64url').toString('utf8')) as {
+      kind?: string;
+    };
+    expect(jwtPayload.kind).toBe('agent');
+
     // Stream an audio segment through IcosiaAudioOutput
     const frame = new AudioFrame(new Int16Array(480).fill(100), 24_000, 1, 480);
     await avatar.audioOutput!.captureFrame(frame);
@@ -292,5 +349,129 @@ describe('AvatarSession', () => {
     expect(srv.deletedSessions).toEqual(['ses_live_1']);
     expect(agentSession.output.audio).toBe(previousAudio);
     expect(avatar.sessionId).toBeNull();
+  });
+
+  it('delegates audio back to previous sink when wrapped (e.g. by RoomIO) after teardown', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('wrapped-room');
+
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_wrapped_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    // Simulate RoomIO wrapping avatar.audioOutput with SyncedAudioOutput / RecorderIO
+    const wrapper = new WrapperAudioOutput(agentSession.output.audio!);
+    agentSession.output.audio = wrapper;
+
+    await avatar.aclose();
+
+    // Wrapper remains installed, and subsequent replies delegate cleanly to previousAudio
+    expect(agentSession.output.audio).toBe(wrapper);
+    const frame = new AudioFrame(new Int16Array(480).fill(50), 24_000, 1, 480);
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const playout = await wrapper.waitForPlayout();
+    expect(playout.interrupted).toBe(false);
+    expect(previousAudio.capturedFrames).toBe(1);
+    expect(previousAudio.flushedCount).toBe(1);
+  });
+
+  it('does not overwrite an independently replaced audio sink on teardown', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const appCustomAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('custom-sink-room');
+
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_custom_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    agentSession.output.audio = appCustomAudio;
+    await avatar.aclose();
+    expect(agentSession.output.audio).toBe(appCustomAudio);
+  });
+
+  it('reaps a newly allocated session if aclose() interrupts createSession()', async () => {
+    const srv = await startMockIcosiaServer({ createSessionDelayMs: 60 });
+    servers.push(srv);
+
+    const agentSession = createFakeAgentSession(null);
+    const room = createFakeRoom('reap-room');
+
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_reap_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    const startPromise = avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    await avatar.aclose();
+    await expect(startPromise).rejects.toThrow(IcosiaError);
+    expect(srv.deletedSessions).toEqual(['ses_live_1']);
+  });
+
+  it('does not leave playout blocked when openAudioClip fails before a subsequent reply', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const client = new IcosiaAPIClient({
+      apiKey: 'ico_test_clip_fail_key',
+      baseUrl: srv.baseUrl,
+    });
+    const ctrl = new IcosiaRealtimeController(client, 'ses_live_1', {
+      heartbeatIntervalMs: 0,
+      maxReconnectAttempts: 0,
+    });
+    const output = new IcosiaAudioOutput(ctrl);
+    const frame = new AudioFrame(new Int16Array(480).fill(10), 24_000, 1, 480);
+
+    // Controller is not connected yet -> openAudioClip rejects
+    await expect(output.captureFrame(frame)).rejects.toThrow(IcosiaError);
+    output.flush();
+    expect(output.pendingPlayoutSegments).toBe(0);
+    await output.waitForPlayout();
+
+    // Connect controller -> subsequent reply succeeds and settles cleanly
+    await ctrl.startAvatar({ avatarId: 'av_ready_1' });
+    await output.captureFrame(frame);
+    output.flush();
+    const playout = await output.waitForPlayout();
+    expect(playout.interrupted).toBe(false);
+    expect(output.pendingPlayoutSegments).toBe(0);
+
+    await output.aclose();
+    await ctrl.aclose();
   });
 });

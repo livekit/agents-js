@@ -4,6 +4,7 @@
 import type { IncomingMessage } from 'node:http';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { IcosiaAPIClient } from './api.js';
@@ -225,6 +226,47 @@ describe('IcosiaRealtimeController', () => {
       expect(err).toBeInstanceOf(IcosiaError);
       expect((err as Error).message).toContain('HTTP 401');
       expect((err as Error).message).not.toContain(secret);
+    }
+  });
+
+  it('enforces handshake timeout and cancels stalled upgrades on aclose()', async () => {
+    const stalledServer = createServer();
+    const openSockets = new Set<Duplex>();
+    stalledServer.on('upgrade', (_req, socket) => {
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
+      // Intentionally never respond to simulate a stalled WS upgrade.
+    });
+    await new Promise<void>((resolve) => stalledServer.listen(0, '127.0.0.1', resolve));
+    const { port } = stalledServer.address() as AddressInfo;
+
+    try {
+      const client = new IcosiaAPIClient({
+        apiKey: 'ico_test_stalled_key',
+        baseUrl: `http://127.0.0.1:${port}`,
+      });
+
+      // 1. Handshake timeout bounds connect()
+      const ctrlTimeout = new IcosiaRealtimeController(client, 'ses_timeout', {
+        heartbeatIntervalMs: 0,
+        maxReconnectAttempts: 0,
+      });
+      await expect(ctrlTimeout.connect({ timeoutMs: 60 })).rejects.toThrow(/timed out/i);
+      expect(ctrlTimeout.isConnected).toBe(false);
+
+      // 2. aclose() cancels an in-flight stalled upgrade immediately
+      const ctrlCancel = new IcosiaRealtimeController(client, 'ses_cancel', {
+        heartbeatIntervalMs: 0,
+        maxReconnectAttempts: 0,
+      });
+      const connectPromise = ctrlCancel.connect({ timeoutMs: 10_000 });
+      await new Promise((r) => setTimeout(r, 20));
+      await ctrlCancel.aclose();
+      await expect(connectPromise).rejects.toThrow(IcosiaError);
+      expect(ctrlCancel.isConnected).toBe(false);
+    } finally {
+      for (const s of openSockets) s.destroy();
+      await new Promise<void>((resolve) => stalledServer.close(() => resolve()));
     }
   });
 });

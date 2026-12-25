@@ -141,19 +141,63 @@ export class IcosiaAPIClient {
     const pollIntervalMs = options.pollIntervalMs ?? 1_000;
     const deadline = Date.now() + timeoutMs;
 
-    while (true) {
-      const info = await this.getSession(sessionId, options.signal);
-      if (info.state !== 'queued') {
-        return info;
+    const makeTimeoutError = () =>
+      new IcosiaAPIError({
+        status: 504,
+        code: 'queue_timeout',
+        message: `Session ${sessionId} remained queued after ${(timeoutMs / 1000).toFixed(1)}s`,
+      });
+
+    const deadlineController = new AbortController();
+    const deadlineTimer = setTimeout(() => deadlineController.abort(), Math.max(0, timeoutMs));
+    deadlineTimer.unref?.();
+
+    const combinedSignal = options.signal
+      ? AbortSignal.any([options.signal, deadlineController.signal])
+      : deadlineController.signal;
+
+    try {
+      while (true) {
+        if (options.signal?.aborted) {
+          throw new IcosiaError('ICOSIA operation aborted');
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0 || deadlineController.signal.aborted) {
+          throw makeTimeoutError();
+        }
+
+        let info: SessionInfo;
+        try {
+          info = await this.getSession(sessionId, combinedSignal);
+        } catch (err) {
+          if (deadlineController.signal.aborted && !options.signal?.aborted) {
+            throw makeTimeoutError();
+          }
+          throw err;
+        }
+
+        if (Date.now() >= deadline || deadlineController.signal.aborted) {
+          throw makeTimeoutError();
+        }
+        if (info.state !== 'queued') {
+          return info;
+        }
+
+        const sleepMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+        if (sleepMs <= 0) {
+          throw makeTimeoutError();
+        }
+        try {
+          await sleep(sleepMs, combinedSignal);
+        } catch (err) {
+          if (deadlineController.signal.aborted && !options.signal?.aborted) {
+            throw makeTimeoutError();
+          }
+          throw err;
+        }
       }
-      if (Date.now() >= deadline) {
-        throw new IcosiaAPIError({
-          status: 504,
-          code: 'queue_timeout',
-          message: `Session ${sessionId} remained queued after ${(timeoutMs / 1000).toFixed(1)}s`,
-        });
-      }
-      await sleep(pollIntervalMs, options.signal);
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   }
 

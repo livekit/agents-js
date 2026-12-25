@@ -22,6 +22,7 @@ import {
   type IdleMode,
   type Intensity,
   type InterruptMode,
+  type SessionInfo,
   type SessionProfile,
   type SessionQuality,
   type SessionReadyInfo,
@@ -61,6 +62,12 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private activeClip: ActiveClip | null = null;
   private closed = false;
   private closedSegmentActive = false;
+  private fallbackOutput: voice.AudioOutput | null = null;
+  private fallbackListeners: {
+    started: (ev: voice.PlaybackStartedEvent) => void;
+    finished: (ev: voice.PlaybackFinishedEvent) => void;
+    progressed: (ev: voice.PlaybackProgressedEvent) => void;
+  } | null = null;
   private readonly bgTasks = new Set<Promise<void>>();
 
   constructor(controller: IcosiaRealtimeController, options: IcosiaAudioOutputOptions = {}) {
@@ -73,8 +80,76 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.resampler = new Pcm24kMonoResampler(ICOSIA_SAMPLE_RATE);
   }
 
+  /**
+   * Delegates subsequent audio output to a fallback sink after avatar teardown
+   * when this output remains wrapped inside an upstream chain (e.g. RoomIO's
+   * transcription synchronizer or recorder wrapper).
+   * @internal
+   */
+  _attachFallbackOutput(fallback: voice.AudioOutput): void {
+    if (this.fallbackOutput === fallback) {
+      return;
+    }
+    this.detachFallbackOutput();
+    this.fallbackOutput = fallback;
+    const started = (ev: voice.PlaybackStartedEvent) => this.onPlaybackStarted(ev.createdAt);
+    const finished = (ev: voice.PlaybackFinishedEvent) => this.onPlaybackFinished(ev);
+    const progressed = (ev: voice.PlaybackProgressedEvent) => this.onPlaybackProgressed(ev);
+    this.fallbackListeners = { started, finished, progressed };
+    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
+    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, finished);
+    fallback.on(voice.AudioOutput.EVENT_PLAYBACK_PROGRESSED, progressed);
+    fallback.onAttached();
+  }
+
+  private detachFallbackOutput(): void {
+    if (this.fallbackOutput !== null && this.fallbackListeners !== null) {
+      this.fallbackOutput.off(
+        voice.AudioOutput.EVENT_PLAYBACK_STARTED,
+        this.fallbackListeners.started,
+      );
+      this.fallbackOutput.off(
+        voice.AudioOutput.EVENT_PLAYBACK_FINISHED,
+        this.fallbackListeners.finished,
+      );
+      this.fallbackOutput.off(
+        voice.AudioOutput.EVENT_PLAYBACK_PROGRESSED,
+        this.fallbackListeners.progressed,
+      );
+      this.fallbackOutput.onDetached();
+    }
+    this.fallbackListeners = null;
+    this.fallbackOutput = null;
+  }
+
+  override onDetached(): void {
+    this.detachFallbackOutput();
+    super.onDetached();
+  }
+
+  override pause(): void {
+    if (this.closed && this.fallbackOutput !== null) {
+      this.fallbackOutput.pause();
+      return;
+    }
+    super.pause();
+  }
+
+  override resume(): void {
+    if (this.closed && this.fallbackOutput !== null) {
+      this.fallbackOutput.resume();
+      return;
+    }
+    super.resume();
+  }
+
   override async captureFrame(frame: AudioFrame): Promise<void> {
     if (this.closed) {
+      if (this.fallbackOutput !== null) {
+        await super.captureFrame(frame);
+        await this.fallbackOutput.captureFrame(frame);
+        return;
+      }
       await super.captureFrame(frame);
       this.closedSegmentActive = true;
       return;
@@ -89,14 +164,13 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       await this.activeClip.finishTask;
     }
 
-    await super.captureFrame(frame);
-
     if (this.activeClip === null) {
       this.resampler.reset();
       const clip = await this.controller.openAudioClip({
         when: 'now',
         waitForDone: true,
       });
+      await super.captureFrame(frame);
       const nowMs = Date.now();
       this.activeClip = {
         clipId: clip.clipId,
@@ -107,6 +181,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         finished: false,
       };
       this.onPlaybackStarted(nowMs);
+    } else {
+      await super.captureFrame(frame);
     }
 
     const pcm = this.resampler.push(frame);
@@ -116,6 +192,12 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override flush(): void {
+    if (this.closed && this.fallbackOutput !== null) {
+      super.flush();
+      this.fallbackOutput.flush();
+      return;
+    }
+
     if (this.closedSegmentActive || (this.closed && this.pendingPlayoutSegments > 0)) {
       super.flush();
       this.closedSegmentActive = false;
@@ -134,6 +216,12 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override clearBuffer(): void {
+    if (this.closed && this.fallbackOutput !== null) {
+      super.flush();
+      this.fallbackOutput.clearBuffer();
+      return;
+    }
+
     if (this.closedSegmentActive || (this.activeClip === null && this.pendingPlayoutSegments > 0)) {
       super.flush();
       this.closedSegmentActive = false;
@@ -366,6 +454,7 @@ export class AvatarSession extends voice.AvatarSession {
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private readyInfoValue: SessionReadyInfo | null = null;
   private startAbortController: AbortController | null = null;
+  private pendingCreatePromise: Promise<SessionInfo | null> | null = null;
   private closePromise: Promise<void> | null = null;
   private closeRequested = false;
   private closed = false;
@@ -480,15 +569,21 @@ export class AvatarSession extends voice.AvatarSession {
         resolvedAvatarId = readyAvatar.id;
       }
 
-      const created = await this.client.createSession(
-        {
-          quality: this.quality,
-          waitS: 2,
-          idleTimeoutS: this.idleTimeoutS,
-          maxDurationS: this.maxDurationS,
-        },
-        abortController.signal,
-      );
+      // Do not abort the in-flight createSession HTTP request on teardown so that if
+      // ICOSIA allocates a session, closeImpl() can capture its ID and DELETE it.
+      const createPromise = this.client.createSession({
+        quality: this.quality,
+        waitS: 2,
+        idleTimeoutS: this.idleTimeoutS,
+        maxDurationS: this.maxDurationS,
+      });
+      const trackedCreate = createPromise.catch(() => null);
+      this.pendingCreatePromise = trackedCreate;
+
+      const created = await raceWithAbort(createPromise, abortController.signal);
+      if (this.pendingCreatePromise === trackedCreate) {
+        this.pendingCreatePromise = null;
+      }
       this.sessionIdValue = created.id;
 
       if (this.closeRequested || this.closed) {
@@ -693,6 +788,17 @@ export class AvatarSession extends voice.AvatarSession {
       await ctrl.aclose().catch(() => undefined);
     }
 
+    if (this.pendingCreatePromise !== null && this.sessionIdValue === null) {
+      const pendingCreate = this.pendingCreatePromise;
+      this.pendingCreatePromise = null;
+      const created = await awaitWithTimeout(pendingCreate, 10_000).catch(() => null);
+      if (created?.id && this.sessionIdValue === null) {
+        this.sessionIdValue = created.id;
+      }
+    } else {
+      this.pendingCreatePromise = null;
+    }
+
     if (this.sessionIdValue !== null) {
       const sid = this.sessionIdValue;
       this.sessionIdValue = null;
@@ -708,8 +814,15 @@ export class AvatarSession extends voice.AvatarSession {
     const audio = this.audioOutputValue;
     const prev = this.previousAudioOutput;
     this.previousAudioOutput = null;
-    if (output && audio && output.audio === audio) {
+    if (!output || !audio) {
+      return;
+    }
+    if (output.audio === audio) {
       output.audio = prev;
+      return;
+    }
+    if (prev !== null && isAudioOutputInChain(output.audio, audio)) {
+      audio._attachFallbackOutput(prev);
     }
   }
 
@@ -747,6 +860,7 @@ export class AvatarSession extends voice.AvatarSession {
       identity: this.avatarParticipantIdentity,
       name: this.avatarParticipantName,
     });
+    token.kind = 'agent';
     token.addGrant({
       roomJoin: true,
       room: params.roomName,
@@ -773,4 +887,46 @@ function awaitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T>
       clearTimeout(timer);
     }
   });
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new IcosiaError('AvatarSession closed while starting'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new IcosiaError('AvatarSession closed while starting'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function isAudioOutputInChain(
+  head: voice.AudioOutput | null | undefined,
+  target: voice.AudioOutput,
+): boolean {
+  const visited = new Set<object>();
+  let current: unknown = head;
+  while (current !== null && current !== undefined && typeof current === 'object') {
+    if (current === target) {
+      return true;
+    }
+    if (visited.has(current)) {
+      return false;
+    }
+    visited.add(current);
+    const record = current as { nextInChain?: unknown; nextInChainAudio?: unknown };
+    current = record.nextInChain ?? record.nextInChainAudio ?? null;
+  }
+  return false;
 }

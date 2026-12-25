@@ -107,6 +107,11 @@ export interface CommandReceipt {
 }
 
 // @public
+export interface ConnectOptions {
+    timeoutMs?: number;
+}
+
+// @public
 export type ConversationalState = 'listening' | 'thinking' | 'warm' | 'empathetic' | 'excited' | 'calm' | 'idle';
 
 // @public
@@ -216,12 +221,20 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     constructor(controller: IcosiaRealtimeController, options?: IcosiaAudioOutputOptions);
     // (undocumented)
     aclose(): Promise<void>;
+    // @internal
+    _attachFallbackOutput(fallback: voice.AudioOutput): void;
     // (undocumented)
     captureFrame(frame: AudioFrame): Promise<void>;
     // (undocumented)
     clearBuffer(): void;
     // (undocumented)
     flush(): void;
+    // (undocumented)
+    onDetached(): void;
+    // (undocumented)
+    pause(): void;
+    // (undocumented)
+    resume(): void;
 }
 
 // @public
@@ -277,7 +290,7 @@ export class IcosiaRealtimeController {
     // (undocumented)
     closeAudioClip(clipId: string): Promise<void>;
     // (undocumented)
-    connect(): Promise<void>;
+    connect(options?: ConnectOptions): Promise<void>;
     // (undocumented)
     get isConnected(): boolean;
     // (undocumented)

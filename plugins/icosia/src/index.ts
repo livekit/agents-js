@@ -29,6 +29,7 @@ export type {
 } from './errors.js';
 export { IcosiaRealtimeController } from './realtime.js';
 export type {
+  ConnectOptions,
   IcosiaRealtimeControllerOptions,
   OpenAudioClipOptions,
   OpenAudioClipResult,
