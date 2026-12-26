@@ -132,8 +132,7 @@ export function _computeEndOfTurnMetrics({
   if (
     lastFinalTranscriptTime === 0 ||
     lastSpeakingTime === undefined ||
-    speechStartTime === undefined ||
-    lastSpeakingTime < speechStartTime
+    (speechStartTime !== undefined && lastSpeakingTime < speechStartTime)
   ) {
     return {
       startedSpeakingAt: undefined,

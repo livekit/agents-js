@@ -149,6 +149,9 @@ describe('AudioRecognition speech onset', () => {
 
       const turn = await f.commitTurn(11000);
       expect(turn.startedSpeakingAt).toBeUndefined();
+      // The end was observed, so its timing is still reported.
+      expect(turn.stoppedSpeakingAt).toBeDefined();
+      expect(turn.endOfUtteranceDelay).toBeDefined();
     } finally {
       await f.close();
     }
