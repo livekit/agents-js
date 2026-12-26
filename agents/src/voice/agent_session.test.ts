@@ -545,4 +545,45 @@ describe('AgentSession close with in-flight updateAgent', () => {
       expect(session._activity).toBeUndefined();
     });
   });
+  it('does not detach target agent if started in another session before aborted handoff closes', async () => {
+    const { Agent } = await import('./agent.js');
+    const session1 = new AgentSession({ vad: null });
+    const session2 = new AgentSession({ vad: null });
+
+    const drainStarted = new Future<void>();
+    const finishDrain = new Future<void>();
+
+    const agentA = new Agent({ instructions: 'agent A' });
+    const sharedTarget = new Agent({ instructions: 'shared target' });
+
+    await session1.start({ agent: agentA });
+
+    const initialActivity = session1._activity!;
+    const origDrain = initialActivity.drain.bind(initialActivity);
+    vi.spyOn(initialActivity, 'drain').mockImplementation(async (opts) => {
+      drainStarted.resolve();
+      await finishDrain.await;
+      return origDrain(opts);
+    });
+
+    session1.updateAgent(sharedTarget);
+    await drainStarted.await;
+
+    // Start sharedTarget in session2 while session1 is still draining agentA
+    await session2.start({ agent: sharedTarget });
+    const session2Activity = session2._activity;
+    expect(sharedTarget._agentActivity).toBe(session2Activity);
+
+    const closePromise = session1.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    finishDrain.resolve();
+    await closePromise;
+
+    // Closing session1's unstarted nextActivity must not detach sharedTarget from session2
+    expect(sharedTarget._agentActivity).toBe(session2Activity);
+    expect(sharedTarget.session).toBe(session2);
+
+    await session2.close();
+  });
 });

@@ -6388,7 +6388,9 @@ export class AgentActivity implements RecognitionHooks {
         this.interruptionDetector.off('error', this.onInterruptionError);
       }
 
-      this.agent._agentActivity = undefined;
+      if (this.agent._agentActivity === this) {
+        this.agent._agentActivity = undefined;
+      }
     } finally {
       unlock();
     }
