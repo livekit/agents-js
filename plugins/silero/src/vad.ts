@@ -435,6 +435,7 @@ export class VADStream extends baseStream {
       }
     };
     this.#task = runInference()
+      .then(() => this.closeOutput())
       .catch((error) => {
         this.#logger.error({ error }, 'error in VAD inference task');
         if (!this.closed) this.close();

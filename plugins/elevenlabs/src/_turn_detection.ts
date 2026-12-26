@@ -36,6 +36,7 @@ export class TurnDetection {
   #partialPending = false;
   #partialStartedTurn = false;
   #vadSpeaking = false;
+  #vadInputEnded = false;
   #audioDurationSinceCommitInS = 0;
   #pendingClientCommits = 0;
   #lastTurnProbability?: number;
@@ -61,6 +62,7 @@ export class TurnDetection {
     ) {
       try {
         this.#vadStream = this.#vad.stream();
+        this.#vadInputEnded = false;
       } catch (error) {
         this.#logger.warn(
           { error },
@@ -84,6 +86,7 @@ export class TurnDetection {
   /** Ends local VAD input after all forwarded frames. */
   async endInput(): Promise<void> {
     if (!this.#vadStream) return;
+    this.#vadInputEnded = true;
     try {
       this.#vadStream.endInput();
     } catch (error) {
@@ -110,7 +113,8 @@ export class TurnDetection {
     } catch (error) {
       if (stream === this.#vadStream) await this.#disableVad(error);
     } finally {
-      if (stream === this.#vadStream) await this.#closeVad();
+      // A stream that finished its input can still have a partial timeout to run, so `close()` ends it.
+      if (stream === this.#vadStream && !this.#vadInputEnded) await this.#closeVad();
     }
   }
 

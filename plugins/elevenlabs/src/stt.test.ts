@@ -297,6 +297,11 @@ class TestVADStream extends VADStream {
     });
   }
 
+  /** Ends the output like the built-in VADs do once their input has ended. */
+  endOutput(): void {
+    this.closeOutput();
+  }
+
   override close(): void {
     this.closeCalls += 1;
     super.close();
@@ -836,7 +841,7 @@ describe('ElevenLabs STT', () => {
 
   it('does not let an open local VAD output hold clean stream termination open', async () => {
     const { wss, baseURL } = await startWebSocketServer();
-    // Like Silero, the base VADStream.endInput() leaves the VAD output iterator open.
+    // The base VADStream.endInput() leaves the VAD output iterator open.
     const vad = new TestVAD();
     wss.on('connection', (ws) => {
       ws.once('message', () => setTimeout(() => ws.close(), 20));
@@ -1365,6 +1370,18 @@ describe('ElevenLabs STT', () => {
       expect(ended).toHaveBeenCalledTimes(1);
       detector.onPartialTranscript(0.8, 'Yeah.');
       await vi.advanceTimersByTimeAsync(2000);
+      expect(ended).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the deadline when the local VAD finishes after the input ends', async () => {
+      detector.onPartialTranscript(0.5, 'Hello', true);
+      await vi.advanceTimersByTimeAsync(700);
+      await detector.endInput();
+      vad.streams[0]!.endOutput();
+      await vadTask;
+      await vi.advanceTimersByTimeAsync(299);
+      expect(ended).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(ended).toHaveBeenCalledTimes(1);
     });
 
