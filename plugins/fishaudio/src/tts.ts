@@ -424,6 +424,8 @@ export class ChunkedStream extends tts.ChunkedStream {
   }
 
   protected async run() {
+    if (this.abortSignal.aborted) return;
+
     const requestId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
     const payload = encode(buildTtsRequest(this.#opts, this.#text));
@@ -439,6 +441,13 @@ export class ChunkedStream extends tts.ChunkedStream {
     }
 
     const doneFut = new Future<void>();
+    let hasErrorStatus = false;
+
+    // The request reports an abort only once it has a socket, which it may still be waiting for.
+    const onAbort = () => {
+      if (!doneFut.done) doneFut.resolve();
+    };
+    this.abortSignal.addEventListener('abort', onAbort, { once: true });
 
     const req = request(
       {
@@ -457,6 +466,7 @@ export class ChunkedStream extends tts.ChunkedStream {
       (res) => {
         const status = res.statusCode ?? -1;
         if (status < 200 || status >= 300) {
+          hasErrorStatus = true;
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
           res.on('end', () => {
@@ -518,11 +528,9 @@ export class ChunkedStream extends tts.ChunkedStream {
     );
 
     req.on('error', (err) => {
-      if (err.name === 'AbortError') {
-        // Before the headers arrive there is no response whose close would end the run.
-        if (!doneFut.done) doneFut.resolve();
-        return;
-      }
+      if (err.name === 'AbortError') return;
+      // The error response fails too, and reports its status.
+      if (hasErrorStatus) return;
       this.#logger.error({ err }, 'Fish Audio TTS request error');
       if (!doneFut.done) doneFut.reject(err);
     });
@@ -540,6 +548,8 @@ export class ChunkedStream extends tts.ChunkedStream {
       throw new APIConnectionError({
         message: `Fish Audio connection failed: ${(e as Error).message ?? 'unknown error'}`,
       });
+    } finally {
+      this.abortSignal.removeEventListener('abort', onAbort);
     }
   }
 }

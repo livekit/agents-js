@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { decode, encode } from '@msgpack/msgpack';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { type ServerResponse, createServer } from 'node:http';
+import { type ServerResponse, createServer, globalAgent } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -142,6 +143,75 @@ describe('FishAudio interruption', () => {
       await vi.waitFor(() => expect(result?.done).toBe(true));
       expect(errors).toEqual([expect.objectContaining({ statusCode: 500 })]);
     } finally {
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('ends an aborted synthesize() stream that has no socket yet', async () => {
+    // Never answers, so the first stream holds the only socket.
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const { maxSockets } = globalAgent;
+    globalAgent.maxSockets = 1;
+
+    try {
+      const requested = once(server, 'request');
+      const first = fishAudio.synthesize('Holds the socket.');
+      const ended: string[] = [];
+      void first.next().then(() => ended.push('first'));
+      await requested;
+
+      const controller = new AbortController();
+      const queued = fishAudio.synthesize('Never sent.', undefined, controller.signal);
+      void queued.next().then(() => ended.push('queued'));
+      await vi.waitFor(() => expect(Object.keys(globalAgent.requests)).toHaveLength(1));
+      controller.abort();
+      await vi.waitFor(() => expect(ended).toEqual(['queued']));
+
+      const early = new AbortController();
+      const notStarted = fishAudio.synthesize('Never sent.', undefined, early.signal);
+      void notStarted.next().then(() => ended.push('not started'));
+      early.abort();
+      await vi.waitFor(() => expect(ended).toEqual(['queued', 'not started']));
+      first.close();
+    } finally {
+      globalAgent.maxSockets = maxSockets;
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('keeps the status of an error response when the connection is reset', async () => {
+    let requests = 0;
+    let response: ServerResponse | undefined;
+    const server = createServer((_request, res) => {
+      requests++;
+      response = res;
+      res.statusCode = 401;
+      res.write('partial');
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'bad-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', ({ error }) => errors.push(error));
+    // Reset only once the client has the headers.
+    const reset = () => response?.socket?.resetAndDestroy();
+    subscribe('http.client.response.finish', reset);
+
+    try {
+      const connOptions = { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 };
+      const failed = fishAudio.synthesize('Never spoken.', connOptions);
+      expect((await failed.next()).done).toBe(true);
+      expect(errors).toEqual([expect.objectContaining({ statusCode: 401 })]);
+      expect(requests).toBe(1);
+    } finally {
+      unsubscribe('http.client.response.finish', reset);
       await fishAudio.close();
       server.closeAllConnections();
       server.close();
