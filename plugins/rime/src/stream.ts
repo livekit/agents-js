@@ -32,6 +32,8 @@ import type { TTS } from './tts.js';
 
 export class SynthesizeStream extends tts.SynthesizeStream {
   label = 'rime-tts.SynthesizeStream';
+  // One input pump feeds every attempt, which replays sentences from its own history.
+  protected override readonly inputRetryMode = 'stream';
   private sentences = new AsyncIterableQueue<string>();
   private history: string[] = [];
   private inputTask?: Promise<void>;
@@ -89,7 +91,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     if (this.inputTask) return;
     const tokenizer = (
       this.opts.tokenizer ??
-      new tokenize.basic.SentenceTokenizer(
+      new tokenize.blingfire.SentenceTokenizer(
         this.opts.websocketURL ? { minSentenceLength: 1, streamContextLength: 1 } : undefined,
       )
     ).stream(this.opts.lang);

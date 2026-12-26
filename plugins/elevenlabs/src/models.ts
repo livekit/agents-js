@@ -10,7 +10,24 @@ export type TTSModels =
   | 'eleven_flash_v2_5'
   | 'eleven_turbo_v2'
   | 'eleven_turbo_v2_5'
-  | 'eleven_v3';
+  | 'eleven_v3'
+  | 'eleven_v3_conversational'
+  | 'eleven_v4'
+  | 'eleven_v4_turbo';
+
+const DIALOGUE_TTS_MODEL_PREFIXES = ['eleven_v3', 'eleven_v4'];
+
+/** Whether the model must be synthesized via the text-to-dialogue API. */
+export function isDialogueModel(model: string): boolean {
+  return DIALOGUE_TTS_MODEL_PREFIXES.some((prefix) => model.startsWith(prefix));
+}
+
+const CLONE_STRENGTH_MODEL_PREFIXES = ['eleven_v4'];
+
+/** Whether the model accepts voice_settings.clone_strength. */
+export function supportsCloneStrength(model: string): boolean {
+  return CLONE_STRENGTH_MODEL_PREFIXES.some((prefix) => model.startsWith(prefix));
+}
 
 export type TTSEncoding =
   | 'mp3_22050_32'

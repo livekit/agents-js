@@ -119,7 +119,7 @@ export const mergeFrames = (buffer: AudioBuffer): AudioFrame => {
     const sampleRate = buffer[0]!.sampleRate;
     const channels = buffer[0]!.channels;
     let samplesPerChannel = 0;
-    let data = new Int16Array();
+    let dataLength = 0;
 
     for (const frame of buffer) {
       if (frame.sampleRate !== sampleRate) {
@@ -130,8 +130,15 @@ export const mergeFrames = (buffer: AudioBuffer): AudioFrame => {
         throw new TypeError('channel count mismatch');
       }
 
-      data = new Int16Array([...data, ...frame.data]);
+      dataLength += frame.data.length;
       samplesPerChannel += frame.samplesPerChannel;
+    }
+
+    const data = new Int16Array(dataLength);
+    let offset = 0;
+    for (const frame of buffer) {
+      data.set(frame.data, offset);
+      offset += frame.data.length;
     }
 
     return new AudioFrame(data, sampleRate, channels, samplesPerChannel);
@@ -278,91 +285,6 @@ export class Event {
 
   clear(): void {
     this.#isSet = false;
-  }
-}
-
-/** @internal */
-export class CancellablePromise<T, E extends Error = Error> {
-  #promise: ThrowsPromise<T, E>;
-  #cancelFn: () => void;
-  #isCancelled: boolean = false;
-  #error: E | null = null;
-
-  constructor(
-    executor: (
-      resolve: (value: T | PromiseLike<T>) => void,
-      reject: (reason: E) => void,
-      onCancel: (cancelFn: () => void) => void,
-    ) => void,
-  ) {
-    let cancel: () => void;
-
-    this.#promise = new ThrowsPromise<T, E>((resolve, reject) => {
-      executor(
-        resolve,
-        (reason) => {
-          this.#error = reason;
-          reject(reason);
-        },
-        (cancelFn) => {
-          cancel = () => {
-            this.#isCancelled = true;
-            cancelFn();
-          };
-        },
-      );
-    });
-
-    this.#cancelFn = cancel!;
-  }
-
-  get isCancelled(): boolean {
-    return this.#isCancelled;
-  }
-
-  get error(): Error | null {
-    return this.#error;
-  }
-
-  then<TResult1 = T, TResult2 = never>(
-    onfulfilled?: ((value: T) => TResult1 | Promise<TResult1>) | null,
-    onrejected?: ((reason: E) => TResult2 | Promise<TResult2>) | null,
-  ): Promise<TResult1 | TResult2> {
-    return this.#promise.then(onfulfilled, onrejected);
-  }
-
-  catch<TResult = never>(
-    onrejected?: ((reason: E) => TResult | Promise<TResult>) | null,
-  ): Promise<Throws<T | TResult | undefined, E>> {
-    return this.#promise.catch(onrejected);
-  }
-
-  finally(onfinally?: (() => void) | null): Promise<Throws<T, E>> {
-    return this.#promise.finally(onfinally);
-  }
-
-  cancel(): void {
-    this.#cancelFn();
-  }
-
-  static from<T, E extends Error = Error>(promise: Promise<Throws<T, E>>): CancellablePromise<T, E>;
-  static from<T>(promise: Promise<T>): CancellablePromise<T>;
-  static from<T>(promise: Promise<T>): CancellablePromise<T> {
-    return new CancellablePromise<T>((resolve, reject) => {
-      promise.then(resolve).catch(reject);
-    });
-  }
-}
-
-/** @internal */
-export async function gracefullyCancel<T>(promise: CancellablePromise<T>): Promise<void> {
-  if (!promise.isCancelled) {
-    promise.cancel();
-  }
-  try {
-    await promise;
-  } catch (error) {
-    // Ignore the error, as it's expected due to cancellation
   }
 }
 
@@ -604,7 +526,7 @@ export class Task<T> {
   private async runTask() {
     const run = async () => {
       if (this.name) {
-        this.#logger.debug(`Task.runTask: task ${this.name} started`);
+        this.#logger.debug({ taskName: this.name }, 'task started');
       }
       return await this.fn(this.controller);
     };
@@ -628,7 +550,7 @@ export class Task<T> {
       })
       .finally(() => {
         if (this.name) {
-          this.#logger.debug(`Task.runTask: task ${this.name} done`);
+          this.#logger.debug({ taskName: this.name }, 'task completed');
         }
       });
   }
@@ -1496,17 +1418,36 @@ export async function* readStream<T>(
   const reader = stream.getReader();
   try {
     if (signal) {
-      const abortPromise = waitForAbort(signal);
-      while (true) {
-        const result = await ThrowsPromise.race([reader.read(), abortPromise]);
-        if (!result) {
-          break;
+      let wakeOnAbort: (() => void) | null = null;
+      const onAbort = () => wakeOnAbort?.();
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (!signal.aborted) {
+          const readPromise = reader.read();
+          const result = await new ThrowsPromise<
+            Awaited<ReturnType<typeof reader.read>> | undefined,
+            Error
+          >((resolve, reject) => {
+            if (signal.aborted) {
+              void readPromise.catch(() => {});
+              resolve(undefined);
+              return;
+            }
+            wakeOnAbort = () => resolve(undefined);
+            readPromise.then(resolve, reject);
+          });
+          wakeOnAbort = null;
+          if (!result) {
+            break;
+          }
+          const { done, value } = result;
+          if (done) {
+            break;
+          }
+          yield value;
         }
-        const { done, value } = result;
-        if (done) {
-          break;
-        }
-        yield value;
+      } finally {
+        signal.removeEventListener('abort', onAbort);
       }
     } else {
       while (true) {

@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { SentenceTokenizer, WordTokenizer, hyphenateWord } from './basic/index.js';
 import { splitParagraphs } from './basic/paragraph.js';
+import { splitSentences } from './basic/sentence.js';
 
 const TEXT =
   'Hi! ' +
@@ -29,6 +30,73 @@ const EXPECTED_MIN_20 = [
   'f(x) = x * 2.54 + 42.',
   'Hey! Hi! Hello!',
 ];
+
+const NEWLINE_LIST_TEXT =
+  'Keep the dressing clean and dry\n' +
+  'Change it once a day after a bath\n' +
+  'Call your nurse if you see redness or swelling';
+
+const NEWLINE_LIST_EXPECTED = [
+  'Keep the dressing clean and dry',
+  'Change it once a day after a bath',
+  'Call your nurse if you see redness or swelling',
+];
+
+const NEWLINE_EDGE_CASES: [string, string[]][] = [
+  [
+    'Keep the dressing clean and dry\r\nChange it once a day after a bath\r\nCall your nurse if you see redness',
+    [
+      'Keep the dressing clean and dry',
+      'Change it once a day after a bath',
+      'Call your nurse if you see redness',
+    ],
+  ],
+  [
+    'Keep the dressing clean and dry  \n\n\n  Change it once a day after a bath',
+    ['Keep the dressing clean and dry', 'Change it once a day after a bath'],
+  ],
+  ['Step one\nStep two', ['Step one Step two']],
+  [
+    'Quick steps\nKeep the dressing clean and dry\nChange it once a day after a bath',
+    ['Quick steps Keep the dressing clean and dry', 'Change it once a day after a bath'],
+  ],
+];
+
+const LINE_START_INITIAL_CASES: [string, string[]][] = [
+  [
+    'Preferred provider\nJ. Smith will handle your request.',
+    ['Preferred provider J. Smith will handle your request.'],
+  ],
+  [
+    'Preferred provider\r\nJ. Smith will handle your request.',
+    ['Preferred provider J. Smith will handle your request.'],
+  ],
+  ['Line one\nJ. Smith arrived.', ['Line one J. Smith arrived.']],
+  ['Line one\r\nJ. Smith arrived.', ['Line one J. Smith arrived.']],
+  [
+    'Keep the dressing clean and dry\nJ. Smith will handle your request.',
+    ['Keep the dressing clean and dry', 'J. Smith will handle your request.'],
+  ],
+  [
+    'Preferred provider\nJ. Smith will handle your request. Please call tomorrow.',
+    ['Preferred provider J. Smith will handle your request.', 'Please call tomorrow.'],
+  ],
+  [
+    'Preferred provider\r\nJ. Smith will handle your request.\r\nPlease call tomorrow.',
+    ['Preferred provider J. Smith will handle your request.', 'Please call tomorrow.'],
+  ],
+];
+
+function chunked(text: string): string[] {
+  const pattern = [1, 2, 4];
+  const chunks: string[] = [];
+  for (let i = 0; text; i++) {
+    const size = pattern[i % pattern.length]!;
+    chunks.push(text.slice(0, size));
+    text = text.slice(size);
+  }
+  return chunks;
+}
 
 const WORDS_TEXT = 'This is a test. Blabla another test! multiple consecutive spaces:     done';
 const WORDS_EXPECTED = [
@@ -162,6 +230,157 @@ describe('tokenizer', () => {
         });
       }
     });
+
+    it('splits on line breaks', () => {
+      expect(tokenizer.tokenize(NEWLINE_LIST_TEXT)).toStrictEqual(NEWLINE_LIST_EXPECTED);
+    });
+
+    it.each(NEWLINE_EDGE_CASES)('handles line break edge case: %s', (text, expected) => {
+      expect(tokenizer.tokenize(text)).toStrictEqual(expected);
+    });
+
+    it.each([
+      [
+        NEWLINE_LIST_TEXT,
+        [
+          'Keep the dressing clean and dry\n',
+          'Change it once a day after a bath\n',
+          'Call your nurse if you see redness or swelling',
+        ],
+      ],
+      [
+        'Keep the dressing clean and dry\n\nChange it once a day after a bath',
+        ['Keep the dressing clean and dry\n', '\nChange it once a day after a bath'],
+      ],
+    ] as [string, string[]][])('retains formatting across line breaks: %s', (text, expected) => {
+      const tokens = new SentenceTokenizer({ retainFormat: true }).tokenize(text);
+      expect(tokens).toStrictEqual(expected);
+      expect(tokens.join('')).toBe(text);
+    });
+
+    it.each([
+      [
+        'Keep the dressing clean and dry\n',
+        'Change it once a day after a bath\n',
+        'Call your nurse if you see redness or swelling',
+      ],
+      [
+        'Keep the dressing ',
+        'clean and dry\nChange ',
+        'it once a day ',
+        'after a bath\nCall your ',
+        'nurse if you see redness or swelling',
+      ],
+      [
+        'Keep the dressing clean and dry\r\n',
+        '\r\n',
+        'Change it once a day after a bath\n\n',
+        'Call your nurse if you see redness or swelling',
+      ],
+    ])('emits lines before end of input: %s', async (...chunks: string[]) => {
+      const stream = tokenizer.stream();
+      stream.pushText(chunks[0]!);
+      stream.pushText(chunks[1]!);
+      const remaining = chunks[1]!.trim() === '' ? chunks.slice(3) : chunks.slice(2);
+      if (chunks[1]!.trim() === '') stream.pushText(chunks[2]!);
+
+      const first = await stream.next();
+      expect(first.value!.token).toBe(NEWLINE_LIST_EXPECTED[0]);
+
+      for (const chunk of remaining) stream.pushText(chunk);
+      stream.endInput();
+      const rest: string[] = [];
+      for await (const ev of stream) rest.push(ev.token);
+      expect([first.value!.token, ...rest]).toStrictEqual(NEWLINE_LIST_EXPECTED);
+    });
+
+    it('keeps line break offsets accurate', () => {
+      const text =
+        'Keep the dressing clean and dry\n\nChange it once a day after a bath\r\nCall your nurse if you see redness';
+      const spans = splitSentences(text, 20);
+      expect(spans.map(([sentence]) => sentence)).toStrictEqual([
+        'Keep the dressing clean and dry',
+        'Change it once a day after a bath',
+        'Call your nurse if you see redness',
+      ]);
+      expect(spans[0]![1]).toBe(0);
+      expect(spans.at(-1)![2]).toBe(text.length);
+      for (const [sentence, start, end] of spans) {
+        expect(text.slice(start, end).trim()).toBe(sentence);
+      }
+      for (let i = 1; i < spans.length; i++) expect(spans[i - 1]![2]).toBe(spans[i]![1]);
+    });
+
+    it.each([false, true])(
+      'preserves literal <nel> and offsets (retainFormat=%s)',
+      (retainFormat) => {
+        const text = 'The placeholder is <nel>. Then continue with the next step.';
+        const spans = splitSentences(text, 20, retainFormat);
+        expect(spans).toStrictEqual([
+          ['The placeholder is <nel>.', 0, 25],
+          [
+            retainFormat
+              ? ' Then continue with the next step.'
+              : 'Then continue with the next step.',
+            25,
+            text.length,
+          ],
+        ]);
+
+        const withNewline = 'The placeholder is <nel>\nThen continue with the next step.';
+        expect(splitSentences(withNewline, 20, retainFormat)).toStrictEqual([
+          [retainFormat ? 'The placeholder is <nel>\n' : 'The placeholder is <nel>', 0, 25],
+          ['Then continue with the next step.', 25, withNewline.length],
+        ]);
+      },
+    );
+
+    it.each([
+      [
+        'The placeholder is <nel>. Then continue with the next step.',
+        ['The placeholder is <nel>.', 'Then continue with the next step.'],
+      ],
+      [
+        'The placeholder is <nel>\nThen continue with the next step.',
+        ['The placeholder is <nel>', 'Then continue with the next step.'],
+      ],
+    ] as [string, string[]][])(
+      'streams while preserving literal <nel>: %s',
+      async (text, expected) => {
+        const stream = tokenizer.stream();
+        for (const chunk of chunked(text)) stream.pushText(chunk);
+        stream.endInput();
+        const emitted: string[] = [];
+        for await (const ev of stream) emitted.push(ev.token);
+        expect(emitted).toStrictEqual(expected);
+      },
+    );
+
+    it.each(LINE_START_INITIAL_CASES)(
+      'preserves line-start initials: %s',
+      async (text, expected) => {
+        expect(tokenizer.tokenize(text)).toStrictEqual(expected);
+        const stream = tokenizer.stream();
+        for (const chunk of chunked(text)) stream.pushText(chunk);
+        stream.endInput();
+        const emitted: string[] = [];
+        for await (const ev of stream) emitted.push(ev.token);
+        expect(emitted).toStrictEqual(expected);
+      },
+    );
+
+    it.each([
+      'Preferred provider\nJ. Smith will handle your request.',
+      'Preferred provider\r\nJ. Smith will handle your request.',
+    ])('retainFormat preserves line-start initials: %s', (text) => {
+      const tokens = new SentenceTokenizer({ retainFormat: true }).tokenize(text);
+      expect(tokens).toStrictEqual([text]);
+      expect(tokens.join('')).toBe(text);
+      expect(new SentenceTokenizer({ minSentenceLength: 1 }).tokenize(text)).toStrictEqual([
+        'Preferred provider',
+        'J. Smith will handle your request.',
+      ]);
+    });
   });
   describe('WordTokenizer', () => {
     const tokenizer = new WordTokenizer();
@@ -239,6 +458,16 @@ describe('tokenizer', () => {
             }
           });
         }
+      });
+
+      it.each([
+        ['مرحبا، كيف حالك؟', ['مرحبا', 'كيف', 'حالك']],
+        ['تم الحجز؛ شكراً', ['تم', 'الحجز', 'شكراً']],
+        ['آپ کیسے ہیں۔', ['آپ', 'کیسے', 'ہیں']],
+        ['आप कैसे हैं।', ['आप', 'कैसे', 'हैं']],
+        ['你好，我很好。', ['你好我很好']],
+      ])('ignores non-ASCII punctuation in %s', (text, expected) => {
+        expect(new WordTokenizer(true).tokenize(text)).toEqual(expected);
       });
     });
   });

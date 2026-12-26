@@ -10,8 +10,9 @@ import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { AudioTranscriptionConfig } from '@google/genai';
 import { Behavior } from '@google/genai';
-import type { Context } from '@opentelemetry/api';
+import { Context } from '@opentelemetry/api';
 import { ContextWindowCompressionConfig } from '@google/genai';
+import type { E2EEOptions } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -22,26 +23,38 @@ import { GoogleGenAI } from '@google/genai';
 import { HttpOptions } from '@google/genai';
 import { JsonObject } from '@bufbuild/protobuf';
 import type { JSONSchema7 } from 'json-schema';
+import type { LocalParticipant } from '@livekit/rtc-node';
 import { Logger } from 'pino';
-import { Modality } from '@google/genai';
+import { Modality as Modality_2 } from '@google/genai';
 import { NoiseCancellationOptions } from '@livekit/rtc-node';
 import OpenAI from 'openai';
 import { Participant } from '@livekit/rtc-node';
 import { ParticipantKind } from '@livekit/rtc-node';
+import type * as proto from '@livekit/protocol';
 import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
 import { RealtimeInputConfig } from '@google/genai';
+import type { Reasoning as Reasoning_2 } from 'openai/resources/shared.js';
 import { RemoteParticipant } from '@livekit/rtc-node';
+import { RemoteTrackPublication } from '@livekit/rtc-node';
 import { Room } from '@livekit/rtc-node';
-import type { Span } from '@opentelemetry/api';
+import type { RtcConfiguration } from '@livekit/rtc-node';
+import { Scenario } from '@livekit/protocol';
+import { SimulationDispatch } from '@livekit/protocol';
+import { SimulationMode } from '@livekit/protocol';
+import { SimulationRun } from '@livekit/protocol';
+import type { SIPOutboundConfig } from '@livekit/protocol';
+import { Span } from '@opentelemetry/api';
 import type { TextStreamInfo } from '@livekit/rtc-node';
 import { Throws } from '@livekit/throws-transformer/throws';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TokenProvider } from 'livekit-server-sdk';
 import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import * as types from '@google/genai';
 import { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoGrant } from 'livekit-server-sdk';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
@@ -120,7 +133,13 @@ export type ApiVersion = 'v1' | 'v1beta1';
 declare namespace beta {
     export {
         STT_3 as GeminiSTT,
+        GeminiSTTModels,
         STTOptions_2 as GeminiSTTOptions,
+        TranscriptionMode,
+        GeminiTranslationModel,
+        GeminiTranslationSession,
+        GeminiTranslationModels,
+        GeminiTranslationOptions,
         TTS_3 as TTS,
         CustomPronunciationParams,
         CustomPronunciations,
@@ -135,7 +154,7 @@ export { beta }
 // Warning: (ae-missing-release-tag) "ChatModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type ChatModels = 'gemini-3.5-flash' | 'gemini-3-pro-preview' | 'gemini-3-flash-preview' | 'gemini-2.5-flash' | 'gemini-2.5-pro-preview-05-06' | 'gemini-2.5-flash-preview-04-17' | 'gemini-2.5-flash-preview-05-20' | 'gemini-2.0-flash-001' | 'gemini-2.0-flash-lite-preview-02-05' | 'gemini-2.0-pro-exp-02-05' | 'gemini-1.5-pro';
+export type ChatModels = 'gemini-4-argon' | 'gemini-4-carbon' | 'gemini-4-hydrogen' | 'gemini-4-neon' | 'gemini-3.5-flash' | 'gemini-3-pro-preview' | 'gemini-3-flash-preview' | 'gemini-2.5-flash' | 'gemini-2.5-pro-preview-05-06' | 'gemini-2.5-flash-preview-04-17' | 'gemini-2.5-flash-preview-05-20' | 'gemini-2.0-flash-001' | 'gemini-2.0-flash-lite-preview-02-05' | 'gemini-2.0-pro-exp-02-05' | 'gemini-1.5-pro';
 
 // Warning: (ae-missing-release-tag) "ClientEvents" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -143,6 +162,9 @@ export type ChatModels = 'gemini-3.5-flash' | 'gemini-3-pro-preview' | 'gemini-3
 type ClientEvents = {
     type: 'content';
     value: types.LiveClientContent;
+} | {
+    type: 'context_update';
+    value: types.LiveClientContextUpdate;
 } | {
     type: 'realtime_input';
     value: types.LiveClientRealtimeInput;
@@ -174,6 +196,35 @@ interface CustomPronunciations {
     pronunciations: CustomPronunciationParams[];
 }
 
+// Warning: (ae-missing-release-tag) "DecisionModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export class DecisionModel extends llm.DecisionModel {
+    constructor(input?: DecisionModelOptions);
+    // (undocumented)
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, llm.Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+        extraHeaders?: Readonly<Record<string, string>>;
+    }): Promise<llm.DecisionResponse>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+}
+
+// @public
+export interface DecisionModelOptions {
+    apiKey?: string;
+    client?: GoogleGenAI;
+    model?: DecisionModels | (string & NonNullable<unknown>);
+}
+
+// @public
+export type DecisionModels = 'gemini-decision-1' | 'gemini-decision-2';
+
 // Warning: (ae-missing-release-tag) "FileSearch" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
@@ -193,12 +244,94 @@ export interface FileSearchOptions extends types.FileSearch {
     fileSearchStoreNames: string[];
 }
 
+// @public
+type GeminiSTTModels = 'gemini-transcribe-live-1' | 'gemini-transcribe-1' | 'gemini-3.5-transcribe-live';
+
 // Warning: (ae-missing-release-tag) "GeminiTool" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
 export abstract class GeminiTool extends llm.ProviderTool {
     // (undocumented)
     abstract toToolConfig(): types.Tool;
+}
+
+// Warning: (ae-forgotten-export) The symbol "beta_2" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "GeminiTranslationModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+class GeminiTranslationModel extends beta_2.translation.TranslationModel {
+    constructor(options: GeminiTranslationOptions);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+    // (undocumented)
+    session(): GeminiTranslationSession;
+    // (undocumented)
+    updateOptions(options: {
+        targetLanguage: string;
+    }): void;
+}
+
+// Warning: (ae-missing-release-tag) "GeminiTranslationModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+type GeminiTranslationModels = 'gemini-3.5-live-translate-preview' | 'gemini-4-live-translate';
+
+// Warning: (ae-missing-release-tag) "GeminiTranslationOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+interface GeminiTranslationOptions {
+    // (undocumented)
+    apiKey?: string;
+    // (undocumented)
+    connOptions?: APIConnectOptions;
+    // (undocumented)
+    credentials?: object | string;
+    // (undocumented)
+    credentialsPath?: string;
+    // (undocumented)
+    echoTargetLanguage?: boolean;
+    // (undocumented)
+    httpOptions?: types.HttpOptions;
+    // (undocumented)
+    inputAudioTranscription?: types.AudioTranscriptionConfig | null;
+    // (undocumented)
+    location?: string;
+    // (undocumented)
+    model?: GeminiTranslationModels | string;
+    // (undocumented)
+    outputAudioTranscription?: types.AudioTranscriptionConfig | null;
+    // (undocumented)
+    project?: string;
+    // (undocumented)
+    targetLanguage: string;
+    // (undocumented)
+    transcriptSegmentTimeout?: number;
+    // (undocumented)
+    vertexai?: boolean;
+}
+
+// Warning: (ae-missing-release-tag) "GeminiTranslationSession" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public (undocumented)
+class GeminiTranslationSession extends beta_2.translation.TranslationModelSession {
+    // Warning: (ae-forgotten-export) The symbol "ResolvedOptions" needs to be exported by the entry point index.d.ts
+    constructor(model: GeminiTranslationModel, opts: ResolvedOptions);
+    // (undocumented)
+    get audioStream(): ReadableStream_2<beta_2.translation.TranslatedAudioFrame | beta_2.translation.OutputSpeechStopped>;
+    // (undocumented)
+    clearAudio(): void;
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    pushAudio(frame: AudioFrame): void;
+    // (undocumented)
+    updateOptions(options: {
+        targetLanguage: string;
+    }): void;
 }
 
 // Warning: (ae-missing-release-tag) "GeminiTTSModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -248,7 +381,7 @@ export class GoogleSearch extends GeminiTool {
 // Warning: (ae-missing-release-tag) "LiveAPIModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-type LiveAPIModels = 'gemini-live-2.5-flash-native-audio' | 'gemini-live-2.5-flash-preview-native-audio-09-2025' | 'gemini-live-2.5-flash-preview-native-audio' | 'gemini-3.8-live' | 'gemini-3.8-live-extended-thinking' | 'gemini-3.1-flash-live-preview' | 'gemini-2.5-flash-native-audio-preview-12-2025' | 'gemini-2.0-flash-exp';
+type LiveAPIModels = 'gemini-3.8-live' | 'gemini-live-2.5-flash-native-audio' | 'gemini-live-2.5-flash-preview-native-audio-09-2025' | 'gemini-live-2.5-flash-preview-native-audio' | 'gemini-3.8-live-extended-thinking' | 'gemini-4-live' | 'gemini-3.1-flash-live-preview' | 'gemini-2.5-flash-native-audio-preview-12-2025' | 'gemini-2.0-flash-exp';
 
 // Warning: (ae-missing-release-tag) "LLM" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -310,7 +443,9 @@ export interface LLMOptions {
     // (undocumented)
     temperature?: number;
     // (undocumented)
-    thinkingConfig?: types.ThinkingConfig;
+    thinkingConfig?: Omit<types.ThinkingConfig, 'thinkingLevel'> & {
+        thinkingLevel?: types.ThinkingLevel | 'xhigh' | 'XHIGH';
+    };
     // (undocumented)
     toolChoice?: llm.ToolChoice;
     // (undocumented)
@@ -346,8 +481,8 @@ declare namespace realtime {
     export {
         ClientEvents,
         LiveAPIModels,
-        Voice,
-        RealtimeModel_2 as RealtimeModel,
+        Voice_2 as Voice,
+        RealtimeModel_4 as RealtimeModel,
         Behavior,
         FunctionResponseScheduling
     }
@@ -357,14 +492,14 @@ export { realtime }
 // Warning: (ae-missing-release-tag) "RealtimeModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-class RealtimeModel_2 extends llm.RealtimeModel {
+class RealtimeModel_4 extends llm.RealtimeModel {
     constructor(options?: {
         instructions?: string;
         model?: LiveAPIModels | string;
         apiKey?: string;
-        voice?: Voice | string;
+        voice?: Voice_2 | string;
         language?: string;
-        modalities?: Modality[];
+        modalities?: Modality_2[];
         vertexai?: boolean;
         project?: string;
         location?: string;
@@ -396,14 +531,18 @@ class RealtimeModel_2 extends llm.RealtimeModel {
     label(): string;
     // (undocumented)
     get model(): string;
-    // Warning: (ae-forgotten-export) The symbol "RealtimeOptions" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "RealtimeOptions_2" needs to be exported by the entry point index.d.ts
     //
     // @internal (undocumented)
-    _options: RealtimeOptions;
-    // Warning: (ae-forgotten-export) The symbol "RealtimeSession_2" needs to be exported by the entry point index.d.ts
-    session(): RealtimeSession_2;
+    _options: RealtimeOptions_2;
+    // (undocumented)
+    get provider(): string;
+    // @internal
+    _removeSession(session: RealtimeSession_4): void;
+    // Warning: (ae-forgotten-export) The symbol "RealtimeSession_4" needs to be exported by the entry point index.d.ts
+    session(options?: llm.RealtimeSessionOptions): RealtimeSession_4;
     updateOptions(options: {
-        voice?: Voice | string;
+        voice?: Voice_2 | string;
         temperature?: number;
         toolBehavior?: types.Behavior;
         toolResponseScheduling?: types.FunctionResponseScheduling;
@@ -427,13 +566,15 @@ export type SpeechModels = 'long' | 'short' | 'telephony' | 'medical_dictation' 
 class STT_3 extends stt_2.STT {
     constructor(input?: Partial<STTOptions_2>);
     // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
     readonly label = "google.gemini.STT";
     // (undocumented)
     get model(): string;
     // (undocumented)
     get provider(): string;
     // (undocumented)
-    protected _recognize(): Promise<stt_2.SpeechEvent>;
+    protected _recognize(buffer: AudioFrame | AudioFrame[], abortSignal?: AbortSignal): Promise<stt_2.SpeechEvent>;
     // (undocumented)
     stream(options?: {
         language?: string;
@@ -454,6 +595,8 @@ interface STTOptions_2 {
     // (undocumented)
     customVocabulary?: string[];
     // (undocumented)
+    diarization: boolean;
+    // (undocumented)
     httpOptions?: types.HttpOptions;
     // (undocumented)
     language: string | null;
@@ -462,13 +605,17 @@ interface STTOptions_2 {
     // (undocumented)
     location?: string;
     // (undocumented)
-    model: string;
+    mode?: TranscriptionMode;
+    // (undocumented)
+    model: GeminiSTTModels | string;
     // (undocumented)
     project?: string;
     // (undocumented)
     sampleRate: number;
     // (undocumented)
     vertexai?: boolean;
+    // (undocumented)
+    wordTimestamps: boolean;
 }
 
 // Warning: (ae-missing-release-tag) "ToolCodeExecution" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -479,6 +626,9 @@ export class ToolCodeExecution extends GeminiTool {
     // (undocumented)
     toToolConfig(): types.Tool;
 }
+
+// @public
+type TranscriptionMode = 'verbatim' | 'smart';
 
 // Warning: (ae-forgotten-export) The symbol "tts_2" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "TTS" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -569,12 +719,12 @@ export interface VertexRAGRetrievalOptions {
 // Warning: (ae-missing-release-tag) "Voice" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-type Voice = 'Achernar' | 'Achird' | 'Algenib' | 'Algieba' | 'Alnilam' | 'Aoede' | 'Autonoe' | 'Callirrhoe' | 'Charon' | 'Despina' | 'Enceladus' | 'Erinome' | 'Fenrir' | 'Gacrux' | 'Iapetus' | 'Kore' | 'Laomedeia' | 'Leda' | 'Orus' | 'Pulcherrima' | 'Puck' | 'Rasalgethi' | 'Sadachbia' | 'Sadaltager' | 'Schedar' | 'Sulafat' | 'Umbriel' | 'Vindemiatrix' | 'Zephyr' | 'Zubenelgenubi';
+type Voice_2 = 'Achernar' | 'Achird' | 'Algenib' | 'Algieba' | 'Alnilam' | 'Aoede' | 'Autonoe' | 'Callirrhoe' | 'Charon' | 'Despina' | 'Enceladus' | 'Erinome' | 'Fenrir' | 'Gacrux' | 'Iapetus' | 'Kore' | 'Laomedeia' | 'Leda' | 'Orus' | 'Pulcherrima' | 'Puck' | 'Rasalgethi' | 'Sadachbia' | 'Sadaltager' | 'Schedar' | 'Sulafat' | 'Umbriel' | 'Vindemiatrix' | 'Zephyr' | 'Zubenelgenubi';
 
 // Warnings were encountered during analysis:
 //
 // src/aiplatform_llm.ts:176:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
-// src/realtime/realtime_api.ts:303:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_api.ts:379:7 - (ae-forgotten-export) The symbol "DEFAULT_IMAGE_ENCODE_OPTIONS" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -14,7 +14,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-gate-${{ github.event.pull_request.number }}
+  group: release-gate-${{ github.event_name }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -32,12 +32,12 @@ jobs:
           REPO: ${{ github.repository }}
         shell: bash
         run: |
-          if [[ "$HEAD_REF" != changeset-release/* ]]; then
+          if [[ "$HEAD_REF" != release/* ]]; then
             echo "Not a release PR, skipping"
             exit 0
           fi
 
-          if [[ "$PR_AUTHOR" != "github-actions[bot]" || "$HEAD_REPO" != "$REPO" ]]; then
+          if [[ "$PR_AUTHOR" != "verwalter-release[bot]" || "$HEAD_REPO" != "$REPO" ]]; then
             echo "::error::Release PRs must be created by the release workflow in this repository"
             exit 1
           fi

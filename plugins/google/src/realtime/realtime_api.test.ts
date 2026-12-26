@@ -2,10 +2,249 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { LiveServerContent, UsageMetadata } from '@google/genai';
-import { Behavior, FunctionResponseScheduling } from '@google/genai';
-import { llm } from '@livekit/agents';
+import { Behavior, FunctionResponseScheduling, ThinkingLevel } from '@google/genai';
+import { llm, log } from '@livekit/agents';
 import { describe, expect, it, vi } from 'vitest';
-import { RealtimeSession, toClientContentParams } from './realtime_api.js';
+import {
+  RealtimeModel,
+  RealtimeSession,
+  goAwayTimeLeftMs,
+  replyTurns,
+  toClientContentParams,
+} from './realtime_api.js';
+
+const compatibleModels = [
+  ['gemini-3.8-live', false],
+  ['gemini-3.8-live', true],
+  ['gemini-3.8-live-extended-thinking', false],
+  ['gemini-3.1-flash-live-preview', false],
+  ['gemini-4-live', false],
+  ['gemini-2.5-flash-native-audio-preview-12-2025', false],
+  ['gemini-live-2.5-flash-native-audio', true],
+  ['models/gemini-3.8-live', false],
+  ['models/gemini-3.8-live', true],
+  ['google/gemini-3.8-live', true],
+  ['publishers/google/models/gemini-3.8-live', true],
+  ['projects/test-project/locations/eu/publishers/google/models/gemini-3.8-live', true],
+  ['future-live-model', false],
+  ['future-live-model', true],
+  ['models/future-live-model', false],
+  ['models/future-live-model', true],
+  ['other/gemini-3.8-live-extended-thinking', true],
+  ['publishers/other/models/gemini-3.8-live-extended-thinking', true],
+  [
+    'projects/test-project/locations/eu/publishers/other/models/gemini-3.8-live-extended-thinking',
+    true,
+  ],
+] as const;
+
+const mismatchedModels = [
+  ['gemini-3.8-live-extended-thinking', true],
+  ['gemini-3.1-flash-live-preview', true],
+  ['gemini-4-live', true],
+  ['gemini-2.5-flash-native-audio-preview-12-2025', true],
+  ['gemini-live-2.5-flash-native-audio', false],
+  ['models/gemini-3.8-live-extended-thinking', true],
+  ['google/gemini-3.8-live-extended-thinking', true],
+  ['publishers/google/models/gemini-3.8-live-extended-thinking', true],
+  [
+    'projects/test-project/locations/eu/publishers/google/models/gemini-3.8-live-extended-thinking',
+    true,
+  ],
+  ['models/gemini-live-2.5-flash-native-audio', false],
+  ['google/gemini-live-2.5-flash-native-audio', false],
+  ['publishers/google/models/gemini-live-2.5-flash-native-audio', false],
+  [
+    'projects/test-project/locations/eu/publishers/google/models/gemini-live-2.5-flash-native-audio',
+    false,
+  ],
+] as const;
+
+describe('Google Realtime model API compatibility', () => {
+  it.each(compatibleModels)('accepts %s with vertexai=%s', (model, vertexai) => {
+    const warn = vi.spyOn(log(), 'warn').mockClear();
+    const realtimeModel = new RealtimeModel({
+      model,
+      vertexai,
+      apiKey: 'fake-key',
+      project: 'test-project',
+      location: 'eu',
+    });
+
+    expect(realtimeModel.model).toBe(model);
+    expect(realtimeModel.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it.each(mismatchedModels)('warns for %s with vertexai=%s', (model, vertexai) => {
+    const warn = vi.spyOn(log(), 'warn').mockClear();
+    const realtimeModel = new RealtimeModel({
+      model,
+      vertexai,
+      apiKey: 'fake-key',
+      project: 'test-project',
+      location: 'eu',
+    });
+
+    expect(realtimeModel.model).toBe(model);
+    expect(realtimeModel.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(
+      { model },
+      expect.stringContaining(
+        vertexai
+          ? 'model may not be available on Vertex AI'
+          : 'model may not be available on the Gemini API',
+      ),
+    );
+    warn.mockRestore();
+  });
+
+  it.each([false, true])('accepts the shared model from the environment (%s)', (vertexai) => {
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', String(vertexai));
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      apiKey: 'fake-key',
+      project: 'test-project',
+      location: 'eu',
+    });
+
+    expect(model.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
+    vi.unstubAllEnvs();
+  });
+});
+
+describe('Google Realtime API version', () => {
+  it.each([
+    [{}, undefined, 'v1beta'],
+    [{ httpOptions: { timeout: 5000 } }, undefined, 'v1beta'],
+    [{ apiVersion: 'v1alpha' }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1alpha' } }, undefined, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1beta' } }, 'v1alpha', 'v1beta'],
+    [{}, 'v1alpha', 'v1alpha'],
+    [{}, 'beta', 'v1beta'],
+    [{ httpOptions: { apiVersion: '' } }, 'v1alpha', 'v1alpha'],
+    [{ httpOptions: { apiVersion: '' } }, undefined, 'v1beta'],
+    [{ enableAffectiveDialog: true }, undefined, 'v1alpha'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, undefined, 'v1beta1'],
+    [{ vertexai: true, project: 'test-project', location: 'us-central1' }, 'v1beta', 'v1beta1'],
+    [
+      { vertexai: true, project: 'test-project', location: 'us-central1', apiVersion: 'v1' },
+      'v1beta',
+      'v1',
+    ],
+  ] as const)(
+    'uses a version that serves Live models for options=%o and env=%s',
+    async (options, envVersion, expected) => {
+      if (envVersion === undefined) {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', undefined);
+      } else {
+        vi.stubEnv('GOOGLE_GENAI_API_VERSION', envVersion);
+      }
+      const closeActiveSession = vi
+        .spyOn(
+          RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+          'closeActiveSession',
+        )
+        .mockReturnValue(new Promise<void>(() => {}));
+      const callerHttpOptions = 'httpOptions' in options ? options.httpOptions : undefined;
+      const model = new RealtimeModel({
+        model: 'gemini-4-live',
+        apiKey: 'fake-key',
+        ...options,
+      });
+      const session = model.session();
+      closeActiveSession.mockRestore();
+      const internals = session as unknown as {
+        client: {
+          live: {
+            apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
+          };
+        };
+      };
+
+      expect(internals.client.live.apiClient.clientOptions.httpOptions.apiVersion).toBe(expected);
+      if (callerHttpOptions !== undefined) {
+        expect(callerHttpOptions).not.toHaveProperty('headers');
+      }
+      await session.close();
+      vi.unstubAllEnvs();
+    },
+  );
+});
+
+describe('Google Realtime thinking configuration', () => {
+  it.each(['gemini-3.8-live', 'models/gemini-3.8-live'])(
+    'rejects thinkingLevel for %s on the Gemini API',
+    (model) => {
+      vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
+
+      expect(
+        () =>
+          new RealtimeModel({
+            model,
+            vertexai: false,
+            apiKey: 'fake-key',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }),
+      ).toThrow(/does not support thinkingLevel on the Gemini API/);
+      vi.unstubAllEnvs();
+    },
+  );
+
+  it.each([
+    ['gemini-3.8-live', true],
+    ['publishers/google/models/gemini-3.8-live', true],
+    ['gemini-3.8-live-extended-thinking', false],
+    ['models/gemini-3.8-live-extended-thinking', false],
+    ['gemini-3.1-flash-live-preview', false],
+  ] as const)('passes thinkingLevel to the connect config for %s', (model, vertexai) => {
+    const thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+    const realtimeModel = new RealtimeModel({
+      model,
+      vertexai,
+      apiKey: 'fake-key',
+      project: 'test-project',
+      location: 'eu',
+      thinkingConfig,
+    });
+    const session = Object.create(RealtimeSession.prototype) as {
+      options: typeof realtimeModel._options;
+      _tools: llm.ToolContext;
+      buildConnectConfig(): { thinkingConfig?: typeof thinkingConfig };
+    };
+    session.options = realtimeModel._options;
+    session._tools = llm.ToolContext.empty();
+
+    expect(session.buildConnectConfig().thinkingConfig).toBe(thinkingConfig);
+  });
+
+  it('allows an empty thinking config for gemini-3.8-live', () => {
+    expect(
+      () =>
+        new RealtimeModel({
+          model: 'gemini-3.8-live',
+          vertexai: false,
+          apiKey: 'fake-key',
+          thinkingConfig: {},
+        }),
+    ).not.toThrow();
+  });
+
+  it('allows thinkingLevel with Vertex AI selected from the environment', () => {
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
+    const model = new RealtimeModel({
+      model: 'gemini-3.8-live',
+      project: 'test-project',
+      location: 'eu',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    });
+
+    expect(model.provider).toBe('Vertex AI');
+    vi.unstubAllEnvs();
+  });
+});
 
 type ToolCallStatus = {
   name: string;
@@ -15,6 +254,9 @@ type ToolCallStatus = {
 };
 
 type RealtimeSessionInternals = {
+  _chatCtx: llm.ChatContext;
+  _realtimeModel: { capabilities: { midSessionChatCtxUpdate: boolean } };
+  activeSession?: Record<string, never>;
   options: {
     toolBehavior?: Behavior;
     toolResponseScheduling?: FunctionResponseScheduling;
@@ -27,8 +269,11 @@ type RealtimeSessionInternals = {
     };
   };
   pendingToolCallIds: Set<string>;
+  syntheticCallIds: Set<string>;
   toolCallStatuses: Map<string, ToolCallStatus>;
   toolResponseCallIds: WeakMap<Record<string, unknown>, string>;
+  sessionLock: { lock(): Promise<() => void> };
+  pendingInterruptText: boolean;
   sendClientEvent: ReturnType<typeof vi.fn>;
   markCurrentGenerationDone: ReturnType<typeof vi.fn>;
   getToolResultsForRealtime(
@@ -42,7 +287,7 @@ type RealtimeSessionInternals = {
       args?: Record<string, unknown>;
     }>;
   }): void;
-  clearPendingToolCallIdsForResponses(functionResponses: Array<Record<string, unknown>>): void;
+  updateChatCtx(chatCtx: llm.ChatContext): Promise<void>;
 };
 
 const schedulingModes = [
@@ -60,9 +305,15 @@ function createSessionForTest(
     toolResponseScheduling,
     vertexai: false,
   };
+  session._chatCtx = llm.ChatContext.empty();
+  session._realtimeModel = { capabilities: { midSessionChatCtxUpdate: true } };
+  session.activeSession = {};
   session.pendingToolCallIds = new Set();
+  session.syntheticCallIds = new Set();
   session.toolCallStatuses = new Map();
   session.toolResponseCallIds = new WeakMap();
+  session.sessionLock = { lock: async () => () => {} };
+  session.pendingInterruptText = false;
   session.sendClientEvent = vi.fn();
   session.markCurrentGenerationDone = vi.fn();
   session.currentGeneration = {
@@ -73,6 +324,129 @@ function createSessionForTest(
   };
   return session;
 }
+
+describe('Google Realtime instruction updates', () => {
+  it.each([
+    { vertexai: true, expectedRole: 'system' },
+    { vertexai: false, expectedRole: 'model' },
+  ] as const)(
+    'uses role=$expectedRole with vertexai=$vertexai',
+    async ({ vertexai, expectedRole }) => {
+      const never = new Promise<void>(() => {});
+      const closeActiveSession = vi
+        .spyOn(
+          RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+          'closeActiveSession',
+        )
+        .mockReturnValue(never);
+      const session = new RealtimeModel({
+        vertexai,
+        apiKey: 'fake-key',
+        project: 'test-project',
+        location: 'eu',
+      }).session();
+      closeActiveSession.mockRestore();
+      const internals = session as unknown as {
+        activeSession: { close(): Promise<void> };
+        sendClientEvent: ReturnType<typeof vi.fn>;
+      };
+      internals.activeSession = { close: vi.fn(async () => {}) };
+      internals.sendClientEvent = vi.fn();
+
+      await session.updateInstructions('replacement instructions');
+
+      expect(internals.sendClientEvent).toHaveBeenCalledWith({
+        type: 'content',
+        value: {
+          turns: [
+            {
+              parts: [{ text: 'replacement instructions' }],
+              role: expectedRole,
+            },
+          ],
+          turnComplete: false,
+        },
+      });
+      await session.close();
+    },
+  );
+});
+
+describe('Gemini 4 Live behavior', () => {
+  it.each([
+    ['gemini-3.8-live', Behavior.NON_BLOCKING],
+    ['gemini-3.8-live-extended-thinking', Behavior.NON_BLOCKING],
+    ['gemini-4-live', Behavior.NON_BLOCKING],
+    ['gemini-3.1-flash-live-preview', undefined],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', undefined],
+  ] as const)('uses the expected default tool behavior for %s', (model, expected) => {
+    expect(new RealtimeModel({ model, apiKey: 'fake-key' })._options.toolBehavior).toBe(expected);
+  });
+
+  it.each([
+    ['gemini-3.8-live', false],
+    ['gemini-3.1-flash-live-preview', false],
+    ['gemini-4-live', false],
+    ['gemini-2.5-flash-native-audio-preview-12-2025', true],
+  ] as const)('uses a reply placeholder for %s: %s', (model, expected) => {
+    expect(replyTurns(model).length > 0).toBe(expected);
+  });
+
+  it('updates instructions and tools by context_update on the Gemini API', async () => {
+    const closeActiveSession = vi
+      .spyOn(
+        RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+        'closeActiveSession',
+      )
+      .mockReturnValue(new Promise<void>(() => {}));
+    const session = new RealtimeModel({
+      model: 'gemini-4-live',
+      vertexai: false,
+      apiKey: 'fake-key',
+    }).session();
+    closeActiveSession.mockRestore();
+    const sendClientEvent = vi.fn();
+    const internals = session as unknown as {
+      activeSession: Record<string, never>;
+      sendClientEvent: typeof sendClientEvent;
+    };
+    internals.activeSession = {};
+    internals.sendClientEvent = sendClientEvent;
+
+    expect(session.realtimeModel.capabilities.midSessionToolsUpdate).toBe(true);
+    await session.updateInstructions('replacement instructions');
+    await session.updateTools(
+      new llm.ToolContext([
+        llm.tool({
+          name: 'lookup',
+          description: 'look something up',
+          execute: async () => 'found',
+        }),
+      ]),
+    );
+
+    expect(sendClientEvent).toHaveBeenCalledTimes(2);
+    expect(sendClientEvent).toHaveBeenNthCalledWith(1, {
+      type: 'context_update',
+      value: { systemInstruction: { parts: [{ text: 'replacement instructions' }] } },
+    });
+    expect(sendClientEvent).toHaveBeenNthCalledWith(2, {
+      type: 'context_update',
+      value: {
+        tools: {
+          tools: [
+            {
+              functionDeclarations: [
+                expect.objectContaining({ name: 'lookup', behavior: Behavior.NON_BLOCKING }),
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await session.close();
+  });
+});
 
 describe('Google Realtime non-blocking tool scheduling', () => {
   it.each(schedulingModes)(
@@ -113,6 +487,27 @@ describe('Google Realtime non-blocking tool scheduling', () => {
     },
   );
 
+  it.each([
+    { replyRequired: false, expected: FunctionResponseScheduling.SILENT },
+    { replyRequired: true, expected: FunctionResponseScheduling.WHEN_IDLE },
+  ])('schedules a final response from replyRequired', ({ replyRequired, expected }) => {
+    const session = createSessionForTest(FunctionResponseScheduling.WHEN_IDLE);
+    const ctx = llm.ChatContext.empty();
+    ctx.insert(
+      llm.FunctionCallOutput.create({
+        callId: 'call_123',
+        name: 'getWeather',
+        output: 'sunny',
+        isError: false,
+        replyRequired,
+      }),
+    );
+
+    expect(session.getToolResultsForRealtime(ctx, false)?.functionResponses[0]?.scheduling).toBe(
+      expected,
+    );
+  });
+
   it.each(schedulingModes)(
     'sends %s on the final non-blocking tool response',
     (toolResponseScheduling) => {
@@ -152,9 +547,44 @@ describe('Google Realtime non-blocking tool scheduling', () => {
     },
   );
 
-  it('clears pending tool calls for VertexAI responses without ids', () => {
+  it.each([false, true])(
+    'includes the call id in outbound tool responses with vertexai=%s',
+    async (vertexai) => {
+      const session = createSessionForTest(FunctionResponseScheduling.WHEN_IDLE);
+      session.options.vertexai = vertexai;
+      session.options.toolBehavior = Behavior.BLOCKING;
+
+      const ctx = session._chatCtx.copy();
+      ctx.insert(
+        llm.FunctionCallOutput.create({
+          callId: 'call_123',
+          name: 'getWeather',
+          output: 'The weather in Seattle is sunny today.',
+          isError: false,
+        }),
+      );
+
+      await session.updateChatCtx(ctx);
+
+      expect(session.sendClientEvent).toHaveBeenCalledWith({
+        type: 'tool_response',
+        value: {
+          functionResponses: [
+            {
+              id: 'call_123',
+              name: 'getWeather',
+              response: { output: 'The weather in Seattle is sunny today.' },
+              ...(vertexai ? {} : { scheduling: FunctionResponseScheduling.WHEN_IDLE }),
+            },
+          ],
+        },
+      });
+    },
+  );
+
+  it.each([false, true])('includes scheduling only with vertexai=%s', (vertexai) => {
     const session = createSessionForTest(FunctionResponseScheduling.WHEN_IDLE);
-    session.pendingToolCallIds.add('call_123');
+    session.options.vertexai = vertexai;
 
     const ctx = llm.ChatContext.empty();
     ctx.insert(
@@ -166,19 +596,83 @@ describe('Google Realtime non-blocking tool scheduling', () => {
       }),
     );
 
-    const result = session.getToolResultsForRealtime(ctx, true);
+    const response = session.getToolResultsForRealtime(ctx, vertexai)?.functionResponses[0];
 
-    expect(result?.functionResponses).toEqual([
+    expect(response?.scheduling).toBe(vertexai ? undefined : FunctionResponseScheduling.WHEN_IDLE);
+  });
+
+  it.each([false, true])('omits synthetic ids with vertexai=%s', (vertexai) => {
+    const session = createSessionForTest(FunctionResponseScheduling.WHEN_IDLE);
+    session.options.vertexai = vertexai;
+
+    session.handleToolCall({
+      functionCalls: [{ name: 'getWeather', args: { location: 'Seattle' } }],
+    });
+
+    expect(session.sendClientEvent).toHaveBeenCalledWith({
+      type: 'tool_response',
+      value: {
+        functionResponses: [
+          {
+            id: undefined,
+            name: 'getWeather',
+            response: {},
+            ...(vertexai ? {} : { scheduling: FunctionResponseScheduling.WHEN_IDLE }),
+            willContinue: true,
+          },
+        ],
+      },
+    });
+
+    const callId = (
+      session.currentGeneration?.functionChannel.write.mock.calls[0]?.[0] as { callId: string }
+    ).callId;
+    expect(callId).toBeDefined();
+
+    const ctx = llm.ChatContext.empty();
+    ctx.insert(
+      llm.FunctionCallOutput.create({
+        callId,
+        name: 'getWeather',
+        output: 'The weather in Seattle is sunny today.',
+        isError: false,
+      }),
+    );
+
+    expect(session.getToolResultsForRealtime(ctx, vertexai)?.functionResponses).toEqual([
       {
+        id: undefined,
         name: 'getWeather',
         response: { output: 'The weather in Seattle is sunny today.' },
-        scheduling: FunctionResponseScheduling.WHEN_IDLE,
+        ...(vertexai ? {} : { scheduling: FunctionResponseScheduling.WHEN_IDLE }),
+        willContinue: false,
       },
     ]);
+  });
+});
 
-    session.clearPendingToolCallIdsForResponses(result?.functionResponses ?? []);
+describe('Google Realtime Vertex scheduling', () => {
+  it('warns when tool response scheduling is configured for Vertex AI', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
 
-    expect(session.pendingToolCallIds.has('call_123')).toBe(false);
+    new RealtimeModel({
+      vertexai: true,
+      project: 'p',
+      location: 'us-central1',
+      toolResponseScheduling: FunctionResponseScheduling.SILENT,
+    });
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not supported by Vertex AI'));
+    warn.mockRestore();
+  });
+
+  it('does not warn for Gemini API scheduling', () => {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+
+    new RealtimeModel({ toolResponseScheduling: FunctionResponseScheduling.SILENT });
+
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not supported by Vertex AI'));
+    warn.mockRestore();
   });
 });
 
@@ -327,5 +821,44 @@ describe('Google Realtime client content params', () => {
       turns,
       turnComplete: false,
     });
+  });
+});
+
+describe('Google Realtime goAway', () => {
+  it('parses the Duration string the server sends', () => {
+    expect(goAwayTimeLeftMs('300s')).toBe(300_000);
+    expect(goAwayTimeLeftMs('0.5s')).toBe(500);
+    expect(goAwayTimeLeftMs(undefined)).toBe(0);
+    expect(goAwayTimeLeftMs('soon')).toBe(0);
+  });
+});
+
+describe('Google Realtime reply instructions', () => {
+  // Without the placeholder, a trailing model turn is continued rather than answered, and
+  // an unwrapped user turn is later recalled as something the user said.
+  it.each([
+    ['gemini-3.8-live', [['user', '<instructions>\nGreet the guest.\n</instructions>']]],
+    [
+      'gemini-3.1-flash-live-preview',
+      [['user', '<instructions>\nGreet the guest.\n</instructions>']],
+    ],
+    ['gemini-4-live', [['user', '<instructions>\nGreet the guest.\n</instructions>']]],
+    [
+      'gemini-2.5-flash-native-audio-preview-12-2025',
+      [
+        ['model', 'Greet the guest.'],
+        ['user', '.'],
+      ],
+    ],
+  ])('%s', (model, expected) => {
+    const turns = replyTurns(model, 'Greet the guest.');
+    expect(turns.map((t) => [t.role, t.parts?.[0]?.text])).toEqual(expected);
+  });
+
+  it('sends no instruction turn when none are given', () => {
+    expect(replyTurns('gemini-3.8-live')).toEqual([]);
+    expect(replyTurns('gemini-2.5-flash-native-audio-preview-12-2025')).toEqual([
+      { parts: [{ text: '.' }], role: 'user' },
+    ]);
   });
 });

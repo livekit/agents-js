@@ -5,13 +5,13 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import type { JSONSchema7 } from 'json-schema';
 import { jsonrepair } from 'jsonrepair';
 import sharp from 'sharp';
-import { log } from '../log.js';
+import { log, tryLog } from '../log_core.js';
 import type { UnknownUserData } from '../voice/run_context.js';
 import type { ChatContext } from './chat_context.js';
 import {
   type ChatContent,
   type ChatItem,
-  FunctionCall,
+  type FunctionCall,
   FunctionCallOutput,
   type ImageContent,
 } from './chat_context.js';
@@ -19,6 +19,7 @@ import {
   type ToolContext,
   type ToolInputSchema,
   type ToolOptions,
+  isToolResult,
   sortedToolNames,
 } from './tool_context.js';
 import {
@@ -198,8 +199,9 @@ export async function serializeImage(image: ImageContent): Promise<SerializedIma
 
       let mimeType: string;
       if (image.mimeType && image.mimeType !== headerMime) {
-        console.warn(
-          `Provided mimeType '${image.mimeType}' does not match data URL mime type '${headerMime}'. Using provided mimeType.`,
+        tryLog()?.warn(
+          { expectedMimeType: image.mimeType, 'lk.pii.actual_mime_type': headerMime },
+          'image data URL MIME type differs from mimeType; using mimeType',
         );
         mimeType = image.mimeType;
       } else {
@@ -289,25 +291,6 @@ export const oaiParams = (schema: any, isOpenai: boolean = true): OpenAIFunction
     required,
     additionalProperties,
   };
-};
-
-/** @internal */
-export const oaiBuildFunctionInfo = (
-  toolCtx: ToolContext,
-  toolCallId: string,
-  toolName: string,
-  rawArgs: string,
-): FunctionCall => {
-  const tool = toolCtx.getFunctionTool(toolName);
-  if (!tool) {
-    throw new Error(`AI tool ${toolName} not found`);
-  }
-
-  return FunctionCall.create({
-    callId: toolCallId,
-    name: toolName,
-    args: rawArgs,
-  });
 };
 
 const templateTokenPatterns = [
@@ -632,10 +615,14 @@ export async function executeToolCall(
 
   try {
     const result = await tool.execute(params, createToolOptions(toolCall.callId));
+    const { output, replyRequired } = isToolResult(result)
+      ? result
+      : { output: result, replyRequired: true };
     return FunctionCallOutput.create({
       callId: toolCall.callId,
-      output: JSON.stringify(result),
+      output: output !== undefined ? JSON.stringify(output) : '',
       isError: false,
+      replyRequired,
     });
   } catch (error) {
     return FunctionCallOutput.create({
@@ -965,14 +952,20 @@ function indentBlock(text: string, indent: string): string {
 }
 
 /**
- * Standard dynamic-programming LCS to get the common subsequence
- * of IDs (in order) that appear in both old_ids and new_ids.
+ * Get the longest common subsequence of IDs (in order) that appear in both
+ * oldIds and newIds.
  *
  * @param oldIds - The old list of IDs.
  * @param newIds - The new list of IDs.
  * @returns The longest common subsequence of the two lists of IDs.
  */
 function computeLCS(oldIds: string[], newIds: string[]): string[] {
+  const uniqueIdsLCS = computeUniqueIdsLCS(oldIds, newIds);
+  if (uniqueIdsLCS !== undefined) {
+    return uniqueIdsLCS;
+  }
+
+  // Standard dynamic-programming LCS, O(n*m), for IDs that repeat.
   const n = oldIds.length;
   const m = newIds.length;
   const dp: number[][] = Array(n + 1)
@@ -1008,6 +1001,58 @@ function computeLCS(oldIds: string[], newIds: string[]): string[] {
 
   return lcsIds.reverse();
 }
+
+function computeUniqueIdsLCS(oldIds: string[], newIds: string[]): string[] | undefined {
+  const newIndex = new Map(newIds.map((itemId, index) => [itemId, index]));
+  if (newIndex.size !== newIds.length || new Set(oldIds).size !== oldIds.length) {
+    return undefined;
+  }
+
+  const positions = oldIds.flatMap((itemId) => {
+    const position = newIndex.get(itemId);
+    return position === undefined ? [] : [position];
+  });
+  // tails[k] is the smallest last position of an increasing run of length
+  // k + 1, and tailAt[k] is the index in `positions` that ends that run.
+  const tails: number[] = [];
+  const tailAt: number[] = [];
+  const previous = Array<number>(positions.length).fill(-1);
+  for (const [at, position] of positions.entries()) {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (tails[middle]! < position) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+
+    const k = low;
+    if (k > 0) {
+      previous[at] = tailAt[k - 1]!;
+    }
+    if (k === tails.length) {
+      tails.push(position);
+      tailAt.push(at);
+    } else {
+      tails[k] = position;
+      tailAt[k] = at;
+    }
+  }
+
+  const lcsIds: string[] = [];
+  let at = tailAt.at(-1) ?? -1;
+  while (at !== -1) {
+    lcsIds.push(newIds[positions[at]!]!);
+    at = previous[at]!;
+  }
+  return lcsIds.reverse();
+}
+
+// Internal test hook; intentionally not exported from the package entry point.
+export const _computeLCS = computeLCS;
 
 interface DiffOps {
   toRemove: string[];

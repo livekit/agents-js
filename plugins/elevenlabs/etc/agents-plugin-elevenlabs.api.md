@@ -9,6 +9,7 @@ import { AudioResampler } from '@livekit/rtc-node';
 import { Logger } from 'pino';
 import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import type { Span } from '@opentelemetry/api';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
 import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
@@ -28,10 +29,20 @@ export class ChunkedStream extends tts.ChunkedStream {
     protected run(): Promise<void>;
 }
 
+// Warning: (ae-missing-release-tag) "CommitStrategy" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type CommitStrategy = 'manual' | 'vad' | 'turn_prediction';
+
 // Warning: (ae-missing-release-tag) "ElevenLabsSTTModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type ElevenLabsSTTModels = 'scribe_v1' | 'scribe_v2' | 'scribe_v2_realtime';
+export type ElevenLabsSTTModels = 'scribe_v1' | 'scribe_v2' | 'scribe_v2_realtime' | 'scribe_v3' | 'scribe_v3_live';
+
+// Warning: (ae-missing-release-tag) "isDialogueModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export function isDialogueModel(model: string): boolean;
 
 // Warning: (ae-missing-release-tag) "PronunciationDictionaryLocator" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -58,6 +69,7 @@ export class SpeechStream extends stt.SpeechStream {
     // (undocumented)
     updateOptions(opts: {
         serverVad?: VADOptions | null;
+        commitStrategy?: CommitStrategy;
         noVerbatim?: boolean;
         keyterms?: string[];
         secondaryLanguages?: string[];
@@ -92,6 +104,7 @@ export class STT extends stt.STT {
     updateOptions(opts: {
         tagAudioEvents?: boolean;
         serverVad?: VADOptions | null;
+        commitStrategy?: CommitStrategy;
         keyterms?: string[];
         secondaryLanguages?: string[];
         noVerbatim?: boolean;
@@ -121,6 +134,7 @@ export interface STTOptions {
     audioChunkDuration?: number;
     // (undocumented)
     baseURL?: string;
+    commitStrategy?: CommitStrategy;
     // (undocumented)
     enableLogging?: boolean;
     // (undocumented)
@@ -146,6 +160,8 @@ export interface STTOptions {
     tagAudioEvents?: boolean;
     // (undocumented)
     useRealtime?: boolean;
+    // Warning: (ae-forgotten-export) The symbol "VAD" needs to be exported by the entry point index.d.ts
+    vad?: VAD;
 }
 
 // Warning: (ae-missing-release-tag) "STTRealtimeSampleRates" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -164,6 +180,11 @@ export interface STTRecognizeOptions {
     // (undocumented)
     language?: string;
 }
+
+// Warning: (ae-missing-release-tag) "supportsCloneStrength" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export function supportsCloneStrength(model: string): boolean;
 
 // Warning: (ae-missing-release-tag) "SynthesizeStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -231,7 +252,7 @@ export type TTSEncoding = 'mp3_22050_32' | 'mp3_44100_32' | 'mp3_44100_64' | 'mp
 // Warning: (ae-missing-release-tag) "TTSModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type TTSModels = 'eleven_monolingual_v1' | 'eleven_multilingual_v1' | 'eleven_multilingual_v2' | 'eleven_flash_v2' | 'eleven_flash_v2_5' | 'eleven_turbo_v2' | 'eleven_turbo_v2_5' | 'eleven_v3';
+export type TTSModels = 'eleven_monolingual_v1' | 'eleven_multilingual_v1' | 'eleven_multilingual_v2' | 'eleven_flash_v2' | 'eleven_flash_v2_5' | 'eleven_turbo_v2' | 'eleven_turbo_v2_5' | 'eleven_v3' | 'eleven_v3_conversational' | 'eleven_v4' | 'eleven_v4_turbo';
 
 // Warning: (ae-missing-release-tag) "TTSOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -260,7 +281,6 @@ export interface TTSOptions {
     language?: string;
     // (undocumented)
     languageCode?: string;
-    // (undocumented)
     model?: TTSModels | string;
     // (undocumented)
     modelID?: TTSModels | string;
@@ -316,6 +336,8 @@ export interface Voice {
 //
 // @public (undocumented)
 export interface VoiceSettings {
+    // (undocumented)
+    clone_strength?: number;
     // (undocumented)
     similarity_boost: number;
     // (undocumented)

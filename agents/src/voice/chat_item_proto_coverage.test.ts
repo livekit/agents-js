@@ -25,6 +25,13 @@ const KNOWN_GAPS = new Set([
   'metrics.llm_node_ttfs',
 ]);
 
+// Fields left out on purpose, keyed by the ChatItem oneof case.
+const OMITTED_FIELDS: Record<string, Set<string>> = {
+  // TODO: @chenghao-mou FunctionCall.extra can contain private provider metadata.
+  // Omit it until we define a serialization and redaction policy.
+  functionCall: new Set(['extra']),
+};
+
 // Every field carries a non-default value: a proto3 scalar left at its zero value is
 // indistinguishable from one the serializer never assigned.
 const SATURATED_ITEMS: ChatItem[] = [
@@ -47,7 +54,14 @@ const SATURATED_ITEMS: ChatItem[] = [
       e2eLatency: 1,
     },
   }),
-  new FunctionCall({ id: 'item_fc', callId: 'call-1', name: 'fn', args: '{}', createdAt: TS }),
+  new FunctionCall({
+    id: 'item_fc',
+    callId: 'call-1',
+    name: 'fn',
+    args: '{}',
+    extra: { key: 'value' },
+    createdAt: TS,
+  }),
   new FunctionCallOutput({
     id: 'item_fco',
     callId: 'call-1',
@@ -101,7 +115,9 @@ describe('ChatItem proto coverage', () => {
     '%s reaches every proto field',
     (_type, item) => {
       const { which, message } = payloadOf(item);
-      const dropped = unsetFields(message).filter((f) => !KNOWN_GAPS.has(f));
+      const dropped = unsetFields(message).filter(
+        (f) => !KNOWN_GAPS.has(f) && !OMITTED_FIELDS[which]?.has(f),
+      );
       expect(dropped, `${which} drops: ${dropped.join(', ')}`).toEqual([]);
     },
   );

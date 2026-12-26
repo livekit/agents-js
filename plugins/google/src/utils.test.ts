@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { Schema } from '@google/genai';
+import { GoogleGenAI, type GoogleGenAIOptions, type Schema } from '@google/genai';
 import { llm } from '@livekit/agents';
 import type { JSONSchema7 } from 'json-schema';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { toFunctionDeclarations, toToolsConfig } from './utils.js';
+import { toFunctionDeclarations, toToolsConfig, withDefaultApiVersion } from './utils.js';
 
 const saveContact = llm.tool({
   name: 'save_contact',
@@ -38,6 +38,20 @@ function singleDeclaration(toolCtx: llm.ToolContext, useParametersJsonSchema = t
 }
 
 describe('Gemini function declarations', () => {
+  it.each([true, false])('excludes metadata with parametersJsonSchema=%s', (useJsonSchema) => {
+    const fn = llm.tool({
+      name: 'lookup',
+      description: 'Look up an order',
+      meta: { guardrails: ['check_order_access'] },
+      execute: async () => 'found',
+    });
+    expect(fn.meta).toEqual({ guardrails: ['check_order_access'] });
+    expect(singleDeclaration(new llm.ToolContext([fn]), useJsonSchema)).toEqual({
+      name: 'lookup',
+      description: 'Look up an order',
+    });
+  });
+
   it('uses parametersJsonSchema on the text API', () => {
     const declaration = singleDeclaration(new llm.ToolContext([saveContact]));
 
@@ -122,4 +136,90 @@ describe('Gemini function declarations', () => {
     const fields = schemaProperty(declaration?.parametersJsonSchema, 'fields');
     expect(fields.additionalProperties).toEqual({ type: 'string' });
   });
+
+  it('names a tool whose schema Gemini rejects', () => {
+    const bad = llm.tool({
+      name: 'bad',
+      description: 'd',
+      parameters: {
+        type: 'object',
+        properties: { a: { type: 'string', minLength: 'many' } },
+      } as never,
+      execute: async () => {},
+    });
+
+    expect(() =>
+      toToolsConfig({
+        toolCtx: new llm.ToolContext([bad]),
+        useParametersJsonSchema: false,
+      }),
+    ).toThrow('tool bad has a schema Gemini rejected');
+  });
+
+  it('keeps a tool whose dropped keyword is not a number', () => {
+    const t = llm.tool({
+      name: 'pick',
+      description: 'd',
+      parameters: {
+        type: 'object',
+        properties: { n: { type: 'integer', maximum: '10' } },
+      } as never,
+      execute: async () => {},
+    });
+
+    expect(() =>
+      toToolsConfig({
+        toolCtx: new llm.ToolContext([t]),
+        useParametersJsonSchema: false,
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('withDefaultApiVersion', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const vertex = { vertexai: true, project: 'test-project', location: 'us-central1' };
+  it.each([
+    [{}, {}, 'v1beta'],
+    [{ httpOptions: { timeout: 5000 } }, {}, 'v1beta'],
+    [{ httpOptions: { apiVersion: '' } }, {}, 'v1beta'],
+    [{ apiVersion: 'v1alpha' }, {}, 'v1alpha'],
+    [{ httpOptions: { apiVersion: 'v1' } }, { GOOGLE_GENAI_API_VERSION: 'v1alpha' }, 'v1'],
+    [{}, { GOOGLE_GENAI_API_VERSION: 'v1' }, 'v1'],
+    [{}, { GOOGLE_GENAI_API_VERSION: 'beta' }, 'v1beta'],
+    [{}, { GOOGLE_GENAI_API_VERSION: ' beta ' }, 'v1beta'],
+    [vertex, {}, 'v1beta1'],
+    [vertex, { GOOGLE_GENAI_API_VERSION: 'v1beta' }, 'v1beta1'],
+    [{ ...vertex, apiVersion: 'v1' }, { GOOGLE_GENAI_API_VERSION: 'v1beta' }, 'v1'],
+    [
+      { ...vertex, httpOptions: { apiVersion: 'v1' } },
+      { GOOGLE_GENAI_API_VERSION: 'v1beta' },
+      'v1',
+    ],
+    [{}, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: 'true' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: ' true ' }, 'v1beta1'],
+    [{}, { GOOGLE_GENAI_USE_ENTERPRISE: 'false', GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta'],
+    [{ vertexai: false }, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }, 'v1beta'],
+  ] as const)(
+    'resolves options %o with env %o to %s',
+    (options: GoogleGenAIOptions, env: Record<string, string>, expected) => {
+      for (const name of [
+        'GOOGLE_GENAI_API_VERSION',
+        'GOOGLE_GENAI_USE_VERTEXAI',
+        'GOOGLE_GENAI_USE_ENTERPRISE',
+      ]) {
+        vi.stubEnv(name, env[name]);
+      }
+      const callerHttpOptions = options.httpOptions && { ...options.httpOptions };
+      const client = new GoogleGenAI(withDefaultApiVersion({ apiKey: 'test-key', ...options }));
+      const internals = client.models as unknown as {
+        apiClient: { clientOptions: { httpOptions: { apiVersion?: string } } };
+      };
+
+      expect(internals.apiClient.clientOptions.httpOptions.apiVersion).toBe(expected);
+      expect(options.httpOptions).toEqual(callerHttpOptions);
+    },
+  );
 });

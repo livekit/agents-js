@@ -12,6 +12,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatContext } from '../llm/chat_context.js';
 import { initializeLogger, log } from '../log.js';
+import { Tagger } from '../observability.js';
 import type { SessionReport } from '../voice/report.js';
 import { SimpleOTLPHttpLogExporter } from './otel_http_exporter.js';
 import { PinoCloudExporter } from './pino_otel_transport.js';
@@ -39,7 +40,7 @@ function makeReport(recordingOptions: SessionReport['options']['recordingOptions
 }
 
 function mockFormSubmit(statusCode: number, body: Buffer = Buffer.alloc(0)) {
-  return vi.spyOn(FormData.prototype, 'submit').mockImplementation(function submit(_opts, cb) {
+  return vi.spyOn(FormData.prototype, 'submit').mockImplementation(function submit() {
     const request = new EventEmitter() as ClientRequest;
     request.destroy = vi.fn(() => request);
     const res = new PassThrough() as PassThrough & {
@@ -56,7 +57,7 @@ function mockFormSubmit(statusCode: number, body: Buffer = Buffer.alloc(0)) {
       if (body.length > 0) res.emit('data', body);
       res.emit('end');
     });
-    cb?.(null, res as never);
+    queueMicrotask(() => request.emit('response', res));
     return request;
   });
 }
@@ -298,6 +299,34 @@ describe('recording disabled upload gate', () => {
       }),
     });
 
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips recording upload after the outcome upload disables the gate', async () => {
+    const exportSpy = vi
+      .spyOn(SimpleOTLPHttpLogExporter.prototype, 'export')
+      .mockImplementation(async function () {
+        const { scopeName } = (this as unknown as { config: { scopeName: string } }).config;
+        if (scopeName === 'evaluations') uploadGate.disable();
+      });
+    const submitSpy = mockFormSubmit(200);
+    const tagger = new Tagger();
+    tagger.success();
+
+    await uploadSessionReport({
+      agentName: 'agent',
+      observabilityUrl: 'https://example.livekit.cloud',
+      report: makeReport({
+        audio: false,
+        traces: false,
+        logs: false,
+        transcript: true,
+        redaction: false,
+      }),
+      tagger,
+    });
+
+    expect(exportSpy).toHaveBeenCalledTimes(2);
     expect(submitSpy).not.toHaveBeenCalled();
   });
 

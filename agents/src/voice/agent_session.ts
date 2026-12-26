@@ -18,16 +18,19 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import type { ReadableStream } from 'node:stream/web';
 import type { z } from 'zod';
+import { isAPIError } from '../_exceptions.js';
+import type { DecisionGuardrail } from '../beta/guardrail.js';
 import type { BaseStreamingTurnDetector } from '../inference/eot/base.js';
 import {
-  LLM as InferenceLLM,
   STT as InferenceSTT,
   TTS as InferenceTTS,
   TurnDetector as InferenceTurnDetector,
   VAD as InferenceVAD,
   type LLMModels,
+  type RealtimeModels,
   type STTModelString,
   type TTSModelString,
+  llmFromModelString,
 } from '../inference/index.js';
 import type { OverlappingSpeechEvent } from '../inference/interruption/types.js';
 import { getJobContext } from '../job.js';
@@ -79,9 +82,11 @@ import {
   DEFAULT_SESSION_CONNECT_OPTIONS,
   type ResolvedSessionConnectOptions,
   type SessionConnectOptions,
+  type _SessionLLMConnectOptions,
+  _inheritedAPITimeout,
   recordingEnabled,
 } from '../types.js';
-import { Event, Task, asError } from '../utils.js';
+import { Event, Task, asError, waitUntilAborted } from '../utils.js';
 import type { VAD } from '../vad.js';
 import { type Agent, AgentTask } from './agent.js';
 import {
@@ -90,7 +95,7 @@ import {
   cleanupReusableResources,
   isSchedulingPausedError,
 } from './agent_activity.js';
-import type { AMD, AMDPredictionEvent } from './amd.js';
+import type { AMD, AMDCompletedEvent, AMDPredictionEvent } from './amd/index.js';
 import type { _TurnDetector } from './audio_recognition.js';
 import { AgentsConsole } from './console_io.js';
 import {
@@ -144,6 +149,7 @@ import type {
   TurnHandlingOptions,
 } from './turn_config/turn_handling.js';
 import { migrateLegacyOptions, stripUndefined } from './turn_config/utils.js';
+import type { TurnHooks } from './turn_hooks.js';
 import { setParticipantSpanAttributes } from './utils.js';
 
 const SIP_RULE_ID_ATTR = 'sip.ruleID';
@@ -158,9 +164,11 @@ export interface AgentSessionUsage {
 /**
  * Granular control over which recording features are active.
  *
- * Recording keys default to `true` when omitted, so `{ logs: false }` means "record
- * everything except logs". Redaction defaults to the project setting; `false` is ignored when
- * redaction is enabled globally for the project. Pass to {@link AgentSession.start} as `record`:
+ * Content recording keys default to `true` when omitted, so `{ logs: false }` means "record
+ * everything except logs". Input deltas are opt-in. Outside simulations, redaction defaults to
+ * the project setting; `false` is ignored when redaction is enabled globally for the project.
+ * Simulations ignore the project setting and enable redaction only with
+ * `record: { redaction: true }`. Pass to {@link AgentSession.start} as `record`:
  *
  * - `record: true` — all on (backward compatible)
  * - `record: false` — all off (backward compatible)
@@ -178,6 +186,13 @@ export interface RecordingOptions {
   transcript?: boolean;
   /** Enable redaction. `false` does not disable project redaction. */
   redaction?: boolean;
+  /**
+   * Record only input changes on successive LLM trace spans. The model still receives the full
+   * input. Delta spans link to `lk.input.base_span_id`; reconstruct the record by removing its
+   * last `lk.input.dropped_from_base` entries and appending the delta. Unchanged system
+   * instructions are inherited from the base span. Defaults to `false`.
+   */
+  inputDelta?: boolean;
 }
 
 /** @internal Recording options with every category resolved to a boolean. */
@@ -189,6 +204,7 @@ const RECORDING_ALL_ON: ResolvedRecordingOptions = {
   logs: true,
   transcript: true,
   redaction: false,
+  inputDelta: false,
 };
 
 const RECORDING_ALL_OFF: ResolvedRecordingOptions = {
@@ -197,14 +213,15 @@ const RECORDING_ALL_OFF: ResolvedRecordingOptions = {
   logs: false,
   transcript: false,
   redaction: false,
+  inputDelta: false,
 };
 
 const idleHoldStorage = new AsyncLocalStorage<boolean>();
 
 /**
  * Resolve a `record` argument into explicit per-category flags. A boolean turns
- * every category on or off; a partial object is merged onto all-on so omitted
- * keys default to `true`.
+ * every content category on or off; a partial object is merged onto those defaults.
+ * Input deltas remain off unless explicitly enabled.
  *
  * @internal
  */
@@ -215,6 +232,21 @@ export function resolveRecordingOptions(
     return { ...(record ? RECORDING_ALL_ON : RECORDING_ALL_OFF) };
   }
   return { ...RECORDING_ALL_ON, ...record };
+}
+
+/**
+ * Whether the job's hosted log file is exported: yes, unless the code turned logs off.
+ *
+ * The server's recording setting does not decide this. LiveKit Cloud decides for the project
+ * when it receives the logs, so that it can change without a new SDK.
+ *
+ * @internal
+ */
+export function jobLogFileIsExported(
+  recordIsGiven: boolean,
+  options: ResolvedRecordingOptions,
+): boolean {
+  return !(recordIsGiven && !options.logs);
 }
 
 export interface InternalSessionOptions<UserData> extends AgentSessionOptions<UserData> {
@@ -298,7 +330,7 @@ export type AgentSessionOptions<UserData = UnknownUserData> = {
    * one as absent). Pass `null` to opt out entirely.
    */
   vad?: VAD | null;
-  llm?: LLM | RealtimeModel | DuplexModel | LLMModels;
+  llm?: LLM | RealtimeModel | DuplexModel | LLMModels | RealtimeModels;
   tts?: TTS | TTSModelString;
   userData?: UserData;
   connOptions?: SessionConnectOptions;
@@ -310,6 +342,11 @@ export type AgentSessionOptions<UserData = UnknownUserData> = {
   /** @deprecated use top-level SessionOptions fields instead */
   voiceOptions?: Partial<VoiceOptions>;
 
+  /**
+   * Maximum consecutive tool calls per LLM turn. Not enforced for realtime models that generate
+   * the tool reply server-side.
+   * @defaultValue 3
+   */
   maxToolSteps?: number;
   /**
    * @deprecated Use `turnHandling.preemptiveGeneration` instead.
@@ -536,6 +573,7 @@ export class AgentSession<
   private updateActivityTask?: Task<void>;
   private started = false;
   private sessionHost?: SessionHost;
+  private ownsSessionHost = false;
 
   private _chatCtx: ChatContext;
   private _userData: UserData | undefined;
@@ -555,6 +593,7 @@ export class AgentSession<
 
   private _aecWarmupTimer: NodeJS.Timeout | null = null;
   private readonly _aecWarmupDurationExplicit: boolean;
+  private _isSimulation = false;
 
   /**
    * The session's expressive setting, as the user passed it.
@@ -614,6 +653,13 @@ export class AgentSession<
    */
   _usingDefaultVad: boolean = false;
 
+  /**
+   * True when the caller chose turn detection, as opposed to the eager default TurnDetector.
+   *
+   * @internal
+   */
+  _turnDetectionExplicit: boolean = false;
+
   /** @internal True when the current job is a text simulation. */
   get _textOnly(): boolean {
     return resolveTextOnly();
@@ -628,12 +674,14 @@ export class AgentSession<
   /** @internal */
   _roomIO?: RoomIO;
 
-  /**
-   * Currently active AMD instance, if one was constructed against this session.
-   * Mirrors python `AgentSession._amd`. Useful for tests, telemetry, and
-   * higher-level helpers that need to introspect classification state.
-   */
+  /** The running AMD instance, if any. Mirrors python `AgentSession._amd`. */
   private _amd: AMD | null = null;
+
+  /** @internal Hooks that observe committed turns and control their replies. */
+  _turnHooks: TurnHooks | undefined = undefined;
+
+  /** @internal A DecisionGuardrail registers itself here; one per session. */
+  _guardrail: DecisionGuardrail | undefined = undefined;
 
   /** @internal */
   _aecWarmupRemaining = 0;
@@ -719,7 +767,10 @@ export class AgentSession<
     // Merge user-provided connOptions with defaults
     this._connOptions = {
       sttConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.sttConnOptions },
-      llmConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.llmConnOptions },
+      llmConnOptions: resolveLLMConnectOptions(connOptions?.llmConnOptions, () => {
+        const model = this.activity?.llm ?? this.llm;
+        return model instanceof BaseLLM ? model._defaultTimeoutMs : undefined;
+      }),
       ttsConnOptions: { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions?.ttsConnOptions },
       maxUnrecoverableErrors:
         connOptions?.maxUnrecoverableErrors ??
@@ -746,12 +797,11 @@ export class AgentSession<
       this.stt = stt;
     }
 
-    if (typeof llm === 'string') {
-      this.llm = InferenceLLM.fromModelString(llm);
-    } else if (llm instanceof DuplexModel) {
-      this.llm = new DuplexRealtimeAdapter(llm);
+    const resolvedLLM = typeof llm === 'string' ? llmFromModelString(llm) : llm;
+    if (resolvedLLM instanceof DuplexModel) {
+      this.llm = new DuplexRealtimeAdapter(resolvedLLM);
     } else {
-      this.llm = llm;
+      this.llm = resolvedLLM;
     }
 
     // Eagerly establish DNS/TLS to the LLM provider so the first inference request is faster.
@@ -775,6 +825,7 @@ export class AgentSession<
       configuredTurnDetection === null
         ? undefined
         : configuredTurnDetection ?? new InferenceTurnDetector();
+    this._turnDetectionExplicit = configuredTurnDetection !== undefined;
     // The session report serializes `sessionOptions`, so record the effective detector there
     // (Python keeps the eager default in `AgentSessionOptions.turn_handling` the same way).
     resolvedSessionOptions.turnHandling.turnDetection =
@@ -817,7 +868,13 @@ export class AgentSession<
     // pinning every event's graph (SpeechHandle, OTel spans/contexts, streams)
     // and leaking memory even though the events are never reported. The buffer
     // is only consumed by makeSessionReport() when recording is enabled.
-    if (this._enableRecording) {
+    // Reports already include aggregate model usage, so retaining these high-volume events only
+    // increases memory use during long sessions.
+    if (
+      this._enableRecording &&
+      event !== AgentSessionEventTypes.MetricsCollected &&
+      event !== AgentSessionEventTypes.SessionUsageUpdated
+    ) {
       const eventData = args[0] as AgentEvent;
       this._recordedEvents.push(eventData);
     }
@@ -842,6 +899,11 @@ export class AgentSession<
 
   get history(): ChatContext {
     return this._chatCtx;
+  }
+
+  /** The session's DecisionGuardrail, if one is registered. */
+  get guardrail(): DecisionGuardrail | undefined {
+    return this._guardrail;
   }
 
   /** The effective keyterms (user-defined + auto-detected) currently applied to the STT. */
@@ -895,6 +957,7 @@ export class AgentSession<
     const tasks: Promise<void>[] = [];
 
     const jobCtx = getJobContext(false);
+    this._isSimulation = jobCtx?.simulationContext() !== undefined;
     if (jobCtx) {
       span.setAttributes({
         [traceTypes.ATTR_ROOM_NAME]: jobCtx.job.room?.name ?? '',
@@ -912,19 +975,17 @@ export class AgentSession<
     if (consoleInst.enabled && !consoleInst.ioAcquired) {
       if (this.input.audio || this.output.audio) {
         this.logger.warn(
-          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding...',
+          'agent started with the console subcommand, but input.audio/output.audio is already set, overriding',
         );
       }
 
       consoleInst.acquireIo(this);
 
       if (consoleInst.transport) {
-        this.sessionHost = new SessionHost(
-          consoleInst.transport,
-          consoleInst.audioInput,
-          consoleInst.audioOutput,
+        const transport = consoleInst.transport;
+        this.attachSessionHost(
+          () => new SessionHost(transport, consoleInst.audioInput, consoleInst.audioOutput),
         );
-        this.sessionHost.registerSession(this);
       }
     } else if (room && !this._roomIO) {
       if (this._textOnly) {
@@ -965,16 +1026,15 @@ export class AgentSession<
       // passed, not made current: RoomIO's tasks live for the whole session
       this._roomIO.start(this.sessionStartContext);
 
-      const transport = new RoomSessionTransport(room, this._roomIO);
-      this.sessionHost = new SessionHost(transport);
-      this.sessionHost.registerSession(this);
+      const roomIO = this._roomIO;
+      this.attachSessionHost(() => new SessionHost(new RoomSessionTransport(room, roomIO)));
     }
 
     const ctx = getJobContext(false);
 
     if (ctx) {
       if (room && ctx.room === room && !room.isConnected) {
-        this.logger.debug('Auto-connecting to room via job context');
+        this.logger.debug('auto-connecting to room via job context');
         tasks.push(ctx.connect());
       }
 
@@ -1010,18 +1070,27 @@ export class AgentSession<
       }),
     );
 
-    const startupResults = await ThrowsPromise.allSettled(tasks);
-    for (const result of startupResults) {
+    const startup = await waitUntilAborted(
+      ThrowsPromise.allSettled(tasks),
+      this.closingController.signal,
+    );
+    if (startup.isAborted) throw asError(this.closingController.signal.reason);
+    for (const result of startup.result) {
       if (result.status === 'rejected') throw result.reason;
     }
 
     if (this.sessionHost) {
       await this.sessionHost.start();
     }
+    this.closingController.signal.throwIfAborted();
 
     // Log used IO configuration
     this.logger.debug(
-      `using audio io: ${this.input.audio ? '`' + this.input.audio.constructor.name + '`' : '(none)'} -> \`AgentSession\` -> ${this.output.audio ? '`' + this.output.audio.constructor.name + '`' : '(none)'}`,
+      {
+        audioInput: this.input.audio?.constructor.name,
+        audioOutput: this.output.audio?.constructor.name,
+      },
+      'configured session audio I/O',
     );
 
     if (
@@ -1038,7 +1107,8 @@ export class AgentSession<
     }
 
     this.logger.debug(
-      `using transcript io: \`AgentSession\` -> ${this.output.transcription ? '`' + this.output.transcription.constructor.name + '`' : '(none)'}`,
+      { transcriptionOutput: this.output.transcription?.constructor.name },
+      'configured session transcription output',
     );
 
     this.started = true;
@@ -1082,6 +1152,10 @@ export class AgentSession<
       }
 
       this.sessionOptions.recordingOptions = resolveRecordingOptions(record);
+      const exportJobLogFile = jobLogFileIsExported(
+        recordIsGiven,
+        this.sessionOptions.recordingOptions,
+      );
       if (this._textOnly) {
         this.sessionOptions.recordingOptions.audio = false;
       }
@@ -1101,13 +1175,14 @@ export class AgentSession<
         this.sessionOptions.recordingOptions = resolveRecordingOptions(false);
       }
 
-      if (this._enableRecording) {
-        await ctx.initRecording(this.sessionOptions.recordingOptions);
-      }
+      ctx._redactionEnabled = Boolean(
+        ctx._redactionEnabled || this.sessionOptions.recordingOptions.redaction,
+      );
+      await ctx._initRecording(this.sessionOptions.recordingOptions, exportJobLogFile);
     }
 
     this._redactionEnabled = Boolean(
-      ctx?.job.enableRedaction || this.sessionOptions.recordingOptions.redaction,
+      ctx?._redactionEnabled || this.sessionOptions.recordingOptions.redaction,
     );
 
     this.sessionSpan = tracer.startSpan({
@@ -1150,6 +1225,9 @@ export class AgentSession<
   }
 
   updateAgent(agent: Agent): void {
+    if (this._turnHooks?.gatesReplies) {
+      throw new Error('agent handoffs are not supported while AMD is running');
+    }
     this.agent = agent;
 
     if (!this.started) {
@@ -1165,7 +1243,7 @@ export class AgentSession<
         try {
           await oldTask.result;
         } catch (error) {
-          this.logger.error(error, 'previous updateAgent transition failed');
+          this.logger.error({ error }, 'previous updateAgent transition failed');
         }
       }
 
@@ -1211,6 +1289,25 @@ export class AgentSession<
   }
 
   say(
+    text: string | ReadableStream<string>,
+    options?: {
+      audio?: ReadableStream<AudioFrame>;
+      allowInterruptions?: boolean;
+      addToChatCtx?: boolean;
+    },
+  ): SpeechHandle {
+    if (!this.activity) {
+      throw new Error('AgentSession is not running');
+    }
+    if (this._turnHooks?.gatesReplies) {
+      // AMD would hold the speech and play it after detection
+      throw new Error('say() is not supported while AMD is running');
+    }
+    return this._say(text, options);
+  }
+
+  /** @internal say() without the AMD check, for a speech that AMD starts itself. */
+  _say(
     text: string | ReadableStream<string>,
     options?: {
       audio?: ReadableStream<AudioFrame>;
@@ -1278,10 +1375,7 @@ export class AgentSession<
     super.emit(AgentSessionEventTypes.DebugMessage, debugMessage);
   }
 
-  /**
-   * The currently bound `AMD` instance, or `null` if AMD is not in use.
-   * Mirrors python `AgentSession.amd`.
-   */
+  /** The Answering Machine Detection (AMD) instance, or `null` if AMD is not running. */
   get amd(): AMD | null {
     return this._amd;
   }
@@ -1289,6 +1383,11 @@ export class AgentSession<
   /** @internal — used by AMD to register/unregister itself with the session. */
   _setAmd(amd: AMD | null): void {
     this._amd = amd;
+  }
+
+  /** @internal The activity being started by an agent handoff, if any. */
+  get _nextActivity(): AgentActivity | undefined {
+    return this.nextActivity;
   }
 
   /**
@@ -1311,12 +1410,12 @@ export class AgentSession<
   }
 
   /**
-   * @internal — returns a tee'd branch of the active participant audio stream
-   * for AMD's dedicated STT. Returns `undefined` when no `AgentActivity` is
-   * running yet (the AMD STT pump retries until an activity is available).
+   * @internal — forwarded to {@link SessionHost} so a connected
+   * {@link RemoteSession} peer receives an `amd_completed` event once per AMD run.
+   * Mirrors python `AgentSession._on_amd_completed`.
    */
-  _subscribeAudioStream(): ReadableStream<AudioFrame> | undefined {
-    return this.activity?.subscribeAudioStream();
+  _onAmdCompleted(event: AMDCompletedEvent): void {
+    this.sessionHost?._onAmdCompleted(event);
   }
 
   pauseReplyAuthorization(): void {
@@ -1372,6 +1471,7 @@ export class AgentSession<
     if (hasTurnDetection) {
       this.turnDetection = normalizedTurnDetection;
       this.sessionOptions.turnHandling.turnDetection = normalizedTurnDetection;
+      this._turnDetectionExplicit = turnDetection !== null;
     }
 
     if (this.activity) {
@@ -1391,6 +1491,12 @@ export class AgentSession<
     chatCtx?: ChatContext;
     instructions?: string | Instructions;
     toolChoice?: ToolChoice;
+    /**
+     * IDs of the tools to make available for this reply. When set, only these tools can be used.
+     * Each ID must match a tool registered on the agent: a function tool's ID is its name
+     * (`myTool.id`), and a toolset's ID is the one given at construction (`myToolset.id`).
+     */
+    tools?: string[];
     allowInterruptions?: boolean;
     /** The input modality used for generating the reply. Defaults to `"text"`. */
     inputModality?: 'audio' | 'text';
@@ -1398,11 +1504,25 @@ export class AgentSession<
     if (!this.activity) {
       throw new Error('AgentSession is not running');
     }
+    if (this._turnHooks?.gatesReplies) {
+      // AMD would hold the reply and play it after detection
+      throw new Error('generateReply() is not supported while AMD is running');
+    }
+    return this._generateReply(options);
+  }
+
+  /** @internal generateReply() without the AMD check, for a speech that AMD starts itself. */
+  _generateReply(options?: Parameters<AgentSession['generateReply']>[0]): SpeechHandle {
+    if (!this.activity) {
+      throw new Error('AgentSession is not running');
+    }
 
     const userMessage =
       options?.userInput instanceof ChatMessage
         ? options.userInput
-        : options?.userInput
+        : typeof options?.userInput === 'string' &&
+            // An empty typed turn adds no user message, unless user-turn checks have to see it.
+            (options.userInput !== '' || this._guardrail?._hasChecks('user_turn'))
           ? new ChatMessage({
               role: 'user',
               content: options.userInput,
@@ -1412,17 +1532,24 @@ export class AgentSession<
     const inputDetails = { modality: options?.inputModality ?? 'text' } as const;
 
     const doGenerateReply = (activity: AgentActivity, nextActivity?: AgentActivity) => {
+      const replyOptions: Parameters<AgentActivity['generateReply']>[0] = {
+        userMessage,
+        ...options,
+        inputDetails,
+        // Typed input is a complete user turn. Audio turns are checked when they complete.
+        checkUserTurn: userMessage !== undefined,
+      };
       if (activity.schedulingPaused) {
         if (!nextActivity) {
           throw new Error('AgentSession is closing, cannot use generateReply()');
         }
-        return nextActivity.generateReply({ userMessage, ...options, inputDetails });
+        return nextActivity.generateReply(replyOptions);
       }
 
       // Handoff can race with scheduling pause between the check above and generateReply().
       // If that happens, retry on the next activity instead of surfacing an avoidable error.
       try {
-        return activity.generateReply({ userMessage, ...options, inputDetails });
+        return activity.generateReply(replyOptions);
       } catch (error) {
         const canFallback = nextActivity !== undefined && isSchedulingPausedError(error);
         if (!canFallback) {
@@ -1432,7 +1559,7 @@ export class AgentSession<
           { error },
           'generateReply scheduling raced with handoff drain; retrying on next activity',
         );
-        return nextActivity.generateReply({ userMessage, ...options, inputDetails });
+        return nextActivity.generateReply(replyOptions);
       }
     };
 
@@ -1485,7 +1612,7 @@ export class AgentSession<
     outputType?: z.ZodType<T>;
     outputOptions?: RunOutputOptions | null;
   }): RunResult<T> {
-    if (this._globalRunState && !this._globalRunState.done()) {
+    if (this._globalRunState?._isActive()) {
       throw new Error('nested runs are not supported');
     }
 
@@ -1508,6 +1635,7 @@ export class AgentSession<
       try {
         const unlock = await this.activityLock.lock();
         unlock();
+        if (runState.done()) return;
         this.generateReply({ userInput, inputModality });
       } catch (e) {
         runState._reject(asError(e));
@@ -1530,8 +1658,11 @@ export class AgentSession<
       let handoffCtx: Context | undefined;
 
       try {
+        if (this._turnHooks?.gatesReplies) {
+          throw new Error('agent handoffs are not supported while AMD is running');
+        }
         if (this.closing && newActivity === 'start') {
-          this.logger.warn({ agentId: agent.id }, 'Session is closing, skipping start of activity');
+          this.logger.warn({ agentId: agent.id }, 'session is closing, skipping start of activity');
           return;
         }
 
@@ -1593,7 +1724,7 @@ export class AgentSession<
         if (this.closing && newActivity === 'start') {
           this.logger.warn(
             { agentId: this.nextActivity?.agent.id },
-            'Session is closing, skipping start of next activity',
+            'session is closing, skipping start of next activity',
           );
           if (reusableResources) {
             await cleanupReusableResources(reusableResources, this.logger);
@@ -1624,7 +1755,7 @@ export class AgentSession<
         this._conversationItemAdded(handoffItem);
         this.logger.debug(
           { previousAgentId: prevActivityObj?.agent.id, newAgentId: agent.id },
-          'Agent handoff inserted into chat context',
+          'agent handoff inserted into chat context',
         );
 
         const activity = this.activity!;
@@ -1752,8 +1883,7 @@ export class AgentSession<
   }
 
   async close(): Promise<void> {
-    this._closeSoon({ reason: CloseReason.USER_INITIATED });
-    await this.closingTask;
+    await this._closeImpl({ reason: CloseReason.USER_INITIATED });
   }
 
   shutdown(options?: { drain?: boolean; reason?: ShutdownReason }): void {
@@ -1763,6 +1893,24 @@ export class AgentSession<
       reason,
       drain,
     });
+  }
+
+  /**
+   * Close the session with the supplied reason and wait for teardown to finish.
+   * If closure is already in progress, wait for it and preserve its reason.
+   * @internal
+   */
+  async _closeImpl({
+    reason,
+    drain = false,
+    error = null,
+  }: {
+    reason: ShutdownReason;
+    drain?: boolean;
+    error?: RealtimeModelError | STTError | TTSError | LLMError | null;
+  }): Promise<void> {
+    this._closeSoon({ reason, drain, error });
+    await this.closingTask;
   }
 
   /** @internal */
@@ -1792,7 +1940,11 @@ export class AgentSession<
     // Track error counts per type to implement max_unrecoverable_errors logic
     if (error.type === 'stt_error') {
       this.sttErrorCounts += 1;
-      if (this.sttErrorCounts <= this._connOptions.maxUnrecoverableErrors) {
+      // The STT pipeline only recreates streams after API errors.
+      if (
+        isAPIError(error.error) &&
+        this.sttErrorCounts <= this._connOptions.maxUnrecoverableErrors
+      ) {
         return;
       }
     } else if (error.type === 'llm_error') {
@@ -1807,9 +1959,25 @@ export class AgentSession<
       }
     }
 
-    this.logger.error(error, 'AgentSession is closing due to an unrecoverable error');
+    this.logger.error(
+      {
+        type: error.type,
+        label: error.label,
+        timestamp: error.timestamp,
+        recoverable: error.recoverable,
+        error: error.error,
+      },
+      'AgentSession is closing due to an unrecoverable error',
+    );
 
     this.closingTask = (async () => {
+      this.closing = true;
+      // Publish closingTask before abort callbacks can call close() again.
+      await Promise.resolve();
+      this.closingController.abort(error.error);
+      // Wait for activity creation, without waiting for the room connection.
+      const unlock = await this.activityLock.lock();
+      unlock();
       await this.closeImpl(CloseReason.ERROR, error);
     })().then(() => {
       this.closingTask = null;
@@ -1925,7 +2093,7 @@ export class AgentSession<
 
     this.emit(
       AgentSessionEventTypes.UserStateChanged,
-      createUserStateChangedEvent(oldState, state),
+      createUserStateChangedEvent(oldState, state, Date.now(), options?.lastSpeakingTime),
     );
   }
 
@@ -1943,7 +2111,7 @@ export class AgentSession<
   private onAudioEnabledChanged(enabled: boolean): void {
     if (!enabled && this._userState === 'speaking') {
       if (this.activity) {
-        this.activity.onEndOfSpeech(undefined);
+        this.activity.onEndOfSpeech(undefined, Date.now());
       } else {
         this._updateUserState('listening');
       }
@@ -1983,9 +2151,24 @@ export class AgentSession<
     }
 
     this.userAwayTimer = setTimeout(() => {
-      this.logger.debug('User away timeout triggered');
+      this.logger.debug('user away timeout triggered');
       this._updateUserState('away');
     }, this.sessionOptions.userAwayTimeout * 1000);
+  }
+
+  private attachSessionHost(makeHost: () => SessionHost): void {
+    // under a job, the job owns the host so it outlives this session; without one, the
+    // session is the only owner there is
+    const jobCtx = getJobContext(false);
+    if (jobCtx) {
+      jobCtx._sessionHost ??= makeHost();
+      this.sessionHost = jobCtx._sessionHost;
+      this.ownsSessionHost = false;
+    } else {
+      this.sessionHost = makeHost();
+      this.ownsSessionHost = true;
+    }
+    this.sessionHost.registerSession(this);
   }
 
   private _cancelUserAwayTimer(): void {
@@ -2034,10 +2217,15 @@ export class AgentSession<
 
     const isOutboundSip =
       participant.info.kind === ParticipantKind.SIP && !participant.attributes[SIP_RULE_ID_ATTR];
-    this.sessionOptions.aecWarmupDuration = isOutboundSip ? null : DEFAULT_AEC_WARMUP_DURATION;
+    // A simulator publishes synthesized audio, so the agent's speech never echoes back.
+    const noWarmup =
+      isOutboundSip ||
+      this._isSimulation ||
+      getJobContext(false)?.simulationContext() !== undefined;
+    this.sessionOptions.aecWarmupDuration = noWarmup ? null : DEFAULT_AEC_WARMUP_DURATION;
     this._aecWarmupRemaining = this.sessionOptions.aecWarmupDuration ?? 0;
 
-    if (isOutboundSip && this._aecWarmupTimer !== null) {
+    if (noWarmup && this._aecWarmupTimer !== null) {
       clearTimeout(this._aecWarmupTimer);
       this._aecWarmupTimer = null;
     }
@@ -2090,7 +2278,7 @@ export class AgentSession<
     if (this.closing) return;
     if (ev.isFinal && this._userState !== 'speaking') {
       if (this._userState === 'away') {
-        this.logger.debug('User returned from away state due to speech input');
+        this.logger.debug('user returned from away state due to speech input');
         this._updateUserState('listening');
       } else if (this._userState === 'listening' && this._agentState === 'listening') {
         this._setUserAwayTimer();
@@ -2126,6 +2314,12 @@ export class AgentSession<
     this._cancelUserAwayTimer();
     this._onAecWarmupExpired();
 
+    if (this._amd) {
+      await this._amd.aclose();
+      this._amd = null;
+      this._turnHooks = undefined;
+    }
+
     let activity = this.activity;
     // Let inline tasks finish their handoffs before closing the resumed parent.
     while (wasStarted && activity?.agent instanceof AgentTask) {
@@ -2153,7 +2347,7 @@ export class AgentSession<
         try {
           await activity.interrupt({ force: true }).await;
         } catch (error) {
-          this.logger.warn({ error }, 'Error interrupting activity');
+          this.logger.warn({ error }, 'error interrupting activity');
         }
       }
 
@@ -2197,6 +2391,15 @@ export class AgentSession<
     }
     this.activity = undefined;
 
+    // Speech that was allowed to finish above may still need its guardrail checks.
+    if (this._guardrail) {
+      try {
+        await this._guardrail.aclose();
+      } catch (e) {
+        failures.push(e);
+      }
+    }
+
     // the session's own use of its TTS is over; other sessions sharing it keep it alive
     try {
       await releaseTts(this.tts);
@@ -2217,6 +2420,7 @@ export class AgentSession<
   ): Promise<void> {
     const wasStarted = this.started;
     if (!wasStarted && !this.activity && !this.sessionSpan) {
+      await this._guardrail?.aclose();
       return;
     }
 
@@ -2258,11 +2462,17 @@ export class AgentSession<
           }
         }
         try {
-          await this.sessionHost?.close();
+          if (this.sessionHost?.attachedSession === this) {
+            this.sessionHost.unregisterSession();
+          }
+          if (this.ownsSessionHost) {
+            await this.sessionHost?.close();
+          }
         } catch (e) {
           failures.push(e);
         } finally {
           this.sessionHost = undefined;
+          this.ownsSessionHost = false;
         }
         // close room io after the close event is emitted
         try {
@@ -2304,4 +2514,28 @@ export class AgentSession<
 
     this.logger.info({ reason, error }, 'AgentSession closed');
   }
+}
+
+function resolveLLMConnectOptions(
+  connOptions: SessionConnectOptions['llmConnOptions'],
+  providerTimeout: () => number | undefined,
+) {
+  const resolved: _SessionLLMConnectOptions = { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions };
+  if (connOptions?.timeoutMs === undefined) {
+    // Copies receive the active provider's timeout as an ordinary number.
+    const defaultTimeoutMs = resolved.timeoutMs;
+    let explicitTimeoutMs: number | undefined;
+    Object.defineProperties(resolved, {
+      timeoutMs: {
+        configurable: true,
+        enumerable: true,
+        get: () => explicitTimeoutMs ?? providerTimeout() ?? defaultTimeoutMs,
+        set: (value: number) => {
+          explicitTimeoutMs = value;
+        },
+      },
+      [_inheritedAPITimeout]: { get: () => explicitTimeoutMs === undefined },
+    });
+  }
+  return resolved;
 }

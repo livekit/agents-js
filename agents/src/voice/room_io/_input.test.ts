@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioTrackFeature } from '@livekit/protocol';
 import {
   AudioFrame,
+  AudioStream,
   type FrameProcessor,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -243,6 +245,37 @@ describe('ParticipantAudioInputStream', () => {
     expect(frameProcessor.close).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { clientNc: true, agentNc: true, warns: true },
+    { clientNc: true, agentNc: false, warns: false },
+    { clientNc: false, agentNc: true, warns: false },
+  ])(
+    'warns on double noise cancellation (client $clientNc, agent $agentNc)',
+    async ({ clientNc, agentNc, warns }) => {
+      const frameProcessor = agentNc
+        ? ({
+            symbol: Symbol.for('lk.frame-processor'),
+            close: vi.fn(),
+          } as unknown as FrameProcessor<AudioFrame>)
+        : undefined;
+      const { input, participant, publication } = createParticipantInput(frameProcessor);
+      publication.info = {
+        audioFeatures: clientNc ? [AudioTrackFeature.TF_ENHANCED_NOISE_CANCELLATION] : [],
+      } as unknown as RemoteTrackPublication['info'];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const warn = vi.spyOn((input as any).logger, 'warn');
+
+      input.setParticipant(participant.identity);
+
+      expect(
+        warn.mock.calls.some((args) =>
+          String(args[1]).includes('noise cancellation is already enabled'),
+        ),
+      ).toBe(warns);
+      await input.close();
+    },
+  );
+
   it('drops frames while detached and resumes forwarding when attached', async () => {
     const { input, participant, source } = createParticipantInput();
     input.setParticipant(participant.identity);
@@ -317,6 +350,95 @@ describe('ParticipantAudioInputStream', () => {
 
     source.controller().close();
     reader.releaseLock();
+    await input.close();
+  });
+
+  it('pins an exact screenshare publication and applies the configured frame size', async () => {
+    const micSource = createAudioStream();
+    const screenSource = createAudioStream();
+    // Only the pinned stream is opened; keep one source available for it.
+    audioStreams.push(screenSource.stream);
+    const micTrack = { sid: 'mic-media' } as RemoteTrack;
+    const screenTrack = { sid: 'screen-media' } as RemoteTrack;
+    const mic = {
+      sid: 'microphone-track',
+      source: TrackSource.SOURCE_MICROPHONE,
+      track: micTrack,
+    } as RemoteTrackPublication;
+    const screen = {
+      sid: 'screenshare-track',
+      source: TrackSource.SOURCE_SCREENSHARE_AUDIO,
+      track: screenTrack,
+    } as RemoteTrackPublication;
+    const participant = {
+      identity: 'caller',
+      trackPublications: new Map([
+        [mic.sid, mic],
+        [screen.sid, screen],
+      ]),
+    };
+    const emitter = new EventEmitter();
+    const room = {
+      remoteParticipants: new Map([[participant.identity, participant]]),
+      on: vi.fn((event, listener) => emitter.on(event, listener)),
+      off: vi.fn((event, listener) => emitter.off(event, listener)),
+    };
+    const input = new ParticipantAudioInputStream({
+      room: room as unknown as Room,
+      sampleRate: 24000,
+      numChannels: 1,
+      frameSizeMs: 30,
+      trackSource: [TrackSource.SOURCE_MICROPHONE, TrackSource.SOURCE_SCREENSHARE_AUDIO],
+    });
+
+    input.setTrackSid('screenshare-track');
+    input.setParticipant('caller');
+
+    expect(Reflect.get(input, 'publication')).toBe(screen);
+    await vi.waitFor(() =>
+      expect(AudioStream).toHaveBeenCalledWith(
+        screenTrack,
+        expect.objectContaining({ frameSizeMs: 30 }),
+      ),
+    );
+    expect(AudioStream).not.toHaveBeenCalledWith(micTrack, expect.anything());
+
+    screenSource.controller().close();
+    micSource.controller().close();
+    await input.close();
+  });
+
+  it('accepts an exactly selected track whose source is not in the allowlist', async () => {
+    const source = createAudioStream();
+    audioStreams.push(source.stream);
+    const track = {} as RemoteTrack;
+    const program = {
+      sid: 'program-audio',
+      source: TrackSource.SOURCE_UNKNOWN,
+      track,
+    } as RemoteTrackPublication;
+    const participant = {
+      identity: 'caller',
+      trackPublications: new Map([[program.sid, program]]),
+    };
+    const emitter = new EventEmitter();
+    const room = {
+      remoteParticipants: new Map([[participant.identity, participant]]),
+      on: vi.fn((event, listener) => emitter.on(event, listener)),
+      off: vi.fn((event, listener) => emitter.off(event, listener)),
+    };
+    const input = new ParticipantAudioInputStream({
+      room: room as unknown as Room,
+      sampleRate: 24000,
+      numChannels: 1,
+      trackSource: [TrackSource.SOURCE_MICROPHONE],
+    });
+
+    input.setTrackSid('program-audio');
+    input.setParticipant('caller');
+
+    expect(Reflect.get(input, 'publication')).toBe(program);
+    source.controller().close();
     await input.close();
   });
 });

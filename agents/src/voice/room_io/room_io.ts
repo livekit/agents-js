@@ -30,6 +30,7 @@ import { type AgentSession } from '../agent_session.js';
 import {
   AgentSessionEventTypes,
   type AgentStateChangedEvent,
+  type CloseEvent,
   CloseReason,
   type ConversationItemAddedEvent,
   type UserInputTranscribedEvent,
@@ -310,11 +311,11 @@ export class RoomIO {
     ) {
       this.logger.info(
         {
-          'lk.pii.participant_identity': participant.identity,
+          participantIdentity: participant.identity,
           reason: DisconnectReason[participant.disconnectReason],
+          hint: 'set closeOnDisconnect to false to keep the session open',
         },
-        'closing agent session due to participant disconnect ' +
-          '(disable via `RoomInputOptions.closeOnDisconnect=False`)',
+        'closing AgentSession because the participant disconnected',
       );
       this.agentSession._closeSoon({
         reason: CloseReason.PARTICIPANT_DISCONNECTED,
@@ -324,7 +325,7 @@ export class RoomIO {
 
   private onUserInputTranscribed = (ev: UserInputTranscribedEvent) => {
     this.userTranscriptWriter.write(ev).catch((error) => {
-      this.logger.error({ error }, 'Failed to write transcript event to stream');
+      this.logger.error({ error }, 'failed to write transcript event to stream');
     });
   };
 
@@ -338,7 +339,7 @@ export class RoomIO {
     this.transcriptionSynchronizer.enabled = !nativeTranscriptSync;
   };
 
-  private onAgentSessionClose = () => {
+  private onAgentSessionClose = (ev: CloseEvent) => {
     if (!this.inputOptions.deleteRoomOnClose || this.deleteRoomTask) {
       return;
     }
@@ -350,10 +351,20 @@ export class RoomIO {
     if (!jobContext) {
       return;
     }
+    if (jobContext.simulationContext() && jobContext.room === this.room) {
+      // the simulator asks for onSimulationEnd over this room after the session closes; the
+      // job deletes it only once that wait is over
+      const roomName = this.room.name;
+      const jobCtx = jobContext;
+      jobCtx.addShutdownCallback(async () => {
+        await jobCtx.deleteRoom(roomName);
+      });
+      jobCtx.shutdown(String(ev.reason));
+      return;
+    }
     this.logger.info(
-      { 'lk.pii.room_name': this.room.name },
-      'deleting room on agent session close ' +
-        '(disable via `RoomInputOptions.deleteRoomOnClose=false`)',
+      { roomName: this.room.name, hint: 'set deleteRoomOnClose to false to keep the room' },
+      'deleting room as AgentSession closes',
     );
 
     const deleteRoomTask = Task.from(async () => {
@@ -375,7 +386,7 @@ export class RoomIO {
           [`lk.agent.state`]: ev.newState,
         })
         .catch((error) => {
-          this.logger.error(error, 'Failed to update agent state attributes');
+          this.logger.error({ error }, 'failed to update agent state attributes');
         });
     }
   };
@@ -407,7 +418,7 @@ export class RoomIO {
     };
 
     readText().catch((error) => {
-      this.logger.error({ error }, 'Error reading text input');
+      this.logger.error({ error }, 'error reading text input');
     });
   };
 
@@ -426,7 +437,7 @@ export class RoomIO {
         }
       }
     } catch (error) {
-      this.logger.error({ error }, 'Error processing transcript stream');
+      this.logger.error({ error }, 'error processing transcript stream');
     }
   }
 
@@ -496,6 +507,11 @@ export class RoomIO {
     return this.room;
   }
 
+  /** @internal Resolves once room I/O links a participant. */
+  _waitForLinkedParticipant(): Promise<RemoteParticipant> {
+    return this.participantAvailableFuture.await;
+  }
+
   get linkedParticipant(): RemoteParticipant | undefined {
     if (!this.isParticipantAvailable) {
       return undefined;
@@ -510,10 +526,7 @@ export class RoomIO {
 
   /** Switch to a different participant */
   setParticipant(participantIdentity: string | null) {
-    this.logger.debug(
-      { 'lk.pii.participant_identity': participantIdentity },
-      'setting participant',
-    );
+    this.logger.debug({ participantIdentity }, 'setting participant');
     if (participantIdentity === null) {
       this.unsetParticipant();
       return;
@@ -565,7 +578,10 @@ export class RoomIO {
         this.textStreamHandlerRegistered = true;
       } catch (error) {
         if (this.inputOptions.textEnabled) {
-          this.logger.warn(`text stream handler for topic "${TOPIC_CHAT}" already set, ignoring`);
+          this.logger.warn(
+            { topic: TOPIC_CHAT },
+            'text stream handler already exists; skipping registration',
+          );
         }
       }
     }
@@ -698,10 +714,7 @@ export class RoomIO {
         if (!(error instanceof IdleTimeoutError)) {
           throw error;
         }
-        this.logger.warn(
-          { 'lk.pii.room_name': this.room.name },
-          'automatic room deletion timed out',
-        );
+        this.logger.warn({ roomName: this.room.name }, 'automatic room deletion timed out');
       }
     }
   }
