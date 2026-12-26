@@ -496,15 +496,18 @@ export class ChunkedStream extends tts.ChunkedStream {
           }
         });
         res.on('close', () => {
-          for (const frame of bstream.flush()) {
-            this.queue.put({
-              requestId,
-              segmentId: requestId,
-              frame,
-              final: false,
-            });
+          // Closing the stream closes the queue first, then the response.
+          if (!this.queue.closed) {
+            for (const frame of bstream.flush()) {
+              this.queue.put({
+                requestId,
+                segmentId: requestId,
+                frame,
+                final: false,
+              });
+            }
+            this.queue.close();
           }
-          if (!this.queue.closed) this.queue.close();
           if (!doneFut.done) doneFut.resolve();
         });
         res.on('error', (err) => {
@@ -604,6 +607,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // No per-receive timeout: Fish has natural inter-sentence gaps that can
       // exceed connOptions.timeoutMs when the LLM is slow.
       const onMessage = (raw: RawData) => {
+        // Audio still arrives after the stream is closed, until the socket has closed too.
+        if (this.queue.closed) return;
+
         let frame: Buffer;
         if (Buffer.isBuffer(raw)) {
           frame = raw;
