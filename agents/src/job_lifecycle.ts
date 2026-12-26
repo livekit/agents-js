@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { type Room, RoomEvent } from '@livekit/rtc-node';
 import type { Span } from '@opentelemetry/api';
 import type { Logger } from 'pino';
 import { callbackName } from './ipc/job_trace.js';
@@ -13,7 +14,10 @@ import {
   traceTypes,
   tracer,
 } from './telemetry/index.js';
-import { IdleTimeoutError, waitUntilTimeout } from './utils.js';
+import { ATTRIBUTE_SIMULATOR } from './types.js';
+import { Event, IdleTimeoutError, waitUntilTimeout } from './utils.js';
+import { CloseReason } from './voice/events.js';
+import type { SessionHost } from './voice/remote_session.js';
 
 export const DEFAULT_SESSION_END_TIMEOUT = 300 * 1000;
 const ENTRYPOINT_SHUTDOWN_TIMEOUT = 15 * 1000;
@@ -66,9 +70,9 @@ async function waitOrContinue(
       logger.debug({ error: lateError }, messages.lateReject);
     });
     if (messages.timeoutLevel === 'warn') {
-      logger.warn({ timeout }, messages.timeout);
+      logger.warn({ timeoutMs: timeout }, messages.timeout);
     } else {
-      logger.error({ timeout }, messages.timeout);
+      logger.error({ timeoutMs: timeout }, messages.timeout);
     }
     return false;
   }
@@ -80,7 +84,7 @@ export async function waitForEntrypointShutdown(
 ): Promise<void> {
   await waitOrContinue(() => entrypointPromise, ENTRYPOINT_SHUTDOWN_TIMEOUT, logger, {
     timeout: 'entrypoint did not exit in time; proceeding with session cleanup',
-    error: 'error in entry function',
+    error: 'agent entry function failed',
     lateReject: 'entrypoint rejected after shutdown timeout',
     timeoutLevel: 'warn',
   });
@@ -95,12 +99,16 @@ export async function finalizeSession(
   const session = ctx._primaryAgentSession;
   const sessionClosed =
     !session ||
-    (await waitOrContinue(() => session.close(), SESSION_CLOSE_TIMEOUT, logger, {
-      timeout:
-        'AgentSession.close() timed out; proceeding with shutdown without running onSessionEnd.',
-      error: 'AgentSession.close() failed; proceeding with shutdown without running onSessionEnd.',
-      lateReject: 'AgentSession.close() rejected after shutdown timeout',
-    }));
+    (await waitOrContinue(
+      () => session._closeImpl({ reason: CloseReason.JOB_SHUTDOWN }),
+      SESSION_CLOSE_TIMEOUT,
+      logger,
+      {
+        timeout: 'AgentSession shutdown timed out; proceeding without onSessionEnd',
+        error: 'AgentSession shutdown failed; proceeding without onSessionEnd',
+        lateReject: 'AgentSession close rejected after the shutdown timeout',
+      },
+    ));
 
   await runWithJobContextAsync(ctx, async () => {
     if (sessionClosed && onSessionEnd) {
@@ -108,7 +116,7 @@ export async function finalizeSession(
         (span) =>
           waitOrContinue(() => onSessionEnd(ctx), sessionEndTimeout, logger, {
             timeout: 'onSessionEnd timed out; proceeding with internal session cleanup',
-            error: 'error while executing the onSessionEnd callback',
+            error: 'onSessionEnd callback failed',
             lateReject: 'onSessionEnd rejected after shutdown timeout',
             span,
           }),
@@ -131,6 +139,54 @@ export async function finalizeSession(
       { name: 'session_end_upload' },
     );
   });
+
+  const sessionHost = ctx._sessionHost;
+  if (sessionHost) {
+    if (ctx.simulationContext()) {
+      await waitForSimulationFinalize(ctx.room, sessionHost, sessionEndTimeout, logger);
+    }
+    await waitOrContinue(() => sessionHost.close(), SESSION_CLOSE_TIMEOUT, logger, {
+      timeout: 'session host close timed out; proceeding with shutdown',
+      error: 'session host close failed; proceeding with shutdown',
+      lateReject: 'session host close rejected after the shutdown timeout',
+    });
+  }
+}
+
+/**
+ * The simulator asks for the onSimulationEnd verdict only once it has judged the run, which can
+ * be well after the agent ended the call; it can no longer ask once it has left the room.
+ */
+async function waitForSimulationFinalize(
+  room: Room,
+  sessionHost: SessionHost,
+  timeout: number,
+  logger: Logger,
+): Promise<void> {
+  const simulatorLeft = new Event();
+  const checkSimulatorLeft = () => {
+    if (
+      !room.isConnected ||
+      ![...room.remoteParticipants.values()].some((p) => ATTRIBUTE_SIMULATOR in p.attributes)
+    ) {
+      simulatorLeft.set();
+    }
+  };
+  room.on(RoomEvent.ParticipantDisconnected, checkSimulatorLeft);
+  room.on(RoomEvent.Disconnected, checkSimulatorLeft);
+  checkSimulatorLeft();
+  try {
+    await waitUntilTimeout(
+      Promise.race([sessionHost._waitForSimulationFinalized(), simulatorLeft.wait()]),
+      timeout,
+    );
+  } catch (error) {
+    if (!(error instanceof IdleTimeoutError)) throw error;
+    logger.warn({ timeout }, 'simulator did not finalize in time');
+  } finally {
+    room.off(RoomEvent.ParticipantDisconnected, checkSimulatorLeft);
+    room.off(RoomEvent.Disconnected, checkSimulatorLeft);
+  }
 }
 
 /**
@@ -169,7 +225,7 @@ export async function runShutdownCallbacks(
 export async function flushJobLogs(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushOtelLogs(), OTEL_LOG_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL log flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL logs',
+    error: 'failed to flush OTEL logs',
     lateReject: 'OTEL log flush rejected after shutdown timeout',
   });
 }
@@ -178,7 +234,7 @@ export async function flushJobLogs(logger: Logger): Promise<void> {
 export async function flushJobTraces(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushCloudTraces(), OTEL_TRACE_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL trace flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL traces',
+    error: 'failed to flush OTEL traces',
     lateReject: 'OTEL trace flush rejected after shutdown timeout',
   });
 }
@@ -187,7 +243,7 @@ export async function flushJobTraces(logger: Logger): Promise<void> {
 export async function flushJobMetrics(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushCloudMetrics(), OTEL_METRIC_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL metric flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL metrics',
+    error: 'failed to flush OTEL metrics',
     lateReject: 'OTEL metric flush rejected after shutdown timeout',
   });
 }

@@ -83,6 +83,71 @@ class MockLLM extends LLM {
   }
 }
 
+type Attempt = { chunks?: number; chunkDelayMs?: number; failAfterMs?: number; failRuns?: number };
+
+/** Answers each `chat()` call with the next scripted attempt, so overlapping requests differ. */
+class ScriptedLLM extends LLM {
+  readonly streams: ScriptedLLMStream[] = [];
+
+  constructor(
+    private readonly _label: string,
+    private readonly attempts: Attempt[],
+  ) {
+    super();
+  }
+
+  label(): string {
+    return this._label;
+  }
+
+  chat(opts: { chatCtx: ChatContext; toolCtx?: ToolContextLike; connOptions?: APIConnectOptions }) {
+    const attempt = this.attempts[this.streams.length] ?? { chunks: 1 };
+    const stream = new ScriptedLLMStream(
+      this,
+      { ...opts, connOptions: opts.connOptions! },
+      attempt,
+    );
+    this.streams.push(stream);
+    return stream;
+  }
+}
+
+class ScriptedLLMStream extends LLMStream {
+  constructor(
+    private readonly scripted: ScriptedLLM,
+    opts: { chatCtx: ChatContext; toolCtx?: ToolContextLike; connOptions: APIConnectOptions },
+    private readonly attempt: Attempt,
+  ) {
+    super(scripted, opts);
+  }
+
+  get aborted() {
+    return this.abortController.signal.aborted;
+  }
+
+  private runs = 0;
+
+  protected async run(): Promise<void> {
+    const signal = this.abortController.signal;
+    if (this.runs++ < (this.attempt.failRuns ?? 0)) {
+      throw new APIError('Request failed, retry it.');
+    }
+    if (this.attempt.failAfterMs !== undefined) {
+      await delay(this.attempt.failAfterMs, { signal }).catch(() => {});
+      if (signal.aborted) return;
+      throw new APIError('Request timed out.');
+    }
+    for (let i = 0; i < (this.attempt.chunks ?? 0); i++) {
+      if (signal.aborted) return;
+      this.queue.put({
+        id: `${this.scripted.label()}-${i}`,
+        delta: { role: 'assistant', content: 'chunk' },
+      });
+      await delay(this.attempt.chunkDelayMs ?? 0);
+    }
+  }
+}
+
 describe('FallbackAdapter', () => {
   beforeAll(() => {
     initializeLogger({ pretty: false });
@@ -339,5 +404,69 @@ describe('FallbackAdapter', () => {
     // goes to it first, so that is what model and provider report
     adapter._status[0]!.available = true;
     expect(adapter.model).toBe('primary-model');
+  });
+  it('keeps a reply its LLM answered when another request to that LLM fails', async () => {
+    // the first request times out while the second is still streaming its answer
+    const llm1 = new ScriptedLLM('llm1', [
+      { failAfterMs: 50 },
+      { chunks: 3, chunkDelayMs: 30 },
+      { chunks: 1 },
+    ]);
+    const llm2 = new ScriptedLLM('llm2', [{ chunks: 3 }]);
+    const adapter = new FallbackAdapter({ llms: [llm1, llm2] });
+    const errors: Error[] = [];
+    adapter.on('error', (e) => errors.push(e.error));
+
+    const collect = async (stream: LLMStream) => {
+      const ids: string[] = [];
+      for await (const chunk of stream) ids.push(chunk.id);
+      return ids;
+    };
+    const timedOut = collect(adapter.chat({ chatCtx: {} as ChatContext }));
+    const answered = collect(adapter.chat({ chatCtx: {} as ChatContext }));
+
+    expect(await answered).toHaveLength(3);
+    expect(await timedOut).toHaveLength(3);
+    expect(llm2.streams).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('retries a request on its own LLM before falling back, with no listener on that LLM', async () => {
+    const llm1 = new ScriptedLLM('llm1', [{ failRuns: 1, chunks: 3 }]);
+    const llm2 = new ScriptedLLM('llm2', [{ chunks: 3 }]);
+    const adapter = new FallbackAdapter({
+      llms: [llm1, llm2],
+      maxRetryPerLLM: 1,
+      retryInterval: 0,
+    });
+    const errors: Error[] = [];
+    adapter.on('error', (e) => errors.push(e.error));
+
+    const ids: string[] = [];
+    for await (const chunk of adapter.chat({ chatCtx: {} as ChatContext })) ids.push(chunk.id);
+
+    expect(ids).toEqual(['llm1-0', 'llm1-1', 'llm1-2']);
+    expect(llm2.streams).toHaveLength(0);
+    expect(adapter._status[0]!.available).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('closes the request of a closed reply and does not fail over', async () => {
+    // left running, the request would time out at 100 ms and move the reply to llm2
+    const llm1 = new ScriptedLLM('llm1', [{ failAfterMs: 100 }]);
+    const llm2 = new ScriptedLLM('llm2', [{ chunks: 3 }]);
+    const adapter = new FallbackAdapter({ llms: [llm1, llm2] });
+    const errors: Error[] = [];
+    adapter.on('error', (e) => errors.push(e.error));
+
+    const stream = adapter.chat({ chatCtx: {} as ChatContext });
+    await delay(20);
+    stream.close();
+    await delay(150);
+
+    expect(llm1.streams[0]!.aborted).toBe(true);
+    expect(llm2.streams).toHaveLength(0);
+    expect(adapter._status[0]!.available).toBe(true);
+    expect(errors).toEqual([]);
   });
 });

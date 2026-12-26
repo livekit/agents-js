@@ -9,6 +9,7 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
+import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -22,6 +23,7 @@ import { Participant } from '@livekit/rtc-node';
 import { ParticipantKind } from '@livekit/rtc-node';
 import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
 import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import type { Reasoning as Reasoning_2 } from 'openai/resources/shared.js';
 import { RemoteParticipant } from '@livekit/rtc-node';
 import { Room } from '@livekit/rtc-node';
 import { Span } from '@opentelemetry/api';
@@ -73,24 +75,14 @@ export interface BasetenSttOptions {
     // (undocumented)
     audioLanguage?: string;
     // (undocumented)
-    bufferSizeSeconds?: number;
-    // (undocumented)
     enablePartialTranscripts?: boolean;
     // (undocumented)
     encoding?: string;
     // (undocumented)
     environment?: string;
-    // (undocumented)
-    finalTranscriptMaxDurationS?: number;
-    // (undocumented)
-    languageDetectionOnly?: boolean;
     modelEndpoint?: string;
     // @deprecated (undocumented)
     modelId?: string;
-    // (undocumented)
-    partialTranscriptIntervalS?: number;
-    // (undocumented)
-    prompt?: string;
     // (undocumented)
     sampleRate?: number;
     // (undocumented)

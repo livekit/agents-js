@@ -119,7 +119,7 @@ export const mergeFrames = (buffer: AudioBuffer): AudioFrame => {
     const sampleRate = buffer[0]!.sampleRate;
     const channels = buffer[0]!.channels;
     let samplesPerChannel = 0;
-    let data = new Int16Array();
+    let dataLength = 0;
 
     for (const frame of buffer) {
       if (frame.sampleRate !== sampleRate) {
@@ -130,8 +130,15 @@ export const mergeFrames = (buffer: AudioBuffer): AudioFrame => {
         throw new TypeError('channel count mismatch');
       }
 
-      data = new Int16Array([...data, ...frame.data]);
+      dataLength += frame.data.length;
       samplesPerChannel += frame.samplesPerChannel;
+    }
+
+    const data = new Int16Array(dataLength);
+    let offset = 0;
+    for (const frame of buffer) {
+      data.set(frame.data, offset);
+      offset += frame.data.length;
     }
 
     return new AudioFrame(data, sampleRate, channels, samplesPerChannel);
@@ -519,7 +526,7 @@ export class Task<T> {
   private async runTask() {
     const run = async () => {
       if (this.name) {
-        this.#logger.debug(`Task.runTask: task ${this.name} started`);
+        this.#logger.debug({ taskName: this.name }, 'task started');
       }
       return await this.fn(this.controller);
     };
@@ -543,7 +550,7 @@ export class Task<T> {
       })
       .finally(() => {
         if (this.name) {
-          this.#logger.debug(`Task.runTask: task ${this.name} done`);
+          this.#logger.debug({ taskName: this.name }, 'task completed');
         }
       });
   }
@@ -1411,17 +1418,36 @@ export async function* readStream<T>(
   const reader = stream.getReader();
   try {
     if (signal) {
-      const abortPromise = waitForAbort(signal);
-      while (true) {
-        const result = await ThrowsPromise.race([reader.read(), abortPromise]);
-        if (!result) {
-          break;
+      let wakeOnAbort: (() => void) | null = null;
+      const onAbort = () => wakeOnAbort?.();
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (!signal.aborted) {
+          const readPromise = reader.read();
+          const result = await new ThrowsPromise<
+            Awaited<ReturnType<typeof reader.read>> | undefined,
+            Error
+          >((resolve, reject) => {
+            if (signal.aborted) {
+              void readPromise.catch(() => {});
+              resolve(undefined);
+              return;
+            }
+            wakeOnAbort = () => resolve(undefined);
+            readPromise.then(resolve, reject);
+          });
+          wakeOnAbort = null;
+          if (!result) {
+            break;
+          }
+          const { done, value } = result;
+          if (done) {
+            break;
+          }
+          yield value;
         }
-        const { done, value } = result;
-        if (done) {
-          break;
-        }
-        yield value;
+      } finally {
+        signal.removeEventListener('abort', onAbort);
       }
     } else {
       while (true) {

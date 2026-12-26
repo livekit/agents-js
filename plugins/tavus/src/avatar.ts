@@ -18,6 +18,30 @@ const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 const SAMPLE_RATE = 24000;
 const AVATAR_AGENT_IDENTITY = 'tavus-avatar-agent';
 const AVATAR_AGENT_NAME = 'tavus-avatar-agent';
+const APP_MESSAGES_TOPIC = 'app_messages';
+
+/**
+ * The facial emotions the Tavus avatar can express, e.g. for a tool's `z.enum(EMOTIONS)`.
+ *
+ * @public
+ */
+export const EMOTIONS = [
+  'neutral',
+  'happiness',
+  'sadness',
+  'anger',
+  'fear',
+  'surprise',
+  'disgust',
+  'contempt',
+] as const;
+
+/**
+ * A facial emotion the Tavus avatar can express.
+ *
+ * @public
+ */
+export type Emotion = (typeof EMOTIONS)[number];
 
 /**
  * Options for configuring an AvatarSession.
@@ -73,6 +97,7 @@ export class AvatarSession extends voice.AvatarSession {
   private avatarParticipantIdentity: string;
   private avatarParticipantName: string;
   private api: TavusAPI;
+  private room?: Room;
 
   conversationId: string | null = null;
 
@@ -107,11 +132,14 @@ export class AvatarSession extends voice.AvatarSession {
     options: StartOptions = {},
   ): Promise<void> {
     await super.start(agentSession, room);
+    this.room = room;
 
     const livekitUrl = options.livekitUrl || process.env.LIVEKIT_URL;
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new TavusException(
         'livekitUrl, livekitApiKey, and livekitApiSecret must be set ' +
           'by arguments or environment variables',
@@ -119,13 +147,12 @@ export class AvatarSession extends voice.AvatarSession {
     }
 
     let localParticipantIdentity: string;
-    try {
-      const jobCtx = getJobContext();
+    if (jobCtx) {
       localParticipantIdentity = jobCtx.agent?.identity || '';
       if (!localParticipantIdentity && room.localParticipant) {
         localParticipantIdentity = room.localParticipant.identity;
       }
-    } catch {
+    } else {
       if (!room.isConnected || !room.localParticipant) {
         throw new TavusException('failed to get local participant identity');
       }
@@ -136,20 +163,33 @@ export class AvatarSession extends voice.AvatarSession {
       throw new TavusException('failed to get local participant identity');
     }
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
-    at.addGrant({
-      roomJoin: true,
-      room: room.name,
-    } as VideoGrant);
-    at.attributes = {
-      [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
-    };
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: { roomJoin: true, room: room.name },
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
+      at.addGrant({
+        roomJoin: true,
+        room: room.name,
+      } as VideoGrant);
+      at.attributes = {
+        [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
+      };
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     this.#logger.debug('starting avatar session');
     this.conversationId = await this.api.createConversation({
@@ -166,5 +206,53 @@ export class AvatarSession extends voice.AvatarSession {
       sampleRate: SAMPLE_RATE,
       waitRemoteTrack: TrackKind.KIND_VIDEO,
     });
+  }
+
+  /**
+   * Remove the avatar from the room and end its Tavus conversation. Runs automatically at job
+   * shutdown when the session was started inside a job.
+   */
+  override async aclose(): Promise<void> {
+    await super.aclose();
+
+    const conversationId = this.conversationId;
+    if (conversationId === null) {
+      return;
+    }
+    this.conversationId = null;
+    // the replica keeps running until the conversation ends
+    try {
+      await this.api.endConversation(conversationId);
+    } catch (error) {
+      this.#logger.warn({ conversationId, error }, 'failed to end the tavus conversation');
+    }
+  }
+
+  /**
+   * Set the avatar's facial emotion. The avatar keeps it until the next call;
+   * an unsupported emotion sets `'neutral'`. Call it after `waitForJoin()`: an
+   * emotion sent before the avatar joins the room is dropped.
+   *
+   * @param emotion - The emotion to express, e.g. `'neutral'`, `'happiness'`, `'sadness'`.
+   */
+  async setEmotion(emotion: Emotion): Promise<void> {
+    if (!this.room?.localParticipant) {
+      this.#logger.warn('setEmotion() called before start()');
+      return;
+    }
+
+    const message = {
+      message_type: 'conversation',
+      event_type: 'conversation.set_emotion',
+      properties: { emotion },
+    };
+    await this.room.localParticipant.publishData(
+      new TextEncoder().encode(JSON.stringify(message)),
+      {
+        reliable: true,
+        topic: APP_MESSAGES_TOPIC,
+        destination_identities: [this.avatarIdentity],
+      },
+    );
   }
 }

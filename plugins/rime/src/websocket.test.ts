@@ -104,7 +104,9 @@ async function server(
   const requests: WebSocketRequest[] = [];
   const sockets: WebSocket[] = [];
   const headers: string[] = [];
+  const paths: (string | undefined)[] = [];
   wss.on('connection', (socket, request) => {
+    paths.push(request.url);
     sockets.push(socket);
     headers.push(request.headers.authorization!);
     const binary = socket.protocol === 'rime.v1.binary';
@@ -155,10 +157,11 @@ async function server(
     });
   });
   return {
-    url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/coda/ws`,
+    url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/custom/stream`,
     requests,
     sockets,
     headers,
+    paths,
   };
 }
 
@@ -170,6 +173,7 @@ function client(
   const value = new TTS({
     apiKey: 'test-key',
     websocketURL: url,
+    modelId: 'coda',
     websocketProtocol: protocol,
     ...extra,
   });
@@ -190,6 +194,17 @@ async function collect(stream: tts.SynthesizeStream, onFrame?: () => void) {
 }
 
 describe.each(['binary', 'json'] as const)('Rime v1 %s', (protocol) => {
+  it('connects to the supplied custom path', async () => {
+    const peer = await server();
+    const { value, errors } = client(peer.url + '?deployment=custom', protocol);
+    const stream = value.stream({ connOptions: options });
+    stream.pushText('Hello.');
+    stream.endInput();
+    expect((await collect(stream)).length).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+    expect(peer.paths).toEqual(['/custom/stream?deployment=custom']);
+  });
+
   it('handles tokenizer rejection while input remains open', async () => {
     const peer = await server();
     const tokenizer = new tokenize.basic.SentenceTokenizer();
@@ -264,6 +279,57 @@ describe.each(['binary', 'json'] as const)('Rime v1 %s', (protocol) => {
         .filter((request) => request.payload.case === 'text')
         .map((request) => request.payload.value),
     ).toEqual(['Hello. ', 'Hello. ']);
+    expect(errors).toEqual([]);
+  });
+
+  it('keeps text pushed after a retried failure while input is open', async () => {
+    let attempt = 0;
+    let retried!: () => void;
+    const retryStarted = new Promise<void>((resolve) => (retried = resolve));
+    const peer = await server({
+      onRequest(request, send) {
+        if (request.payload.case === 'start') {
+          attempt++;
+          if (attempt === 2) retried();
+          send(
+            {
+              case: 'started',
+              value: { $typeName: 'rime.WebSocketStarted', requestId: `request-${attempt}` },
+            },
+            request.contextId,
+          );
+        }
+        if (request.payload.case === 'text' && attempt === 1) {
+          send(
+            {
+              case: 'error',
+              value: { $typeName: 'rime.WebSocketError', kind: 'unavailable', message: 'busy' },
+            },
+            request.contextId,
+          );
+        } else if (request.payload.case === 'text') {
+          send({ case: 'audio', value: Buffer.alloc(4800) }, request.contextId);
+        }
+        if (attempt > 1 && request.payload.case === 'end')
+          send({ case: 'done', value: { $typeName: 'rime.WebSocketDone' } }, request.contextId);
+      },
+    });
+    const { value, errors } = client(peer.url, protocol);
+    const stream = value.stream({ connOptions: { ...options, maxRetry: 1 } });
+    const output = collect(stream);
+    stream.pushText('Hello.');
+    stream.flush();
+    await retryStarted;
+    stream.pushText('World.');
+    stream.endInput();
+
+    expect((await output).length).toBeGreaterThan(0);
+    expect(attempt).toBe(2);
+    expect(
+      peer.requests
+        .filter((request) => request.payload.case === 'text')
+        .map((request) => request.payload.value),
+    ).toEqual(['Hello. ', 'Hello. ', 'World. ']);
     expect(errors).toEqual([]);
   });
 
@@ -665,7 +731,8 @@ describe.each(['binary', 'json'] as const)('Rime v1 %s', (protocol) => {
     const first = value.stream({ connOptions: options });
     const second = value.stream({ connOptions: options });
     value.updateOptions({
-      websocketURL: b.url.replace('/coda/', '/mist/'),
+      websocketURL: b.url,
+      modelId: 'mistv3',
       samplingRate: 16000,
       speaker: 'cove',
       pauseBetweenBrackets: false,
@@ -698,7 +765,7 @@ describe.each(['binary', 'json'] as const)('Rime v1 %s', (protocol) => {
       const metrics: TTSMetrics[] = [];
       value.on('metrics_collected', (event) => metrics.push(event));
       const old = value.stream({ connOptions: options });
-      value.updateOptions({ websocketURL: b.url.replace('/coda/', '/mist/'), samplingRate: 16000 });
+      value.updateOptions({ websocketURL: b.url, modelId: 'mistv3', samplingRate: 16000 });
       const next = value.stream({ connOptions: options });
       const streams = [
         { stream: old, model: 'coda', sampleRate: 24000 },

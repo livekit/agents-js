@@ -155,7 +155,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
     } catch (e) {
       // A write that races with `endInput()` or `close()` rejects because the writer is closed.
       if (this.inputClosed || this.closed) return;
-      this.logger.error(`Error pumping deferred stream: ${e}`);
+      this.logger.error({ error: e }, 'failed to forward deferred audio');
       throw e;
     } finally {
       reader.releaseLock();
@@ -276,8 +276,10 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
       throw new Error('Stream is closed');
     }
     this.inputClosed = true;
-    // `inputWriter` holds the lock on `input.writable`, so the stream can only be closed through it.
-    this.inputWriter.close().catch(() => {});
+    // The writable is locked by inputWriter; close through it so buffered frames drain first.
+    this.inputWriter.close().catch((error) => {
+      this.logger.warn({ error }, 'failed to close VAD stream input');
+    });
   }
 
   async next(): Promise<IteratorResult<VADEvent>> {

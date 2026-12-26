@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+export type { RealtimeModels } from '@livekit/agents/llm/openai_realtime/api_proto';
+
 export type ChatModels =
   | 'gpt-5.6-luna'
   | 'gpt-5.6-sol'
@@ -76,6 +78,9 @@ export type EmbeddingModels =
   | 'text-embedding-3-large';
 
 export type AssistantTools = 'code_interpreter' | 'file_search' | 'function';
+
+/** OpenAI model identifiers supported by the Decisions API. @public */
+export type DecisionModels = 'gpt-6-luna';
 
 export type VertexModels =
   | 'google/gemini-2.0-flash-exp'

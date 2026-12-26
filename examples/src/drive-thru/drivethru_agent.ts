@@ -20,6 +20,7 @@ import {
   createOrderedHappy,
   createOrderedRegular,
 } from './order.js';
+import { onSimulationEnd, setupSimulation } from './simulation.js';
 
 export interface UserData {
   order: OrderState;
@@ -133,6 +134,7 @@ Do not call this tool unless the user clearly refers to a known combo meal by na
 Regular items like a single cheeseburger cannot be made into a meal unless such a combo explicitly exists.
 
 Only call this function once the user has clearly specified both a drink and a sauce — always ask for them if they're missing.
+Once all required details are known, call this tool immediately; never just say the combo was added.
 
 A meal can only be Medium or Large; Small is not an available option.
 Drink and fries sizes can differ (e.g., "large fries but a medium Coke").
@@ -384,11 +386,17 @@ export default defineAgent({
       },
     });
 
+    const simulation = ctx.simulationContext();
+    if (simulation) {
+      setupSimulation(simulation, session, DriveThruAgent);
+    }
+
     await session.start({
       agent: new DriveThruAgent(userdata),
       room: ctx.room,
     });
   },
+  onSimulationEnd,
 });
 
 // Only run CLI when executed directly, not when imported for testing

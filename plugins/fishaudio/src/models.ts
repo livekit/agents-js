@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** @public */
-export type TTSModels = 's1' | 's2-pro' | 's2.1-pro';
+export type TTSModels = 's1' | 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
 
 /** @public */
 export type LatencyMode = 'normal' | 'balanced' | 'low';
@@ -24,3 +24,9 @@ export type MP3Bitrate = 64 | 128 | 192;
  * @public
  */
 export type OpusBitrate = -1000 | 24000 | 32000 | 48000 | 64000;
+
+/** @public */
+export type RealtimeModels = 'realtime-1-mini';
+
+/** Controls what paces realtime reply audio. @public */
+export type RealtimeClock = 'wall' | 'input';

@@ -22,12 +22,8 @@ const defaultSTTOptions: Partial<BasetenSttOptions> = {
   environment: 'production',
   encoding: 'pcm_s16le',
   sampleRate: 16000,
-  bufferSizeSeconds: 0.032,
   enablePartialTranscripts: true,
-  partialTranscriptIntervalS: 0.5,
-  finalTranscriptMaxDurationS: 5,
   audioLanguage: 'en',
-  languageDetectionOnly: false,
   vadThreshold: 0.5,
   vadMinSilenceDurationMs: 300,
   vadSpeechPadMs: 30,
@@ -134,16 +130,18 @@ export class SpeechStream extends stt.SpeechStream {
             throw e;
           }
 
-          const delay = Math.min(retries * 5, 10);
+          const retryDelayMs = Math.min(retries * 5000, 10000);
           retries++;
 
           this.#logger.warn(
-            `failed to connect to Baseten, retrying in ${delay} seconds: ${e} (${retries}/${maxRetry})`,
+            { error: e, retryDelayMs, retryCount: retries, maxRetry },
+            'Baseten STT connection failed; retrying',
           );
-          await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
         } else {
-          this.#logger.warn(
-            `Baseten disconnected, connection is closed: ${e} (inputClosed: ${this.input.closed}, isClosed: ${this.closed})`,
+          this.#logger.debug(
+            { error: e, inputClosed: this.input.closed, streamClosed: this.closed },
+            'Baseten STT disconnected during shutdown',
           );
         }
       }
@@ -246,7 +244,7 @@ export class SpeechStream extends stt.SpeechStream {
 
             // Skip if no transcript text
             if (!transcript) {
-              this.#logger.debug({ 'lk.pii.message': msg }, 'Received non-transcript message');
+              this.#logger.debug({ 'lk.pii.message': msg }, 'received non-transcript message');
               return;
             }
 
