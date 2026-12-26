@@ -478,3 +478,71 @@ describe('AgentSession STT error tolerance', () => {
     await internals.closingTask;
   });
 });
+
+describe('AgentSession close with in-flight updateAgent', () => {
+  it('closes nextActivity and releases its TTS ref when session closes mid-handoff', async () => {
+    const { Agent } = await import('./agent.js');
+    const { TTS } = await import('../tts/tts.js');
+
+    let releaseCount = 0;
+    const fakeTts = Object.create(TTS.prototype) as InstanceType<typeof TTS>;
+    Object.defineProperty(fakeTts, 'label', { value: 'fake-tts' });
+    fakeTts.prewarm = () => {};
+    fakeTts.releaseIdleConnections = async () => {
+      releaseCount += 1;
+    };
+
+    const session = new AgentSession({ vad: null, tts: fakeTts });
+    const drainStarted = new Future<void>();
+    const finishDrain = new Future<void>();
+
+    const agentA = new Agent({ instructions: 'agent A' });
+    const agentB = new Agent({ instructions: 'agent B' });
+
+    await session.start({ agent: agentA });
+
+    const initialActivity = session._activity!;
+    const origDrain = initialActivity.drain.bind(initialActivity);
+    vi.spyOn(initialActivity, 'drain').mockImplementation(async (opts) => {
+      drainStarted.resolve();
+      await finishDrain.await;
+      return origDrain(opts);
+    });
+
+    session.updateAgent(agentB);
+    await drainStarted.await;
+
+    const closePromise = session.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    finishDrain.resolve();
+    await closePromise;
+
+    // Both the session's retain and initialActivity + nextActivity retains must be balanced
+    expect(releaseCount).toBe(1);
+    expect(session._nextActivity).toBeUndefined();
+    expect(session._activity).toBeUndefined();
+  });
+
+  it('does not deadlock if close() is called inside Agent.onExit during updateAgent', async () => {
+    const { Agent } = await import('./agent.js');
+    const session = new AgentSession({ vad: null });
+
+    class ExitClosingAgent extends Agent {
+      override async onExit(): Promise<void> {
+        session.shutdown();
+      }
+    }
+
+    const agentA = new ExitClosingAgent({ instructions: 'agent A' });
+    const agentB = new Agent({ instructions: 'agent B' });
+
+    await session.start({ agent: agentA });
+    session.updateAgent(agentB);
+
+    await vi.waitFor(() => {
+      expect(session._started).toBe(false);
+      expect(session._activity).toBeUndefined();
+    });
+  });
+});
