@@ -23,10 +23,13 @@ describe('FishAudio interruption', () => {
   });
 
   afterEach(() => {
+    // Vitest reports no uncaught exception while another listener is installed, so check for one
+    // thrown after the test's own assertions, and leave anything later to Vitest.
     process.off('uncaughtException', onUncaught);
+    expect(uncaught).toEqual([]);
   });
 
-  it('drops websocket audio that arrives after the stream is closed', async () => {
+  it('drops websocket messages that arrive after the stream is closed', async () => {
     const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(wss, 'listening');
     // Each socket answers a sentence with audio filled with its own number.
@@ -35,7 +38,8 @@ describe('FishAudio interruption', () => {
       const fill = sockets.push(ws);
       ws.on('message', (raw) => {
         const { event } = decode(raw as Buffer) as { event: string };
-        if (event === 'text') ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800, fill) }));
+        // One whole frame and the start of the next.
+        if (event === 'text') ws.send(encode({ event: 'audio', audio: Buffer.alloc(5000, fill) }));
         if (event === 'stop') ws.send(encode({ event: 'finish', reason: 'stop' }));
       });
     });
@@ -48,7 +52,8 @@ describe('FishAudio interruption', () => {
       interrupted.flush();
       expect((await interrupted.next()).done).toBe(false);
       interrupted.close();
-      sockets[0]!.send(encode({ event: 'audio', audio: Buffer.alloc(4800, 1) }));
+      sockets[0]!.send(encode({ event: 'audio', audio: Buffer.alloc(5000, 1) }));
+      sockets[0]!.send(encode({ event: 'finish', reason: 'stop' }));
       await vi.waitFor(() => expect(wss.clients.size).toBe(0));
       expect(uncaught).toEqual([]);
 
