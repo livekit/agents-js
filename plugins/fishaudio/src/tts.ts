@@ -519,7 +519,11 @@ export class ChunkedStream extends tts.ChunkedStream {
     );
 
     req.on('error', (err) => {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError') {
+        // Before the headers arrive there is no response whose close would end the run.
+        if (!doneFut.done) doneFut.resolve();
+        return;
+      }
       this.#logger.error({ err }, 'Fish Audio TTS request error');
       if (!doneFut.done) doneFut.reject(err);
     });

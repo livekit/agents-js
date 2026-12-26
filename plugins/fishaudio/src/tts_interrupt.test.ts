@@ -96,4 +96,30 @@ describe('FishAudio interruption', () => {
       server.close();
     }
   });
+
+  it('ends a synthesize() stream aborted before the response headers arrive', async () => {
+    // Never answers.
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+
+    try {
+      const requested = once(server, 'request');
+      const controller = new AbortController();
+      const aborted = fishAudio.synthesize('Never spoken.', undefined, controller.signal);
+      let result: IteratorResult<unknown> | undefined;
+      void aborted.next().then((next) => (result = next));
+      await requested;
+      controller.abort();
+      await vi.waitFor(() => expect(result?.done).toBe(true));
+      expect(errors).toEqual([]);
+    } finally {
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 });
