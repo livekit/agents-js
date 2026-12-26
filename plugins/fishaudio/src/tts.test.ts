@@ -11,7 +11,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS } from './tts.js';
 
-const httpsBoundary = vi.hoisted<{ payloads: Uint8Array[] }>(() => ({ payloads: [] }));
+const httpsBoundary = vi.hoisted<{ payloads: Uint8Array[]; userAgents: unknown[] }>(() => ({
+  payloads: [],
+  userAgents: [],
+}));
 
 vi.mock('node:https', () => {
   class TestEmitter {
@@ -31,7 +34,7 @@ vi.mock('node:https', () => {
 
   return {
     request: (
-      _options: unknown,
+      options: { headers: Record<string, unknown> },
       callback: (response: TestEmitter & { statusCode: number }) => void,
     ) => {
       const request = new TestEmitter();
@@ -42,6 +45,7 @@ vi.mock('node:https', () => {
         },
         end: () => {
           httpsBoundary.payloads.push(payload);
+          httpsBoundary.userAgents.push(options.headers['User-Agent']);
           const response = Object.assign(new TestEmitter(), { statusCode: 200 });
           callback(response);
           queueMicrotask(() => response.emit('close'));
@@ -242,6 +246,32 @@ describe('FishAudio streaming', () => {
       volume: -3.0,
       normalize_loudness: true,
     });
+  });
+
+  it('names the plugin in the User-Agent of the websocket', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const connection = once(wss, 'connection');
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    try {
+      fishAudio.prewarm();
+      const [, request] = await waitFor(connection);
+      expect(request.headers['user-agent']).toMatch(/^livekit-agents-plugin-fishaudio\/\S+$/);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('names the plugin in the User-Agent of the HTTP request', async () => {
+    httpsBoundary.userAgents.length = 0;
+    const fishAudio = new TTS({ apiKey: 'test-key' });
+    for await (const _ of fishAudio.synthesize('hello')) {
+      // The mocked response carries no audio.
+    }
+    expect(httpsBoundary.userAgents).toEqual([
+      expect.stringMatching(/^livekit-agents-plugin-fishaudio\/\S+$/),
+    ]);
+    await fishAudio.close();
   });
 
   it('always enables quality guard', async () => {

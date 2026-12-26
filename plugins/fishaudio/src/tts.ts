@@ -17,6 +17,7 @@ import { decode, encode } from '@msgpack/msgpack';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { LatencyMode, MP3Bitrate, OpusBitrate, TTSModels } from './models.js';
+import { USER_AGENT } from './user_agent.js';
 
 const DEFAULT_MODEL: TTSModels = 's3-pro';
 const DEFAULT_VOICE_ID = '933563129e564b19a115bedd57b7406a';
@@ -388,6 +389,7 @@ export class TTS extends tts.TTS {
       url: wsUrl,
       headers: {
         Authorization: `Bearer ${this.#opts.apiKey}`,
+        'User-Agent': USER_AGENT,
         model,
       },
       timeoutMs,
@@ -448,6 +450,7 @@ export class ChunkedStream extends tts.ChunkedStream {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.#opts.apiKey}`,
+          'User-Agent': USER_AGENT,
           'Content-Type': 'application/msgpack',
           model: this.#opts.model,
           'Content-Length': payload.byteLength,
