@@ -122,4 +122,29 @@ describe('FishAudio interruption', () => {
       server.close();
     }
   });
+
+  it('reports an error response that is cut off mid-body', async () => {
+    const server = createServer((_request, res) => {
+      res.statusCode = 500;
+      res.write('partial', () => res.destroy());
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', ({ error }) => errors.push(error));
+
+    try {
+      const connOptions = { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 };
+      const failed = fishAudio.synthesize('Never spoken.', connOptions);
+      let result: IteratorResult<unknown> | undefined;
+      void failed.next().then((next) => (result = next));
+      await vi.waitFor(() => expect(result?.done).toBe(true));
+      expect(errors).toEqual([expect.objectContaining({ statusCode: 500 })]);
+    } finally {
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 });

@@ -471,16 +471,15 @@ export class ChunkedStream extends tts.ChunkedStream {
             }
           });
           res.on('error', (err) => {
-            if (err.message === 'aborted') return;
+            // Our own abort has already ended the run; a cut connection has not.
+            if (doneFut.done) return;
             this.#logger.error({ err }, 'Fish Audio TTS error response stream error');
-            if (!doneFut.done) {
-              doneFut.reject(
-                new APIStatusError({
-                  message: `Fish Audio TTS request failed (status ${status})`,
-                  options: { statusCode: status },
-                }),
-              );
-            }
+            doneFut.reject(
+              new APIStatusError({
+                message: `Fish Audio TTS request failed (status ${status})`,
+                options: { statusCode: status },
+              }),
+            );
           });
           return;
         }
