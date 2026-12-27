@@ -9,7 +9,8 @@ import {
   waitForTrackPublication,
 } from '@livekit/agents';
 import {
-  type AudioFrame,
+  AudioFrame,
+  AudioResampler,
   type RemoteParticipant,
   type RemoteTrackPublication,
   type Room,
@@ -20,7 +21,7 @@ import type { VideoGrant } from 'livekit-server-sdk';
 import { AccessToken } from 'livekit-server-sdk';
 import type { EventEmitter } from 'node:events';
 import { IcosiaAPIClient } from './api.js';
-import { Pcm24kMonoResampler } from './audio.js';
+import { Pcm24kMonoResampler, downmixInt16ToMono } from './audio.js';
 import {
   type AvatarError,
   type AvatarErrorReason,
@@ -61,6 +62,7 @@ export interface IcosiaAudioOutputOptions {
 type ReconnectWaitOutcome = 'reconnected' | 'fallback' | 'interrupted' | 'closed';
 type TailDrainOutcome = 'drained' | 'interrupted' | 'closed';
 type PermanentDrainOutcome = 'drained' | 'participant_disconnected' | 'interrupted' | 'closed';
+type FallbackWaitOutcome = 'ready' | 'reconnected' | 'interrupted' | 'closed';
 
 const MIN_RECONNECT_FALLBACK_GRACE_MS = 1_000;
 const DEFAULT_ON_AIR_DELAY_MS = 5_000;
@@ -97,6 +99,7 @@ interface ActiveClip {
   endSent: boolean;
   flushed: boolean;
   finished: boolean;
+  captureFailed: boolean;
   finishTask?: Promise<void>;
 }
 
@@ -112,10 +115,13 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private readonly clipDoneTimeoutMs: number;
   private maxOfflineWaitMs = DEFAULT_MAX_OFFLINE_WAIT_MS;
   private readonly resampler: Pcm24kMonoResampler;
+  private readonly fallbackAdapter = new FallbackAudioAdapter();
   private activeClip: ActiveClip | null = null;
   private closed = false;
   private closedSegmentActive = false;
   private fallbackCapturing = false;
+  private fallbackFlushTask: Promise<void> | null = null;
+  private fallbackFlushGeneration = 0;
   private waitingForFlushCount = 0;
   private fallbackOutput: voice.AudioOutput | null = null;
   private fallbackListeners: {
@@ -140,6 +146,9 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private tailDrainWaiter: {
     resolve: (outcome: TailDrainOutcome) => void;
     timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private fallbackWaiter: {
+    resolve: (outcome: FallbackWaitOutcome) => void;
   } | null = null;
   private readonly recentOpenToOnAirDelaysMs: number[] = [];
   private readonly recentAcceptedToOnAirDelaysMs: number[] = [];
@@ -177,6 +186,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       this.bindFallbackListeners();
       return;
     }
+    this.fallbackFlushGeneration++;
+    this.fallbackAdapter.reset();
     this.unbindFallbackListeners();
     if (this.fallbackOutput !== null) {
       this.fallbackOutput.onDetached();
@@ -200,6 +211,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     return (
       (this.fallbackOutput !== null &&
         (this.fallbackCapturing ||
+          this.fallbackFlushTask !== null ||
           this.pendingPlayoutSegments > 0 ||
           this.fallbackOutput.pendingPlayoutSegments > 0)) ||
       this.waitingForFlushCount > 0
@@ -213,6 +225,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
 
   /** @internal */
   _releaseFallbackForDirectSwap(): void {
+    this.fallbackFlushGeneration++;
+    this.fallbackAdapter.reset();
     this.unbindFallbackListeners();
     this.fallbackOutput = null;
     this.tempFallbackActive = false;
@@ -239,6 +253,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
     this.wakeReconnectWait('closed');
     this.wakeTailDrainWait('closed');
+    this.wakeFallbackWait('closed');
   }
 
   /** @internal */
@@ -372,6 +387,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.reconnectWaitDeadlineMs = null;
     this.tempFallbackLoggedForCycle = false;
     this.wakeReconnectWait('reconnected');
+    this.wakeFallbackWait('reconnected');
     void this.flushPendingInterrupt();
 
     if (this.closed || !this.tempFallbackActive) {
@@ -460,6 +476,10 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
+    if (this.fallbackFlushTask !== null) {
+      await this.fallbackFlushTask;
+    }
+
     if (
       !this.closed &&
       this.activeClip !== null &&
@@ -493,14 +513,27 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
 
     if (this.tempFallbackActive && this.fallbackOutput !== null) {
-      await this.captureFallbackFrame(frame);
+      const handled = await this.captureTemporaryFallbackFrame(frame);
+      if (handled) {
+        return;
+      }
+    }
+
+    if (this.closed) {
+      await this.captureClosedFrame(frame);
       return;
     }
 
     if (this.activeClip === null) {
       if (this.reconnecting && this.activateTemporaryFallback()) {
-        await this.captureFallbackFrame(frame);
-        return;
+        const handled = await this.captureTemporaryFallbackFrame(frame);
+        if (handled) {
+          return;
+        }
+        if (this.closed) {
+          await this.captureClosedFrame(frame);
+          return;
+        }
       }
       await this.flushPendingInterrupt();
       if (this.closed) {
@@ -508,8 +541,14 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         return;
       }
       if (this.tempFallbackActive && this.fallbackOutput !== null) {
-        await this.captureFallbackFrame(frame);
-        return;
+        const handled = await this.captureTemporaryFallbackFrame(frame);
+        if (handled) {
+          return;
+        }
+        if (this.closed) {
+          await this.captureClosedFrame(frame);
+          return;
+        }
       }
       this.resampler.reset();
       const gen = this.controller._connectionGeneration;
@@ -564,6 +603,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         endSent: false,
         flushed: false,
         finished: false,
+        captureFailed: false,
       };
       this.activeClip = seg;
       targetClip = seg;
@@ -612,32 +652,39 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       let boundClipId: string | null = null;
       const earlyAccepted: number[] = [];
       const earlyOnAir: { ev: Record<string, unknown>; atMs: number }[] = [];
-      const newClip = await this.controller.openAudioClip({
-        when: 'queue',
-        waitForDone: true,
-        onAccepted: () => {
-          const atMs = Date.now();
-          if (boundClipId === null) {
-            earlyAccepted.push(atMs);
-            return;
-          }
-          this.handleClipAccepted(seg, boundClipId, atMs);
-        },
-        onOnAir: (ev) => {
-          const atMs = Date.now();
-          if (boundClipId === null) {
-            earlyOnAir.push({ ev, atMs });
-            return;
-          }
-          this.handleClipOnAir(seg, boundClipId, ev, atMs);
-        },
-      });
+      let newClip: OpenAudioClipResult;
+      try {
+        newClip = await this.controller.openAudioClip({
+          when: 'queue',
+          waitForDone: true,
+          onAccepted: () => {
+            const atMs = Date.now();
+            if (boundClipId === null) {
+              earlyAccepted.push(atMs);
+              return;
+            }
+            this.handleClipAccepted(seg, boundClipId, atMs);
+          },
+          onOnAir: (ev) => {
+            const atMs = Date.now();
+            if (boundClipId === null) {
+              earlyOnAir.push({ ev, atMs });
+              return;
+            }
+            this.handleClipOnAir(seg, boundClipId, ev, atMs);
+          },
+        });
+      } catch (err) {
+        seg.captureFailed = true;
+        throw err;
+      }
       if (this.closed || seg.finished || this.activeClip !== seg) {
         newClip.cancel('Audio output closed');
         return;
       }
       if (this.controller._connectionGeneration !== gen) {
         newClip.cancel('Control WebSocket disconnected while reopening audio clip');
+        seg.captureFailed = true;
         throw new IcosiaError('Control WebSocket disconnected while reopening audio clip');
       }
       const prevStartAtMs = this.estimatedClipStartAtMs(seg);
@@ -678,15 +725,58 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
   }
 
+  private async captureTemporaryFallbackFrame(frame: AudioFrame): Promise<boolean> {
+    while (this.tempFallbackActive && !this.closed && this.fallbackOutput !== null) {
+      if (this.pendingReturnToAvatar) {
+        this.maybeReturnToAvatar();
+        if (!this.tempFallbackActive) {
+          return false;
+        }
+      }
+      if (!this.fallbackCapturing) {
+        const unsubscribedLeaf = findUnsubscribedFallbackLeaf(this.fallbackOutput);
+        if (unsubscribedLeaf !== null) {
+          const outcome = await this.waitForFallbackSubscription(unsubscribedLeaf);
+          if (outcome === 'interrupted' || outcome === 'closed' || this.sessionClosing) {
+            return true;
+          }
+          if (outcome === 'reconnected') {
+            if (!this.closed && !this.sessionClosing && this.controller.isConnected) {
+              this.detachTemporaryFallbackForAvatar();
+              return false;
+            }
+            continue;
+          }
+          continue;
+        }
+      }
+      await this.captureFallbackFrame(frame);
+      return true;
+    }
+    if (this.closed) {
+      await this.captureClosedFrame(frame);
+      return true;
+    }
+    return false;
+  }
+
   private async captureFallbackFrame(frame: AudioFrame): Promise<void> {
-    if (this.fallbackOutput === null) {
+    const fallback = this.fallbackOutput;
+    if (fallback === null) {
       await super.captureFrame(frame);
       this.closedSegmentActive = true;
       return;
     }
     this.fallbackCapturing = true;
     await super.captureFrame(frame);
-    await this.fallbackOutput.captureFrame(frame);
+    const targetChannels = resolveFallbackNumChannels(fallback);
+    const adaptedFrames = this.fallbackAdapter.push(frame, fallback.sampleRate, targetChannels);
+    for (const adapted of adaptedFrames) {
+      if (this.fallbackOutput !== fallback) {
+        return;
+      }
+      await fallback.captureFrame(adapted);
+    }
   }
 
   private async captureClosedFrame(frame: AudioFrame): Promise<void> {
@@ -704,7 +794,52 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       const fallback = this.fallbackOutput;
       if (this.fallbackCapturing) {
         this.fallbackCapturing = false;
-        fallback.flush();
+        const tailFrames = this.fallbackAdapter.flush();
+        if (tailFrames.length === 0) {
+          fallback.flush();
+        } else {
+          const flushGen = ++this.fallbackFlushGeneration;
+          const task = this.spawn(async () => {
+            try {
+              for (const tailFrame of tailFrames) {
+                if (this.fallbackFlushGeneration !== flushGen || this.fallbackOutput !== fallback) {
+                  return;
+                }
+                await fallback.captureFrame(tailFrame);
+              }
+              if (this.fallbackFlushGeneration !== flushGen || this.fallbackOutput !== fallback) {
+                return;
+              }
+              fallback.flush();
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              log().debug(
+                { error: redactSensitiveText(message) },
+                'ICOSIA fallback resampler tail flush error',
+              );
+            } finally {
+              if (this.fallbackFlushTask === task) {
+                this.fallbackFlushTask = null;
+              }
+              if (this.fallbackOutput === fallback) {
+                if (this.pendingPlayoutSegments > fallback.pendingPlayoutSegments) {
+                  this.reconcileFallbackSegments(fallback);
+                } else {
+                  this.maybeReturnToAvatar();
+                  this.maybeRunDirectHandoff();
+                }
+              } else {
+                this.maybeReturnToAvatar();
+                this.maybeRunDirectHandoff();
+              }
+            }
+          });
+          this.fallbackFlushTask = task;
+          return;
+        }
+      }
+      if (this.fallbackFlushTask !== null) {
+        return;
       }
       if (this.pendingPlayoutSegments > fallback.pendingPlayoutSegments) {
         queueMicrotask(() => this.reconcileFallbackSegments(fallback));
@@ -731,16 +866,24 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     if (this.isClipInvalidated(clip)) {
       this.resampler.reset();
       this.recordClipAudioEnd(clip);
-      if (this.permanentDrainActive && !this.permanentDrainAborted && clip.clipBytesSent > 0) {
+      if (
+        (this.permanentDrainActive || (this.reconnecting && !clip.captureFailed)) &&
+        !this.permanentDrainAborted &&
+        !this.sessionClosing &&
+        clip.clipBytesSent > 0
+      ) {
         const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
         if (!currentSpeech?.interrupted) {
           this.clearPermanentDrainTimer();
+          this.scheduleEstimatedStartIfNeeded(clip);
           const remainingMs = this.computeOfflineWaitMs(clip);
-          clip.finishTask = this.spawn(async () => {
-            await this.waitForTailDrain(remainingMs);
-            this.completeClip(clip, this.estimatedPlayedS(clip), true);
-          });
-          return;
+          if (remainingMs > 0) {
+            clip.finishTask = this.spawn(async () => {
+              await this.waitForTailDrain(remainingMs);
+              this.completeClip(clip, this.estimatedPlayedS(clip), true);
+            });
+            return;
+          }
         }
       }
       clip.finishTask = this.spawn(async () => {
@@ -756,11 +899,18 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   override clearBuffer(): void {
     this.wakeReconnectWait('interrupted');
     this.wakeTailDrainWait('interrupted');
+    this.wakeFallbackWait('interrupted');
+    this.fallbackFlushGeneration++;
+    this.fallbackAdapter.reset();
 
     if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       super.flush();
       const fallback = this.fallbackOutput;
-      if (this.fallbackCapturing || fallback.pendingPlayoutSegments > 0) {
+      if (
+        this.fallbackCapturing ||
+        this.fallbackFlushTask !== null ||
+        fallback.pendingPlayoutSegments > 0
+      ) {
         this.fallbackCapturing = false;
         fallback.clearBuffer();
       }
@@ -820,6 +970,13 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.lastServerAudioEndAtMs = 0;
     this.wakeReconnectWait('closed');
     this.wakeTailDrainWait('closed');
+    this.wakeFallbackWait(
+      this.fallbackOutput !== null && !this.sessionClosing ? 'ready' : 'closed',
+    );
+    if (this.fallbackOutput === null || this.sessionClosing) {
+      this.fallbackFlushGeneration++;
+      this.fallbackAdapter.reset();
+    }
 
     const clip = this.activeClip;
     if (clip !== null && !clip.finished) {
@@ -990,6 +1147,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         return;
       }
       if (this.isClipInvalidated(clip)) {
+        clip.captureFailed = true;
         throw new IcosiaError('Control WebSocket disconnected during audio clip');
       }
       const chunk = pcm.subarray(offset, Math.min(offset + this.chunkBytes, pcm.byteLength));
@@ -1234,10 +1392,14 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     if (this.closed || this.sessionClosing) {
       return Promise.resolve('closed');
     }
+    const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+    if (currentSpeech?.interrupted) {
+      return Promise.resolve('interrupted');
+    }
     if (remainingMs <= 0) {
       return Promise.resolve('drained');
     }
-    return new Promise<TailDrainOutcome>((resolve) => {
+    const waitPromise = new Promise<TailDrainOutcome>((resolve) => {
       const settle = (outcome: TailDrainOutcome) => {
         if (this.tailDrainWaiter?.resolve === settle) {
           if (this.tailDrainWaiter.timer !== null) {
@@ -1251,6 +1413,19 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       timer.unref?.();
       this.tailDrainWaiter = { resolve: settle, timer };
     });
+
+    if (currentSpeech !== null) {
+      void currentSpeech
+        .waitIfNotInterrupted([waitPromise])
+        .then(() => {
+          if (currentSpeech.interrupted) {
+            this.wakeTailDrainWait('interrupted');
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return waitPromise;
   }
 
   private wakeTailDrainWait(outcome: TailDrainOutcome): void {
@@ -1374,21 +1549,9 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     return true;
   }
 
-  private maybeReturnToAvatar(): void {
-    if (this.closed || !this.tempFallbackActive || !this.pendingReturnToAvatar) {
-      return;
-    }
-    if (!this.controller.isConnected) {
-      this.pendingReturnToAvatar = false;
-      return;
-    }
-    if (
-      this.fallbackCapturing ||
-      this.pendingPlayoutSegments > 0 ||
-      (this.fallbackOutput !== null && this.fallbackOutput.pendingPlayoutSegments > 0)
-    ) {
-      return;
-    }
+  private detachTemporaryFallbackForAvatar(): void {
+    this.fallbackFlushGeneration++;
+    this.fallbackAdapter.reset();
     this.tempFallbackActive = false;
     this.pendingReturnToAvatar = false;
     this.suppressNextFallbackStarted = false;
@@ -1401,16 +1564,103 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
   }
 
+  private maybeReturnToAvatar(): void {
+    if (this.closed || !this.tempFallbackActive || !this.pendingReturnToAvatar) {
+      return;
+    }
+    if (!this.controller.isConnected) {
+      this.pendingReturnToAvatar = false;
+      return;
+    }
+    if (
+      this.fallbackCapturing ||
+      this.fallbackFlushTask !== null ||
+      this.pendingPlayoutSegments > 0 ||
+      (this.fallbackOutput !== null && this.fallbackOutput.pendingPlayoutSegments > 0)
+    ) {
+      return;
+    }
+    this.detachTemporaryFallbackForAvatar();
+  }
+
   private maybeRunDirectHandoff(): void {
     if (
       this.directHandoffCallback !== null &&
       !this.fallbackCapturing &&
+      this.fallbackFlushTask === null &&
       this.pendingPlayoutSegments === 0 &&
       (this.fallbackOutput === null || this.fallbackOutput.pendingPlayoutSegments === 0)
     ) {
       const cb = this.directHandoffCallback;
       this.directHandoffCallback = null;
       cb();
+    }
+  }
+
+  private waitForFallbackSubscription(
+    leaf: UnsubscribedFallbackLeaf,
+  ): Promise<FallbackWaitOutcome> {
+    if (this.closed) {
+      return Promise.resolve(
+        this.fallbackOutput !== null && !this.sessionClosing ? 'ready' : 'closed',
+      );
+    }
+    if (this.sessionClosing) {
+      return Promise.resolve('closed');
+    }
+    const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+    if (currentSpeech?.interrupted) {
+      return Promise.resolve('interrupted');
+    }
+    if (!this.tempFallbackActive || this.controller.isConnected) {
+      return Promise.resolve('reconnected');
+    }
+    if (leaf.subscribed || leaf.closed) {
+      return Promise.resolve('ready');
+    }
+
+    const waitPromise = new Promise<FallbackWaitOutcome>((resolve) => {
+      let settled = false;
+      const settle = (outcome: FallbackWaitOutcome) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (this.fallbackWaiter?.resolve === settle) {
+          this.fallbackWaiter = null;
+        }
+        resolve(outcome);
+      };
+      this.fallbackWaiter = { resolve: settle };
+      void leaf.startedFuture.await.then(
+        () => settle('ready'),
+        () => settle('ready'),
+      );
+      void leaf.closedFuture.await.then(
+        () => settle('ready'),
+        () => settle('ready'),
+      );
+    });
+
+    if (currentSpeech !== null) {
+      void currentSpeech
+        .waitIfNotInterrupted([waitPromise])
+        .then(() => {
+          if (currentSpeech.interrupted) {
+            this.wakeFallbackWait('interrupted');
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return waitPromise;
+  }
+
+  private wakeFallbackWait(outcome: FallbackWaitOutcome): void {
+    if (this.fallbackWaiter !== null) {
+      const { resolve } = this.fallbackWaiter;
+      this.fallbackWaiter = null;
+      resolve(outcome);
     }
   }
 
@@ -2049,6 +2299,9 @@ export class AvatarSession extends voice.AvatarSession {
   private async closeImpl(): Promise<void> {
     this.closed = true;
     this.permanentDisconnectDrainActive = false;
+    const skipBaseParticipantRemoval =
+      (!this.started && this.joinedAvatarParticipant === null) ||
+      this.isPreexistingAvatarStillCurrent();
     this.detachRoomListeners();
 
     if (this.closeHandler !== null && this.agentSessionRef !== null) {
@@ -2121,7 +2374,11 @@ export class AvatarSession extends voice.AvatarSession {
     }
 
     await this.client.aclose().catch(() => undefined);
-    await super.aclose().catch(() => undefined);
+    if (skipBaseParticipantRemoval) {
+      await this._rollbackStart().catch(() => undefined);
+    } else {
+      await super.aclose().catch(() => undefined);
+    }
   }
 
   private deleteSessionOnce(sessionId: string): Promise<void> {
@@ -2463,6 +2720,15 @@ export class AvatarSession extends voice.AvatarSession {
       clearTimeout(this.deferredJoinTimer);
       this.deferredJoinTimer = null;
     }
+  }
+
+  private isPreexistingAvatarStillCurrent(): boolean {
+    const room = this.roomRef;
+    if (room === null || !(room.remoteParticipants instanceof Map)) {
+      return false;
+    }
+    const current = room.remoteParticipants.get(this.avatarParticipantIdentity);
+    return current !== undefined && this.isIgnoredPreexistingParticipant(current);
   }
 
   private isIgnoredPreexistingParticipant(participant: RemoteParticipant): boolean {
@@ -2935,4 +3201,185 @@ function isAudioOutputInChain(
     current = record.nextInChain ?? record.nextInChainAudio ?? null;
   }
   return false;
+}
+
+interface UnsubscribedFallbackLeaf {
+  subscribed: boolean;
+  closed?: boolean;
+  startedFuture: { await: Promise<void> };
+  closedFuture: { await: Promise<void> };
+}
+
+function findUnsubscribedFallbackLeaf(
+  head: voice.AudioOutput | null | undefined,
+): UnsubscribedFallbackLeaf | null {
+  const visited = new Set<object>();
+  let current: unknown = head;
+  while (current !== null && current !== undefined && typeof current === 'object') {
+    if (visited.has(current)) {
+      return null;
+    }
+    visited.add(current);
+    const record = current as {
+      subscribed?: unknown;
+      closed?: unknown;
+      startedFuture?: { await?: unknown };
+      closedFuture?: { await?: unknown };
+      nextInChain?: unknown;
+      nextInChainAudio?: unknown;
+    };
+    if (
+      record.subscribed === false &&
+      record.closed !== true &&
+      typeof record.startedFuture?.await === 'object' &&
+      record.startedFuture.await !== null &&
+      typeof record.closedFuture?.await === 'object' &&
+      record.closedFuture.await !== null
+    ) {
+      return record as unknown as UnsubscribedFallbackLeaf;
+    }
+    current = record.nextInChain ?? record.nextInChainAudio ?? null;
+  }
+  return null;
+}
+
+function resolveFallbackNumChannels(
+  head: voice.AudioOutput | null | undefined,
+): number | undefined {
+  const visited = new Set<object>();
+  let current: unknown = head;
+  while (current !== null && current !== undefined && typeof current === 'object') {
+    if (visited.has(current)) {
+      return undefined;
+    }
+    visited.add(current);
+    const record = current as {
+      options?: { numChannels?: unknown };
+      nextInChain?: unknown;
+      nextInChainAudio?: unknown;
+    };
+    const numChannels = record.options?.numChannels;
+    if (typeof numChannels === 'number' && Number.isFinite(numChannels) && numChannels > 0) {
+      return Math.floor(numChannels);
+    }
+    current = record.nextInChain ?? record.nextInChainAudio ?? null;
+  }
+  return undefined;
+}
+
+function adaptFrameChannels(frame: AudioFrame, targetChannels: number): AudioFrame {
+  if (targetChannels <= 0 || frame.channels === targetChannels) {
+    return frame;
+  }
+
+  let monoSamples: Int16Array;
+  if (frame.channels === 1) {
+    monoSamples = frame.data;
+  } else {
+    const rawBytes = new Uint8Array(
+      frame.data.buffer,
+      frame.data.byteOffset,
+      frame.data.byteLength,
+    );
+    const monoBytes = downmixInt16ToMono(rawBytes, frame.channels);
+    monoSamples = new Int16Array(
+      monoBytes.buffer,
+      monoBytes.byteOffset,
+      monoBytes.byteLength / ICOSIA_SAMPLE_WIDTH_BYTES,
+    );
+  }
+
+  if (targetChannels === 1) {
+    return new AudioFrame(monoSamples, frame.sampleRate, 1, monoSamples.length);
+  }
+
+  const samplesPerChannel = monoSamples.length;
+  const out = new Int16Array(samplesPerChannel * targetChannels);
+  for (let i = 0; i < samplesPerChannel; i++) {
+    const sample = monoSamples[i] ?? 0;
+    const base = i * targetChannels;
+    for (let ch = 0; ch < targetChannels; ch++) {
+      out[base + ch] = sample;
+    }
+  }
+  return new AudioFrame(out, frame.sampleRate, targetChannels, samplesPerChannel);
+}
+
+class FallbackAudioAdapter {
+  private inputRate: number | null = null;
+  private inputChannels: number | null = null;
+  private targetRate: number | null = null;
+  private targetChannels: number | null = null;
+  private resampler: AudioResampler | null = null;
+
+  push(
+    frame: AudioFrame,
+    targetRate: number | undefined,
+    targetChannels: number | undefined,
+  ): AudioFrame[] {
+    const wantRate =
+      typeof targetRate === 'number' && Number.isFinite(targetRate) && targetRate > 0
+        ? targetRate
+        : frame.sampleRate;
+    const wantChannels =
+      typeof targetChannels === 'number' && Number.isFinite(targetChannels) && targetChannels > 0
+        ? Math.floor(targetChannels)
+        : frame.channels;
+
+    if (frame.sampleRate === wantRate && frame.channels === wantChannels) {
+      if (this.resampler !== null) {
+        this.reset();
+      }
+      return [frame];
+    }
+
+    const channelAdapted = adaptFrameChannels(frame, wantChannels);
+    if (channelAdapted.sampleRate === wantRate) {
+      if (this.resampler !== null) {
+        this.reset();
+      }
+      return [channelAdapted];
+    }
+
+    if (
+      this.resampler === null ||
+      this.inputRate !== channelAdapted.sampleRate ||
+      this.inputChannels !== channelAdapted.channels ||
+      this.targetRate !== wantRate ||
+      this.targetChannels !== wantChannels
+    ) {
+      this.reset();
+      this.inputRate = channelAdapted.sampleRate;
+      this.inputChannels = channelAdapted.channels;
+      this.targetRate = wantRate;
+      this.targetChannels = wantChannels;
+      this.resampler = new AudioResampler(channelAdapted.sampleRate, wantRate, wantChannels);
+    }
+
+    return this.resampler.push(channelAdapted);
+  }
+
+  flush(): AudioFrame[] {
+    if (this.resampler === null) {
+      return [];
+    }
+    const frames = this.resampler.flush();
+    this.reset();
+    return frames;
+  }
+
+  reset(): void {
+    if (this.resampler !== null) {
+      try {
+        this.resampler.close();
+      } catch {
+        // Ignore already-closed native resampler errors.
+      }
+      this.resampler = null;
+    }
+    this.inputRate = null;
+    this.inputChannels = null;
+    this.targetRate = null;
+    this.targetChannels = null;
+  }
 }

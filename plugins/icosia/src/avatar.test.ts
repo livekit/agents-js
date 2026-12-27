@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { Plugin, log, voice } from '@livekit/agents';
+import {
+  JobContext,
+  JobProcess,
+  Plugin,
+  log,
+  runWithJobContextAsync,
+  voice,
+} from '@livekit/agents';
 import {
   AudioFrame,
   AudioSource,
@@ -13,6 +20,7 @@ import {
   TrackKind,
   type TrackPublishOptions,
 } from '@livekit/rtc-node';
+import { RoomServiceClient } from 'livekit-server-sdk';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
@@ -6974,5 +6982,745 @@ describe('AvatarSession unflushed window margin and on-air latency estimation', 
       await finishUnderFakeTimers(session.close());
       vi.useRealTimers();
     }
+  });
+});
+
+describe('AvatarSession fallback format conversion, publish recovery, reconnect flush drain, unsubscribed handback, and startup rollback', () => {
+  const servers: MockIcosiaServer[] = [];
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    while (servers.length > 0) {
+      await servers.pop()!.close();
+    }
+  });
+
+  function createControllableAudioStream() {
+    let controller!: ReadableStreamDefaultController<AudioFrame>;
+    const stream = new ReadableStream<AudioFrame>({
+      start(c) {
+        controller = c;
+      },
+    });
+    return {
+      stream,
+      push: (frame: AudioFrame) => controller.enqueue(frame),
+      end: () => controller.close(),
+    };
+  }
+
+  it('resamples and adapts channels at fallback boundary for a 48 kHz stereo room, flushes resampler tail before fallback flush, and resets on interrupt or return', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const { room } = createRealSessionRoom('fallback-48k-stereo-room');
+    const capturedBySource: AudioFrame[] = [];
+    vi.spyOn(AudioSource.prototype, 'captureFrame').mockImplementation(async (frame) => {
+      capturedBySource.push(frame);
+    });
+    vi.spyOn(AudioSource.prototype, 'waitForPlayout').mockResolvedValue(undefined);
+
+    const session = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_48k_fallback',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    try {
+      await avatar.start(session, room, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      await session.start({
+        agent: new voice.Agent({ instructions: 'test' }),
+        room,
+        inputOptions: { audioEnabled: false, textEnabled: false },
+        outputOptions: { audioSampleRate: 48_000, audioNumChannels: 2 },
+      });
+
+      // Avatar leaves -> permanent fallback to 48 kHz stereo RoomIO track (still wrapped by 24 kHz synchronizer)
+      const avatarP = room.remoteParticipants.get('ico-avatar')!;
+      room.remoteParticipants.delete('ico-avatar');
+      room.emit(RoomEvent.ParticipantDisconnected, avatarP);
+      await waitUntil(() => srv.deletedSessions.length === 1);
+
+      // Push two 20ms 24kHz mono frames (480 samples each = 960 input samples = 40ms)
+      const audio1 = createControllableAudioStream();
+      const handle1 = session.say('forty eight kilohertz fallback', { audio: audio1.stream });
+      audio1.push(new AudioFrame(new Int16Array(480).fill(1_000), 24_000, 1, 480));
+      audio1.push(new AudioFrame(new Int16Array(480).fill(1_000), 24_000, 1, 480));
+      audio1.end();
+      await handle1.waitForPlayout();
+
+      expect(capturedBySource.length).toBeGreaterThan(0);
+      let totalOutSamples = 0;
+      for (const f of capturedBySource) {
+        expect(f.sampleRate).toBe(48_000);
+        expect(f.channels).toBe(2);
+        totalOutSamples += f.samplesPerChannel;
+      }
+      // 40ms at 48kHz = 1920 samples per channel (tail flushed cleanly, within small FIR filter tolerance)
+      expect(totalOutSamples).toBeGreaterThanOrEqual(1_850);
+      expect(totalOutSamples).toBeLessThanOrEqual(2_050);
+
+      // Interruption resets converter cleanly so next utterance also produces clean 48kHz stereo frames
+      // without leaking buffered resampler state from the interrupted utterance.
+      const countBeforeInterrupt = capturedBySource.length;
+      const audio2 = createControllableAudioStream();
+      const handle2 = session.say('interrupted fallback', { audio: audio2.stream });
+      audio2.push(new AudioFrame(new Int16Array(480).fill(2_000), 24_000, 1, 480));
+      audio2.push(new AudioFrame(new Int16Array(480).fill(2_000), 24_000, 1, 480));
+      await waitUntil(() => capturedBySource.length > countBeforeInterrupt);
+      handle2.interrupt();
+      await handle2.waitForPlayout();
+
+      const countBeforeReply3 = capturedBySource.length;
+      const audio3 = createControllableAudioStream();
+      const handle3 = session.say('after interrupt fallback', { audio: audio3.stream });
+      audio3.push(new AudioFrame(new Int16Array(480).fill(3_000), 24_000, 1, 480));
+      audio3.end();
+      await handle3.waitForPlayout();
+
+      const reply3Frames = capturedBySource.slice(countBeforeReply3);
+      expect(reply3Frames.length).toBeGreaterThan(0);
+      let reply3Samples = 0;
+      for (const f of reply3Frames) {
+        expect(f.sampleRate).toBe(48_000);
+        expect(f.channels).toBe(2);
+        reply3Samples += f.samplesPerChannel;
+      }
+      // 20ms at 48kHz = 960 samples per channel (flushed cleanly even for a single-frame utterance)
+      expect(reply3Samples).toBeGreaterThanOrEqual(900);
+      expect(reply3Samples).toBeLessThanOrEqual(1_050);
+    } finally {
+      await avatar.aclose();
+      await session.close();
+    }
+  });
+
+  it('recovers room fallback publishing on a subsequent disconnect after an earlier publish failure', async () => {
+    let holdReconnect = true;
+    const heldReady: Array<() => void> = [];
+    const srv = await startMockIcosiaServer({
+      onSessionStart: (attempt, ws) => {
+        if (attempt === 1 || !holdReconnect) return 'ready';
+        heldReady.push(() => {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(
+              JSON.stringify({
+                event: 'session.ready',
+                avatar: 'av_ready_1',
+                resolution: '720x1280',
+                output: '720x1280',
+                fps: 25,
+                cut_insert: true,
+              }),
+            );
+          }
+        });
+        return 'hold';
+      },
+    });
+    servers.push(srv);
+
+    let publishCalls = 0;
+    const publishTrack = vi.fn(async () => {
+      publishCalls++;
+      if (publishCalls === 1) {
+        throw new Error('transient room publish failure');
+      }
+      return {
+        sid: `TR_recover_${publishCalls}`,
+        waitForSubscription: vi.fn(async () => {}),
+      };
+    });
+    const { room, unpublishTrack } = createRealSessionRoom('publish-recovery-room', {
+      publishTrack,
+    });
+    const capturedBySource: AudioFrame[] = [];
+    vi.spyOn(AudioSource.prototype, 'captureFrame').mockImplementation(async (frame) => {
+      capturedBySource.push(frame);
+    });
+    vi.spyOn(AudioSource.prototype, 'waitForPlayout').mockResolvedValue(undefined);
+
+    const session = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_publish_recovery',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    try {
+      await avatar.start(session, room, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      const ctrl = (avatar as unknown as { controller: IcosiaRealtimeController }).controller;
+      (ctrl as unknown as { reconnectBaseDelayMs: number }).reconnectBaseDelayMs = 5;
+
+      await session.start({
+        agent: new voice.Agent({ instructions: 'test' }),
+        room,
+        inputOptions: { audioEnabled: false, textEnabled: false },
+      });
+
+      // Disconnect 1 while idle -> triggers fallback publish #1 which FAILS
+      srv.wsSockets[0]!.close(1011, 'drop 1');
+      await waitUntil(() => publishTrack.mock.calls.length === 1);
+      await waitUntil(() => srv.wsSockets.length === 2);
+
+      // Reconnect succeeds -> avatar returns and speaks again
+      holdReconnect = false;
+      heldReady.forEach((fn) => fn());
+      await waitUntil(() => ctrl.isConnected);
+
+      const audio1 = createControllableAudioStream();
+      const handle1 = session.say('back on avatar', { audio: audio1.stream });
+      audio1.push(new AudioFrame(new Int16Array(480).fill(10), 24_000, 1, 480));
+      audio1.end();
+      await handle1.waitForPlayout();
+
+      // Disconnect 2 (avatar leaves) -> RoomIO MUST publish a fresh track (#2) and play room audio!
+      const avatarP = room.remoteParticipants.get('ico-avatar')!;
+      room.remoteParticipants.delete('ico-avatar');
+      room.emit(RoomEvent.ParticipantDisconnected, avatarP);
+      await waitUntil(() => publishTrack.mock.calls.length === 2);
+
+      const audio2 = createControllableAudioStream();
+      const handle2 = session.say('recovered room audio', { audio: audio2.stream });
+      const frame2 = new AudioFrame(new Int16Array(480).fill(22), 24_000, 1, 480);
+      audio2.push(frame2);
+      audio2.end();
+      await handle2.waitForPlayout();
+
+      expect(capturedBySource).toHaveLength(1);
+      expect(capturedBySource[0]).toBe(frame2);
+    } finally {
+      await avatar.aclose();
+      await session.close();
+    }
+    expect(unpublishTrack).toHaveBeenCalledWith('TR_recover_2');
+  });
+
+  it('waits for buffered avatar playout when TTS flushes during temporary reconnect without sending stale audio.end to new socket', async () => {
+    const { room } = createRealSessionRoom('temp-reconnect-flush-drain-room');
+    const startedClips: Array<{ ws: WebSocket; clipId: string }> = [];
+    let holdReconnect = true;
+    const heldReady: Array<() => void> = [];
+    let reconnectStarted = false;
+    const srv = await startMockIcosiaServer({
+      holdSpeechDone: true,
+      onAudioStart: (ws, clipId) => startedClips.push({ ws, clipId }),
+      onSessionReadySent: () => {
+        if (!room.remoteParticipants.has('ico-avatar')) {
+          emitAvatarJoinAndVideo(room);
+        }
+      },
+      onSessionStart: (attempt, ws) => {
+        if (attempt === 1 || !holdReconnect) return 'ready';
+        reconnectStarted = true;
+        heldReady.push(() => {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(
+              JSON.stringify({
+                event: 'session.ready',
+                avatar: 'av_ready_1',
+                resolution: '720x1280',
+                output: '720x1280',
+                fps: 25,
+                cut_insert: true,
+              }),
+            );
+          }
+        });
+        return 'hold';
+      },
+    });
+    servers.push(srv);
+
+    const capturedBySource: AudioFrame[] = [];
+    vi.spyOn(AudioSource.prototype, 'captureFrame').mockImplementation(async (frame) => {
+      capturedBySource.push(frame);
+    });
+    vi.spyOn(AudioSource.prototype, 'waitForPlayout').mockResolvedValue(undefined);
+
+    const session = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_temp_reconn_flush',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    try {
+      await avatar.start(session, room, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      const ctrl = (avatar as unknown as { controller: IcosiaRealtimeController }).controller;
+      (ctrl as unknown as { reconnectBaseDelayMs: number }).reconnectBaseDelayMs = 5;
+
+      await session.start({
+        agent: new voice.Agent({ instructions: 'test' }),
+        room,
+        inputOptions: { audioEnabled: false, textEnabled: false },
+      });
+
+      const startedEvents: voice.PlaybackStartedEvent[] = [];
+      const finishedEvents: voice.PlaybackFinishedEvent[] = [];
+      avatar.audioOutput!.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, (ev) =>
+        startedEvents.push(ev),
+      );
+      avatar.audioOutput!.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, (ev) =>
+        finishedEvents.push(ev),
+      );
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+      // Utterance 1 sends 3.0s unflushed audio and receives on_air -> estimated end = 3.0 + 0.5 + 3.0 = 6.5s
+      const audio1 = createControllableAudioStream();
+      const handle1 = session.say('buffered before temp drop', { audio: audio1.stream });
+      audio1.push(new AudioFrame(new Int16Array(72_000).fill(5), 24_000, 1, 72_000));
+      await waitUntil(() => srv.audioBytesTotal === 144_000 && startedClips.length === 1);
+      srv.emitOnAir(startedClips[0]!.ws, startedClips[0]!.clipId, { latency_s: 0 });
+      await waitUntil(() => startedEvents.length === 1);
+
+      // Control WS drops and enters temporary reconnect (NOT permanent disconnect!)
+      srv.wsSockets[0]!.close(1011, 'temp drop');
+      await waitUntil(() => ctrl.isReconnecting);
+      await vi.advanceTimersByTimeAsync(10);
+      await waitUntil(() => reconnectStarted);
+
+      // TTS finishes (flush) while reconnecting -> must NOT finish immediately or overlap with utterance 2!
+      audio1.end();
+      await waitUntil(
+        () =>
+          (avatar.audioOutput as unknown as { tailDrainWaiter: unknown }).tailDrainWaiter !== null,
+      );
+
+      const audio2 = createControllableAudioStream();
+      const handle2 = session.say('next turn while draining', { audio: audio2.stream });
+      const frame2 = new AudioFrame(new Int16Array(480).fill(9), 24_000, 1, 480);
+      audio2.push(frame2);
+      audio2.end();
+
+      // At 5.0s (< 6.5s): utterance 1 MUST still be draining and utterance 2 MUST NOT play on room audio!
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(finishedEvents).toHaveLength(0);
+      expect(capturedBySource).toHaveLength(0);
+
+      // At 6.6s (> 6.5s): utterance 1 ends, utterance 2 plays on room audio
+      await vi.advanceTimersByTimeAsync(1_600);
+      await waitUntil(() => finishedEvents.length >= 1 && capturedBySource.length === 1);
+      expect(finishedEvents[0]!.interrupted).toBe(true);
+      expect(capturedBySource[0]).toBe(frame2);
+
+      await finishUnderFakeTimers(handle1.waitForPlayout());
+      await finishUnderFakeTimers(handle2.waitForPlayout());
+
+      // When ws2 finally connects, it must NEVER receive stale audio.end for clip 1
+      holdReconnect = false;
+      heldReady.forEach((fn) => fn());
+      await waitUntil(() => ctrl.isConnected);
+      const ws2Events = srv.wsTimelines.get(srv.wsSockets[1]!)!;
+      expect(
+        ws2Events.some((e) => e.kind === 'json' && e.event.event === 'drive.speech.audio.end'),
+      ).toBe(false);
+    } finally {
+      await avatar.aclose();
+      await finishUnderFakeTimers(session.close());
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['interrupt', 'aclose', 'participant-disconnected'] as const)(
+    'immediately releases temporary-reconnect flush drain on %s',
+    async (trigger) => {
+      const { room } = createRealSessionRoom(`temp-flush-release-${trigger}`);
+      const startedClips: Array<{ ws: WebSocket; clipId: string }> = [];
+      const srv = await startMockIcosiaServer({
+        holdSpeechDone: true,
+        onAudioStart: (ws, clipId) => startedClips.push({ ws, clipId }),
+        onSessionReadySent: () => {
+          if (!room.remoteParticipants.has('ico-avatar')) {
+            emitAvatarJoinAndVideo(room);
+          }
+        },
+        onSessionStart: (attempt) => (attempt === 1 ? 'ready' : 'hold'),
+      });
+      servers.push(srv);
+
+      const session = new voice.AgentSession({
+        vad: null,
+        turnHandling: { turnDetection: null },
+      });
+      const avatar = new AvatarSession({
+        avatarId: 'av_ready_1',
+        apiKey: `ico_test_temp_flush_rel_${trigger}`,
+        baseUrl: srv.baseUrl,
+        keepaliveIntervalMs: 0,
+      });
+
+      try {
+        await avatar.start(session, room, {
+          livekitUrl: 'wss://lk.example.com',
+          livekitApiKey: 'devkey',
+          livekitApiSecret: 'devsecret_123456789012345678901234567890',
+        });
+        const ctrl = (avatar as unknown as { controller: IcosiaRealtimeController }).controller;
+        (ctrl as unknown as { reconnectBaseDelayMs: number }).reconnectBaseDelayMs = 5;
+
+        await session.start({
+          agent: new voice.Agent({ instructions: 'test' }),
+          room,
+          inputOptions: { audioEnabled: false, textEnabled: false },
+        });
+
+        const startedEvents: voice.PlaybackStartedEvent[] = [];
+        const finishedEvents: voice.PlaybackFinishedEvent[] = [];
+        avatar.audioOutput!.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, (ev) =>
+          startedEvents.push(ev),
+        );
+        avatar.audioOutput!.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, (ev) =>
+          finishedEvents.push(ev),
+        );
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+        const audio1 = createControllableAudioStream();
+        const handle1 = session.say('buffered speech to release', { audio: audio1.stream });
+        audio1.push(new AudioFrame(new Int16Array(72_000).fill(5), 24_000, 1, 72_000));
+        await waitUntil(() => srv.audioBytesTotal === 144_000 && startedClips.length === 1);
+        srv.emitOnAir(startedClips[0]!.ws, startedClips[0]!.clipId, { latency_s: 0 });
+        await waitUntil(() => startedEvents.length === 1);
+
+        srv.wsSockets[0]!.close(1011, 'temp drop');
+        await waitUntil(() => ctrl.isReconnecting);
+        await vi.advanceTimersByTimeAsync(10);
+
+        audio1.end();
+        await waitUntil(
+          () =>
+            (avatar.audioOutput as unknown as { tailDrainWaiter: unknown }).tailDrainWaiter !==
+            null,
+        );
+
+        const t0 = Date.now();
+        if (trigger === 'interrupt') {
+          handle1.interrupt();
+        } else if (trigger === 'aclose') {
+          await finishUnderFakeTimers(avatar.aclose());
+        } else {
+          const avatarP = room.remoteParticipants.get('ico-avatar')!;
+          room.remoteParticipants.delete('ico-avatar');
+          room.emit(RoomEvent.ParticipantDisconnected, avatarP);
+        }
+
+        await finishUnderFakeTimers(handle1.waitForPlayout());
+        expect(finishedEvents).toHaveLength(1);
+        expect(finishedEvents[0]!.interrupted).toBe(true);
+        expect(Date.now() - t0).toBeLessThan(500);
+      } finally {
+        await avatar.aclose();
+        await finishUnderFakeTimers(session.close());
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['avatar-first', 'session-first'] as const)(
+    'unblocks a reply waiting for a room-audio subscriber when control WebSocket reconnects and plays it on the avatar without leaking stale frames (%s)',
+    async (order) => {
+      let holdReconnect = true;
+      const heldReady: Array<() => void> = [];
+      let reconnectStarted = false;
+      const srv = await startMockIcosiaServer({
+        onSessionStart: (attempt, ws) => {
+          if (attempt === 1 || !holdReconnect) return 'ready';
+          reconnectStarted = true;
+          heldReady.push(() => {
+            if (ws.readyState === ws.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  event: 'session.ready',
+                  avatar: 'av_ready_1',
+                  resolution: '720x1280',
+                  output: '720x1280',
+                  fps: 25,
+                  cut_insert: true,
+                }),
+              );
+            }
+          });
+          return 'hold';
+        },
+      });
+      servers.push(srv);
+
+      // Room track publishes, but NO subscriber subscribes yet (waitForSubscription stays pending)
+      let releaseSubscription!: () => void;
+      const subscriptionGate = new Promise<void>((r) => {
+        releaseSubscription = r;
+      });
+      const publishTrack = vi.fn(async () => ({
+        sid: 'TR_unsubscribed_1',
+        waitForSubscription: vi.fn(() => subscriptionGate),
+      }));
+      const { room } = createRealSessionRoom(`unsubscribed-fallback-${order}`, { publishTrack });
+      room.remoteParticipants.set('user-1', {
+        identity: 'user-1',
+        info: { kind: 0 },
+        attributes: {},
+      } as unknown as RemoteParticipant);
+
+      const capturedBySource: AudioFrame[] = [];
+      vi.spyOn(AudioSource.prototype, 'captureFrame').mockImplementation(async (frame) => {
+        capturedBySource.push(frame);
+      });
+      vi.spyOn(AudioSource.prototype, 'waitForPlayout').mockResolvedValue(undefined);
+
+      const session = new voice.AgentSession({
+        vad: null,
+        turnHandling: { turnDetection: null },
+      });
+      const avatar = new AvatarSession({
+        avatarId: 'av_ready_1',
+        apiKey: `ico_test_unsub_${order}`,
+        baseUrl: srv.baseUrl,
+        keepaliveIntervalMs: 0,
+      });
+
+      try {
+        if (order === 'avatar-first') {
+          await avatar.start(session, room, {
+            livekitUrl: 'wss://lk.example.com',
+            livekitApiKey: 'devkey',
+            livekitApiSecret: 'devsecret_123456789012345678901234567890',
+          });
+          await session.start({
+            agent: new voice.Agent({ instructions: 'test' }),
+            room,
+            inputOptions: { audioEnabled: false, textEnabled: false },
+          });
+        } else {
+          await session.start({
+            agent: new voice.Agent({ instructions: 'test' }),
+            room,
+            inputOptions: { audioEnabled: false, textEnabled: false },
+          });
+          await waitUntil(() => publishTrack.mock.calls.length === 1);
+          await avatar.start(session, room, {
+            livekitUrl: 'wss://lk.example.com',
+            livekitApiKey: 'devkey',
+            livekitApiSecret: 'devsecret_123456789012345678901234567890',
+          });
+        }
+
+        const ctrl = (avatar as unknown as { controller: IcosiaRealtimeController }).controller;
+        (ctrl as unknown as { reconnectBaseDelayMs: number }).reconnectBaseDelayMs = 5;
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+        // Drop WS while idle -> activates temporary fallback (whose track has NO subscriber yet!)
+        srv.wsSockets[0]!.close(1011, 'idle drop');
+        await waitUntil(() => ctrl.isReconnecting);
+        await vi.advanceTimersByTimeAsync(10);
+        await waitUntil(() => reconnectStarted && publishTrack.mock.calls.length === 1);
+
+        // Reply 1 arrives while fallback track is waiting for a subscriber
+        const audio1 = createControllableAudioStream();
+        const handle1 = session.say('stuck waiting for subscriber', { audio: audio1.stream });
+        audio1.push(new AudioFrame(new Int16Array(480).fill(55), 24_000, 1, 480));
+        audio1.end();
+        await waitUntil(() => capturedBySource.length === 0 && srv.audioBytesTotal === 0);
+        // Yield a few ticks to ensure captureFrame entered the unsubscribed wait
+        await vi.advanceTimersByTimeAsync(50);
+        expect(capturedBySource).toHaveLength(0);
+
+        // Control WS reconnects while room fallback STILL has no subscriber ->
+        // reply 1 MUST unblock, return to avatar, and play completely on ws2!
+        holdReconnect = false;
+        heldReady.forEach((fn) => fn());
+        await waitUntil(() => ctrl.isConnected);
+        await finishUnderFakeTimers(handle1.waitForPlayout());
+
+        expect(capturedBySource).toHaveLength(0);
+        expect(srv.audioBytesTotal).toBe(960);
+        const ws2Timeline = srv.wsTimelines.get(srv.wsSockets[1]!)!;
+        expect(
+          ws2Timeline.some(
+            (e) => e.kind === 'json' && e.event.event === 'drive.speech.audio.start',
+          ),
+        ).toBe(true);
+        expect(
+          ws2Timeline.some((e) => e.kind === 'json' && e.event.event === 'drive.speech.audio.end'),
+        ).toBe(true);
+
+        // Even if a subscriber later connects to the room track, ZERO stale frames leak into AudioSource!
+        releaseSubscription();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(capturedBySource).toHaveLength(0);
+      } finally {
+        releaseSubscription();
+        await avatar.aclose();
+        await finishUnderFakeTimers(session.close());
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('does not kick a preexisting same-identity avatar participant via RoomServiceClient on startup failure, while still removing owned participant on normal aclose', async () => {
+    const removeParticipantSpy = vi
+      .spyOn(RoomServiceClient.prototype, 'removeParticipant')
+      .mockResolvedValue(undefined);
+
+    const makeJobContext = (room: Room) =>
+      new JobContext(
+        new JobProcess(),
+        {
+          job: { id: 'job-test', room: { name: room.name } } as unknown as ConstructorParameters<
+            typeof JobContext
+          >[1]['job'],
+          url: 'https://lk.example.com',
+          token: 'tok',
+          workerId: 'worker-1',
+          acceptArguments: { name: 'test-agent', identity: 'agent-local', metadata: '' },
+          apiKey: 'devkey',
+          apiSecret: 'devsecret_123456789012345678901234567890',
+        },
+        room,
+        vi.fn(),
+        vi.fn(),
+        { doInference: vi.fn() },
+      );
+
+    // Case 1: Startup fails during join timeout while preexisting 'ico-avatar' is in the room
+    const srv1 = await startMockIcosiaServer({ autoJoin: false });
+    servers.push(srv1);
+    const { room: room1 } = createRealSessionRoom('preexisting-no-kick-timeout');
+    const oldVideo = {
+      sid: 'TR_old_vid',
+      kind: TrackKind.KIND_VIDEO,
+    } as unknown as RemoteTrackPublication;
+    const oldAvatar = {
+      identity: 'ico-avatar',
+      sid: 'PA_preexisting_1',
+      trackPublications: new Map<string, RemoteTrackPublication>([[oldVideo.sid!, oldVideo]]),
+    } as unknown as RemoteParticipant;
+    room1.remoteParticipants.set(oldAvatar.identity, oldAvatar);
+
+    const session1 = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar1 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_no_kick_1',
+      baseUrl: srv1.baseUrl,
+      keepaliveIntervalMs: 0,
+      joinTimeoutMs: 15_000,
+    });
+
+    await runWithJobContextAsync(makeJobContext(room1), async () => {
+      try {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        const startErrPromise = avatar1
+          .start(session1, room1, {
+            livekitUrl: 'wss://lk.example.com',
+            livekitApiKey: 'devkey',
+            livekitApiSecret: 'devsecret_123456789012345678901234567890',
+          })
+          .catch((e: unknown) => e);
+        await waitUntil(
+          () =>
+            (avatar1 as unknown as { joinWaitAbortController: unknown }).joinWaitAbortController !==
+            null,
+        );
+        await vi.advanceTimersByTimeAsync(15_000);
+        const err = await startErrPromise;
+        expect(err).toBeInstanceOf(IcosiaError);
+      } finally {
+        await finishUnderFakeTimers(session1.close());
+        vi.useRealTimers();
+      }
+    });
+
+    expect(srv1.deletedSessions).toEqual(['ses_live_1']);
+    expect(removeParticipantSpy).not.toHaveBeenCalled();
+
+    // Case 2: Startup fails BEFORE attachRoomListeners (ws start error) while preexisting 'ico-avatar' is in the room
+    const srv2 = await startMockIcosiaServer({ failWsStart: true, autoJoin: false });
+    servers.push(srv2);
+    const { room: room2 } = createRealSessionRoom('preexisting-no-kick-early');
+    room2.remoteParticipants.set(oldAvatar.identity, oldAvatar);
+
+    const session2 = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar2 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_no_kick_2',
+      baseUrl: srv2.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    await runWithJobContextAsync(makeJobContext(room2), async () => {
+      await expect(
+        avatar2.start(session2, room2, {
+          livekitUrl: 'wss://lk.example.com',
+          livekitApiKey: 'devkey',
+          livekitApiSecret: 'devsecret_123456789012345678901234567890',
+        }),
+      ).rejects.toThrow(IcosiaError);
+      await session2.close();
+    });
+
+    expect(srv2.deletedSessions).toEqual(['ses_live_1']);
+    expect(removeParticipantSpy).not.toHaveBeenCalled();
+
+    // Case 3: Normal startup where our avatar joins -> normal aclose() DOES remove our owned participant
+    const srv3 = await startMockIcosiaServer();
+    servers.push(srv3);
+    const { room: room3 } = createRealSessionRoom('owned-avatar-normal-aclose');
+    const session3 = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar3 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_owned_kick_3',
+      baseUrl: srv3.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    await runWithJobContextAsync(makeJobContext(room3), async () => {
+      await avatar3.start(session3, room3, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      await avatar3.aclose();
+      await session3.close();
+    });
+
+    expect(removeParticipantSpy).toHaveBeenCalledTimes(1);
+    expect(removeParticipantSpy).toHaveBeenCalledWith('owned-avatar-normal-aclose', 'ico-avatar');
   });
 });
