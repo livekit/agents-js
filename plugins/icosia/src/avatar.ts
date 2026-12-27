@@ -1,8 +1,21 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { getJobContext, type metrics, voice } from '@livekit/agents';
-import { type AudioFrame, type RemoteParticipant, type Room, RoomEvent } from '@livekit/rtc-node';
+import {
+  getJobContext,
+  type metrics,
+  voice,
+  waitForParticipant,
+  waitForTrackPublication,
+} from '@livekit/agents';
+import {
+  type AudioFrame,
+  type RemoteParticipant,
+  type RemoteTrackPublication,
+  type Room,
+  RoomEvent,
+  TrackKind,
+} from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
 import { AccessToken } from 'livekit-server-sdk';
 import type { EventEmitter } from 'node:events';
@@ -11,6 +24,7 @@ import { Pcm24kMonoResampler } from './audio.js';
 import {
   type AvatarError,
   type AvatarErrorReason,
+  IcosiaCommandError,
   IcosiaError,
   redactSensitiveText,
 } from './errors.js';
@@ -40,15 +54,47 @@ export interface IcosiaAudioOutputOptions {
   interruptFadeMs?: number;
   /** Maximum binary WebSocket chunk size in bytes. Defaults to `4800` (100 ms at 24 kHz PCM16). */
   chunkBytes?: number;
-  /** Maximum time in milliseconds to wait for clip completion after `flush()`. Defaults to `30000`. */
+  /** Additional headroom in milliseconds added on top of estimated remaining playout duration when awaiting `command.done` after `flush()`. Defaults to `30000`. */
   clipDoneTimeoutMs?: number;
+}
+
+type ReconnectWaitOutcome = 'reconnected' | 'fallback' | 'interrupted' | 'closed';
+type TailDrainOutcome = 'drained' | 'interrupted' | 'closed';
+type PermanentDrainOutcome = 'drained' | 'participant_disconnected' | 'interrupted' | 'closed';
+
+const MIN_RECONNECT_FALLBACK_GRACE_MS = 1_000;
+const DEFAULT_ON_AIR_DELAY_MS = 5_000;
+const MAX_ON_AIR_DELAY_MS = 30_000;
+const RECENT_ON_AIR_DELAY_WINDOW = 5;
+const PLAYOUT_END_MARGIN_MS = 500;
+// ICOSIA renders speech in ~3 s windows; when audio arrives near real-time before
+// drive.speech.audio.end, inter-window pauses can delay actual playout end by up to
+// roughly one window beyond (on_air + sent duration). Applied only to unflushed clips
+// whose audio.end was not delivered before disconnect.
+const UNFLUSHED_WINDOW_MARGIN_MS = 3_000;
+const DEFAULT_CLIP_DONE_HEADROOM_MS = 30_000;
+const DEFAULT_MAX_OFFLINE_WAIT_MS = 10 * 60_000;
+const DEFAULT_JOIN_TIMEOUT_MS = 15_000;
+
+interface PriorClipSegment {
+  startAtMs: number;
+  durationS: number;
 }
 
 interface ActiveClip {
   clipId: string;
-  startedAtMs: number;
+  clipOpenedAtMs: number;
+  acceptedAtMs: number | null;
+  minStartAtMs: number;
+  onAirAtMs: number | null;
+  segmentStartedEmitted: boolean;
+  estimatedStartTimer: ReturnType<typeof setTimeout> | null;
   clip: OpenAudioClipResult;
-  bytesSent: number;
+  connectionGeneration: number;
+  clipBytesSent: number;
+  priorClips: PriorClipSegment[];
+  priorBytesSent: number;
+  endSent: boolean;
   flushed: boolean;
   finished: boolean;
   finishTask?: Promise<void>;
@@ -64,16 +110,50 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private readonly interruptFadeMs: number;
   private readonly chunkBytes: number;
   private readonly clipDoneTimeoutMs: number;
+  private maxOfflineWaitMs = DEFAULT_MAX_OFFLINE_WAIT_MS;
   private readonly resampler: Pcm24kMonoResampler;
   private activeClip: ActiveClip | null = null;
   private closed = false;
   private closedSegmentActive = false;
+  private fallbackCapturing = false;
+  private waitingForFlushCount = 0;
   private fallbackOutput: voice.AudioOutput | null = null;
   private fallbackListeners: {
     started: (ev: voice.PlaybackStartedEvent) => void;
     finished: (ev: voice.PlaybackFinishedEvent) => void;
     progressed: (ev: voice.PlaybackProgressedEvent) => void;
   } | null = null;
+  private tempFallbackActive = false;
+  private pendingReturnToAvatar = false;
+  private reconnecting = false;
+  private permanentDrainActive = false;
+  private permanentDrainAborted = false;
+  private permanentDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private permanentDrainCallback: ((outcome: PermanentDrainOutcome) => void) | null = null;
+  private sessionClosing = false;
+  private tempFallbackLoggedForCycle = false;
+  private reconnectWaitDeadlineMs: number | null = null;
+  private reconnectWaiter: {
+    resolve: (outcome: ReconnectWaitOutcome) => void;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private tailDrainWaiter: {
+    resolve: (outcome: TailDrainOutcome) => void;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private readonly recentOpenToOnAirDelaysMs: number[] = [];
+  private readonly recentAcceptedToOnAirDelaysMs: number[] = [];
+  private lastServerAudioEndAtMs = 0;
+  private pendingInterruptUntilMs: number | null = null;
+  private pendingInterruptTask: Promise<void> | null = null;
+  private suppressNextFallbackStarted = false;
+  private fallbackContinuationPriorDurationS = 0;
+  private fallbackHooks: {
+    canFallback: () => boolean;
+    acquireFallback: () => voice.AudioOutput | null;
+    getCurrentSpeech?: () => voice.SpeechHandle | null;
+  } | null = null;
+  private directHandoffCallback: (() => void) | null = null;
   private readonly bgTasks = new Set<Promise<void>>();
 
   constructor(controller: IcosiaRealtimeController, options: IcosiaAudioOutputOptions = {}) {
@@ -82,7 +162,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.interruptFadeMs = options.interruptFadeMs ?? 120;
     const rawChunk = options.chunkBytes ?? 4_800;
     this.chunkBytes = Math.max(2, rawChunk - (rawChunk % 2));
-    this.clipDoneTimeoutMs = options.clipDoneTimeoutMs ?? 30_000;
+    this.clipDoneTimeoutMs = options.clipDoneTimeoutMs ?? DEFAULT_CLIP_DONE_HEADROOM_MS;
     this.resampler = new Pcm24kMonoResampler(ICOSIA_SAMPLE_RATE);
   }
 
@@ -106,12 +186,223 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     fallback.onAttached();
   }
 
+  /** @internal */
+  _setFallbackHooks(hooks: {
+    canFallback: () => boolean;
+    acquireFallback: () => voice.AudioOutput | null;
+    getCurrentSpeech?: () => voice.SpeechHandle | null;
+  }): void {
+    this.fallbackHooks = hooks;
+  }
+
+  /** @internal */
+  get _hasActiveFallbackSegment(): boolean {
+    return (
+      (this.fallbackOutput !== null &&
+        (this.fallbackCapturing ||
+          this.pendingPlayoutSegments > 0 ||
+          this.fallbackOutput.pendingPlayoutSegments > 0)) ||
+      this.waitingForFlushCount > 0
+    );
+  }
+
+  /** @internal */
+  _isDelegatingTo(target: voice.AudioOutput): boolean {
+    return this.fallbackOutput === target;
+  }
+
+  /** @internal */
+  _releaseFallbackForDirectSwap(): void {
+    this.unbindFallbackListeners();
+    this.fallbackOutput = null;
+    this.tempFallbackActive = false;
+    this.pendingReturnToAvatar = false;
+    this.fallbackCapturing = false;
+    this.directHandoffCallback = null;
+  }
+
+  /** @internal */
+  _scheduleDirectHandoff(cb: () => void): void {
+    this.directHandoffCallback = cb;
+    this.maybeRunDirectHandoff();
+  }
+
+  /** @internal */
+  _onSessionClosing(): void {
+    this.sessionClosing = true;
+    this.permanentDrainAborted = true;
+    this.permanentDrainActive = false;
+    this.permanentDrainCallback = null;
+    this.clearPermanentDrainTimer();
+    if (this.activeClip !== null) {
+      this.clearEstimatedStartTimer(this.activeClip);
+    }
+    this.wakeReconnectWait('closed');
+    this.wakeTailDrainWait('closed');
+  }
+
+  /** @internal */
+  _getActivePlayoutRemainingMs(): number {
+    if (
+      this.closed ||
+      this.sessionClosing ||
+      this.activeClip === null ||
+      this.activeClip.finished ||
+      this.activeClip.clipBytesSent <= 0
+    ) {
+      return 0;
+    }
+    return this.computeOfflineWaitMs(this.activeClip);
+  }
+
+  /** @internal */
+  _beginPermanentDisconnectDrain(
+    onComplete: (
+      outcome: 'drained' | 'participant_disconnected' | 'interrupted' | 'closed',
+    ) => void,
+  ): boolean {
+    const clip = this.activeClip;
+    if (
+      this.closed ||
+      this.sessionClosing ||
+      clip === null ||
+      clip.finished ||
+      clip.clipBytesSent <= 0
+    ) {
+      return false;
+    }
+    const remainingMs = this.computeOfflineWaitMs(clip);
+    if (remainingMs <= 0) {
+      return false;
+    }
+
+    this.permanentDrainActive = true;
+    this.permanentDrainAborted = false;
+    this.permanentDrainCallback = onComplete;
+    this.reconnecting = false;
+    this.scheduleEstimatedStartIfNeeded(clip);
+
+    if (!clip.flushed) {
+      this.reconnectWaitDeadlineMs = Date.now() + remainingMs;
+      if (this.reconnectWaiter !== null && this.reconnectWaiter.timer !== null) {
+        clearTimeout(this.reconnectWaiter.timer);
+        this.reconnectWaiter.timer = null;
+      }
+      this.clearPermanentDrainTimer();
+      const timer = setTimeout(() => {
+        if (this.permanentDrainTimer === timer) {
+          this.permanentDrainTimer = null;
+        }
+        this.finishPermanentDrain('drained');
+      }, remainingMs);
+      timer.unref?.();
+      this.permanentDrainTimer = timer;
+    }
+    return true;
+  }
+
+  /** @internal */
+  _abortPermanentDisconnectDrain(outcome: 'participant_disconnected' | 'closed'): void {
+    if (!this.permanentDrainActive) {
+      return;
+    }
+    this.permanentDrainAborted = true;
+    this.clearPermanentDrainTimer();
+
+    const clip = this.activeClip;
+    if (outcome === 'participant_disconnected' && clip !== null && !clip.finished) {
+      if (!clip.flushed) {
+        this.handoffOrCompleteActiveClip(clip);
+        this.notifyPermanentDrainDone('participant_disconnected');
+        return;
+      }
+      this.wakeTailDrainWait('interrupted');
+      if (!clip.finished) {
+        this.recordClipAudioEnd(clip);
+        this.completeClip(clip, this.estimatedPlayedS(clip), true);
+      }
+      this.notifyPermanentDrainDone('participant_disconnected');
+      return;
+    }
+
+    this.wakeReconnectWait('closed');
+    this.wakeTailDrainWait('closed');
+    this.notifyPermanentDrainDone(outcome);
+  }
+
+  /** @internal */
+  _onReconnecting(): void {
+    if (this.closed || this.sessionClosing || this.permanentDrainActive) {
+      return;
+    }
+    this.reconnecting = true;
+    this.pendingReturnToAvatar = false;
+
+    if (this.tempFallbackActive) {
+      return;
+    }
+
+    this.tempFallbackLoggedForCycle = false;
+
+    if (this.activeClip !== null && !this.activeClip.finished && !this.activeClip.flushed) {
+      this.scheduleEstimatedStartIfNeeded(this.activeClip);
+      const remainingMs = this.computeOfflineWaitMs(this.activeClip);
+      const waitMs = Math.min(
+        this.maxOfflineWaitMs,
+        Math.max(MIN_RECONNECT_FALLBACK_GRACE_MS, remainingMs),
+      );
+      this.reconnectWaitDeadlineMs = Date.now() + waitMs;
+      return;
+    }
+
+    if (this.activeClip !== null && !this.activeClip.finished && this.activeClip.flushed) {
+      this.scheduleEstimatedStartIfNeeded(this.activeClip);
+      return;
+    }
+
+    this.reconnectWaitDeadlineMs = null;
+    if (this.activeClip === null || this.activeClip.finished) {
+      this.activateTemporaryFallback();
+    }
+  }
+
+  /** @internal */
+  _onReconnected(): void {
+    this.reconnecting = false;
+    this.reconnectWaitDeadlineMs = null;
+    this.tempFallbackLoggedForCycle = false;
+    this.wakeReconnectWait('reconnected');
+    void this.flushPendingInterrupt();
+
+    if (this.closed || !this.tempFallbackActive) {
+      return;
+    }
+
+    this.pendingReturnToAvatar = true;
+    this.maybeReturnToAvatar();
+  }
+
   private bindFallbackListeners(): void {
     if (this.fallbackOutput === null || this.fallbackListeners !== null) {
       return;
     }
-    const started = (ev: voice.PlaybackStartedEvent) => this.onPlaybackStarted(ev.createdAt);
-    const finished = (ev: voice.PlaybackFinishedEvent) => this.onPlaybackFinished(ev);
+    const started = (ev: voice.PlaybackStartedEvent) => {
+      if (this.suppressNextFallbackStarted) {
+        this.suppressNextFallbackStarted = false;
+        return;
+      }
+      this.onPlaybackStarted(ev.createdAt);
+    };
+    const finished = (ev: voice.PlaybackFinishedEvent) => {
+      const priorS = this.fallbackContinuationPriorDurationS;
+      this.fallbackContinuationPriorDurationS = 0;
+      this.suppressNextFallbackStarted = false;
+      this.onPlaybackFinished(
+        priorS > 0 ? { ...ev, playbackPosition: ev.playbackPosition + priorS } : ev,
+      );
+      this.maybeReturnToAvatar();
+      this.maybeRunDirectHandoff();
+    };
     const progressed = (ev: voice.PlaybackProgressedEvent) => this.onPlaybackProgressed(ev);
     this.fallbackListeners = { started, finished, progressed };
     this.fallbackOutput.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
@@ -153,7 +444,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override pause(): void {
-    if (this.closed && this.fallbackOutput !== null) {
+    if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       this.fallbackOutput.pause();
       return;
     }
@@ -161,7 +452,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override resume(): void {
-    if (this.closed && this.fallbackOutput !== null) {
+    if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       this.fallbackOutput.resume();
       return;
     }
@@ -169,57 +460,258 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
-    if (this.closed) {
-      if (this.fallbackOutput !== null) {
-        await super.captureFrame(frame);
-        await this.fallbackOutput.captureFrame(frame);
-        return;
-      }
-      await super.captureFrame(frame);
-      this.closedSegmentActive = true;
-      return;
-    }
-
     if (
+      !this.closed &&
       this.activeClip !== null &&
       this.activeClip.flushed &&
       !this.activeClip.finished &&
       this.activeClip.finishTask !== undefined
     ) {
-      await this.activeClip.finishTask;
+      this.waitingForFlushCount++;
+      try {
+        await this.activeClip.finishTask;
+      } finally {
+        this.waitingForFlushCount--;
+      }
+    }
+
+    // If reconnected while a flushed room-audio reply is still draining, wait for it
+    // to finish before starting the next reply so we switch back cleanly without overlap.
+    if (
+      !this.closed &&
+      this.tempFallbackActive &&
+      this.pendingReturnToAvatar &&
+      !this.fallbackCapturing &&
+      this.pendingPlayoutSegments > 0
+    ) {
+      await this.waitForPlayout();
+    }
+
+    if (this.closed) {
+      await this.captureClosedFrame(frame);
+      return;
+    }
+
+    if (this.tempFallbackActive && this.fallbackOutput !== null) {
+      await this.captureFallbackFrame(frame);
+      return;
     }
 
     if (this.activeClip === null) {
+      if (this.reconnecting && this.activateTemporaryFallback()) {
+        await this.captureFallbackFrame(frame);
+        return;
+      }
+      await this.flushPendingInterrupt();
+      if (this.closed) {
+        await this.captureClosedFrame(frame);
+        return;
+      }
+      if (this.tempFallbackActive && this.fallbackOutput !== null) {
+        await this.captureFallbackFrame(frame);
+        return;
+      }
       this.resampler.reset();
+      const gen = this.controller._connectionGeneration;
+      const openedAtMs = Date.now();
+      let targetClip: ActiveClip | null = null;
+      let boundClipId: string | null = null;
+      const earlyAccepted: number[] = [];
+      const earlyOnAir: { ev: Record<string, unknown>; atMs: number }[] = [];
       const clip = await this.controller.openAudioClip({
         when: 'now',
         waitForDone: true,
+        onAccepted: () => {
+          const atMs = Date.now();
+          if (targetClip === null || boundClipId === null) {
+            earlyAccepted.push(atMs);
+            return;
+          }
+          this.handleClipAccepted(targetClip, boundClipId, atMs);
+        },
+        onOnAir: (ev) => {
+          const atMs = Date.now();
+          if (targetClip === null || boundClipId === null) {
+            earlyOnAir.push({ ev, atMs });
+            return;
+          }
+          this.handleClipOnAir(targetClip, boundClipId, ev, atMs);
+        },
       });
+      if (this.closed) {
+        clip.cancel('Audio output closed');
+        await this.captureClosedFrame(frame);
+        return;
+      }
+      if (this.controller._connectionGeneration !== gen) {
+        clip.cancel('Control WebSocket disconnected while opening audio clip');
+        throw new IcosiaError('Control WebSocket disconnected while opening audio clip');
+      }
       await super.captureFrame(frame);
-      const nowMs = Date.now();
-      this.activeClip = {
+      const seg: ActiveClip = {
         clipId: clip.clipId,
-        startedAtMs: nowMs,
+        clipOpenedAtMs: openedAtMs,
+        acceptedAtMs: null,
+        minStartAtMs: 0,
+        onAirAtMs: null,
+        segmentStartedEmitted: false,
+        estimatedStartTimer: null,
         clip,
-        bytesSent: 0,
+        connectionGeneration: gen,
+        clipBytesSent: 0,
+        priorClips: [],
+        priorBytesSent: 0,
+        endSent: false,
         flushed: false,
         finished: false,
       };
-      this.onPlaybackStarted(nowMs);
+      this.activeClip = seg;
+      targetClip = seg;
+      boundClipId = clip.clipId;
+      for (const acceptedAtMs of earlyAccepted) {
+        this.handleClipAccepted(seg, boundClipId, acceptedAtMs);
+      }
+      for (const pending of earlyOnAir) {
+        this.handleClipOnAir(seg, boundClipId, pending.ev, pending.atMs);
+      }
+    } else if (this.isClipInvalidated(this.activeClip)) {
+      const seg = this.activeClip;
+
+      if (
+        (this.reconnecting || this.permanentDrainActive) &&
+        !this.controller.isConnected &&
+        this.canUseTemporaryFallback()
+      ) {
+        const outcome = await this.waitForReconnectOrGrace();
+        if (outcome === 'interrupted' || outcome === 'closed' || this.sessionClosing) {
+          return;
+        }
+        if (outcome === 'fallback' || !this.controller.isConnected) {
+          if (seg.finished && this.fallbackOutput !== null) {
+            await this.captureFallbackFrame(frame);
+            return;
+          }
+          if (this.closed || seg.finished || this.activeClip !== seg) {
+            return;
+          }
+          if (this.activateTemporaryFallback()) {
+            this.handoffActiveClipToFallback(seg);
+            await this.captureFallbackFrame(frame);
+            return;
+          }
+        }
+      }
+
+      await this.flushPendingInterrupt();
+      if (this.closed || seg.finished || this.activeClip !== seg) {
+        return;
+      }
+      this.resampler.reset();
+      const gen = this.controller._connectionGeneration;
+      const reopenedAtMs = Date.now();
+      let boundClipId: string | null = null;
+      const earlyAccepted: number[] = [];
+      const earlyOnAir: { ev: Record<string, unknown>; atMs: number }[] = [];
+      const newClip = await this.controller.openAudioClip({
+        when: 'queue',
+        waitForDone: true,
+        onAccepted: () => {
+          const atMs = Date.now();
+          if (boundClipId === null) {
+            earlyAccepted.push(atMs);
+            return;
+          }
+          this.handleClipAccepted(seg, boundClipId, atMs);
+        },
+        onOnAir: (ev) => {
+          const atMs = Date.now();
+          if (boundClipId === null) {
+            earlyOnAir.push({ ev, atMs });
+            return;
+          }
+          this.handleClipOnAir(seg, boundClipId, ev, atMs);
+        },
+      });
+      if (this.closed || seg.finished || this.activeClip !== seg) {
+        newClip.cancel('Audio output closed');
+        return;
+      }
+      if (this.controller._connectionGeneration !== gen) {
+        newClip.cancel('Control WebSocket disconnected while reopening audio clip');
+        throw new IcosiaError('Control WebSocket disconnected while reopening audio clip');
+      }
+      const prevStartAtMs = this.estimatedClipStartAtMs(seg);
+      const prevEndAtMs = this.estimatedClipEndAtMs(seg);
+      this.recordClipAudioEnd(seg);
+      seg.clip.cancel('Superseded after reconnect');
+      if (seg.clipBytesSent > 0) {
+        seg.priorClips.push({
+          startAtMs: prevStartAtMs,
+          durationS: this.clipDurationS(seg.clipBytesSent),
+        });
+        seg.priorBytesSent += seg.clipBytesSent;
+        seg.minStartAtMs = Math.max(seg.minStartAtMs, prevEndAtMs);
+      }
+      seg.clipId = newClip.clipId;
+      seg.clip = newClip;
+      seg.connectionGeneration = gen;
+      seg.clipOpenedAtMs = reopenedAtMs;
+      seg.acceptedAtMs = null;
+      seg.onAirAtMs = null;
+      seg.clipBytesSent = 0;
+      seg.endSent = false;
+      boundClipId = newClip.clipId;
+      for (const acceptedAtMs of earlyAccepted) {
+        this.handleClipAccepted(seg, boundClipId, acceptedAtMs);
+      }
+      for (const pending of earlyOnAir) {
+        this.handleClipOnAir(seg, boundClipId, pending.ev, pending.atMs);
+      }
+      await super.captureFrame(frame);
     } else {
       await super.captureFrame(frame);
     }
 
     const pcm = this.resampler.push(frame);
-    if (pcm.byteLength > 0) {
+    if (pcm.byteLength > 0 && this.activeClip !== null && !this.closed) {
       await this.sendChunked(this.activeClip, pcm);
     }
   }
 
+  private async captureFallbackFrame(frame: AudioFrame): Promise<void> {
+    if (this.fallbackOutput === null) {
+      await super.captureFrame(frame);
+      this.closedSegmentActive = true;
+      return;
+    }
+    this.fallbackCapturing = true;
+    await super.captureFrame(frame);
+    await this.fallbackOutput.captureFrame(frame);
+  }
+
+  private async captureClosedFrame(frame: AudioFrame): Promise<void> {
+    if (this.fallbackOutput !== null) {
+      await this.captureFallbackFrame(frame);
+      return;
+    }
+    await super.captureFrame(frame);
+    this.closedSegmentActive = true;
+  }
+
   override flush(): void {
-    if (this.closed && this.fallbackOutput !== null) {
+    if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       super.flush();
-      this.fallbackOutput.flush();
+      const fallback = this.fallbackOutput;
+      if (this.fallbackCapturing) {
+        this.fallbackCapturing = false;
+        fallback.flush();
+      }
+      if (this.pendingPlayoutSegments > fallback.pendingPlayoutSegments) {
+        queueMicrotask(() => this.reconcileFallbackSegments(fallback));
+      } else {
+        this.maybeReturnToAvatar();
+        this.maybeRunDirectHandoff();
+      }
       return;
     }
 
@@ -236,14 +728,50 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
     super.flush();
     clip.flushed = true;
+    if (this.isClipInvalidated(clip)) {
+      this.resampler.reset();
+      this.recordClipAudioEnd(clip);
+      if (this.permanentDrainActive && !this.permanentDrainAborted && clip.clipBytesSent > 0) {
+        const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+        if (!currentSpeech?.interrupted) {
+          this.clearPermanentDrainTimer();
+          const remainingMs = this.computeOfflineWaitMs(clip);
+          clip.finishTask = this.spawn(async () => {
+            await this.waitForTailDrain(remainingMs);
+            this.completeClip(clip, this.estimatedPlayedS(clip), true);
+          });
+          return;
+        }
+      }
+      clip.finishTask = this.spawn(async () => {
+        await Promise.resolve();
+        this.completeClip(clip, this.estimatedPlayedS(clip), true);
+      });
+      return;
+    }
     const tail = this.resampler.flush();
     clip.finishTask = this.spawn(() => this.finishClip(clip, tail));
   }
 
   override clearBuffer(): void {
-    if (this.closed && this.fallbackOutput !== null) {
+    this.wakeReconnectWait('interrupted');
+    this.wakeTailDrainWait('interrupted');
+
+    if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       super.flush();
-      this.fallbackOutput.clearBuffer();
+      const fallback = this.fallbackOutput;
+      if (this.fallbackCapturing || fallback.pendingPlayoutSegments > 0) {
+        this.fallbackCapturing = false;
+        fallback.clearBuffer();
+      }
+      this.reconcileFallbackSegments(fallback);
+      if (!this.closed) {
+        if (this.controller.isConnected) {
+          this.spawn(() => this.sendInterrupt());
+        } else {
+          this.recordUndeliveredInterrupt();
+        }
+      }
       return;
     }
 
@@ -263,18 +791,36 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.resampler.reset();
 
     if (clip !== null && !clip.finished) {
+      this.recordClipAudioEnd(clip);
       const played = this.estimatedPlayedS(clip);
       clip.clip.cancel('Audio clip interrupted');
       this.completeClip(clip, played, true);
     }
 
     if (!this.closed) {
-      this.spawn(() => this.sendInterrupt());
+      if (this.controller.isConnected) {
+        this.spawn(() => this.sendInterrupt());
+      } else {
+        this.recordUndeliveredInterrupt();
+      }
     }
   }
 
   async aclose(): Promise<void> {
     this.closed = true;
+    this.reconnecting = false;
+    this.permanentDrainAborted = true;
+    this.permanentDrainActive = false;
+    this.permanentDrainCallback = null;
+    this.clearPermanentDrainTimer();
+    this.tempFallbackActive = false;
+    this.pendingReturnToAvatar = false;
+    this.reconnectWaitDeadlineMs = null;
+    this.pendingInterruptUntilMs = null;
+    this.lastServerAudioEndAtMs = 0;
+    this.wakeReconnectWait('closed');
+    this.wakeTailDrainWait('closed');
+
     const clip = this.activeClip;
     if (clip !== null && !clip.finished) {
       if (!clip.flushed) {
@@ -298,25 +844,263 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     return task;
   }
 
-  private async sendChunked(clip: ActiveClip, pcm: Uint8Array): Promise<void> {
-    for (let offset = 0; offset < pcm.byteLength; offset += this.chunkBytes) {
-      const chunk = pcm.subarray(offset, Math.min(offset + this.chunkBytes, pcm.byteLength));
-      await this.controller.sendAudioBytes(chunk);
-      clip.bytesSent += chunk.byteLength;
+  private isClipInvalidated(clip: ActiveClip): boolean {
+    return (
+      !this.controller.isConnected ||
+      this.controller._connectionGeneration !== clip.connectionGeneration
+    );
+  }
+
+  private pushRecentDelay(samples: number[], delayMs: number): void {
+    const clamped = Math.min(MAX_ON_AIR_DELAY_MS, Math.max(0, delayMs));
+    samples.push(clamped);
+    if (samples.length > RECENT_ON_AIR_DELAY_WINDOW) {
+      samples.shift();
     }
   }
 
+  private estimatedClipStartAtMs(clip: ActiveClip): number {
+    if (clip.onAirAtMs !== null) {
+      return clip.onAirAtMs;
+    }
+    let estimated: number;
+    if (clip.acceptedAtMs !== null && this.recentAcceptedToOnAirDelaysMs.length > 0) {
+      const maxAcceptedDelayMs = Math.max(...this.recentAcceptedToOnAirDelaysMs);
+      estimated = clip.acceptedAtMs + maxAcceptedDelayMs;
+    } else if (this.recentOpenToOnAirDelaysMs.length > 0) {
+      const maxOpenDelayMs = Math.max(...this.recentOpenToOnAirDelaysMs);
+      estimated = clip.clipOpenedAtMs + maxOpenDelayMs;
+    } else {
+      estimated = clip.clipOpenedAtMs + DEFAULT_ON_AIR_DELAY_MS;
+    }
+    return Math.max(estimated, clip.minStartAtMs);
+  }
+
+  private estimatedSegmentStartAtMs(clip: ActiveClip): number {
+    if (clip.priorClips.length > 0) {
+      return clip.priorClips[0]!.startAtMs;
+    }
+    return this.estimatedClipStartAtMs(clip);
+  }
+
+  private estimatedClipEndAtMs(clip: ActiveClip): number {
+    const durationMs = Math.ceil(this.clipDurationS(clip.clipBytesSent) * 1000);
+    const unflushedMarginMs = clip.endSent ? 0 : UNFLUSHED_WINDOW_MARGIN_MS;
+    return (
+      this.estimatedClipStartAtMs(clip) + durationMs + PLAYOUT_END_MARGIN_MS + unflushedMarginMs
+    );
+  }
+
+  private getEffectiveServerAudioEndAtMs(): number {
+    const activeEnd =
+      this.activeClip !== null && !this.activeClip.finished && this.activeClip.clipBytesSent > 0
+        ? this.estimatedClipEndAtMs(this.activeClip)
+        : 0;
+    return Math.max(this.lastServerAudioEndAtMs, activeEnd);
+  }
+
+  private handleClipAccepted(clip: ActiveClip, clipId: string, acceptedAtMs: number): void {
+    if (this.closed || clip.finished || this.activeClip !== clip || clip.clipId !== clipId) {
+      return;
+    }
+    if (clip.acceptedAtMs === null) {
+      clip.acceptedAtMs = acceptedAtMs;
+    }
+  }
+
+  private handleClipOnAir(
+    clip: ActiveClip,
+    clipId: string,
+    ev: Record<string, unknown>,
+    onAirAtMs: number,
+  ): void {
+    if (this.closed || clip.finished || this.activeClip !== clip || clip.clipId !== clipId) {
+      return;
+    }
+    this.pushRecentDelay(this.recentOpenToOnAirDelaysMs, onAirAtMs - clip.clipOpenedAtMs);
+
+    const rawLatencyS = ev.latency_s;
+    if (typeof rawLatencyS === 'number' && Number.isFinite(rawLatencyS) && rawLatencyS >= 0) {
+      this.pushRecentDelay(this.recentAcceptedToOnAirDelaysMs, rawLatencyS * 1000);
+    } else if (clip.acceptedAtMs !== null) {
+      this.pushRecentDelay(this.recentAcceptedToOnAirDelaysMs, onAirAtMs - clip.acceptedAtMs);
+    }
+
+    if (clip.onAirAtMs === null) {
+      clip.onAirAtMs = onAirAtMs;
+    }
+    this.clearEstimatedStartTimer(clip);
+    if (!clip.segmentStartedEmitted) {
+      clip.segmentStartedEmitted = true;
+      this.onPlaybackStarted(onAirAtMs);
+    }
+  }
+
+  private scheduleEstimatedStartIfNeeded(clip: ActiveClip): void {
+    if (
+      this.closed ||
+      this.sessionClosing ||
+      clip.finished ||
+      clip.segmentStartedEmitted ||
+      clip.estimatedStartTimer !== null
+    ) {
+      return;
+    }
+    const startAtMs = this.estimatedSegmentStartAtMs(clip);
+    const delayMs = Math.max(0, startAtMs - Date.now());
+    if (delayMs === 0) {
+      clip.segmentStartedEmitted = true;
+      this.onPlaybackStarted(startAtMs);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (clip.estimatedStartTimer === timer) {
+        clip.estimatedStartTimer = null;
+      }
+      if (this.closed || this.sessionClosing || clip.finished || clip.segmentStartedEmitted) {
+        return;
+      }
+      clip.segmentStartedEmitted = true;
+      this.onPlaybackStarted(startAtMs);
+    }, delayMs);
+    timer.unref?.();
+    clip.estimatedStartTimer = timer;
+  }
+
+  private clearEstimatedStartTimer(clip: ActiveClip): void {
+    if (clip.estimatedStartTimer !== null) {
+      clearTimeout(clip.estimatedStartTimer);
+      clip.estimatedStartTimer = null;
+    }
+  }
+
+  private recordClipAudioEnd(clip: ActiveClip): void {
+    if (clip.clipBytesSent <= 0) {
+      return;
+    }
+    const endAtMs = this.estimatedClipEndAtMs(clip);
+    if (endAtMs > this.lastServerAudioEndAtMs) {
+      this.lastServerAudioEndAtMs = endAtMs;
+    }
+  }
+
+  private async sendChunked(clip: ActiveClip, pcm: Uint8Array): Promise<void> {
+    for (let offset = 0; offset < pcm.byteLength; offset += this.chunkBytes) {
+      if (this.closed || clip.finished) {
+        return;
+      }
+      if (this.isClipInvalidated(clip)) {
+        throw new IcosiaError('Control WebSocket disconnected during audio clip');
+      }
+      const chunk = pcm.subarray(offset, Math.min(offset + this.chunkBytes, pcm.byteLength));
+      await this.controller.sendAudioBytes(chunk);
+      clip.clipBytesSent += chunk.byteLength;
+    }
+  }
+
+  private computeClipDoneTimeoutMs(clip: ActiveClip): number {
+    const estimatedRemainingMs = Math.max(0, this.estimatedClipEndAtMs(clip) - Date.now());
+    return Math.min(
+      this.maxOfflineWaitMs + this.clipDoneTimeoutMs,
+      estimatedRemainingMs + this.clipDoneTimeoutMs,
+    );
+  }
+
+  private computeOfflineWaitMs(clip: ActiveClip): number {
+    const rawRemainingMs = Math.max(0, this.estimatedClipEndAtMs(clip) - Date.now());
+    return Math.min(this.maxOfflineWaitMs, rawRemainingMs);
+  }
+
+  private clearPermanentDrainTimer(): void {
+    if (this.permanentDrainTimer !== null) {
+      clearTimeout(this.permanentDrainTimer);
+      this.permanentDrainTimer = null;
+    }
+  }
+
+  private notifyPermanentDrainDone(outcome: PermanentDrainOutcome): void {
+    this.clearPermanentDrainTimer();
+    this.permanentDrainActive = false;
+    const cb = this.permanentDrainCallback;
+    this.permanentDrainCallback = null;
+    if (cb !== null) {
+      cb(outcome);
+    }
+  }
+
+  private handoffActiveClipToFallback(seg: ActiveClip): void {
+    const nowMs = Date.now();
+    const priorS = this.estimatedPlayedS(seg, nowMs);
+    this.recordClipAudioEnd(seg);
+    this.clearEstimatedStartTimer(seg);
+    if (!seg.segmentStartedEmitted && priorS > 0) {
+      seg.segmentStartedEmitted = true;
+      this.onPlaybackStarted(Math.min(nowMs, this.estimatedSegmentStartAtMs(seg)));
+    }
+    seg.clip.cancel('Switched to fallback audio output');
+    seg.finished = true;
+    if (this.activeClip === seg) {
+      this.activeClip = null;
+    }
+    this.resampler.reset();
+    this.suppressNextFallbackStarted = seg.segmentStartedEmitted;
+    this.fallbackContinuationPriorDurationS = priorS;
+  }
+
+  private handoffOrCompleteActiveClip(seg: ActiveClip): void {
+    if (this.activateTemporaryFallback()) {
+      this.handoffActiveClipToFallback(seg);
+      this.wakeReconnectWait('fallback');
+    } else {
+      this.recordClipAudioEnd(seg);
+      this.completeClip(seg, this.estimatedPlayedS(seg), true);
+      this.wakeReconnectWait('closed');
+    }
+  }
+
+  private finishPermanentDrain(outcome: PermanentDrainOutcome): void {
+    if (!this.permanentDrainActive) {
+      return;
+    }
+    this.clearPermanentDrainTimer();
+    const clip = this.activeClip;
+    if (clip !== null && !clip.finished && !clip.flushed) {
+      this.handoffOrCompleteActiveClip(clip);
+    }
+    this.notifyPermanentDrainDone(outcome);
+  }
+
   private async finishClip(clip: ActiveClip, tail: Uint8Array): Promise<void> {
+    if (this.isClipInvalidated(clip)) {
+      this.recordClipAudioEnd(clip);
+      this.completeClip(clip, this.estimatedPlayedS(clip), true);
+      return;
+    }
+    let receipt: CommandReceipt | undefined;
     try {
       if (tail.byteLength > 0 && !clip.finished) {
+        if (this.isClipInvalidated(clip)) {
+          this.recordClipAudioEnd(clip);
+          this.completeClip(clip, this.estimatedPlayedS(clip), true);
+          return;
+        }
         await this.controller.sendAudioBytes(tail);
-        clip.bytesSent += tail.byteLength;
+        clip.clipBytesSent += tail.byteLength;
       }
       if (!clip.finished) {
+        if (this.isClipInvalidated(clip)) {
+          this.recordClipAudioEnd(clip);
+          this.completeClip(clip, this.estimatedPlayedS(clip), true);
+          return;
+        }
         await this.controller.closeAudioClip(clip.clipId);
+        clip.endSent = true;
       }
       if (!clip.finished) {
-        await awaitWithTimeout(clip.clip.donePromise, this.clipDoneTimeoutMs);
+        receipt = await awaitWithTimeout(
+          clip.clip.donePromise,
+          this.computeClipDoneTimeoutMs(clip),
+        );
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -324,10 +1108,49 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         { clipId: clip.clipId, error: redactSensitiveText(message) },
         'ICOSIA audio clip completion notice',
       );
+      if (
+        clip.endSent &&
+        !this.closed &&
+        !this.sessionClosing &&
+        !this.permanentDrainAborted &&
+        !clip.finished &&
+        !(err instanceof IcosiaCommandError) &&
+        this.isClipInvalidated(clip)
+      ) {
+        this.scheduleEstimatedStartIfNeeded(clip);
+        const remainingMs = this.computeOfflineWaitMs(clip);
+        const outcome = await this.waitForTailDrain(remainingMs);
+        if (
+          outcome === 'drained' &&
+          !this.closed &&
+          !this.sessionClosing &&
+          !this.permanentDrainAborted &&
+          !clip.finished
+        ) {
+          this.completeClip(
+            clip,
+            this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent),
+            false,
+          );
+          return;
+        }
+      }
+      this.recordClipAudioEnd(clip);
       this.completeClip(clip, this.estimatedPlayedS(clip), true);
       return;
     }
-    this.completeClip(clip, this.clipDurationS(clip.bytesSent), false);
+    this.lastServerAudioEndAtMs = 0;
+    if (isDoneEventInterrupted(receipt?.done)) {
+      const code = typeof receipt?.done?.code === 'string' ? receipt.done.code : undefined;
+      const msg = typeof receipt?.done?.message === 'string' ? receipt.done.message : undefined;
+      log().debug(
+        { clipId: clip.clipId, code, message: msg ? redactSensitiveText(msg) : undefined },
+        'ICOSIA audio clip finished with interrupted or unsuccessful status',
+      );
+      this.completeClip(clip, this.estimatedPlayedS(clip), true);
+      return;
+    }
+    this.completeClip(clip, this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent), false);
   }
 
   private async sendInterrupt(): Promise<void> {
@@ -340,9 +1163,104 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         },
         { waitFor: 'accepted' },
       );
+      this.lastServerAudioEndAtMs = 0;
     } catch (err) {
+      if (!this.closed && !this.controller.isConnected) {
+        this.recordUndeliveredInterrupt();
+      }
       const message = err instanceof Error ? err.message : String(err);
       log().debug({ error: redactSensitiveText(message) }, 'ICOSIA interrupt command error');
+    }
+  }
+
+  private recordUndeliveredInterrupt(): void {
+    if (this.closed) {
+      return;
+    }
+    const untilMs = this.getEffectiveServerAudioEndAtMs();
+    if (untilMs > Date.now()) {
+      this.pendingInterruptUntilMs = Math.max(this.pendingInterruptUntilMs ?? 0, untilMs);
+    }
+  }
+
+  private flushPendingInterrupt(): Promise<void> {
+    if (this.pendingInterruptTask !== null) {
+      return this.pendingInterruptTask;
+    }
+    const untilMs = this.pendingInterruptUntilMs;
+    if (untilMs === null) {
+      return Promise.resolve();
+    }
+    this.pendingInterruptUntilMs = null;
+    if (this.closed || Date.now() >= untilMs) {
+      return Promise.resolve();
+    }
+    if (!this.controller.isConnected) {
+      this.pendingInterruptUntilMs = Math.max(this.pendingInterruptUntilMs ?? 0, untilMs);
+      return Promise.resolve();
+    }
+
+    const task = this.spawn(async () => {
+      try {
+        await this.controller.sendCommand(
+          {
+            event: 'intervene.interrupt',
+            mode: 'hard',
+            fade_ms: this.interruptFadeMs,
+          },
+          { waitFor: 'accepted' },
+        );
+        this.lastServerAudioEndAtMs = 0;
+      } catch (err) {
+        if (!this.closed && !this.controller.isConnected && Date.now() < untilMs) {
+          this.pendingInterruptUntilMs = Math.max(this.pendingInterruptUntilMs ?? 0, untilMs);
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        log().debug(
+          { error: redactSensitiveText(message) },
+          'ICOSIA deferred interrupt command error',
+        );
+      } finally {
+        if (this.pendingInterruptTask === task) {
+          this.pendingInterruptTask = null;
+        }
+      }
+    });
+    this.pendingInterruptTask = task;
+    return task;
+  }
+
+  private waitForTailDrain(remainingMs: number): Promise<TailDrainOutcome> {
+    if (this.closed || this.sessionClosing) {
+      return Promise.resolve('closed');
+    }
+    if (remainingMs <= 0) {
+      return Promise.resolve('drained');
+    }
+    return new Promise<TailDrainOutcome>((resolve) => {
+      const settle = (outcome: TailDrainOutcome) => {
+        if (this.tailDrainWaiter?.resolve === settle) {
+          if (this.tailDrainWaiter.timer !== null) {
+            clearTimeout(this.tailDrainWaiter.timer);
+          }
+          this.tailDrainWaiter = null;
+        }
+        resolve(outcome);
+      };
+      const timer = setTimeout(() => settle('drained'), remainingMs);
+      timer.unref?.();
+      this.tailDrainWaiter = { resolve: settle, timer };
+    });
+  }
+
+  private wakeTailDrainWait(outcome: TailDrainOutcome): void {
+    if (this.tailDrainWaiter !== null) {
+      const { resolve, timer } = this.tailDrainWaiter;
+      this.tailDrainWaiter = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      resolve(outcome);
     }
   }
 
@@ -350,26 +1268,210 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     return byteCount / (ICOSIA_SAMPLE_RATE * ICOSIA_SAMPLE_WIDTH_BYTES);
   }
 
-  private estimatedPlayedS(clip: ActiveClip): number {
-    const submitted = this.clipDurationS(clip.bytesSent);
-    const elapsed = Math.max(0, (Date.now() - clip.startedAtMs) / 1000);
-    return Math.min(submitted, elapsed);
+  private estimatedClipPlayedS(clip: ActiveClip, nowMs: number = Date.now()): number {
+    const submitted = this.clipDurationS(clip.clipBytesSent);
+    if (submitted <= 0) {
+      return 0;
+    }
+    if (clip.onAirAtMs !== null) {
+      const elapsed = Math.max(0, (nowMs - clip.onAirAtMs) / 1000);
+      return Math.min(submitted, elapsed);
+    }
+    // While the clip's control WebSocket is still live and command.on_air has not arrived,
+    // the avatar has not started speaking this clip yet.
+    if (!this.isClipInvalidated(clip)) {
+      return 0;
+    }
+    const startAtMs = this.estimatedClipStartAtMs(clip);
+    if (nowMs <= startAtMs) {
+      return 0;
+    }
+    return Math.min(submitted, (nowMs - startAtMs) / 1000);
+  }
+
+  private estimatedPriorPlayedS(clip: ActiveClip, nowMs: number = Date.now()): number {
+    let total = 0;
+    for (const prior of clip.priorClips) {
+      if (nowMs > prior.startAtMs) {
+        total += Math.min(prior.durationS, (nowMs - prior.startAtMs) / 1000);
+      }
+    }
+    return total;
+  }
+
+  private estimatedPlayedS(clip: ActiveClip, nowMs: number = Date.now()): number {
+    return this.estimatedPriorPlayedS(clip, nowMs) + this.estimatedClipPlayedS(clip, nowMs);
   }
 
   private completeClip(clip: ActiveClip, playbackPosition: number, interrupted: boolean): void {
     if (clip.finished) {
       return;
     }
+    this.clearEstimatedStartTimer(clip);
     clip.finished = true;
     if (this.activeClip === clip) {
       this.activeClip = null;
     }
+    if (!clip.segmentStartedEmitted && (!interrupted || playbackPosition > 0)) {
+      clip.segmentStartedEmitted = true;
+      const startedAtMs = Math.min(Date.now(), this.estimatedSegmentStartAtMs(clip));
+      this.onPlaybackStarted(startedAtMs);
+    }
     this.onPlaybackFinished({ playbackPosition, interrupted });
+    if (this.permanentDrainActive) {
+      this.notifyPermanentDrainDone(interrupted ? 'interrupted' : 'drained');
+      return;
+    }
+    if (!this.closed && !this.sessionClosing && this.reconnecting && !this.tempFallbackActive) {
+      this.activateTemporaryFallback();
+    }
   }
 
   private finishClosedSegments(): void {
     while (this.pendingPlayoutSegments > 0) {
       this.onPlaybackFinished({ playbackPosition: 0, interrupted: true });
+    }
+  }
+
+  private reconcileFallbackSegments(fallback: voice.AudioOutput): void {
+    while (this.pendingPlayoutSegments > fallback.pendingPlayoutSegments) {
+      const priorS = this.fallbackContinuationPriorDurationS;
+      this.fallbackContinuationPriorDurationS = 0;
+      this.suppressNextFallbackStarted = false;
+      this.onPlaybackFinished({ playbackPosition: priorS, interrupted: true });
+    }
+    this.maybeReturnToAvatar();
+    this.maybeRunDirectHandoff();
+  }
+
+  private canUseTemporaryFallback(): boolean {
+    if (this.closed || this.sessionClosing) {
+      return false;
+    }
+    return this.fallbackHooks?.canFallback() ?? false;
+  }
+
+  private activateTemporaryFallback(): boolean {
+    if (this.closed || this.sessionClosing) {
+      return false;
+    }
+    if (this.tempFallbackActive && this.fallbackOutput !== null) {
+      return true;
+    }
+    const fallback = this.fallbackHooks?.acquireFallback() ?? null;
+    if (fallback === null) {
+      return false;
+    }
+    this._attachFallbackOutput(fallback);
+    this.tempFallbackActive = true;
+    if (!this.tempFallbackLoggedForCycle) {
+      this.tempFallbackLoggedForCycle = true;
+      log().warn(
+        { sessionId: this.controller.sessionId },
+        'ICOSIA control WebSocket reconnecting; temporarily routing audio to room output',
+      );
+    }
+    return true;
+  }
+
+  private maybeReturnToAvatar(): void {
+    if (this.closed || !this.tempFallbackActive || !this.pendingReturnToAvatar) {
+      return;
+    }
+    if (!this.controller.isConnected) {
+      this.pendingReturnToAvatar = false;
+      return;
+    }
+    if (
+      this.fallbackCapturing ||
+      this.pendingPlayoutSegments > 0 ||
+      (this.fallbackOutput !== null && this.fallbackOutput.pendingPlayoutSegments > 0)
+    ) {
+      return;
+    }
+    this.tempFallbackActive = false;
+    this.pendingReturnToAvatar = false;
+    this.suppressNextFallbackStarted = false;
+    this.fallbackContinuationPriorDurationS = 0;
+    const prev = this.fallbackOutput;
+    this.unbindFallbackListeners();
+    this.fallbackOutput = null;
+    if (prev !== null) {
+      prev.onDetached();
+    }
+  }
+
+  private maybeRunDirectHandoff(): void {
+    if (
+      this.directHandoffCallback !== null &&
+      !this.fallbackCapturing &&
+      this.pendingPlayoutSegments === 0 &&
+      (this.fallbackOutput === null || this.fallbackOutput.pendingPlayoutSegments === 0)
+    ) {
+      const cb = this.directHandoffCallback;
+      this.directHandoffCallback = null;
+      cb();
+    }
+  }
+
+  private waitForReconnectOrGrace(): Promise<ReconnectWaitOutcome> {
+    if (this.closed || this.sessionClosing) {
+      return Promise.resolve('closed');
+    }
+    const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+    if (currentSpeech?.interrupted) {
+      return Promise.resolve('interrupted');
+    }
+    if (this.controller.isConnected) {
+      return Promise.resolve('reconnected');
+    }
+    const deadline = this.reconnectWaitDeadlineMs ?? Date.now() + MIN_RECONNECT_FALLBACK_GRACE_MS;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return Promise.resolve('fallback');
+    }
+
+    const waitPromise = new Promise<ReconnectWaitOutcome>((resolve) => {
+      const settle = (outcome: ReconnectWaitOutcome) => {
+        if (this.reconnectWaiter?.resolve === settle) {
+          if (this.reconnectWaiter.timer !== null) {
+            clearTimeout(this.reconnectWaiter.timer);
+          }
+          this.reconnectWaiter = null;
+        }
+        resolve(outcome);
+      };
+      if (this.permanentDrainActive && this.permanentDrainTimer !== null) {
+        this.reconnectWaiter = { resolve: settle, timer: null };
+        return;
+      }
+      const timer = setTimeout(() => settle('fallback'), remainingMs);
+      timer.unref?.();
+      this.reconnectWaiter = { resolve: settle, timer };
+    });
+
+    if (currentSpeech !== null) {
+      void currentSpeech
+        .waitIfNotInterrupted([waitPromise])
+        .then(() => {
+          if (currentSpeech.interrupted) {
+            this.wakeReconnectWait('interrupted');
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return waitPromise;
+  }
+
+  private wakeReconnectWait(outcome: ReconnectWaitOutcome): void {
+    if (this.reconnectWaiter !== null) {
+      const { resolve, timer } = this.reconnectWaiter;
+      this.reconnectWaiter = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      resolve(outcome);
     }
   }
 }
@@ -400,6 +1502,8 @@ export interface AvatarSessionOptions {
   dataChannel?: boolean;
   /** Interval in milliseconds for REST session keepalive calls. Set to `0` to disable. Defaults to `20000`. */
   keepaliveIntervalMs?: number;
+  /** Maximum time in milliseconds to wait for the avatar participant to join the LiveKit room and publish video after `session.ready`. Defaults to `15000`. */
+  joinTimeoutMs?: number;
   /** Optional server-side idle timeout in seconds. */
   idleTimeoutS?: number;
   /** Optional maximum session duration in seconds. */
@@ -466,6 +1570,7 @@ export class AvatarSession extends voice.AvatarSession {
   private readonly avatarParticipantName: string;
   private readonly dataChannel: boolean;
   private readonly keepaliveIntervalMs: number;
+  private readonly joinTimeoutMs: number;
   private readonly idleTimeoutS?: number;
   private readonly maxDurationS?: number;
 
@@ -479,19 +1584,40 @@ export class AvatarSession extends voice.AvatarSession {
   private roomWasConnected = false;
   private roomDisconnected = false;
   private closeHandler: (() => void) | null = null;
+  private speechCreatedHandler: ((ev: voice.SpeechCreatedEvent) => void) | null = null;
+  private readonly activeSpeechHandles = new Set<voice.SpeechHandle>();
+  private closingSignalRef: AbortSignal | null = null;
+  private sessionClosingHandler: (() => void) | null = null;
+  private participantConnectedHandler: ((participant: RemoteParticipant) => void) | null = null;
+  private trackPublishedHandler:
+    | ((publication: RemoteTrackPublication, participant: RemoteParticipant) => void)
+    | null = null;
   private participantDisconnectedHandler: ((participant: RemoteParticipant) => void) | null = null;
   private roomDisconnectedHandler: (() => void) | null = null;
   private roomConnectionStateHandler: (() => void) | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private readyInfoValue: SessionReadyInfo | null = null;
   private startAbortController: AbortController | null = null;
+  private joinWaitAbortController: AbortController | null = null;
+  private joinWaitReason: IcosiaError | null = null;
+  private deferredJoinTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferredJoinPending = false;
+  private joinedAvatarParticipant: RemoteParticipant | null = null;
+  private joinedAvatarVideoPublished = false;
   private pendingCreatePromise: Promise<SessionInfo | null> | null = null;
   private readonly deletePromises = new Map<string, Promise<void>>();
   private closePromise: Promise<void> | null = null;
   private closeRequested = false;
   private started = false;
   private errorEmitted = false;
+  private permanentDisconnectDrainActive = false;
   private closed = false;
+  private audioOutputRestored = false;
+  private startupControlLostError: IcosiaError | null = null;
+  private startupParticipantLostError: IcosiaError | null = null;
+  private startupLostParticipant: RemoteParticipant | null = null;
+  private ignoredAvatarParticipant: RemoteParticipant | null = null;
+  private ignoredAvatarSid: string | null = null;
 
   constructor(options: AvatarSessionOptions = {}) {
     super();
@@ -505,6 +1631,7 @@ export class AvatarSession extends voice.AvatarSession {
     this.avatarParticipantName = options.avatarParticipantName ?? DEFAULT_AVATAR_NAME;
     this.dataChannel = options.dataChannel ?? true;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? 20_000;
+    this.joinTimeoutMs = options.joinTimeoutMs ?? DEFAULT_JOIN_TIMEOUT_MS;
     this.idleTimeoutS = options.idleTimeoutS;
     this.maxDurationS = options.maxDurationS;
 
@@ -637,6 +1764,39 @@ export class AvatarSession extends voice.AvatarSession {
       this.closeHandler = onClose;
       agentSession.on(voice.AgentSessionEventTypes.Close, onClose);
 
+      const onSpeechCreated = (ev: voice.SpeechCreatedEvent) => {
+        const handle = ev?.speechHandle;
+        if (handle === undefined || handle.done()) {
+          return;
+        }
+        this.activeSpeechHandles.add(handle);
+        handle.addDoneCallback((sh) => {
+          this.activeSpeechHandles.delete(sh);
+        });
+      };
+      this.speechCreatedHandler = onSpeechCreated;
+      agentSession.on(voice.AgentSessionEventTypes.SpeechCreated, onSpeechCreated);
+
+      const closingSignal = agentSession._closingSignal;
+      if (closingSignal) {
+        const onSessionClosing = () => {
+          this.permanentDisconnectDrainActive = false;
+          this.audioOutputValue?._onSessionClosing();
+          this.clearDeferredJoinWatch();
+          this.abortJoinWait(new IcosiaError('AgentSession closed while starting avatar'));
+          if (this.errorEmitted && !this.closed && this.closePromise === null) {
+            void this.aclose().catch(() => undefined);
+          }
+        };
+        this.closingSignalRef = closingSignal;
+        this.sessionClosingHandler = onSessionClosing;
+        if (closingSignal.aborted) {
+          onSessionClosing();
+        } else {
+          closingSignal.addEventListener('abort', onSessionClosing, { once: true });
+        }
+      }
+
       await super.start(agentSession, room);
 
       if (this.closeRequested || this.closed || this.closePromise !== null) {
@@ -698,10 +1858,18 @@ export class AvatarSession extends voice.AvatarSession {
         throw new IcosiaError('AvatarSession closed while starting');
       }
 
+      this.startupControlLostError = null;
+      this.startupParticipantLostError = null;
+      this.startupLostParticipant = null;
+      this.audioOutputRestored = false;
+
       const controller = new IcosiaRealtimeController(this.client, created.id, {
+        onReconnecting: () => this.audioOutputValue?._onReconnecting(),
+        onReconnected: () => this.audioOutputValue?._onReconnected(),
         onDisconnect: (err) => this.handleAvatarLost('websocket_disconnected', err),
       });
       this.controller = controller;
+      this.attachRoomListeners(room);
       const ready = await controller.startAvatar({
         avatarId: resolvedAvatarId,
         profile: this.profile,
@@ -720,16 +1888,34 @@ export class AvatarSession extends voice.AvatarSession {
         ],
       });
 
-      if (this.closeRequested || this.closed) {
-        throw new IcosiaError('AvatarSession closed while starting');
+      this.assertStartupHealthy(room, controller);
+
+      if (room.isConnected) {
+        await this.waitForAvatarInRoom(room);
+      } else {
+        this.deferredJoinPending = true;
+        log().warn(
+          { avatarIdentity: this.avatarParticipantIdentity },
+          'Room is not connected yet; deferring ICOSIA avatar room-join verification until room connects',
+        );
       }
+
+      this.assertStartupHealthy(room, controller);
 
       this.readyInfoValue = ready;
       this.audioOutputValue = new IcosiaAudioOutput(controller);
+      this.audioOutputValue._setFallbackHooks({
+        canFallback: () => this.canUseRoomFallback(),
+        acquireFallback: () => this.resolveRoomFallback(),
+        getCurrentSpeech: () => this.getActiveSpeechHandle(),
+      });
       this.previousAudioOutput = agentSession.output.audio;
       agentSession.output.audio = this.audioOutputValue;
       this.started = true;
-      this.attachRoomListeners(room);
+
+      if (this.deferredJoinPending && room.isConnected) {
+        this.startDeferredJoinWatch(room);
+      }
 
       if (this.keepaliveIntervalMs > 0) {
         this.keepaliveTimer = setInterval(() => {
@@ -851,6 +2037,8 @@ export class AvatarSession extends voice.AvatarSession {
   override async aclose(): Promise<void> {
     this.closeRequested = true;
     this.startAbortController?.abort();
+    this.clearDeferredJoinWatch();
+    this.abortJoinWait(new IcosiaError('AvatarSession closed while starting'));
     if (this.closePromise !== null) {
       return this.closePromise;
     }
@@ -860,6 +2048,7 @@ export class AvatarSession extends voice.AvatarSession {
 
   private async closeImpl(): Promise<void> {
     this.closed = true;
+    this.permanentDisconnectDrainActive = false;
     this.detachRoomListeners();
 
     if (this.closeHandler !== null && this.agentSessionRef !== null) {
@@ -869,6 +2058,29 @@ export class AvatarSession extends voice.AvatarSession {
         // Ignore listener detachment errors.
       }
       this.closeHandler = null;
+    }
+
+    if (this.speechCreatedHandler !== null && this.agentSessionRef !== null) {
+      try {
+        this.agentSessionRef.off(
+          voice.AgentSessionEventTypes.SpeechCreated,
+          this.speechCreatedHandler,
+        );
+      } catch {
+        // Ignore listener detachment errors.
+      }
+      this.speechCreatedHandler = null;
+    }
+    this.activeSpeechHandles.clear();
+
+    if (this.closingSignalRef !== null && this.sessionClosingHandler !== null) {
+      try {
+        this.closingSignalRef.removeEventListener('abort', this.sessionClosingHandler);
+      } catch {
+        // Ignore listener detachment errors.
+      }
+      this.closingSignalRef = null;
+      this.sessionClosingHandler = null;
     }
 
     if (this.keepaliveTimer !== null) {
@@ -929,34 +2141,102 @@ export class AvatarSession extends voice.AvatarSession {
     this.roomRef = room;
     this.roomWasConnected = Boolean(room.isConnected);
     this.roomDisconnected = false;
+    this.deferredJoinPending = false;
+    this.joinedAvatarParticipant = null;
+    this.joinedAvatarVideoPublished = false;
+    const preexisting =
+      room.remoteParticipants instanceof Map
+        ? room.remoteParticipants.get(this.avatarParticipantIdentity) ?? null
+        : null;
+    this.ignoredAvatarParticipant = preexisting;
+    this.ignoredAvatarSid =
+      preexisting !== null && typeof preexisting.sid === 'string' && preexisting.sid.length > 0
+        ? preexisting.sid
+        : null;
     if (typeof room.on !== 'function') {
       return;
     }
 
+    const onParticipantConnected = (participant: RemoteParticipant) => {
+      if (
+        participant?.identity === this.avatarParticipantIdentity &&
+        !this.isIgnoredPreexistingParticipant(participant)
+      ) {
+        this.joinedAvatarParticipant = participant;
+        if (hasVideoTrackPublication(participant)) {
+          this.joinedAvatarVideoPublished = true;
+          this.clearDeferredJoinWatch();
+        }
+      }
+    };
+    const onTrackPublished = (
+      publication: RemoteTrackPublication,
+      participant: RemoteParticipant,
+    ) => {
+      if (
+        participant?.identity === this.avatarParticipantIdentity &&
+        !this.isIgnoredPreexistingParticipant(participant) &&
+        publication?.kind === TrackKind.KIND_VIDEO
+      ) {
+        this.joinedAvatarParticipant = participant;
+        this.joinedAvatarVideoPublished = true;
+        this.clearDeferredJoinWatch();
+      }
+    };
     const onParticipantDisconnected = (participant: RemoteParticipant) => {
       this.onParticipantDisconnected(participant);
     };
     const onRoomDisconnected = () => {
       this.roomDisconnected = true;
+      this.clearDeferredJoinWatch();
+      this.abortJoinWait(
+        new IcosiaError('Room disconnected while waiting for ICOSIA avatar to join'),
+      );
+      if (this.permanentDisconnectDrainActive) {
+        this.permanentDisconnectDrainActive = false;
+        this.audioOutputValue?._abortPermanentDisconnectDrain('closed');
+      }
     };
     const onConnectionStateChanged = () => {
       if (room.isConnected) {
         this.roomWasConnected = true;
+        if (this.deferredJoinPending && this.started && !this.closed && !this.closeRequested) {
+          this.startDeferredJoinWatch(room);
+        }
       }
     };
 
+    this.participantConnectedHandler = onParticipantConnected;
+    this.trackPublishedHandler = onTrackPublished;
     this.participantDisconnectedHandler = onParticipantDisconnected;
     this.roomDisconnectedHandler = onRoomDisconnected;
     this.roomConnectionStateHandler = onConnectionStateChanged;
+    room.on(RoomEvent.ParticipantConnected, onParticipantConnected);
+    room.on(RoomEvent.TrackPublished, onTrackPublished);
     room.on(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
     room.on(RoomEvent.Disconnected, onRoomDisconnected);
     room.on(RoomEvent.ConnectionStateChanged, onConnectionStateChanged);
   }
 
   private detachRoomListeners(): void {
+    this.clearDeferredJoinWatch();
     const room = this.roomRef;
     this.roomRef = null;
     if (room !== null && typeof room.off === 'function') {
+      if (this.participantConnectedHandler !== null) {
+        try {
+          room.off(RoomEvent.ParticipantConnected, this.participantConnectedHandler);
+        } catch {
+          // Ignore listener detachment errors.
+        }
+      }
+      if (this.trackPublishedHandler !== null) {
+        try {
+          room.off(RoomEvent.TrackPublished, this.trackPublishedHandler);
+        } catch {
+          // Ignore listener detachment errors.
+        }
+      }
       if (this.participantDisconnectedHandler !== null) {
         try {
           room.off(RoomEvent.ParticipantDisconnected, this.participantDisconnectedHandler);
@@ -979,13 +2259,252 @@ export class AvatarSession extends voice.AvatarSession {
         }
       }
     }
+    this.participantConnectedHandler = null;
+    this.trackPublishedHandler = null;
     this.participantDisconnectedHandler = null;
     this.roomDisconnectedHandler = null;
     this.roomConnectionStateHandler = null;
+    this.ignoredAvatarParticipant = null;
+    this.ignoredAvatarSid = null;
+    this.joinedAvatarParticipant = null;
+    this.joinedAvatarVideoPublished = false;
+  }
+
+  private assertStartupHealthy(room: Room, controller: IcosiaRealtimeController): void {
+    if (this.closeRequested || this.closed) {
+      throw new IcosiaError('AvatarSession closed while starting');
+    }
+    if (this.closingSignalRef?.aborted) {
+      throw new IcosiaError('AgentSession closed while starting avatar');
+    }
+    if (this.startupControlLostError !== null) {
+      throw this.startupControlLostError;
+    }
+    if (!controller.isConnected) {
+      throw new IcosiaError('ICOSIA control WebSocket disconnected before avatar start completed');
+    }
+    if (this.startupParticipantLostError !== null && !this.hasActiveReplacementAvatar(room)) {
+      throw this.startupParticipantLostError;
+    }
+  }
+
+  private abortJoinWait(reason: IcosiaError): void {
+    if (this.joinWaitReason === null) {
+      this.joinWaitReason = reason;
+    }
+    if (this.joinWaitAbortController !== null && !this.joinWaitAbortController.signal.aborted) {
+      this.joinWaitAbortController.abort(reason);
+    }
+  }
+
+  private hasActiveJoinedAvatarVideo(room: Room): boolean {
+    if (room.remoteParticipants instanceof Map) {
+      const current = room.remoteParticipants.get(this.avatarParticipantIdentity);
+      if (
+        current !== undefined &&
+        !this.isIgnoredPreexistingParticipant(current) &&
+        (hasVideoTrackPublication(current) ||
+          (this.joinedAvatarVideoPublished && this.joinedAvatarParticipant === current))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async waitForAvatarInRoom(room: Room): Promise<void> {
+    if (this.hasActiveJoinedAvatarVideo(room)) {
+      return;
+    }
+
+    const joinAbort = new AbortController();
+    this.joinWaitAbortController = joinAbort;
+    this.joinWaitReason = null;
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    if (this.joinTimeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        this.abortJoinWait(
+          new IcosiaError(
+            `Timed out waiting for ICOSIA avatar '${this.avatarParticipantIdentity}' to join the room and publish video after ${this.joinTimeoutMs}ms`,
+          ),
+        );
+      }, this.joinTimeoutMs);
+      timeoutTimer.unref?.();
+    }
+
+    try {
+      if (this.ignoredAvatarParticipant === null) {
+        await waitForParticipant({
+          room,
+          identity: this.avatarParticipantIdentity,
+          signal: joinAbort.signal,
+        });
+        if (!this.hasActiveJoinedAvatarVideo(room)) {
+          await waitForTrackPublication({
+            room,
+            identity: this.avatarParticipantIdentity,
+            kind: TrackKind.KIND_VIDEO,
+            signal: joinAbort.signal,
+          });
+        }
+      } else {
+        await this.waitForNonIgnoredAvatarAndVideo(room, joinAbort.signal);
+      }
+    } catch (err) {
+      if (this.joinWaitReason !== null) {
+        throw this.joinWaitReason;
+      }
+      if (err instanceof IcosiaError) {
+        throw err;
+      }
+      throw new IcosiaError(err instanceof Error ? err.message : String(err), { cause: err });
+    } finally {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+      }
+      if (this.joinWaitAbortController === joinAbort) {
+        this.joinWaitAbortController = null;
+      }
+      this.joinWaitReason = null;
+    }
+  }
+
+  private waitForNonIgnoredAvatarAndVideo(room: Room, signal: AbortSignal): Promise<void> {
+    if (this.hasActiveJoinedAvatarVideo(room)) {
+      return Promise.resolve();
+    }
+    if (signal.aborted) {
+      return Promise.reject(
+        this.joinWaitReason ?? new IcosiaError('Aborted waiting for ICOSIA avatar to join room'),
+      );
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        room.off(RoomEvent.ParticipantConnected, onParticipantConnected);
+        room.off(RoomEvent.TrackPublished, onTrackPublished);
+        signal.removeEventListener('abort', onAbort);
+      };
+      const done = () => {
+        cleanup();
+        resolve();
+      };
+      const onParticipantConnected = (participant: RemoteParticipant) => {
+        if (
+          participant?.identity === this.avatarParticipantIdentity &&
+          !this.isIgnoredPreexistingParticipant(participant) &&
+          hasVideoTrackPublication(participant)
+        ) {
+          done();
+        }
+      };
+      const onTrackPublished = (
+        publication: RemoteTrackPublication,
+        participant: RemoteParticipant,
+      ) => {
+        if (
+          participant?.identity === this.avatarParticipantIdentity &&
+          !this.isIgnoredPreexistingParticipant(participant) &&
+          publication?.kind === TrackKind.KIND_VIDEO
+        ) {
+          done();
+        }
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(
+          this.joinWaitReason ?? new IcosiaError('Aborted waiting for ICOSIA avatar to join room'),
+        );
+      };
+
+      room.on(RoomEvent.ParticipantConnected, onParticipantConnected);
+      room.on(RoomEvent.TrackPublished, onTrackPublished);
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      if (this.hasActiveJoinedAvatarVideo(room)) {
+        done();
+      }
+    });
+  }
+
+  private startDeferredJoinWatch(room: Room): void {
+    this.deferredJoinPending = false;
+    if (this.deferredJoinTimer !== null || this.joinTimeoutMs <= 0) {
+      return;
+    }
+    if (this.hasActiveJoinedAvatarVideo(room)) {
+      return;
+    }
+    this.deferredJoinTimer = setTimeout(() => {
+      this.deferredJoinTimer = null;
+      if (
+        this.closed ||
+        this.closeRequested ||
+        this.roomDisconnected ||
+        !room.isConnected ||
+        this.hasActiveJoinedAvatarVideo(room)
+      ) {
+        return;
+      }
+      this.handleAvatarLost(
+        'participant_disconnected',
+        new IcosiaError(
+          `ICOSIA avatar '${this.avatarParticipantIdentity}' did not join the room and publish video within ${this.joinTimeoutMs}ms`,
+        ),
+      );
+    }, this.joinTimeoutMs);
+    this.deferredJoinTimer.unref?.();
+  }
+
+  private clearDeferredJoinWatch(): void {
+    this.deferredJoinPending = false;
+    if (this.deferredJoinTimer !== null) {
+      clearTimeout(this.deferredJoinTimer);
+      this.deferredJoinTimer = null;
+    }
+  }
+
+  private isIgnoredPreexistingParticipant(participant: RemoteParticipant): boolean {
+    if (this.ignoredAvatarParticipant !== null && participant === this.ignoredAvatarParticipant) {
+      return true;
+    }
+    if (
+      this.ignoredAvatarSid !== null &&
+      typeof participant.sid === 'string' &&
+      participant.sid.length > 0 &&
+      participant.sid === this.ignoredAvatarSid
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private hasActiveReplacementAvatar(room: Room): boolean {
+    if (!(room.remoteParticipants instanceof Map)) {
+      return false;
+    }
+    const current = room.remoteParticipants.get(this.avatarParticipantIdentity);
+    if (current === undefined || this.isIgnoredPreexistingParticipant(current)) {
+      return false;
+    }
+    if (this.startupLostParticipant !== null) {
+      if (current === this.startupLostParticipant) {
+        return false;
+      }
+      const lostSid = this.startupLostParticipant.sid;
+      if (typeof lostSid === 'string' && lostSid.length > 0 && current.sid === lostSid) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private onParticipantDisconnected(participant: RemoteParticipant): void {
     if (participant?.identity !== this.avatarParticipantIdentity) {
+      return;
+    }
+    if (this.isIgnoredPreexistingParticipant(participant)) {
       return;
     }
     if (this.roomDisconnected) {
@@ -997,52 +2516,69 @@ export class AvatarSession extends voice.AvatarSession {
     const remoteParticipants = this.roomRef?.remoteParticipants;
     if (remoteParticipants instanceof Map) {
       const current = remoteParticipants.get(participant.identity);
-      if (current !== undefined && current !== participant) {
+      if (
+        current !== undefined &&
+        current !== participant &&
+        !this.isIgnoredPreexistingParticipant(current)
+      ) {
         return;
       }
+    }
+    if (this.joinedAvatarParticipant === participant) {
+      this.joinedAvatarParticipant = null;
+      this.joinedAvatarVideoPublished = false;
+    }
+    if (this.permanentDisconnectDrainActive) {
+      this.permanentDisconnectDrainActive = false;
+      this.audioOutputValue?._abortPermanentDisconnectDrain('participant_disconnected');
+      return;
     }
     this.handleAvatarLost(
       'participant_disconnected',
       new IcosiaError(
         `ICOSIA avatar participant '${participant.identity}' left the room unexpectedly`,
       ),
+      participant,
     );
   }
 
-  private handleAvatarLost(reason: AvatarErrorReason, error: IcosiaError): void {
-    if (!this.started || this.closeRequested || this.closed || this.errorEmitted) {
-      return;
+  private getActiveSpeechHandle(): voice.SpeechHandle | null {
+    for (const handle of this.activeSpeechHandles) {
+      if (!handle.done()) {
+        return handle;
+      }
     }
-    this.errorEmitted = true;
-    this.closeRequested = true;
+    return null;
+  }
 
-    const agentSession = this.agentSessionRef;
-    this.detachRoomListeners();
-    const fallbackRestored = this.restoreAudioOutput();
+  private isAvatarParticipantInRoom(): boolean {
+    const room = this.roomRef;
+    if (room === null || this.roomDisconnected) {
+      return false;
+    }
+    if (this.roomWasConnected && !room.isConnected) {
+      return false;
+    }
+    if (!(room.remoteParticipants instanceof Map)) {
+      return false;
+    }
+    const current = room.remoteParticipants.get(this.avatarParticipantIdentity);
+    return current !== undefined && !this.isIgnoredPreexistingParticipant(current);
+  }
 
-    log().warn(
-      {
-        reason,
-        fallbackRestored,
-        error: redactSensitiveText(error.message),
-      },
-      fallbackRestored
-        ? 'ICOSIA avatar lost; fell back to previous audio output'
-        : 'ICOSIA avatar lost; detached avatar audio output',
-    );
-
-    // Start teardown before emitting error events so audio.aclose() marks the
-    // sink closed synchronously (enabling wrapped fallback delegation right
-    // away) and remote session cleanup runs even if an error listener throws.
-    void this.aclose().catch(() => undefined);
-
+  private emitAvatarErrorEvents(
+    agentSession: voice.AgentSession | null,
+    reason: AvatarErrorReason,
+    error: IcosiaError,
+    recoverable: boolean,
+  ): void {
     const now = Date.now();
     const avatarError: AvatarError = {
       type: 'avatar_error',
       timestamp: now,
       label: '@livekit/agents-plugin-icosia.AvatarSession',
       error,
-      recoverable: fallbackRestored,
+      recoverable,
       reason,
     };
 
@@ -1073,20 +2609,199 @@ export class AvatarSession extends voice.AvatarSession {
     }
   }
 
+  private handleAvatarLost(
+    reason: AvatarErrorReason,
+    error: IcosiaError,
+    participant?: RemoteParticipant,
+  ): void {
+    if (!this.started) {
+      if (this.closeRequested || this.closed) {
+        return;
+      }
+      if (reason === 'websocket_disconnected') {
+        if (this.startupControlLostError === null) {
+          this.startupControlLostError = error;
+        }
+      } else {
+        this.startupParticipantLostError = error;
+        this.startupLostParticipant = participant ?? null;
+      }
+      this.abortJoinWait(error);
+      return;
+    }
+    if (this.closeRequested || this.closed || this.errorEmitted) {
+      return;
+    }
+    this.errorEmitted = true;
+
+    const agentSession = this.agentSessionRef;
+    const shouldDrainBeforeTeardown =
+      reason === 'websocket_disconnected' &&
+      this.isAvatarParticipantInRoom() &&
+      this.audioOutputValue !== null &&
+      this.audioOutputValue._getActivePlayoutRemainingMs() > 0;
+
+    if (shouldDrainBeforeTeardown && this.audioOutputValue !== null) {
+      const canRecover = this.canUseRoomFallback();
+      const startedDrain = this.audioOutputValue._beginPermanentDisconnectDrain(() => {
+        this.permanentDisconnectDrainActive = false;
+        if (this.closed || this.closePromise !== null) {
+          return;
+        }
+        this.closeRequested = true;
+        this.detachRoomListeners();
+        const fallbackRestored = this.restoreAudioOutput();
+        log().warn(
+          {
+            reason,
+            fallbackRestored,
+            error: redactSensitiveText(error.message),
+          },
+          fallbackRestored
+            ? 'ICOSIA avatar lost; restored audio output'
+            : 'ICOSIA avatar lost; detached avatar audio output',
+        );
+        void this.aclose().catch(() => undefined);
+      });
+
+      if (startedDrain) {
+        this.permanentDisconnectDrainActive = true;
+        log().warn(
+          {
+            reason,
+            recoverable: canRecover,
+            error: redactSensitiveText(error.message),
+          },
+          'ICOSIA control WebSocket lost while avatar is still speaking; waiting for estimated playout before switching to room audio',
+        );
+        this.emitAvatarErrorEvents(agentSession, reason, error, canRecover);
+        return;
+      }
+    }
+
+    this.closeRequested = true;
+    this.detachRoomListeners();
+    const fallbackRestored = this.restoreAudioOutput();
+
+    log().warn(
+      {
+        reason,
+        fallbackRestored,
+        error: redactSensitiveText(error.message),
+      },
+      fallbackRestored
+        ? 'ICOSIA avatar lost; restored audio output'
+        : 'ICOSIA avatar lost; detached avatar audio output',
+    );
+
+    // Start teardown before emitting error events so audio.aclose() marks the
+    // sink closed synchronously (enabling wrapped fallback delegation right
+    // away) and remote session cleanup runs even if an error listener throws.
+    void this.aclose().catch(() => undefined);
+
+    this.emitAvatarErrorEvents(agentSession, reason, error, fallbackRestored);
+  }
+
+  private canUseRoomFallback(): boolean {
+    const agentSession = this.agentSessionRef;
+    const output = agentSession?.output;
+    const audio = this.audioOutputValue;
+    if (!output || !audio) {
+      return false;
+    }
+    const isDirect = output.audio === audio;
+    const isWrapped = !isDirect && isAudioOutputInChain(output.audio, audio);
+    if (!isDirect && !isWrapped) {
+      return false;
+    }
+    if (this.previousAudioOutput !== null) {
+      return true;
+    }
+    if (!agentSession._started || agentSession._closing || agentSession._roomIO === undefined) {
+      return false;
+    }
+    const roomIOState = agentSession._roomIO as unknown as {
+      closing?: boolean;
+      outputOptions?: { audioEnabled?: boolean };
+    };
+    if (roomIOState.closing) {
+      return false;
+    }
+    return roomIOState.outputOptions?.audioEnabled !== false;
+  }
+
+  private resolveRoomFallback(): voice.AudioOutput | null {
+    const agentSession = this.agentSessionRef;
+    const output = agentSession?.output;
+    const audio = this.audioOutputValue;
+    if (!output || !audio) {
+      return null;
+    }
+    const isDirect = output.audio === audio;
+    const isWrapped = !isDirect && isAudioOutputInChain(output.audio, audio);
+    if (!isDirect && !isWrapped) {
+      return null;
+    }
+    if (this.previousAudioOutput !== null) {
+      return this.previousAudioOutput;
+    }
+    if (agentSession._started && !agentSession._closing && agentSession._roomIO !== undefined) {
+      return agentSession._roomIO._ensureParticipantAudioOutput() ?? null;
+    }
+    return null;
+  }
+
   private restoreAudioOutput(): boolean {
-    const output = this.agentSessionRef?.output;
+    if (this.audioOutputRestored) {
+      return false;
+    }
+    this.audioOutputRestored = true;
+
+    const agentSession = this.agentSessionRef;
+    const output = agentSession?.output;
     const audio = this.audioOutputValue;
     const prev = this.previousAudioOutput;
     this.previousAudioOutput = null;
     if (!output || !audio) {
       return false;
     }
-    if (output.audio === audio) {
-      output.audio = prev;
-      return prev !== null;
+
+    const isDirect = output.audio === audio;
+    const isWrapped = !isDirect && isAudioOutputInChain(output.audio, audio);
+    if (!isDirect && !isWrapped) {
+      return false;
     }
-    if (prev !== null && isAudioOutputInChain(output.audio, audio)) {
-      audio._attachFallbackOutput(prev);
+
+    let target: voice.AudioOutput | null = prev;
+    if (
+      target === null &&
+      agentSession._started &&
+      !agentSession._closing &&
+      agentSession._roomIO !== undefined
+    ) {
+      target = agentSession._roomIO._ensureParticipantAudioOutput() ?? null;
+    }
+
+    if (isDirect) {
+      if (target !== null && audio._hasActiveFallbackSegment) {
+        audio._attachFallbackOutput(target);
+        audio._scheduleDirectHandoff(() => {
+          if (output.audio === audio) {
+            audio._releaseFallbackForDirectSwap();
+            output.audio = target;
+          }
+        });
+        return true;
+      }
+      if (target !== null && audio._isDelegatingTo(target)) {
+        audio._releaseFallbackForDirectSwap();
+      }
+      output.audio = target;
+      return target !== null;
+    }
+
+    if (target !== null) {
+      audio._attachFallbackOutput(target);
       return true;
     }
     return false;
@@ -1138,6 +2853,19 @@ export class AvatarSession extends voice.AvatarSession {
   }
 }
 
+function isDoneEventInterrupted(done: Record<string, unknown> | undefined): boolean {
+  if (!done) {
+    return false;
+  }
+  if (done.interrupted === true || done.success === false) {
+    return true;
+  }
+  if (typeof done.code === 'string' && done.code.trim().length > 0) {
+    return true;
+  }
+  return false;
+}
+
 function awaitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -1175,6 +2903,18 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
       },
     );
   });
+}
+
+function hasVideoTrackPublication(participant: RemoteParticipant | undefined): boolean {
+  if (!participant || !(participant.trackPublications instanceof Map)) {
+    return false;
+  }
+  for (const pub of participant.trackPublications.values()) {
+    if (pub?.kind === TrackKind.KIND_VIDEO) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isAudioOutputInChain(

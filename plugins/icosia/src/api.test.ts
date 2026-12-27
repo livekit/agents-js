@@ -176,36 +176,43 @@ describe('IcosiaAPIClient', () => {
   });
 
   it('enforces queue deadline across slow polls and rejects late ready responses with queue_timeout', async () => {
-    const mockFetch: typeof fetch = (_input, init) =>
-      new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          resolve(jsonResponse({ id: 'ses_slow', state: 'ready', quality: '720p' }));
-        }, 200);
-        init?.signal?.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true },
-        );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const mockFetch: typeof fetch = (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve(jsonResponse({ id: 'ses_slow', state: 'ready', quality: '720p' }));
+          }, 200);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+
+      const client = new IcosiaAPIClient({
+        apiKey: 'ico_test_12345678',
+        timeoutMs: 5_000,
+        fetch: mockFetch,
       });
 
-    const client = new IcosiaAPIClient({
-      apiKey: 'ico_test_12345678',
-      timeoutMs: 5_000,
-      fetch: mockFetch,
-    });
+      const started = Date.now();
+      const errPromise = client
+        .waitForSessionSlot('ses_slow', { timeoutMs: 40, pollIntervalMs: 10 })
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(50);
+      const err = await errPromise;
+      const elapsed = Date.now() - started;
 
-    const started = Date.now();
-    const err = await client
-      .waitForSessionSlot('ses_slow', { timeoutMs: 40, pollIntervalMs: 10 })
-      .catch((e: unknown) => e);
-    const elapsed = Date.now() - started;
-
-    expect(err).toBeInstanceOf(IcosiaAPIError);
-    expect(err).toMatchObject({ status: 504, code: 'queue_timeout' });
-    expect(elapsed).toBeLessThan(180);
+      expect(err).toBeInstanceOf(IcosiaAPIError);
+      expect(err).toMatchObject({ status: 504, code: 'queue_timeout' });
+      expect(elapsed).toBeLessThan(180);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops starting new createSession retries once retrySignal is aborted', async () => {
@@ -230,32 +237,39 @@ describe('IcosiaAPIClient', () => {
   });
 
   it('surfaces the real HTTP error when retrySignal aborts during retry backoff sleep', async () => {
-    let attempts = 0;
-    const retryAbort = new AbortController();
-    const mockFetch: typeof fetch = async () => {
-      attempts++;
-      setTimeout(() => retryAbort.abort(), 15);
-      return jsonResponse({ error: { code: 'rate_limit', message: 'Too many requests' } }, 429, {
-        'Retry-After': '5',
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let attempts = 0;
+      const retryAbort = new AbortController();
+      const mockFetch: typeof fetch = async () => {
+        attempts++;
+        setTimeout(() => retryAbort.abort(), 15);
+        return jsonResponse({ error: { code: 'rate_limit', message: 'Too many requests' } }, 429, {
+          'Retry-After': '5',
+        });
+      };
+
+      const client = new IcosiaAPIClient({
+        apiKey: 'ico_test_12345678',
+        maxRetries: 2,
+        fetch: mockFetch,
       });
-    };
 
-    const client = new IcosiaAPIClient({
-      apiKey: 'ico_test_12345678',
-      maxRetries: 2,
-      fetch: mockFetch,
-    });
+      const started = Date.now();
+      const errPromise = client
+        .createSession({ quality: '720p', retrySignal: retryAbort.signal })
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(20);
+      const err = await errPromise;
+      const elapsed = Date.now() - started;
 
-    const started = Date.now();
-    const err = await client
-      .createSession({ quality: '720p', retrySignal: retryAbort.signal })
-      .catch((e: unknown) => e);
-    const elapsed = Date.now() - started;
-
-    expect(attempts).toBe(1);
-    expect(elapsed).toBeLessThan(500);
-    expect(err).toBeInstanceOf(IcosiaAPIError);
-    expect(err).toMatchObject({ status: 429, code: 'rate_limit' });
+      expect(attempts).toBe(1);
+      expect(elapsed).toBeLessThan(500);
+      expect(err).toBeInstanceOf(IcosiaAPIError);
+      expect(err).toMatchObject({ status: 429, code: 'rate_limit' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('redacts Bearer tokens and API keys from error messages', async () => {

@@ -24,8 +24,14 @@ export interface IcosiaRealtimeControllerOptions {
   maxReconnectAttempts?: number;
   /** Base reconnect backoff delay in milliseconds (doubled per attempt). Defaults to `500`. */
   reconnectBaseDelayMs?: number;
+  /** Maximum time in milliseconds to wait for `session.ready` after reconnecting. Defaults to `10000`. */
+  reconnectReadyTimeoutMs?: number;
   /** WebSocket ping heartbeat interval in milliseconds. Defaults to `20000`. */
   heartbeatIntervalMs?: number;
+  /** Invoked when the control WebSocket drops unexpectedly and enters automatic reconnect. */
+  onReconnecting?: () => void;
+  /** Invoked when automatic reconnect completes and `session.ready` has been received. */
+  onReconnected?: () => void;
   /** Invoked once when the control WebSocket closes permanently or exhausts reconnect attempts. */
   onDisconnect?: (error: IcosiaError) => void;
 }
@@ -60,6 +66,10 @@ export interface OpenAudioClipOptions {
   when?: 'queue' | 'now';
   text?: string;
   waitForDone?: boolean;
+  /** Optional callback invoked when `command.accepted` arrives for this clip. */
+  onAccepted?: (event: Record<string, unknown>) => void;
+  /** Optional callback invoked when `command.on_air` arrives for this clip. */
+  onOnAir?: (event: Record<string, unknown>) => void;
 }
 
 /** Return value of {@link IcosiaRealtimeController.openAudioClip}. @public */
@@ -81,6 +91,8 @@ interface PendingCommand {
   deferred: Deferred<CommandReceipt>;
   accepted?: Record<string, unknown>;
   onAir?: Record<string, unknown>;
+  onAccepted?: (event: Record<string, unknown>) => void;
+  onOnAir?: (event: Record<string, unknown>) => void;
 }
 
 const ICOSIA_WS_PROTOCOL = 'icosia.v1';
@@ -91,18 +103,25 @@ export class IcosiaRealtimeController {
   private readonly client: IcosiaAPIClient;
   private readonly maxReconnectAttempts: number;
   private reconnectBaseDelayMs: number;
+  private readonly reconnectReadyTimeoutMs: number;
   private readonly heartbeatIntervalMs: number;
+  private readonly onReconnecting?: () => void;
+  private readonly onReconnected?: () => void;
   private readonly onDisconnect?: (error: IcosiaError) => void;
   private ws: WebSocket | null = null;
   private connectingWs: WebSocket | null = null;
+  private reconnectingWs: WebSocket | null = null;
   private cancelConnect: ((reason: string) => void) | null = null;
+  private cancelReconnectWait: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readyDeferred: Deferred<SessionReadyInfo> | null = null;
+  private pendingStartId: string | null = null;
   private readonly pending = new Map<string, PendingCommand>();
   private closed = false;
   private reconnecting = false;
   private disconnectNotified = false;
+  private connectionGeneration = 0;
   private lastStartPayload: Record<string, unknown> | null = null;
   private readyInfoValue: SessionReadyInfo | null = null;
 
@@ -115,12 +134,29 @@ export class IcosiaRealtimeController {
     this.sessionId = sessionId;
     this.maxReconnectAttempts = options.maxReconnectAttempts ?? 3;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 500;
+    this.reconnectReadyTimeoutMs = options.reconnectReadyTimeoutMs ?? 10_000;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+    this.onReconnecting = options.onReconnecting;
+    this.onReconnected = options.onReconnected;
     this.onDisconnect = options.onDisconnect;
   }
 
   get isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  get isReconnecting(): boolean {
+    return this.reconnecting;
+  }
+
+  /**
+   * Monotonic counter incremented whenever the live control WebSocket changes
+   * (connect, close, reconnect, or close). Used by {@link IcosiaAudioOutput} to
+   * detect when an active audio clip was invalidated by a disconnect/reconnect.
+   * @internal
+   */
+  get _connectionGeneration(): number {
+    return this.connectionGeneration;
   }
 
   get readyInfo(): SessionReadyInfo | null {
@@ -133,6 +169,18 @@ export class IcosiaRealtimeController {
     }
     this.closed = false;
     const timeoutMs = options.timeoutMs ?? 30_000;
+    const ws = await this.openSocket(timeoutMs);
+
+    this.ws = ws;
+    this.connectionGeneration++;
+    this.attachSocketHandlers(ws);
+    this.startHeartbeat(ws);
+  }
+
+  private async openSocket(timeoutMs: number): Promise<WebSocket> {
+    if (this.closed) {
+      throw new IcosiaError('Control session closed');
+    }
     const url = this.client.wsUrlForSession(this.sessionId);
 
     const ws = new WebSocket(url, [ICOSIA_WS_PROTOCOL], {
@@ -232,14 +280,11 @@ export class IcosiaRealtimeController {
     });
 
     if (this.closed) {
-      ws.on('error', () => undefined);
-      ws.terminate();
+      this.disposeSocketQuietly(ws);
       throw new IcosiaError('Control session closed during WebSocket handshake');
     }
 
-    this.ws = ws;
-    this.attachSocketHandlers(ws);
-    this.startHeartbeat(ws);
+    return ws;
   }
 
   async startAvatar(options: StartAvatarOptions = {}): Promise<SessionReadyInfo> {
@@ -260,9 +305,10 @@ export class IcosiaRealtimeController {
       throw new IcosiaError('Timed out waiting for ICOSIA session.ready', { retryable: true });
     }
 
+    const startId = `start-${shortHex()}`;
     const payload: Record<string, unknown> = {
       event: 'session.start',
-      id: `start-${shortHex()}`,
+      id: startId,
       profile: options.profile ?? 'interactive_stream',
       idle_mode: options.idleMode ?? 'silent_listen',
     };
@@ -280,13 +326,25 @@ export class IcosiaRealtimeController {
     }
 
     this.lastStartPayload = payload;
-    this.readyDeferred = createDeferred<SessionReadyInfo>();
-    await sendJson(ws, payload);
-    return withTimeout(
-      this.readyDeferred.promise,
-      Math.max(1, deadline - Date.now()),
-      'Timed out waiting for ICOSIA session.ready',
-    );
+    const readyDeferred = createDeferred<SessionReadyInfo>();
+    readyDeferred.promise.catch(() => undefined);
+    this.readyDeferred = readyDeferred;
+    this.pendingStartId = startId;
+    try {
+      await sendJson(ws, payload);
+      return await withTimeout(
+        readyDeferred.promise,
+        Math.max(1, deadline - Date.now()),
+        'Timed out waiting for ICOSIA session.ready',
+      );
+    } finally {
+      if (this.readyDeferred === readyDeferred) {
+        this.readyDeferred = null;
+      }
+      if (this.pendingStartId === startId) {
+        this.pendingStartId = null;
+      }
+    }
   }
 
   async sendCommand(
@@ -345,6 +403,8 @@ export class IcosiaRealtimeController {
     this.pending.set(clipId, {
       waitFor: options.waitForDone ?? true ? 'done' : 'accepted',
       deferred,
+      onAccepted: options.onAccepted,
+      onOnAir: options.onOnAir,
     });
 
     const payload: Record<string, unknown> = {
@@ -401,6 +461,9 @@ export class IcosiaRealtimeController {
   async aclose(): Promise<void> {
     this.closed = true;
     this.stopHeartbeat();
+    if (this.cancelReconnectWait !== null) {
+      this.cancelReconnectWait();
+    }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -412,16 +475,17 @@ export class IcosiaRealtimeController {
     if (this.connectingWs !== null) {
       const pendingWs = this.connectingWs;
       this.connectingWs = null;
-      pendingWs.on('error', () => undefined);
-      try {
-        pendingWs.terminate();
-      } catch {
-        // Ignore termination errors.
-      }
+      this.disposeSocketQuietly(pendingWs);
+    }
+    if (this.reconnectingWs !== null) {
+      const pendingReconnectWs = this.reconnectingWs;
+      this.reconnectingWs = null;
+      this.disposeSocketQuietly(pendingReconnectWs);
     }
 
     const ws = this.ws;
     this.ws = null;
+    this.connectionGeneration++;
     if (ws !== null && ws.readyState === WebSocket.OPEN) {
       try {
         await sendJson(ws, { event: 'session.end', id: `end-${shortHex()}` });
@@ -434,16 +498,25 @@ export class IcosiaRealtimeController {
         // Ignore close errors.
       }
     } else if (ws !== null && ws.readyState === WebSocket.CONNECTING) {
-      ws.on('error', () => undefined);
-      ws.terminate();
+      this.disposeSocketQuietly(ws);
     }
 
     this.failPending('Control session closed');
   }
 
+  private disposeSocketQuietly(ws: WebSocket): void {
+    ws.removeAllListeners();
+    ws.on('error', () => undefined);
+    try {
+      ws.terminate();
+    } catch {
+      // Ignore termination errors.
+    }
+  }
+
   private attachSocketHandlers(ws: WebSocket): void {
     ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (isBinary) {
+      if (this.ws !== ws || isBinary) {
         return;
       }
       let parsed: unknown;
@@ -465,9 +538,11 @@ export class IcosiaRealtimeController {
     });
 
     ws.on('close', (code: number) => {
-      if (this.ws === ws) {
-        this.ws = null;
+      if (this.ws !== ws) {
+        return;
       }
+      this.ws = null;
+      this.connectionGeneration++;
       this.stopHeartbeat();
       this.failPending(`Control WebSocket closed (code=${code})`);
       if (!this.closed) {
@@ -510,6 +585,13 @@ export class IcosiaRealtimeController {
 
   private async attemptReconnect(closeCode: number): Promise<void> {
     this.reconnecting = true;
+    if (this.onReconnecting !== undefined) {
+      try {
+        this.onReconnecting();
+      } catch (err) {
+        log().error({ err }, 'Error in ICOSIA WebSocket reconnecting callback');
+      }
+    }
     let lastError: string | undefined;
     try {
       for (let attempt = 0; attempt < this.maxReconnectAttempts; attempt++) {
@@ -517,11 +599,19 @@ export class IcosiaRealtimeController {
           return;
         }
         await new Promise<void>((resolve) => {
-          this.reconnectTimer = setTimeout(
-            () => {
+          const finish = () => {
+            if (this.reconnectTimer !== null) {
+              clearTimeout(this.reconnectTimer);
               this.reconnectTimer = null;
-              resolve();
-            },
+            }
+            if (this.cancelReconnectWait === finish) {
+              this.cancelReconnectWait = null;
+            }
+            resolve();
+          };
+          this.cancelReconnectWait = finish;
+          this.reconnectTimer = setTimeout(
+            finish,
             this.reconnectBaseDelayMs * Math.pow(2, attempt),
           );
           this.reconnectTimer.unref?.();
@@ -529,26 +619,119 @@ export class IcosiaRealtimeController {
         if (this.closed) {
           return;
         }
+
+        let candidateWs: WebSocket | null = null;
+        let readyDeferred: Deferred<SessionReadyInfo> | null = null;
+        let startId: string | null = null;
         try {
-          await this.connect();
+          const ws = await this.openSocket(30_000);
+          candidateWs = ws;
+          this.reconnectingWs = ws;
+
+          const onMessage = (data: RawData, isBinary: boolean) => {
+            if (this.reconnectingWs !== ws || isBinary) {
+              return;
+            }
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(rawDataToString(data));
+            } catch {
+              return;
+            }
+            if (isRecord(parsed)) {
+              this.handleEvent(parsed);
+            }
+          };
+          const onError = (err: Error) => {
+            log().warn(
+              { error: redactSensitiveText(err.message), sessionId: this.sessionId },
+              'ICOSIA control WebSocket error during reconnect',
+            );
+          };
+          const onClose = (code: number) => {
+            if (readyDeferred !== null && !readyDeferred.settled) {
+              readyDeferred.reject(
+                new IcosiaError(`Control WebSocket closed during reconnect (code=${code})`),
+              );
+            }
+          };
+
+          ws.on('message', onMessage);
+          ws.on('error', onError);
+          ws.on('close', onClose);
+
+          if (this.lastStartPayload !== null) {
+            startId = `start-${shortHex()}`;
+            const payload = { ...this.lastStartPayload, id: startId };
+            readyDeferred = createDeferred<SessionReadyInfo>();
+            readyDeferred.promise.catch(() => undefined);
+            this.readyDeferred = readyDeferred;
+            this.pendingStartId = startId;
+
+            await sendJson(ws, payload);
+            await withTimeout(
+              readyDeferred.promise,
+              Math.max(1, this.reconnectReadyTimeoutMs),
+              `Timed out waiting for ICOSIA session.ready after reconnect (${this.reconnectReadyTimeoutMs}ms)`,
+            );
+          }
+
+          if (this.closed) {
+            this.disposeSocketQuietly(ws);
+            if (this.reconnectingWs === ws) {
+              this.reconnectingWs = null;
+            }
+            candidateWs = null;
+            return;
+          }
+          if (ws.readyState !== WebSocket.OPEN) {
+            throw new IcosiaError('Control WebSocket closed immediately after reconnect');
+          }
+
+          ws.off('message', onMessage);
+          ws.off('error', onError);
+          ws.off('close', onClose);
+          this.reconnectingWs = null;
+          candidateWs = null;
+          this.ws = ws;
+          this.connectionGeneration++;
+          this.attachSocketHandlers(ws);
+          this.startHeartbeat(ws);
+
+          this.reconnecting = false;
+          log().info({ sessionId: this.sessionId }, 'Reconnected ICOSIA control WebSocket');
+          if (this.onReconnected !== undefined) {
+            try {
+              this.onReconnected();
+            } catch (err) {
+              log().error({ err }, 'Error in ICOSIA WebSocket reconnected callback');
+            }
+          }
+          return;
+        } catch (err) {
+          if (candidateWs !== null) {
+            if (this.reconnectingWs === candidateWs) {
+              this.reconnectingWs = null;
+            }
+            this.disposeSocketQuietly(candidateWs);
+            candidateWs = null;
+          }
           if (this.closed) {
             return;
           }
-          if (this.lastStartPayload !== null && this.ws !== null && this.isConnected) {
-            await sendJson(this.ws, this.lastStartPayload);
-          }
-          if (!this.isConnected) {
-            throw new IcosiaError('Control WebSocket closed immediately after reconnect');
-          }
-          log().info({ sessionId: this.sessionId }, 'Reconnected ICOSIA control WebSocket');
-          return;
-        } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           lastError = redactSensitiveText(message);
           log().warn(
             { attempt: attempt + 1, error: lastError },
             'ICOSIA WebSocket reconnect attempt failed',
           );
+        } finally {
+          if (readyDeferred !== null && this.readyDeferred === readyDeferred) {
+            this.readyDeferred = null;
+          }
+          if (startId !== null && this.pendingStartId === startId) {
+            this.pendingStartId = null;
+          }
         }
       }
 
@@ -581,6 +764,7 @@ export class IcosiaRealtimeController {
 
   private failPending(message: string): void {
     const err = new IcosiaError(message);
+    this.pendingStartId = null;
     if (this.readyDeferred !== null && !this.readyDeferred.settled) {
       this.readyDeferred.reject(err);
     }
@@ -600,6 +784,7 @@ export class IcosiaRealtimeController {
       const info = parseSessionReadyInfo(ev);
       this.readyInfoValue = info;
       if (this.readyDeferred !== null && !this.readyDeferred.settled) {
+        this.pendingStartId = null;
         this.readyDeferred.resolve(info);
       }
       return;
@@ -612,6 +797,7 @@ export class IcosiaRealtimeController {
         message: typeof ev.message === 'string' ? ev.message : 'Server error',
       });
       if (this.readyDeferred !== null && !this.readyDeferred.settled) {
+        this.pendingStartId = null;
         this.readyDeferred.reject(err);
       } else if (cmdId && this.pending.has(cmdId)) {
         const pending = this.pending.get(cmdId)!;
@@ -623,6 +809,24 @@ export class IcosiaRealtimeController {
       return;
     }
 
+    if (
+      kind === 'command.rejected' &&
+      this.readyDeferred !== null &&
+      !this.readyDeferred.settled &&
+      this.pendingStartId !== null &&
+      cmdId === this.pendingStartId
+    ) {
+      this.pendingStartId = null;
+      this.readyDeferred.reject(
+        new IcosiaCommandError({
+          commandId: cmdId,
+          code: typeof ev.code === 'string' ? ev.code : 'rejected',
+          message: typeof ev.message === 'string' ? ev.message : 'Session start rejected',
+        }),
+      );
+      return;
+    }
+
     const pendingCmd = this.pending.get(cmdId);
     if (!pendingCmd) {
       return;
@@ -630,6 +834,13 @@ export class IcosiaRealtimeController {
 
     if (kind === 'command.accepted') {
       pendingCmd.accepted = ev;
+      if (pendingCmd.onAccepted !== undefined) {
+        try {
+          pendingCmd.onAccepted(ev);
+        } catch (err) {
+          log().error({ err, cmdId }, 'Error in ICOSIA command.accepted callback');
+        }
+      }
       if (pendingCmd.waitFor === 'accepted' && !pendingCmd.deferred.settled) {
         this.pending.delete(cmdId);
         pendingCmd.deferred.resolve({ id: cmdId, accepted: ev });
@@ -647,6 +858,13 @@ export class IcosiaRealtimeController {
       }
     } else if (kind === 'command.on_air') {
       pendingCmd.onAir = ev;
+      if (pendingCmd.onOnAir !== undefined) {
+        try {
+          pendingCmd.onOnAir(ev);
+        } catch (err) {
+          log().error({ err, cmdId }, 'Error in ICOSIA command.on_air callback');
+        }
+      }
       if (pendingCmd.waitFor === 'on_air' && !pendingCmd.deferred.settled) {
         this.pending.delete(cmdId);
         pendingCmd.deferred.resolve({
@@ -717,6 +935,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
     promise,
     new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new IcosiaError(message, { retryable: true })), timeoutMs);
+      timer.unref?.();
     }),
   ]).finally(() => {
     if (timer !== undefined) {

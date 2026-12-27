@@ -117,6 +117,7 @@ export interface AvatarSessionOptions {
     fetch?: typeof globalThis.fetch;
     idleMode?: IdleMode;
     idleTimeoutS?: number;
+    joinTimeoutMs?: number;
     keepaliveIntervalMs?: number;
     maxDurationS?: number;
     profile?: SessionProfile;
@@ -253,24 +254,50 @@ export interface IcosiaAPIErrorOptions {
 // @public
 export class IcosiaAudioOutput extends voice.AudioOutput {
     constructor(controller: IcosiaRealtimeController, options?: IcosiaAudioOutputOptions);
+    // @internal (undocumented)
+    _abortPermanentDisconnectDrain(outcome: 'participant_disconnected' | 'closed'): void;
     // (undocumented)
     aclose(): Promise<void>;
     // @internal
     _attachFallbackOutput(fallback: voice.AudioOutput): void;
+    // @internal (undocumented)
+    _beginPermanentDisconnectDrain(onComplete: (outcome: 'drained' | 'participant_disconnected' | 'interrupted' | 'closed') => void): boolean;
     // (undocumented)
     captureFrame(frame: AudioFrame): Promise<void>;
     // (undocumented)
     clearBuffer(): void;
     // (undocumented)
     flush(): void;
+    // @internal (undocumented)
+    _getActivePlayoutRemainingMs(): number;
+    // @internal (undocumented)
+    get _hasActiveFallbackSegment(): boolean;
+    // @internal (undocumented)
+    _isDelegatingTo(target: voice.AudioOutput): boolean;
     // (undocumented)
     onAttached(): void;
     // (undocumented)
     onDetached(): void;
+    // @internal (undocumented)
+    _onReconnected(): void;
+    // @internal (undocumented)
+    _onReconnecting(): void;
+    // @internal (undocumented)
+    _onSessionClosing(): void;
     // (undocumented)
     pause(): void;
+    // @internal (undocumented)
+    _releaseFallbackForDirectSwap(): void;
     // (undocumented)
     resume(): void;
+    // @internal (undocumented)
+    _scheduleDirectHandoff(cb: () => void): void;
+    // @internal (undocumented)
+    _setFallbackHooks(hooks: {
+        canFallback: () => boolean;
+        acquireFallback: () => voice.AudioOutput | null;
+        getCurrentSpeech?: () => voice.SpeechHandle | null;
+    }): void;
 }
 
 // @public
@@ -327,8 +354,12 @@ export class IcosiaRealtimeController {
     closeAudioClip(clipId: string): Promise<void>;
     // (undocumented)
     connect(options?: ConnectOptions): Promise<void>;
+    // @internal
+    get _connectionGeneration(): number;
     // (undocumented)
     get isConnected(): boolean;
+    // (undocumented)
+    get isReconnecting(): boolean;
     // (undocumented)
     openAudioClip(options?: OpenAudioClipOptions): Promise<OpenAudioClipResult>;
     // (undocumented)
@@ -348,7 +379,10 @@ export interface IcosiaRealtimeControllerOptions {
     heartbeatIntervalMs?: number;
     maxReconnectAttempts?: number;
     onDisconnect?: (error: IcosiaError) => void;
+    onReconnected?: () => void;
+    onReconnecting?: () => void;
     reconnectBaseDelayMs?: number;
+    reconnectReadyTimeoutMs?: number;
 }
 
 // @public
@@ -372,6 +406,8 @@ export interface InterruptOptions {
 export interface OpenAudioClipOptions {
     // (undocumented)
     clipId?: string;
+    onAccepted?: (event: Record<string, unknown>) => void;
+    onOnAir?: (event: Record<string, unknown>) => void;
     // (undocumented)
     text?: string;
     // (undocumented)
