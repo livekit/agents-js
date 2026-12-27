@@ -1728,6 +1728,24 @@ describe('AssemblyAI TTS errors', () => {
     );
   });
 
+  it('retries a one-shot synthesis no more often than connOptions allows', async () => {
+    const providerError = errorFrame(
+      3005,
+      'The TTS service is temporarily unavailable; please reconnect and retry',
+    );
+    await withServer({ connectError: providerError }, async (server) => {
+      const engine = makeTts(server);
+      try {
+        const synthesis = engine.synthesize('Hello.', { ...CONN_OPTIONS, maxRetry: 1 });
+        await caught(() => synthesis.collect());
+        expect(synthesis.error).toBeInstanceOf(APIStatusError);
+        expect(server.sessions).toHaveLength(2);
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
   it.each([
     [errorFrame(3006, 'Generate text is 2500 characters, over the limit.'), false],
     [errorFrame(3010, 'Input text rate exceeded'), false],
@@ -1840,6 +1858,25 @@ describe('AssemblyAI TTS errors', () => {
         expect(server.frames('Generate').map((frame) => frame.text)).toEqual([
           `The digest is ${digest}.`,
         ]);
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('starts a reply again when the connection is lost before its first audio', async () => {
+    await withServer({ frameDelay: 100 }, async (server) => {
+      const engine = makeTts(server);
+      try {
+        const reply = speak(engine, ['Hello there.'], 1);
+        await vi.waitFor(() => expect(server.frames('Generate')).toHaveLength(1));
+        server.sessions[0]!.ws.terminate();
+
+        const { audio, timed } = await reply;
+
+        expect(server.sessions).toHaveLength(2);
+        expect(audio.length).toBeGreaterThan(0);
+        expect(timedText(timed).trim()).toBe('Hello there.');
       } finally {
         await engine.close();
       }

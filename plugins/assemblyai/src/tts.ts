@@ -464,7 +464,6 @@ class StreamingChunkedStream extends tts.ChunkedStream {
   protected async run(): Promise<void> {
     const stream = this.#tts.stream({ connOptions: this.#connOptions });
     const abort = () => stream.close();
-    let emittedOutput = false;
     this.abortSignal.addEventListener('abort', abort, { once: true });
     try {
       stream.pushText(this.#text);
@@ -472,11 +471,11 @@ class StreamingChunkedStream extends tts.ChunkedStream {
       for await (const audio of stream) {
         if (audio === tts.SynthesizeStream.END_OF_STREAM) break;
         this.#responseModel = STREAM_MODELS.get(stream);
-        emittedOutput = true;
         this.queue.put(audio);
       }
       this.#responseModel = STREAM_MODELS.get(stream);
-      if (stream.error) throw emittedOutput ? withoutRetry(stream.error) : stream.error;
+      // The stream has already made the retries that connOptions allows.
+      if (stream.error) throw withoutRetry(stream.error);
     } finally {
       this.abortSignal.removeEventListener('abort', abort);
       stream.close();
@@ -495,7 +494,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   readonly done = new Future<void>();
 
   constructor(instance: TTS, connOptions?: APIConnectOptions) {
-    super(instance, { ...(connOptions ?? DEFAULT_API_CONNECT_OPTIONS) });
+    super(instance, connOptions);
     this.#tts = instance;
     this.#opts = { ...(instance._opts as ResolvedTTSOptions) };
   }
@@ -517,8 +516,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   /** @internal */
   markProviderStarted(): void {
     this.markStarted();
-    // Retrying after Generate could replay speech the caller has already heard.
-    this.connOptions.maxRetry = 0;
   }
 
   /** @internal */
