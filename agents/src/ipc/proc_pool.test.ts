@@ -285,6 +285,45 @@ describe('ProcPool job updates', () => {
     } as unknown as RunningJobInfo;
   }
 
+  it.each([JobStatus.SUCCESS, JobStatus.FAILED])(
+    'retires an on-demand executor after %s without losing its final update',
+    async (outcome) => {
+      const updates: JobStatus[] = [];
+      const pool = createPool(0, (proc) => updates.push(proc.status));
+      const done = createMockExecutor();
+      const live = createMockExecutor();
+      let exit = () => {};
+      done.join = vi.fn(() => new Promise<void>((resolve) => (exit = resolve)));
+      let finish = () => {};
+      live.join = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+      const procs = [done, live];
+      const constructor = vi
+        .spyOn(jobProcExecutorModule, 'JobProcExecutor')
+        .mockImplementation(function MockJobProcExecutor(this: unknown) {
+          return procs.shift() as unknown as jobProcExecutorModule.JobProcExecutor;
+        } as unknown as typeof jobProcExecutorModule.JobProcExecutor);
+      try {
+        done.runningJob = jobInfo();
+        live.runningJob = jobInfo();
+        live.runningJob.job.id = 'other';
+        await pool.launchJob(done.runningJob).waitForLaunch();
+        await pool.launchJob(live.runningJob).waitForLaunch();
+        expect(pool.processes).toHaveLength(2);
+
+        done.status = outcome;
+        exit();
+        await flushMicrotasks();
+        expect(updates).toEqual([JobStatus.RUNNING, JobStatus.RUNNING, outcome]);
+        expect(pool.getByJobId('job-id')).toBeNull();
+        expect(pool.processes).toEqual([live]);
+      } finally {
+        finish();
+        constructor.mockRestore();
+        await pool.close();
+      }
+    },
+  );
+
   it('stamps the launch, and reports it and the end of the job', async (): Promise<
     Throws<void, Error>
   > => {

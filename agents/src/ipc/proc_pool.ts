@@ -218,7 +218,11 @@ export class ProcPool {
         info.launchedWarm = warm;
         await proc.launchJob(info);
         this.onJobUpdate?.(proc);
-        void proc.join().then(() => this.onJobUpdate?.(proc));
+        void proc.join().then(() => {
+          // Warmed processes have a watcher. On-demand processes finish here.
+          if (!this.procMutex) this.#removeExecutor(proc);
+          this.onJobUpdate?.(proc);
+        });
         return;
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
