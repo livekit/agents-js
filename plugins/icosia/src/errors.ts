@@ -3,6 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { APIError } from '@livekit/agents';
 
+/** Reason an active {@link AvatarSession} fell back from avatar output. @public */
+export type AvatarErrorReason = 'websocket_disconnected' | 'participant_disconnected';
+
+/**
+ * Structured error payload emitted when an active ICOSIA avatar fails and audio
+ * falls back to the previous room output.
+ * @public
+ */
+export interface AvatarError {
+  type: 'avatar_error';
+  timestamp: number;
+  label: string;
+  error: IcosiaError;
+  recoverable: boolean;
+  reason: AvatarErrorReason;
+}
+
 /** Options for constructing an {@link IcosiaError}. @public */
 export interface IcosiaErrorOptions {
   body?: object | null;

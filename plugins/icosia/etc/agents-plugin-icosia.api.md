@@ -41,6 +41,25 @@ import { z } from 'zod';
 export type AspectRatio = '9:16' | '16:9' | '1:1' | '3:4' | '4:3';
 
 // @public
+export interface AvatarError {
+    // (undocumented)
+    error: IcosiaError;
+    // (undocumented)
+    label: string;
+    // (undocumented)
+    reason: AvatarErrorReason;
+    // (undocumented)
+    recoverable: boolean;
+    // (undocumented)
+    timestamp: number;
+    // (undocumented)
+    type: 'avatar_error';
+}
+
+// @public
+export type AvatarErrorReason = 'websocket_disconnected' | 'participant_disconnected';
+
+// @public
 export interface AvatarInfo {
     // (undocumented)
     [key: string]: unknown;
@@ -60,6 +79,20 @@ export class AvatarSession extends voice.AvatarSession {
     // (undocumented)
     get avatarIdentity(): string;
     interrupt(options?: InterruptOptions): Promise<CommandReceipt>;
+    // (undocumented)
+    off(event: 'error', listener: (error: AvatarError) => void): this;
+    // (undocumented)
+    off(event: 'metrics_collected', listener: (metrics: metrics.AvatarMetrics) => void): this;
+    // (undocumented)
+    on(event: 'error', listener: (error: AvatarError) => void): this;
+    // Warning: (ae-forgotten-export) The symbol "metrics" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    on(event: 'metrics_collected', listener: (metrics: metrics.AvatarMetrics) => void): this;
+    // (undocumented)
+    once(event: 'error', listener: (error: AvatarError) => void): this;
+    // (undocumented)
+    once(event: 'metrics_collected', listener: (metrics: metrics.AvatarMetrics) => void): this;
     perform(options?: PerformOptions): Promise<CommandReceipt>;
     // (undocumented)
     get provider(): string;
@@ -314,6 +347,8 @@ export class IcosiaRealtimeController {
 export interface IcosiaRealtimeControllerOptions {
     heartbeatIntervalMs?: number;
     maxReconnectAttempts?: number;
+    onDisconnect?: (error: IcosiaError) => void;
+    reconnectBaseDelayMs?: number;
 }
 
 // @public

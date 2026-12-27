@@ -1,13 +1,19 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { getJobContext, voice } from '@livekit/agents';
-import type { AudioFrame, Room } from '@livekit/rtc-node';
+import { getJobContext, type metrics, voice } from '@livekit/agents';
+import { type AudioFrame, type RemoteParticipant, type Room, RoomEvent } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
 import { AccessToken } from 'livekit-server-sdk';
+import type { EventEmitter } from 'node:events';
 import { IcosiaAPIClient } from './api.js';
 import { Pcm24kMonoResampler } from './audio.js';
-import { IcosiaError, redactSensitiveText } from './errors.js';
+import {
+  type AvatarError,
+  type AvatarErrorReason,
+  IcosiaError,
+  redactSensitiveText,
+} from './errors.js';
 import { log } from './log.js';
 import { IcosiaRealtimeController, type OpenAudioClipResult } from './realtime.js';
 import {
@@ -469,7 +475,13 @@ export class AvatarSession extends voice.AvatarSession {
   private audioOutputValue: IcosiaAudioOutput | null = null;
   private previousAudioOutput: voice.AudioOutput | null = null;
   private agentSessionRef: voice.AgentSession | null = null;
+  private roomRef: Room | null = null;
+  private roomWasConnected = false;
+  private roomDisconnected = false;
   private closeHandler: (() => void) | null = null;
+  private participantDisconnectedHandler: ((participant: RemoteParticipant) => void) | null = null;
+  private roomDisconnectedHandler: (() => void) | null = null;
+  private roomConnectionStateHandler: (() => void) | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private readyInfoValue: SessionReadyInfo | null = null;
   private startAbortController: AbortController | null = null;
@@ -477,6 +489,8 @@ export class AvatarSession extends voice.AvatarSession {
   private readonly deletePromises = new Map<string, Promise<void>>();
   private closePromise: Promise<void> | null = null;
   private closeRequested = false;
+  private started = false;
+  private errorEmitted = false;
   private closed = false;
 
   constructor(options: AvatarSessionOptions = {}) {
@@ -522,6 +536,48 @@ export class AvatarSession extends voice.AvatarSession {
   /** Attached {@link IcosiaAudioOutput} sink once started, otherwise `null`. */
   get audioOutput(): IcosiaAudioOutput | null {
     return this.audioOutputValue;
+  }
+
+  override on(event: 'error', listener: (error: AvatarError) => void): this;
+  override on(event: 'metrics_collected', listener: (metrics: metrics.AvatarMetrics) => void): this;
+  override on(
+    event: 'error' | 'metrics_collected',
+    listener: ((error: AvatarError) => void) | ((metrics: metrics.AvatarMetrics) => void),
+  ): this {
+    return (super.on as (ev: string, fn: (...args: unknown[]) => void) => this)(
+      event,
+      listener as (...args: unknown[]) => void,
+    );
+  }
+
+  override once(event: 'error', listener: (error: AvatarError) => void): this;
+  override once(
+    event: 'metrics_collected',
+    listener: (metrics: metrics.AvatarMetrics) => void,
+  ): this;
+  override once(
+    event: 'error' | 'metrics_collected',
+    listener: ((error: AvatarError) => void) | ((metrics: metrics.AvatarMetrics) => void),
+  ): this {
+    return (super.once as (ev: string, fn: (...args: unknown[]) => void) => this)(
+      event,
+      listener as (...args: unknown[]) => void,
+    );
+  }
+
+  override off(event: 'error', listener: (error: AvatarError) => void): this;
+  override off(
+    event: 'metrics_collected',
+    listener: (metrics: metrics.AvatarMetrics) => void,
+  ): this;
+  override off(
+    event: 'error' | 'metrics_collected',
+    listener: ((error: AvatarError) => void) | ((metrics: metrics.AvatarMetrics) => void),
+  ): this {
+    return (super.off as (ev: string, fn: (...args: unknown[]) => void) => this)(
+      event,
+      listener as (...args: unknown[]) => void,
+    );
   }
 
   /**
@@ -642,7 +698,9 @@ export class AvatarSession extends voice.AvatarSession {
         throw new IcosiaError('AvatarSession closed while starting');
       }
 
-      const controller = new IcosiaRealtimeController(this.client, created.id);
+      const controller = new IcosiaRealtimeController(this.client, created.id, {
+        onDisconnect: (err) => this.handleAvatarLost('websocket_disconnected', err),
+      });
       this.controller = controller;
       const ready = await controller.startAvatar({
         avatarId: resolvedAvatarId,
@@ -670,6 +728,8 @@ export class AvatarSession extends voice.AvatarSession {
       this.audioOutputValue = new IcosiaAudioOutput(controller);
       this.previousAudioOutput = agentSession.output.audio;
       agentSession.output.audio = this.audioOutputValue;
+      this.started = true;
+      this.attachRoomListeners(room);
 
       if (this.keepaliveIntervalMs > 0) {
         this.keepaliveTimer = setInterval(() => {
@@ -800,6 +860,7 @@ export class AvatarSession extends voice.AvatarSession {
 
   private async closeImpl(): Promise<void> {
     this.closed = true;
+    this.detachRoomListeners();
 
     if (this.closeHandler !== null && this.agentSessionRef !== null) {
       try {
@@ -864,21 +925,171 @@ export class AvatarSession extends voice.AvatarSession {
     return promise;
   }
 
-  private restoreAudioOutput(): void {
+  private attachRoomListeners(room: Room): void {
+    this.roomRef = room;
+    this.roomWasConnected = Boolean(room.isConnected);
+    this.roomDisconnected = false;
+    if (typeof room.on !== 'function') {
+      return;
+    }
+
+    const onParticipantDisconnected = (participant: RemoteParticipant) => {
+      this.onParticipantDisconnected(participant);
+    };
+    const onRoomDisconnected = () => {
+      this.roomDisconnected = true;
+    };
+    const onConnectionStateChanged = () => {
+      if (room.isConnected) {
+        this.roomWasConnected = true;
+      }
+    };
+
+    this.participantDisconnectedHandler = onParticipantDisconnected;
+    this.roomDisconnectedHandler = onRoomDisconnected;
+    this.roomConnectionStateHandler = onConnectionStateChanged;
+    room.on(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
+    room.on(RoomEvent.Disconnected, onRoomDisconnected);
+    room.on(RoomEvent.ConnectionStateChanged, onConnectionStateChanged);
+  }
+
+  private detachRoomListeners(): void {
+    const room = this.roomRef;
+    this.roomRef = null;
+    if (room !== null && typeof room.off === 'function') {
+      if (this.participantDisconnectedHandler !== null) {
+        try {
+          room.off(RoomEvent.ParticipantDisconnected, this.participantDisconnectedHandler);
+        } catch {
+          // Ignore listener detachment errors.
+        }
+      }
+      if (this.roomDisconnectedHandler !== null) {
+        try {
+          room.off(RoomEvent.Disconnected, this.roomDisconnectedHandler);
+        } catch {
+          // Ignore listener detachment errors.
+        }
+      }
+      if (this.roomConnectionStateHandler !== null) {
+        try {
+          room.off(RoomEvent.ConnectionStateChanged, this.roomConnectionStateHandler);
+        } catch {
+          // Ignore listener detachment errors.
+        }
+      }
+    }
+    this.participantDisconnectedHandler = null;
+    this.roomDisconnectedHandler = null;
+    this.roomConnectionStateHandler = null;
+  }
+
+  private onParticipantDisconnected(participant: RemoteParticipant): void {
+    if (participant?.identity !== this.avatarParticipantIdentity) {
+      return;
+    }
+    if (this.roomDisconnected) {
+      return;
+    }
+    if (this.roomWasConnected && this.roomRef !== null && !this.roomRef.isConnected) {
+      return;
+    }
+    const remoteParticipants = this.roomRef?.remoteParticipants;
+    if (remoteParticipants instanceof Map) {
+      const current = remoteParticipants.get(participant.identity);
+      if (current !== undefined && current !== participant) {
+        return;
+      }
+    }
+    this.handleAvatarLost(
+      'participant_disconnected',
+      new IcosiaError(
+        `ICOSIA avatar participant '${participant.identity}' left the room unexpectedly`,
+      ),
+    );
+  }
+
+  private handleAvatarLost(reason: AvatarErrorReason, error: IcosiaError): void {
+    if (!this.started || this.closeRequested || this.closed || this.errorEmitted) {
+      return;
+    }
+    this.errorEmitted = true;
+    this.closeRequested = true;
+
+    const agentSession = this.agentSessionRef;
+    this.detachRoomListeners();
+    const fallbackRestored = this.restoreAudioOutput();
+
+    log().warn(
+      {
+        reason,
+        fallbackRestored,
+        error: redactSensitiveText(error.message),
+      },
+      fallbackRestored
+        ? 'ICOSIA avatar lost; fell back to previous audio output'
+        : 'ICOSIA avatar lost; detached avatar audio output',
+    );
+
+    // Start teardown before emitting error events so audio.aclose() marks the
+    // sink closed synchronously (enabling wrapped fallback delegation right
+    // away) and remote session cleanup runs even if an error listener throws.
+    void this.aclose().catch(() => undefined);
+
+    const now = Date.now();
+    const avatarError: AvatarError = {
+      type: 'avatar_error',
+      timestamp: now,
+      label: '@livekit/agents-plugin-icosia.AvatarSession',
+      error,
+      recoverable: fallbackRestored,
+      reason,
+    };
+
+    const emitter = this as unknown as EventEmitter;
+    if (emitter.listenerCount('error') > 0) {
+      try {
+        emitter.emit('error', avatarError);
+      } catch (err) {
+        log().error({ err }, 'error in ICOSIA AvatarSession error listener');
+      }
+    }
+
+    if (
+      agentSession !== null &&
+      typeof agentSession.listenerCount === 'function' &&
+      agentSession.listenerCount(voice.AgentSessionEventTypes.Error) > 0
+    ) {
+      try {
+        agentSession.emit(voice.AgentSessionEventTypes.Error, {
+          type: 'error',
+          error: avatarError,
+          source: this,
+          createdAt: now,
+        } as unknown as voice.ErrorEvent);
+      } catch (err) {
+        log().error({ err }, 'error in AgentSession error listener');
+      }
+    }
+  }
+
+  private restoreAudioOutput(): boolean {
     const output = this.agentSessionRef?.output;
     const audio = this.audioOutputValue;
     const prev = this.previousAudioOutput;
     this.previousAudioOutput = null;
     if (!output || !audio) {
-      return;
+      return false;
     }
     if (output.audio === audio) {
       output.audio = prev;
-      return;
+      return prev !== null;
     }
     if (prev !== null && isAudioOutputInChain(output.audio, audio)) {
       audio._attachFallbackOutput(prev);
+      return true;
     }
+    return false;
   }
 
   private requireController(): IcosiaRealtimeController {

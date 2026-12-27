@@ -23,6 +23,8 @@ export type {
 } from './avatar.js';
 export { IcosiaAPIError, IcosiaCommandError, IcosiaError } from './errors.js';
 export type {
+  AvatarError,
+  AvatarErrorReason,
   IcosiaAPIErrorOptions,
   IcosiaCommandErrorOptions,
   IcosiaErrorOptions,

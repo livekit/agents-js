@@ -22,8 +22,12 @@ export type WaitLevel = 'accepted' | 'on_air' | 'done';
 export interface IcosiaRealtimeControllerOptions {
   /** Maximum automatic reconnect attempts after unexpected socket closure. Defaults to `3`. */
   maxReconnectAttempts?: number;
+  /** Base reconnect backoff delay in milliseconds (doubled per attempt). Defaults to `500`. */
+  reconnectBaseDelayMs?: number;
   /** WebSocket ping heartbeat interval in milliseconds. Defaults to `20000`. */
   heartbeatIntervalMs?: number;
+  /** Invoked once when the control WebSocket closes permanently or exhausts reconnect attempts. */
+  onDisconnect?: (error: IcosiaError) => void;
 }
 
 /** Options for {@link IcosiaRealtimeController.connect}. @public */
@@ -86,7 +90,9 @@ export class IcosiaRealtimeController {
   readonly sessionId: string;
   private readonly client: IcosiaAPIClient;
   private readonly maxReconnectAttempts: number;
+  private reconnectBaseDelayMs: number;
   private readonly heartbeatIntervalMs: number;
+  private readonly onDisconnect?: (error: IcosiaError) => void;
   private ws: WebSocket | null = null;
   private connectingWs: WebSocket | null = null;
   private cancelConnect: ((reason: string) => void) | null = null;
@@ -96,6 +102,7 @@ export class IcosiaRealtimeController {
   private readonly pending = new Map<string, PendingCommand>();
   private closed = false;
   private reconnecting = false;
+  private disconnectNotified = false;
   private lastStartPayload: Record<string, unknown> | null = null;
   private readyInfoValue: SessionReadyInfo | null = null;
 
@@ -107,7 +114,9 @@ export class IcosiaRealtimeController {
     this.client = client;
     this.sessionId = sessionId;
     this.maxReconnectAttempts = options.maxReconnectAttempts ?? 3;
+    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 500;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+    this.onDisconnect = options.onDisconnect;
   }
 
   get isConnected(): boolean {
@@ -461,8 +470,16 @@ export class IcosiaRealtimeController {
       }
       this.stopHeartbeat();
       this.failPending(`Control WebSocket closed (code=${code})`);
-      if (!this.closed && code !== 1008 && !this.reconnecting && this.maxReconnectAttempts > 0) {
-        void this.attemptReconnect();
+      if (!this.closed) {
+        if (code !== 1008 && this.maxReconnectAttempts > 0) {
+          if (!this.reconnecting) {
+            void this.attemptReconnect(code);
+          }
+        } else {
+          this.notifyDisconnected(
+            new IcosiaError(`ICOSIA control WebSocket closed (code=${code})`),
+          );
+        }
       }
     });
   }
@@ -491,8 +508,9 @@ export class IcosiaRealtimeController {
     }
   }
 
-  private async attemptReconnect(): Promise<void> {
+  private async attemptReconnect(closeCode: number): Promise<void> {
     this.reconnecting = true;
+    let lastError: string | undefined;
     try {
       for (let attempt = 0; attempt < this.maxReconnectAttempts; attempt++) {
         if (this.closed) {
@@ -504,7 +522,7 @@ export class IcosiaRealtimeController {
               this.reconnectTimer = null;
               resolve();
             },
-            500 * Math.pow(2, attempt),
+            this.reconnectBaseDelayMs * Math.pow(2, attempt),
           );
           this.reconnectTimer.unref?.();
         });
@@ -519,18 +537,45 @@ export class IcosiaRealtimeController {
           if (this.lastStartPayload !== null && this.ws !== null && this.isConnected) {
             await sendJson(this.ws, this.lastStartPayload);
           }
+          if (!this.isConnected) {
+            throw new IcosiaError('Control WebSocket closed immediately after reconnect');
+          }
           log().info({ sessionId: this.sessionId }, 'Reconnected ICOSIA control WebSocket');
           return;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          lastError = redactSensitiveText(message);
           log().warn(
-            { attempt: attempt + 1, error: redactSensitiveText(message) },
+            { attempt: attempt + 1, error: lastError },
             'ICOSIA WebSocket reconnect attempt failed',
           );
         }
       }
+
+      if (!this.closed) {
+        const detail = lastError ? `: ${lastError}` : '';
+        this.notifyDisconnected(
+          new IcosiaError(
+            `ICOSIA control WebSocket closed (code=${closeCode}) and failed to reconnect after ${this.maxReconnectAttempts} attempts${detail}`,
+          ),
+        );
+      }
     } finally {
       this.reconnecting = false;
+    }
+  }
+
+  private notifyDisconnected(error: IcosiaError): void {
+    if (this.closed || this.disconnectNotified) {
+      return;
+    }
+    this.disconnectNotified = true;
+    if (this.onDisconnect !== undefined) {
+      try {
+        this.onDisconnect(error);
+      } catch (err) {
+        log().error({ err }, 'Error in ICOSIA WebSocket disconnect callback');
+      }
     }
   }
 

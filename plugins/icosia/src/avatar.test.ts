@@ -2,14 +2,15 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { Plugin, voice } from '@livekit/agents';
-import { AudioFrame, type Room } from '@livekit/rtc-node';
+import { AudioFrame, type RemoteParticipant, type Room, RoomEvent } from '@livekit/rtc-node';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { WebSocketServer } from 'ws';
+import { type WebSocket, WebSocketServer } from 'ws';
 import {
+  type AvatarError,
   AvatarSession,
   IcosiaAPIClient,
   IcosiaAudioOutput,
@@ -22,6 +23,10 @@ interface MockIcosiaServer {
   deletedSessions: string[];
   keepaliveSessions: string[];
   wsEvents: Record<string, unknown>[];
+  wsSockets: WebSocket[];
+  wsHandshakeAttempts: number;
+  rejectWsHandshake: boolean;
+  holdSpeechDone: boolean;
   audioBytesTotal: number;
   close: () => Promise<void>;
 }
@@ -31,11 +36,16 @@ async function startMockIcosiaServer(
     initialState?: 'ready' | 'queued';
     failWsStart?: boolean;
     createSessionDelayMs?: number;
+    holdSpeechDone?: boolean;
   } = {},
 ): Promise<MockIcosiaServer> {
   const deletedSessions: string[] = [];
   const keepaliveSessions: string[] = [];
   const wsEvents: Record<string, unknown>[] = [];
+  const wsSockets: WebSocket[] = [];
+  let wsHandshakeAttempts = 0;
+  let rejectWsHandshake = false;
+  let holdSpeechDone = options.holdSpeechDone ?? false;
   let audioBytesTotal = 0;
   let sessionGetCalls = 0;
 
@@ -102,7 +112,14 @@ async function startMockIcosiaServer(
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
+    wsHandshakeAttempts++;
+    if (rejectWsHandshake) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      wsSockets.push(ws);
       ws.on('message', (data, isBinary) => {
         if (isBinary) {
           audioBytesTotal += (data as Buffer).byteLength;
@@ -138,7 +155,9 @@ async function startMockIcosiaServer(
         } else if (eventName === 'drive.speech.audio.start') {
           ws.send(JSON.stringify({ event: 'command.accepted', id }));
         } else if (eventName === 'drive.speech.audio.end') {
-          ws.send(JSON.stringify({ event: 'command.done', id }));
+          if (!holdSpeechDone) {
+            ws.send(JSON.stringify({ event: 'command.done', id }));
+          }
         } else if (eventName === 'session.end') {
           ws.close(1000, 'ended');
         } else {
@@ -156,10 +175,33 @@ async function startMockIcosiaServer(
     deletedSessions,
     keepaliveSessions,
     wsEvents,
+    wsSockets,
+    get wsHandshakeAttempts() {
+      return wsHandshakeAttempts;
+    },
+    get rejectWsHandshake() {
+      return rejectWsHandshake;
+    },
+    set rejectWsHandshake(val: boolean) {
+      rejectWsHandshake = val;
+    },
+    get holdSpeechDone() {
+      return holdSpeechDone;
+    },
+    set holdSpeechDone(val: boolean) {
+      holdSpeechDone = val;
+    },
     get audioBytesTotal() {
       return audioBytesTotal;
     },
     close: async () => {
+      for (const sock of wsSockets) {
+        try {
+          sock.terminate();
+        } catch {
+          // ignore
+        }
+      }
       wss.close();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     },
@@ -226,12 +268,17 @@ function createFakeAgentSession(initialAudio: voice.AudioOutput | null = null) {
   return session as unknown as voice.AgentSession;
 }
 
-function createFakeRoom(name = 'test-room'): Room {
+function createFakeRoom(name = 'test-room', connected = false) {
   const emitter = new EventEmitter();
   return Object.assign(emitter, {
     name,
-    isConnected: false,
-  }) as unknown as Room;
+    isConnected: connected,
+    remoteParticipants: new Map<string, RemoteParticipant>(),
+  }) as unknown as Room & {
+    isConnected: boolean;
+    remoteParticipants: Map<string, RemoteParticipant>;
+    emit: EventEmitter['emit'];
+  };
 }
 
 describe('AvatarSession', () => {
@@ -542,5 +589,329 @@ describe('AvatarSession', () => {
 
     await output.aclose();
     await ctrl.aclose();
+  });
+
+  it('falls back to room audio and emits error when control WebSocket reconnects are exhausted', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('ws-drop-room', true);
+
+    const avatarErrors: AvatarError[] = [];
+    const sessionErrors: Array<{ type: string; error: AvatarError; source: unknown }> = [];
+    const sessionCloses: unknown[] = [];
+
+    agentSession.on(voice.AgentSessionEventTypes.Error, (ev) =>
+      sessionErrors.push(ev as unknown as { type: string; error: AvatarError; source: unknown }),
+    );
+    agentSession.on(voice.AgentSessionEventTypes.Close, (ev) => sessionCloses.push(ev));
+
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_ws_drop_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    avatar.on('error', (err) => avatarErrors.push(err));
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    // Speed up reconnect backoff for deterministic unit testing
+    (
+      avatar as unknown as { controller: { reconnectBaseDelayMs: number } }
+    ).controller.reconnectBaseDelayMs = 10;
+
+    // Wrap like RoomIO does in a real session
+    const wrapper = new WrapperAudioOutput(agentSession.output.audio!);
+    agentSession.output.audio = wrapper;
+
+    // Reply 1 plays through the avatar
+    const frame = new AudioFrame(new Int16Array(480).fill(100), 24_000, 1, 480);
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const ev1 = await wrapper.waitForPlayout();
+    expect(ev1.interrupted).toBe(false);
+    expect(srv.audioBytesTotal).toBe(960);
+    expect(previousAudio.capturedFrames).toBe(0);
+
+    // Kill control WS and refuse all 3 reconnect attempts
+    srv.rejectWsHandshake = true;
+    srv.wsSockets[0]!.close(1011, 'server died');
+
+    for (let i = 0; i < 200; i++) {
+      if (sessionErrors.length > 0 && srv.deletedSessions.length > 0) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // 1 initial handshake + 3 refused reconnects
+    expect(srv.wsHandshakeAttempts).toBe(4);
+    expect(srv.deletedSessions).toEqual(['ses_live_1']);
+    expect(avatarErrors).toHaveLength(1);
+    expect(avatarErrors[0]!.reason).toBe('websocket_disconnected');
+    expect(avatarErrors[0]!.recoverable).toBe(true);
+    expect(avatarErrors[0]!.error).toBeInstanceOf(IcosiaError);
+
+    expect(sessionErrors).toHaveLength(1);
+    expect(sessionErrors[0]!.source).toBe(avatar);
+    expect(sessionErrors[0]!.error).toBe(avatarErrors[0]);
+    expect(sessionCloses).toHaveLength(0);
+
+    // Replies 2..4 route cleanly to the restored room audio sink
+    for (let idx = 0; idx < 3; idx++) {
+      await wrapper.captureFrame(frame);
+      wrapper.flush();
+      const ev = await wrapper.waitForPlayout();
+      expect(ev.interrupted).toBe(false);
+      expect(previousAudio.capturedFrames).toBe(idx + 1);
+    }
+    expect(srv.audioBytesTotal).toBe(960);
+
+    await avatar.aclose();
+  });
+
+  it('falls back immediately on policy close (code 1008) without retrying', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('ws-1008-room', true);
+
+    const avatarErrors: AvatarError[] = [];
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_1008_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    avatar.on('error', (err) => avatarErrors.push(err));
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    srv.wsSockets[0]!.close(1008, 'policy violation');
+
+    for (let i = 0; i < 100; i++) {
+      if (avatarErrors.length > 0) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(srv.wsHandshakeAttempts).toBe(1);
+    expect(agentSession.output.audio).toBe(previousAudio);
+    expect(avatarErrors).toHaveLength(1);
+    expect(avatarErrors[0]!.reason).toBe('websocket_disconnected');
+
+    await avatar.aclose();
+  });
+
+  it('falls back to room audio and emits error when avatar participant leaves while WS stays up', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('participant-left-room', true);
+    const avatarParticipant = { identity: 'ico-avatar' } as RemoteParticipant;
+    const callerParticipant = { identity: 'caller-1' } as RemoteParticipant;
+    room.remoteParticipants.set(avatarParticipant.identity, avatarParticipant);
+    room.remoteParticipants.set(callerParticipant.identity, callerParticipant);
+
+    const avatarErrors: AvatarError[] = [];
+    const sessionErrors: Array<{ type: string; error: AvatarError; source: unknown }> = [];
+    const sessionCloses: unknown[] = [];
+
+    agentSession.on(voice.AgentSessionEventTypes.Error, (ev) =>
+      sessionErrors.push(ev as unknown as { type: string; error: AvatarError; source: unknown }),
+    );
+    agentSession.on(voice.AgentSessionEventTypes.Close, (ev) => sessionCloses.push(ev));
+
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_participant_left_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    avatar.on('error', (err) => avatarErrors.push(err));
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    const wrapper = new WrapperAudioOutput(agentSession.output.audio!);
+    agentSession.output.audio = wrapper;
+
+    // Reply 1 plays through the avatar
+    const frame = new AudioFrame(new Int16Array(480).fill(100), 24_000, 1, 480);
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const ev1 = await wrapper.waitForPlayout();
+    expect(ev1.interrupted).toBe(false);
+    expect(srv.audioBytesTotal).toBe(960);
+
+    // Unrelated participant leaving must NOT trigger fallback
+    room.remoteParticipants.delete(callerParticipant.identity);
+    room.emit(RoomEvent.ParticipantDisconnected, callerParticipant);
+    expect(avatarErrors).toHaveLength(0);
+
+    // Rejoined avatar participant (new object in remoteParticipants) must NOT trigger fallback
+    const rejoined = { identity: 'ico-avatar' } as RemoteParticipant;
+    room.remoteParticipants.set(rejoined.identity, rejoined);
+    room.emit(RoomEvent.ParticipantDisconnected, avatarParticipant);
+    expect(avatarErrors).toHaveLength(0);
+
+    // Avatar leaves while control WS is still up and accepting audio
+    room.remoteParticipants.delete(rejoined.identity);
+    room.emit(RoomEvent.ParticipantDisconnected, rejoined);
+
+    expect(avatarErrors).toHaveLength(1);
+    expect(avatarErrors[0]!.reason).toBe('participant_disconnected');
+    expect(avatarErrors[0]!.recoverable).toBe(true);
+    expect(sessionErrors).toHaveLength(1);
+    expect(sessionErrors[0]!.source).toBe(avatar);
+    expect(sessionErrors[0]!.error).toBe(avatarErrors[0]);
+    expect(sessionCloses).toHaveLength(0);
+
+    // Replies 2..4 route cleanly to room audio immediately
+    for (let idx = 0; idx < 3; idx++) {
+      await wrapper.captureFrame(frame);
+      wrapper.flush();
+      const ev = await wrapper.waitForPlayout();
+      expect(ev.interrupted).toBe(false);
+      expect(previousAudio.capturedFrames).toBe(idx + 1);
+    }
+    expect(srv.audioBytesTotal).toBe(960);
+
+    for (let i = 0; i < 100; i++) {
+      if (srv.deletedSessions.length > 0) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(srv.deletedSessions).toEqual(['ses_live_1']);
+
+    await avatar.aclose();
+  });
+
+  it('does not throw with zero error listeners, and does not emit error on intentional aclose or room disconnect', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    // 1. No error listeners attached when avatar leaves -> must not throw unhandled EventEmitter error
+    const prev1 = new StubAudioOutput();
+    const session1 = createFakeAgentSession(prev1);
+    const room1 = createFakeRoom('no-listener-room', true);
+    const avatar1 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_no_listener_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    await avatar1.start(session1, room1, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+    expect(() =>
+      room1.emit(RoomEvent.ParticipantDisconnected, { identity: 'ico-avatar' }),
+    ).not.toThrow();
+    expect(session1.output.audio).toBe(prev1);
+    await avatar1.aclose();
+
+    // 2. Intentional aclose() emits no error
+    const prev2 = new StubAudioOutput();
+    const session2 = createFakeAgentSession(prev2);
+    const room2 = createFakeRoom('aclose-no-err-room', true);
+    const errors2: unknown[] = [];
+    session2.on(voice.AgentSessionEventTypes.Error, (e) => errors2.push(e));
+    const avatar2 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_aclose_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    avatar2.on('error', (e) => errors2.push(e));
+    await avatar2.start(session2, room2, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+    await avatar2.aclose();
+    room2.emit(RoomEvent.ParticipantDisconnected, { identity: 'ico-avatar' });
+    expect(errors2).toHaveLength(0);
+
+    // 3. Room disconnect before participant_disconnected emits no avatar-lost error
+    const prev3 = new StubAudioOutput();
+    const session3 = createFakeAgentSession(prev3);
+    const room3 = createFakeRoom('room-disconnect-room', true);
+    const errors3: unknown[] = [];
+    session3.on(voice.AgentSessionEventTypes.Error, (e) => errors3.push(e));
+    const avatar3 = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_room_dc_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+    avatar3.on('error', (e) => errors3.push(e));
+    await avatar3.start(session3, room3, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+    room3.isConnected = false;
+    room3.emit(RoomEvent.Disconnected);
+    room3.emit(RoomEvent.ParticipantDisconnected, { identity: 'ico-avatar' });
+    expect(errors3).toHaveLength(0);
+    await avatar3.aclose();
+  });
+
+  it('settles in-flight playout when avatar disconnects mid-speech and routes next reply to room audio', async () => {
+    const srv = await startMockIcosiaServer({ holdSpeechDone: true });
+    servers.push(srv);
+
+    const previousAudio = new StubAudioOutput();
+    const agentSession = createFakeAgentSession(previousAudio);
+    const room = createFakeRoom('mid-speech-room', true);
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_mid_speech_key',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    await avatar.start(agentSession, room, {
+      livekitUrl: 'wss://lk.example.com',
+      livekitApiKey: 'devkey',
+      livekitApiSecret: 'devsecret_123456789012345678901234567890',
+    });
+
+    const wrapper = new WrapperAudioOutput(agentSession.output.audio!);
+    agentSession.output.audio = wrapper;
+
+    const frame = new AudioFrame(new Int16Array(480).fill(100), 24_000, 1, 480);
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+
+    // Avatar leaves while reply 1 is awaiting command.done
+    room.emit(RoomEvent.ParticipantDisconnected, { identity: 'ico-avatar' });
+    const ev1 = await wrapper.waitForPlayout();
+    expect(ev1.interrupted).toBe(true);
+
+    // Reply 2 plays out cleanly on room audio
+    await wrapper.captureFrame(frame);
+    wrapper.flush();
+    const ev2 = await wrapper.waitForPlayout();
+    expect(ev2.interrupted).toBe(false);
+    expect(previousAudio.capturedFrames).toBe(1);
+
+    await avatar.aclose();
   });
 });
