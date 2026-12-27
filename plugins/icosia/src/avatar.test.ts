@@ -8252,4 +8252,240 @@ describe('AvatarSession fallback format conversion, publish recovery, reconnect 
       await session.close();
     }
   });
+
+  it('closes the open capture segment when fallback playback_finished arrives before a slow-cancelling forwarding flush, so the next reply registers a new segment', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    let holdReconnect = true;
+    const heldReady: Array<() => void> = [];
+    const srv = await startMockIcosiaServer({
+      onSessionStart: (attempt, ws) => {
+        if (attempt === 1 || !holdReconnect) return 'ready';
+        heldReady.push(() => {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(
+              JSON.stringify({
+                event: 'session.ready',
+                avatar: 'av_ready_1',
+                resolution: '720x1280',
+                output: '720x1280',
+                fps: 25,
+                cut_insert: true,
+              }),
+            );
+          }
+        });
+        return 'hold';
+      },
+    });
+    servers.push(srv);
+
+    const { room } = createRealSessionRoom('fallback-early-finish-slow-cancel-room');
+
+    class EarlyFinishFallbackOutput extends voice.AudioOutput {
+      readonly frames: AudioFrame[] = [];
+      constructor() {
+        super(24_000, undefined, { pause: false });
+      }
+      override async captureFrame(frame: AudioFrame): Promise<void> {
+        await super.captureFrame(frame);
+        this.frames.push(frame);
+      }
+      override flush(): void {
+        super.flush();
+      }
+      override clearBuffer(): void {
+        super.flush();
+        while (this.pendingPlayoutSegments > 0) {
+          this.onPlaybackFinished({ playbackPosition: 0.02, interrupted: true });
+        }
+      }
+      emitEarlyFinish(): void {
+        super.flush();
+        this.onPlaybackFinished({ playbackPosition: 0.02, interrupted: true });
+      }
+    }
+
+    const customFallback = new EarlyFinishFallbackOutput();
+    const session = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_early_finish_slow_cancel',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    let releaseCancel!: () => void;
+    const cancelGate = new Promise<void>((r) => {
+      releaseCancel = r;
+    });
+    let cancelStartedResolve!: () => void;
+    const cancelStarted = new Promise<void>((r) => {
+      cancelStartedResolve = r;
+    });
+
+    try {
+      session.output.audio = customFallback;
+      await avatar.start(session, room, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      await session.start({
+        agent: new voice.Agent({ instructions: 'test' }),
+        room,
+        inputOptions: { audioEnabled: false, textEnabled: false },
+        outputOptions: { audioEnabled: false },
+      });
+
+      const ctrl = (avatar as unknown as { controller: IcosiaRealtimeController }).controller;
+      (ctrl as unknown as { reconnectBaseDelayMs: number }).reconnectBaseDelayMs = 5;
+      const audioOutput = avatar.audioOutput!;
+
+      // Drop WS1 while idle -> activates temporary fallback to customFallback
+      srv.wsSockets[0]!.close(1011, 'drop');
+      await waitUntil(
+        () => (audioOutput as unknown as { tempFallbackActive: boolean }).tempFallbackActive,
+      );
+      await waitUntil(() => heldReady.length === 1);
+
+      // Reply 1 uses an audio stream whose cancel() awaits cancelGate when interrupted
+      let pushed = false;
+      const slowCancelStream = new ReadableStream<AudioFrame>({
+        pull(controller) {
+          if (!pushed) {
+            pushed = true;
+            controller.enqueue(new AudioFrame(new Int16Array(480).fill(11), 24_000, 1, 480));
+          }
+        },
+        async cancel() {
+          cancelStartedResolve();
+          await cancelGate;
+        },
+      });
+
+      const handle1 = session.say('interrupted with slow cancel', { audio: slowCancelStream });
+      await waitUntil(() => customFallback.frames.length === 1);
+      const segmentsAfterReply1 = audioOutput.capturedPlayoutSegments;
+      expect(segmentsAfterReply1).toBe(1);
+
+      // Control WS reconnects while reply 1 is still open on fallback
+      holdReconnect = false;
+      heldReady.forEach((fn) => fn());
+      await waitUntil(() => ctrl.isConnected);
+
+      // Interrupt reply 1 -> reader.cancel() starts awaiting cancelGate, so forwardAudio has NOT called flush() yet
+      handle1.interrupt();
+      await cancelStarted;
+
+      // Fallback emits playback_finished BEFORE forwardAudio's flush() arrives!
+      customFallback.emitEarlyFinish();
+
+      // The open capture segment & fallbackCapturing must be closed immediately (allowing return to avatar),
+      // and when slow cancel releases and forwardAudio calls flush() late, _capturing stays closed.
+      expect((audioOutput as unknown as { fallbackCapturing: boolean }).fallbackCapturing).toBe(
+        false,
+      );
+      expect((audioOutput as unknown as { tempFallbackActive: boolean }).tempFallbackActive).toBe(
+        false,
+      );
+
+      releaseCancel();
+      await handle1.waitForPlayout();
+
+      // Reply 2 on the reconnected avatar MUST register a new playback segment and finish cleanly!
+      const finishedEvents: voice.PlaybackFinishedEvent[] = [];
+      audioOutput.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, (ev) => finishedEvents.push(ev));
+
+      const audio2 = createControllableAudioStream();
+      const handle2 = session.say('reply two after early finish', { audio: audio2.stream });
+      audio2.push(new AudioFrame(new Int16Array(480).fill(22), 24_000, 1, 480));
+      audio2.end();
+      await handle2.waitForPlayout();
+
+      expect(audioOutput.capturedPlayoutSegments).toBe(segmentsAfterReply1 + 1);
+      expect(finishedEvents).toHaveLength(1);
+      expect(finishedEvents[0]!.interrupted).toBe(false);
+      expect(audioOutput.pendingPlayoutSegments).toBe(0);
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      releaseCancel();
+      process.off('unhandledRejection', onUnhandled);
+      await avatar.aclose();
+      await session.close();
+    }
+  });
+
+  it('closes the open capture segment when completeClip finishes an unflushed clip before flush() arrives', async () => {
+    const srv = await startMockIcosiaServer();
+    servers.push(srv);
+
+    const { room } = createRealSessionRoom('unflushed-complete-clip-room');
+    const session = new voice.AgentSession({
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const avatar = new AvatarSession({
+      avatarId: 'av_ready_1',
+      apiKey: 'ico_test_unflushed_complete',
+      baseUrl: srv.baseUrl,
+      keepaliveIntervalMs: 0,
+    });
+
+    try {
+      await avatar.start(session, room, {
+        livekitUrl: 'wss://lk.example.com',
+        livekitApiKey: 'devkey',
+        livekitApiSecret: 'devsecret_123456789012345678901234567890',
+      });
+      await session.start({
+        agent: new voice.Agent({ instructions: 'test' }),
+        room,
+        inputOptions: { audioEnabled: false, textEnabled: false },
+        outputOptions: { audioEnabled: false },
+      });
+
+      const audioOutput = avatar.audioOutput!;
+      const finishedEvents: voice.PlaybackFinishedEvent[] = [];
+      audioOutput.on(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, (ev) => finishedEvents.push(ev));
+
+      // Capture frame 1 without calling flush() yet
+      await audioOutput.captureFrame(new AudioFrame(new Int16Array(480).fill(10), 24_000, 1, 480));
+      expect(audioOutput.capturedPlayoutSegments).toBe(1);
+      expect(audioOutput.pendingPlayoutSegments).toBe(1);
+
+      // Simulate permanent drain / participant disconnect completing the unflushed clip before forwarding calls flush()
+      const activeClip = (audioOutput as unknown as { activeClip: unknown }).activeClip;
+      expect(activeClip).not.toBeNull();
+      (
+        audioOutput as unknown as {
+          completeClip: (clip: unknown, pos: number, interrupted: boolean) => void;
+        }
+      ).completeClip(activeClip, 0.02, true);
+
+      // Late flush() arrives after clip was already cleared
+      audioOutput.flush();
+
+      expect(finishedEvents).toHaveLength(1);
+      expect(audioOutput.pendingPlayoutSegments).toBe(0);
+
+      // Next utterance MUST register a fresh segment (capturedPlayoutSegments === 2) and emit playback_finished
+      await audioOutput.captureFrame(new AudioFrame(new Int16Array(480).fill(20), 24_000, 1, 480));
+      audioOutput.flush();
+      await audioOutput.waitForPlayout();
+
+      expect(audioOutput.capturedPlayoutSegments).toBe(2);
+      expect(finishedEvents).toHaveLength(2);
+      expect(finishedEvents[1]!.interrupted).toBe(false);
+      expect(audioOutput.pendingPlayoutSegments).toBe(0);
+    } finally {
+      await avatar.aclose();
+      await session.close();
+    }
+  });
 });

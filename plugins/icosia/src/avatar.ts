@@ -118,7 +118,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private readonly fallbackAdapter = new FallbackAudioAdapter();
   private activeClip: ActiveClip | null = null;
   private closed = false;
-  private closedSegmentActive = false;
   private fallbackCapturing = false;
   private fallbackFlushTask: Promise<void> | null = null;
   private fallbackFlushGeneration = 0;
@@ -414,7 +413,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       const priorS = this.fallbackContinuationPriorDurationS;
       this.fallbackContinuationPriorDurationS = 0;
       this.suppressNextFallbackStarted = false;
-      this.onPlaybackFinished(
+      this.finishSegment(
         priorS > 0 ? { ...ev, playbackPosition: ev.playbackPosition + priorS } : ev,
       );
       this.maybeReturnToAvatar();
@@ -765,7 +764,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     const fallback = this.fallbackOutput;
     if (fallback === null) {
       await super.captureFrame(frame);
-      this.closedSegmentActive = true;
       return;
     }
     this.fallbackCapturing = true;
@@ -791,7 +789,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       return;
     }
     await super.captureFrame(frame);
-    this.closedSegmentActive = true;
   }
 
   override flush(): void {
@@ -889,9 +886,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       return;
     }
 
-    if (this.closedSegmentActive || (this.closed && this.pendingPlayoutSegments > 0)) {
+    if (this.activeClip === null && this.pendingPlayoutSegments > 0) {
       super.flush();
-      this.closedSegmentActive = false;
       queueMicrotask(() => this.finishClosedSegments());
       return;
     }
@@ -964,19 +960,13 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       return;
     }
 
-    if (this.closedSegmentActive || (this.activeClip === null && this.pendingPlayoutSegments > 0)) {
+    if (this.activeClip === null && this.pendingPlayoutSegments > 0) {
       super.flush();
-      this.closedSegmentActive = false;
       this.finishClosedSegments();
       return;
     }
 
     const clip = this.activeClip;
-    if (clip !== null && !clip.flushed) {
-      super.flush();
-      clip.flushed = true;
-    }
-
     this.resampler.reset();
 
     if (clip !== null && !clip.finished) {
@@ -1031,18 +1021,12 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         }
         this.reconcileFallbackSegments(fallback);
       } else if (this.fallbackOutput === null && this.pendingPlayoutSegments > 0) {
-        super.flush();
-        this.closedSegmentActive = false;
         this.finishClosedSegments();
       }
     }
 
     const clip = this.activeClip;
     if (clip !== null && !clip.finished) {
-      if (!clip.flushed) {
-        super.flush();
-        clip.flushed = true;
-      }
       const played = this.estimatedPlayedS(clip);
       clip.clip.cancel('Audio output closed');
       this.completeClip(clip, played, true);
@@ -1537,11 +1521,23 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     return this.estimatedPriorPlayedS(clip, nowMs) + this.estimatedClipPlayedS(clip, nowMs);
   }
 
+  private finishSegment(options: voice.PlaybackFinishedEvent): void {
+    this.onPlaybackFinished(options);
+    if (this.pendingPlayoutSegments === 0) {
+      this.abandonOpenSegment();
+      if (this.fallbackCapturing) {
+        this.fallbackCapturing = false;
+        this.fallbackAdapter.reset();
+      }
+    }
+  }
+
   private completeClip(clip: ActiveClip, playbackPosition: number, interrupted: boolean): void {
     if (clip.finished) {
       return;
     }
     this.clearEstimatedStartTimer(clip);
+    clip.flushed = true;
     clip.finished = true;
     if (this.activeClip === clip) {
       this.activeClip = null;
@@ -1551,7 +1547,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       const startedAtMs = Math.min(Date.now(), this.estimatedSegmentStartAtMs(clip));
       this.onPlaybackStarted(startedAtMs);
     }
-    this.onPlaybackFinished({ playbackPosition, interrupted });
+    this.finishSegment({ playbackPosition, interrupted });
     if (this.permanentDrainActive) {
       this.notifyPermanentDrainDone(interrupted ? 'interrupted' : 'drained');
       return;
@@ -1563,7 +1559,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
 
   private finishClosedSegments(): void {
     while (this.pendingPlayoutSegments > 0) {
-      this.onPlaybackFinished({ playbackPosition: 0, interrupted: true });
+      this.finishSegment({ playbackPosition: 0, interrupted: true });
     }
   }
 
@@ -1572,7 +1568,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       const priorS = this.fallbackContinuationPriorDurationS;
       this.fallbackContinuationPriorDurationS = 0;
       this.suppressNextFallbackStarted = false;
-      this.onPlaybackFinished({ playbackPosition: priorS, interrupted: true });
+      this.finishSegment({ playbackPosition: priorS, interrupted: true });
     }
     this.maybeReturnToAvatar();
     this.maybeRunDirectHandoff();
