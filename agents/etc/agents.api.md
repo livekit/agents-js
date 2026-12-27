@@ -7253,6 +7253,8 @@ export class RoomIO {
     get audioOutput(): AudioOutput | undefined;
     // (undocumented)
     close(): Promise<void>;
+    // @internal
+    _ensureParticipantAudioOutput(): AudioOutput | undefined;
     // (undocumented)
     get isParticipantAvailable(): boolean;
     // (undocumented)
