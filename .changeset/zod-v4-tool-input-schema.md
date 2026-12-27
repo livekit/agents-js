@@ -2,4 +2,4 @@
 '@livekit/agents': patch
 ---
 
-Describe Zod v4 tool parameters by their input type, so tools that use `.transform()` no longer fail the LLM request.
+Support `.transform()` in Zod v4 tool parameters instead of failing the LLM request.

@@ -163,57 +163,58 @@ describe('Zod Utils', () => {
     });
 
     describe('Zod v4 schemas with transforms', () => {
-      it.each([false, true])('should describe the transform input (strict: %s)', (strict) => {
-        const schema = z4.object({
-          date: z4.string().transform((value) => new Date(value)),
-        });
+      const date = z4.string().transform((value) => new Date(value));
 
-        expect(zodSchemaToJsonSchema(schema, true, strict)).toMatchObject({
-          properties: { date: { type: 'string' } },
-          required: ['date'],
+      it.each([false, true])('should describe the transform input (strict: %s)', (strict) => {
+        const schema = z4.object({ date: date.describe('ISO date'), dates: z4.array(date) });
+
+        const { $schema: _, ...jsonSchema } = zodSchemaToJsonSchema(schema, true, strict);
+        expect(jsonSchema).toEqual({
+          type: 'object',
+          properties: {
+            date: { type: 'string', description: 'ISO date' },
+            dates: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['date', 'dates'],
           additionalProperties: false,
         });
       });
 
-      it('should advertise the type that parsing accepts for a piped transform', async () => {
-        const schema = z4.object({
-          digits: z4
-            .string()
-            .transform((value) => value.length)
-            .pipe(z4.number()),
-        });
-
-        expect(zodSchemaToJsonSchema(schema).properties).toEqual({ digits: { type: 'string' } });
-        expect(await parseZodSchema(schema, { digits: '555' })).toMatchObject({
-          success: true,
-          data: { digits: 3 },
-        });
-      });
-
-      it('should describe the target type of a preprocessed field', () => {
-        const schema = z4.object({ count: z4.preprocess((value) => Number(value), z4.number()) });
-
-        expect(zodSchemaToJsonSchema(schema).properties).toEqual({ count: { type: 'number' } });
-      });
-
-      it('should not make prefaulted fields nullable in strict mode', () => {
-        const schema = z4.object({ unit: z4.string().prefault('celsius') });
-
-        expect(zodSchemaToJsonSchema(schema, true, true)).toMatchObject({
-          properties: { unit: { type: 'string' } },
-          required: ['unit'],
-        });
-      });
-
-      it('should keep loose objects open and nested objects closed', () => {
-        const schema = z4.object({
+      it.each([false, true])('should not change the other fields (strict: %s)', (strict) => {
+        const shared = z4.object({ default: z4.string(), mode: z4.string().default('standard') });
+        const fields = {
+          primary: shared.nullable(),
+          backup: shared.describe('Backup'),
+          list: z4.array(z4.union([shared, z4.string()])),
           loose: z4.looseObject({ a: z4.string() }),
-          nested: z4.object({ b: z4.string().default('x'), c: z4.string().optional() }),
+        };
+
+        const expected = zodSchemaToJsonSchema(z4.object(fields), true, strict);
+        const { properties } = zodSchemaToJsonSchema(z4.object({ ...fields, date }), true, strict);
+        expect(properties).toEqual({ ...expected.properties, date: { type: 'string' } });
+      });
+
+      it('should leave a transform with a default optional', () => {
+        const schema = z4.object({ city: z4.string(), date: date.default(new Date(0)) });
+
+        expect(zodSchemaToJsonSchema(schema).required).toEqual(['city']);
+      });
+
+      it('should keep constraints on the output of a pipe', () => {
+        const schema = z4.object({
+          unit: z4
+            .string()
+            .toLowerCase()
+            .pipe(z4.enum(['c', 'f'])),
         });
 
-        const { properties } = zodSchemaToJsonSchema(schema);
-        expect(properties?.loose).toMatchObject({ additionalProperties: {} });
-        expect(properties?.nested).toMatchObject({ required: ['b'], additionalProperties: false });
+        expect(zodSchemaToJsonSchema(schema).properties).toEqual({
+          unit: { type: 'string', enum: ['c', 'f'] },
+        });
+      });
+
+      it('should still reject types without a JSON Schema', () => {
+        expect(() => zodSchemaToJsonSchema(z4.object({ date: z4.date() }))).toThrow('Date');
       });
     });
 

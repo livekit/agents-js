@@ -92,6 +92,37 @@ export function isZodObjectSchema(schema: ZodSchema): boolean {
 }
 
 /**
+ * Input mode leaves objects open and defaulted fields optional. Close objects and require defaulted
+ * fields, as output mode does and strict tool schemas expect.
+ */
+function closeObjects(node: unknown): void {
+  if (Array.isArray(node)) {
+    node.forEach(closeObjects);
+    return;
+  }
+  if (!isPlainObject(node)) return;
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'default' || key === 'const' || key === 'enum' || key === 'examples') continue;
+    if (['properties', '$defs', 'definitions'].includes(key) && isPlainObject(value)) {
+      Object.values(value).forEach(closeObjects);
+    } else {
+      closeObjects(value);
+    }
+  }
+
+  const { properties } = node;
+  if (node.type !== 'object' || !isPlainObject(properties)) return;
+  node.additionalProperties ??= false;
+  const required = Array.isArray(node.required) ? node.required : [];
+  const fields = Object.keys(properties).filter((key) => {
+    const field = properties[key];
+    return required.includes(key) || (isPlainObject(field) && 'default' in field);
+  });
+  if (fields.length > 0) node.required = fields;
+}
+
+/**
  * Converts a Zod schema to JSON Schema format.
  * Handles both Zod v3 and v4 schemas automatically.
  *
@@ -113,28 +144,18 @@ export function zodSchemaToJsonSchema(
     // Zod v4 has native toJSONSchema support
     // Configuration adapted from Vercel AI SDK to support OpenAPI conversion for Google
     // Source: https://github.com/vercel/ai/blob/main/packages/provider-utils/src/schema.ts#L255-L258
-    result = z4.toJSONSchema(schema, {
+    const options = {
       target: 'draft-7',
-      // The LLM produces the arguments before parsing, so transforms must be described by their
-      // input type. Their output type may not be representable in JSON Schema at all.
-      io: 'input',
-      override: ({ zodSchema, jsonSchema }) => {
-        const { def } = zodSchema._zod;
-        // Input mode adds a `default` for prefaults, which strict mode would turn into a nullable
-        // field that parsing then rejects.
-        if (def.type === 'prefault') delete jsonSchema.default;
-        if (def.type !== 'object') return;
-
-        // Input mode leaves objects open and defaulted fields optional. Keep objects closed and
-        // defaulted fields required, as strict tool schemas expect.
-        if (!def.catchall) jsonSchema.additionalProperties = false;
-        const required = Object.keys(def.shape).filter(
-          (key) => def.shape[key]!._zod.optout === undefined,
-        );
-        if (required.length > 0) jsonSchema.required = required;
-      },
       reused: 'inline', // Don't use references by default (to support openapi conversion for google)
-    }) as JSONSchema7;
+    } as const;
+    try {
+      result = z4.toJSONSchema(schema, { ...options, io: 'output' }) as JSONSchema7;
+    } catch {
+      // The output of `.transform()` has no JSON Schema. Describe its input instead, which is what
+      // the LLM has to produce.
+      result = z4.toJSONSchema(schema, { ...options, io: 'input' }) as JSONSchema7;
+      closeObjects(result);
+    }
   } else {
     // Zod v3 requires the zod-to-json-schema library
     // Configuration adapted from Vercel AI SDK
