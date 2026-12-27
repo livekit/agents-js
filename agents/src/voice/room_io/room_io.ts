@@ -167,6 +167,9 @@ export class RoomIO {
   private userTranscriptWriter: WritableStreamDefaultWriter<UserInputTranscribedEvent>;
   private forwardUserTranscriptTask?: Task<void>;
   private initTask?: Task<void>;
+  private fallbackAudioOutputStartTask?: Task<void>;
+  private participantAudioOutputStarted = false;
+  private closing = false;
   private deleteRoomTask?: Task<void>;
   private jobContext?: JobContext;
   // parent for the startup spans (wait_for_participant, wait_for_audio_track,
@@ -250,8 +253,32 @@ export class RoomIO {
       participant: this.room.localParticipant?.identity ?? null,
     });
 
-    await this.participantAudioOutput?.start(signal, this.startTraceContext);
+    if (this.participantAudioOutput && !this.participantAudioOutputStarted) {
+      this.participantAudioOutputStarted = true;
+      await this.participantAudioOutput.start(signal, this.startTraceContext);
+    }
     this.startTraceContext = undefined;
+  }
+
+  private async startFallbackAudioOutput(
+    output: ParticipantAudioOutput,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      if (!this.room.isConnected) {
+        await Promise.race([this.roomConnectedFuture.await, waitForAbort(signal)]);
+      }
+      if (signal.aborted || this.closing || this.agentSession._closing) {
+        await output.close().catch(() => undefined);
+        return;
+      }
+      await output.start(signal);
+    } catch (error) {
+      if (!signal.aborted && !this.closing) {
+        this.logger.error({ error }, 'failed to publish fallback participant audio output');
+      }
+      await output.close().catch(() => undefined);
+    }
   }
 
   private onConnectionStateChanged = (state: ConnectionState) => {
@@ -512,6 +539,35 @@ export class RoomIO {
     return this.participantAvailableFuture.await;
   }
 
+  /**
+   * Ensures a RoomIO-owned participant audio output exists and starts publishing using
+   * this RoomIO's output options. Returns `undefined` when audio output is disabled or
+   * when RoomIO / AgentSession is closing.
+   * @internal
+   */
+  _ensureParticipantAudioOutput(): AudioOutput | undefined {
+    if (this.closing || this.agentSession._closing || !this.outputOptions.audioEnabled) {
+      return undefined;
+    }
+
+    if (this.participantAudioOutput) {
+      return this.participantAudioOutput;
+    }
+
+    const output = new ParticipantAudioOutput(this.room, {
+      sampleRate: this.outputOptions.audioSampleRate,
+      numChannels: this.outputOptions.audioNumChannels,
+      trackPublishOptions: this.outputOptions.audioPublishOptions,
+      queueSizeMs: this.outputOptions.queueSizeMs,
+    });
+    this.participantAudioOutput = output;
+    this.participantAudioOutputStarted = true;
+    this.fallbackAudioOutputStartTask = Task.from((controller) =>
+      this.startFallbackAudioOutput(output, controller.signal),
+    );
+    return output;
+  }
+
   get linkedParticipant(): RemoteParticipant | undefined {
     if (!this.isParticipantAvailable) {
       return undefined;
@@ -675,6 +731,7 @@ export class RoomIO {
   }
 
   async close() {
+    this.closing = true;
     this.room.off(RoomEvent.ParticipantConnected, this.onParticipantConnected);
     this.room.off(RoomEvent.ConnectionStateChanged, this.onConnectionStateChanged);
     this.room.off(RoomEvent.ParticipantDisconnected, this.onParticipantDisconnected);
@@ -692,6 +749,7 @@ export class RoomIO {
     }
 
     await this.initTask?.cancelAndWait();
+    await this.fallbackAudioOutputStartTask?.cancelAndWait();
 
     // Close stream FIRST so reader.read() in forwardUserTranscript can exit.
     // Writer may already be closed or errored if a concurrent write failed

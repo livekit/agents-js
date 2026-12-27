@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame, TrackPublishOptions, TrackSource } from '@livekit/rtc-node';
 import { ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -596,6 +596,223 @@ describe('RoomIO participant switch tracing', () => {
       sessionSpan.end();
       setTracerProvider(originalProvider);
       await provider.shutdown();
+    }
+  });
+});
+
+describe('RoomIO fallback participant audio output', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function createPublishableRoom(options?: {
+    publishTrack?: ReturnType<typeof vi.fn>;
+    unpublishTrack?: ReturnType<typeof vi.fn>;
+    connected?: boolean;
+  }) {
+    const publishTrack =
+      options?.publishTrack ??
+      vi.fn(async () => ({
+        sid: 'TR_fallback_1',
+        waitForSubscription: vi.fn(async () => {}),
+      }));
+    const unpublishTrack = options?.unpublishTrack ?? vi.fn(async () => {});
+    const base = createFakeRoom();
+    return {
+      ...base,
+      isConnected: options?.connected ?? true,
+      localParticipant: {
+        identity: 'agent',
+        publishTrack,
+        unpublishTrack,
+        setAttributes: vi.fn(async () => {}),
+      },
+      publishTrack,
+      unpublishTrack,
+    };
+  }
+
+  it('creates and starts ParticipantAudioOutput with RoomIO options, deduplicates calls, and closes it on RoomIO.close()', async () => {
+    const room = createPublishableRoom();
+    const session = { ...createFakeSession(), _closing: false };
+    const externalOutput = new ExternalAudioOutput();
+    session.output.audio = externalOutput;
+
+    const customPublishOptions = new TrackPublishOptions({
+      source: TrackSource.SOURCE_MICROPHONE,
+    });
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: {
+        audioEnabled: true,
+        transcriptionEnabled: false,
+        audioSampleRate: 48000,
+        audioNumChannels: 2,
+        audioPublishOptions: customPublishOptions,
+        queueSizeMs: 350,
+      },
+    });
+
+    roomIO.start();
+    expect(Reflect.get(roomIO, 'participantAudioOutput')).toBeUndefined();
+
+    const ensure = (
+      roomIO as unknown as { _ensureParticipantAudioOutput?: () => AudioOutput | undefined }
+    )._ensureParticipantAudioOutput;
+    expect(typeof ensure).toBe('function');
+
+    const fallback1 = ensure!.call(roomIO);
+    const fallback2 = ensure!.call(roomIO);
+    expect(fallback1).toBeDefined();
+    expect(fallback2).toBe(fallback1);
+
+    expect(Reflect.get(fallback1!, 'options')).toMatchObject({
+      sampleRate: 48000,
+      numChannels: 2,
+      trackPublishOptions: customPublishOptions,
+      queueSizeMs: 350,
+    });
+    expect(Reflect.get(fallback1!, 'audioSource').queueSize).toBe(350);
+
+    await vi.waitFor(() => {
+      expect(room.publishTrack).toHaveBeenCalledTimes(1);
+    });
+    expect(room.publishTrack.mock.calls[0]![1]).toBe(customPublishOptions);
+
+    await roomIO.close();
+    expect(room.unpublishTrack).toHaveBeenCalledWith('TR_fallback_1');
+  });
+
+  it('returns undefined when audioEnabled is false, RoomIO is closing, or AgentSession is closing', async () => {
+    // 1. audioEnabled: false
+    const room1 = createPublishableRoom();
+    const session1 = { ...createFakeSession(), _closing: false };
+    session1.output.audio = new ExternalAudioOutput();
+    const roomIO1 = new RoomIO({
+      agentSession: session1 as unknown as RoomIOArgs['agentSession'],
+      room: room1 as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: false, transcriptionEnabled: false },
+    });
+    roomIO1.start();
+    const ensure1 = (
+      roomIO1 as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+    )._ensureParticipantAudioOutput;
+    expect(ensure1.call(roomIO1)).toBeUndefined();
+    expect(room1.publishTrack).not.toHaveBeenCalled();
+    await roomIO1.close();
+
+    // 2. AgentSession is closing
+    const room2 = createPublishableRoom();
+    const session2 = { ...createFakeSession(), _closing: true };
+    session2.output.audio = new ExternalAudioOutput();
+    const roomIO2 = new RoomIO({
+      agentSession: session2 as unknown as RoomIOArgs['agentSession'],
+      room: room2 as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: true, transcriptionEnabled: false },
+    });
+    roomIO2.start();
+    const ensure2 = (
+      roomIO2 as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+    )._ensureParticipantAudioOutput;
+    expect(ensure2.call(roomIO2)).toBeUndefined();
+    expect(room2.publishTrack).not.toHaveBeenCalled();
+    await roomIO2.close();
+
+    // 3. RoomIO is closing / closed
+    const room3 = createPublishableRoom();
+    const session3 = { ...createFakeSession(), _closing: false };
+    session3.output.audio = new ExternalAudioOutput();
+    const roomIO3 = new RoomIO({
+      agentSession: session3 as unknown as RoomIOArgs['agentSession'],
+      room: room3 as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: true, transcriptionEnabled: false },
+    });
+    roomIO3.start();
+    await roomIO3.close();
+    const ensure3 = (
+      roomIO3 as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+    )._ensureParticipantAudioOutput;
+    expect(ensure3.call(roomIO3)).toBeUndefined();
+    expect(room3.publishTrack).not.toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight fallback track publication when RoomIO.close() runs', async () => {
+    let publishStarted!: () => void;
+    const publishStartedPromise = new Promise<void>((r) => {
+      publishStarted = r;
+    });
+    const publishTrack = vi.fn(async () => {
+      publishStarted();
+      return {
+        sid: 'TR_inflight_1',
+        waitForSubscription: () => new Promise<void>(() => {}),
+      };
+    });
+    const room = createPublishableRoom({ publishTrack });
+    const session = { ...createFakeSession(), _closing: false };
+    session.output.audio = new ExternalAudioOutput();
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: true, transcriptionEnabled: false },
+    });
+    roomIO.start();
+
+    const fallback = (
+      roomIO as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+    )._ensureParticipantAudioOutput();
+    expect(fallback).toBeDefined();
+    await publishStartedPromise;
+
+    await roomIO.close();
+    expect(room.unpublishTrack).toHaveBeenCalledWith('TR_inflight_1');
+  });
+
+  it('logs fallback publish failure without unhandled rejection and unblocks captures', async () => {
+    const publishErr = new Error('publish failed');
+    const publishTrack = vi.fn(async () => {
+      throw publishErr;
+    });
+    const room = createPublishableRoom({ publishTrack });
+    const session = { ...createFakeSession(), _closing: false };
+    session.output.audio = new ExternalAudioOutput();
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: true, transcriptionEnabled: false },
+    });
+    const errorSpy = vi.spyOn(log(), 'error');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      roomIO.start();
+      const fallback = (
+        roomIO as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+      )._ensureParticipantAudioOutput();
+      expect(fallback).toBeDefined();
+
+      // captureFrame must not hang when publishTrack rejects
+      const frame = new AudioFrame(new Int16Array(480), 24000, 1, 480);
+      await fallback!.captureFrame(frame);
+      fallback!.flush();
+
+      await vi.waitFor(() => {
+        expect(errorSpy).toHaveBeenCalled();
+      });
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await roomIO.close();
     }
   });
 });
