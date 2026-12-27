@@ -110,6 +110,16 @@ export abstract class LLM extends (EventEmitter as new () => TypedEmitter<LLMCal
   }
 
   /**
+   * Whether the provider stores the conversation and replays it on every request. Every `chat()`
+   * call then becomes part of that history, so internal requests must not use this LLM.
+   *
+   * @internal
+   */
+  get _storesHistory(): boolean {
+    return false;
+  }
+
+  /**
    * Get the model name/identifier for this LLM instance.
    *
    * @returns The model name if available, "unknown" otherwise.

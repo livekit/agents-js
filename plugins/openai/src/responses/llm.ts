@@ -48,7 +48,11 @@ export interface LLMOptions {
    *
    * OpenAI stores a response as soon as it completes, even if the agent then discards it. Disable
    * `turnHandling.preemptiveGeneration` on the session so speculative replies are not stored. A
-   * reply the user interrupts stays in the conversation in full.
+   * reply the user interrupts stays in the conversation in full. Chat history summarization
+   * (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
+   *
+   * Every request this instance makes is stored, so do not share it with other sessions or with
+   * features that send their own prompts, such as answering machine detection.
    */
   conversation?: string;
 
@@ -107,6 +111,11 @@ class ResponsesHttpLLM extends llm.LLM {
 
   override get model(): string {
     return this.#opts.model;
+  }
+
+  /** @internal */
+  override get _storesHistory(): boolean {
+    return this.#conversation !== undefined;
   }
 
   override chat({
@@ -491,6 +500,11 @@ export class LLM extends llm.LLM {
 
   override get model(): string {
     return this.#llm.model;
+  }
+
+  /** @internal */
+  override get _storesHistory(): boolean {
+    return this.#llm._storesHistory;
   }
 
   override prewarm(): void {

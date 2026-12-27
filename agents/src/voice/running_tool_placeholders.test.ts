@@ -2,7 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { ChatContext, ChatMessage, FunctionCall } from '../llm/chat_context.js';
+import {
+  ChatContext,
+  ChatMessage,
+  FunctionCall,
+  FunctionCallOutput,
+  isRunningToolPlaceholder,
+} from '../llm/chat_context.js';
 import { _injectRunningToolCalls, _stripRunningToolCalls } from './generation.js';
 
 describe('running tool placeholders', () => {
@@ -31,6 +37,16 @@ describe('running tool placeholders', () => {
       `${running.id}_running`,
       `lk_running_placeholder/${running.callId}`,
     ]);
+  });
+
+  it('tells a placeholder output apart from the real one', () => {
+    const chatCtx = ChatContext.empty();
+    const running = FunctionCall.create({ callId: 'call_1', name: 'book_flight', args: '{}' });
+    _injectRunningToolCalls(chatCtx, [running]);
+    const real = FunctionCallOutput.create({ callId: 'call_1', output: 'booked', isError: false });
+
+    expect(chatCtx.items.map(isRunningToolPlaceholder)).toEqual([false, true]);
+    expect(isRunningToolPlaceholder(real)).toBe(false);
   });
 
   it('adds only the missing output when the running call is already in context', () => {

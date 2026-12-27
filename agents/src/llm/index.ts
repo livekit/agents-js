@@ -69,6 +69,7 @@ export {
   concatInstructions,
   createAudioContent,
   createImageContent,
+  isRunningToolPlaceholder,
   FunctionCall,
   FunctionCallOutput,
   type AudioContent,

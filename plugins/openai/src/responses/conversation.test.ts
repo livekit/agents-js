@@ -156,6 +156,28 @@ describe('ConversationState', () => {
     expect(await state.beginTurn(ctx).toInput()).toEqual([{ role: 'user', content: 'thanks' }]);
   });
 
+  it('does not send a running placeholder for a call that already has an output', async () => {
+    const state = new ConversationState('conv_1');
+    const ctx = baseCtx();
+    await completeTurn(state, ctx, { callIds: ['call_1'] });
+    ctx.addMessage({ role: 'user', content: 'hello?' });
+    await completeTurn(state, ctx);
+
+    ctx.insert(
+      llm.FunctionCallOutput.create({
+        id: 'lk_running_placeholder/call_1',
+        callId: 'call_1',
+        output: 'The tool call is still in progress.',
+        isError: false,
+      }),
+    );
+    ctx.addMessage({ role: 'user', content: 'still there?' });
+
+    expect(await state.beginTurn(ctx).toInput()).toEqual([
+      { role: 'user', content: 'still there?' },
+    ]);
+  });
+
   it('sends a reply prompt when a turn has only instructions', async () => {
     const state = new ConversationState('conv_1');
     const ctx = ChatContext.empty();

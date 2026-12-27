@@ -91,7 +91,7 @@ export class ConversationState {
 
       if (item.type === 'function_call' && this.#serverCallIds.has(item.callId)) continue;
       if (item.type === 'function_call_output' && this.#resolvedCallIds.has(item.callId)) {
-        if (this.#placeholderCallIds.has(item.callId)) {
+        if (this.#placeholderCallIds.has(item.callId) && !llm.isRunningToolPlaceholder(item)) {
           items.push(...lateToolResult(item, localCalls.get(item.callId)));
         }
         continue;
@@ -287,16 +287,17 @@ export class ConversationTurn {
     const sentCallIds = this.#items
       .filter((item): item is llm.FunctionCall => item.type === 'function_call')
       .map((item) => item.callId);
-    const resolvedCallIds = this.#items
-      .filter((item): item is llm.FunctionCallOutput => item.type === 'function_call_output')
-      .map((item) => item.callId);
+    const outputs = this.#items.filter(
+      (item): item is llm.FunctionCallOutput => item.type === 'function_call_output',
+    );
+    const runningCallIds = outputs.filter(llm.isRunningToolPlaceholder).map((item) => item.callId);
 
     this.#state._commit({
       seenItemIds: this.#seenItemIds,
       matchedTextIndices: this.#matchedTextIndices,
       callIds: [...sentCallIds, ...this.#outputCallIds],
-      resolvedCallIds,
-      placeholderCallIds: this.#placeholderCallIds,
+      resolvedCallIds: outputs.map((item) => item.callId),
+      placeholderCallIds: [...this.#placeholderCallIds, ...runningCallIds],
       outputText: this.#outputText,
     });
   }

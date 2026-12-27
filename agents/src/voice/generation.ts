@@ -13,7 +13,9 @@ import {
   ChatMessage,
   FunctionCall,
   FunctionCallOutput,
+  RUNNING_TOOL_OUTPUT_ID_PREFIX,
   isInstructions,
+  isRunningToolPlaceholder,
 } from '../llm/chat_context.js';
 import type { ChatChunk } from '../llm/llm.js';
 import { hasResponse } from '../llm/llm.js';
@@ -82,7 +84,6 @@ export const DEFAULT_TTS_READ_IDLE_TIMEOUT_MS = 10_000;
 export const DEFAULT_FORWARD_AUDIO_IDLE_TIMEOUT_MS = 10_000;
 export const RUNNING_TOOL_PLACEHOLDER = 'The tool call is still in progress.';
 export const RUNNING_TOOL_PLACEHOLDER_KEY = '__lk_running_placeholder__';
-const RUNNING_TOOL_PLACEHOLDER_OUTPUT_ID_PREFIX = 'lk_running_placeholder/';
 
 export function _injectRunningToolCalls(
   chatCtx: ChatContext,
@@ -116,7 +117,7 @@ export function _injectRunningToolCalls(
     existingOutputIds.add(runningCall.callId);
     chatCtx.insert(
       FunctionCallOutput.create({
-        id: `${RUNNING_TOOL_PLACEHOLDER_OUTPUT_ID_PREFIX}${runningCall.callId}`,
+        id: `${RUNNING_TOOL_OUTPUT_ID_PREFIX}${runningCall.callId}`,
         callId: runningCall.callId,
         name: runningCall.name,
         output: RUNNING_TOOL_PLACEHOLDER,
@@ -140,8 +141,7 @@ export function _stripRunningToolCalls(chatCtx: ChatContext): void {
     (item) =>
       !(
         (item.type === 'function_call' && injectedCallIds.has(item.callId)) ||
-        (item.type === 'function_call_output' &&
-          item.id.startsWith(RUNNING_TOOL_PLACEHOLDER_OUTPUT_ID_PREFIX))
+        isRunningToolPlaceholder(item)
       ),
   );
 }
