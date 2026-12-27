@@ -212,6 +212,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       (this.fallbackOutput !== null &&
         (this.fallbackCapturing ||
           this.fallbackFlushTask !== null ||
+          this.fallbackWaiter !== null ||
           this.pendingPlayoutSegments > 0 ||
           this.fallbackOutput.pendingPlayoutSegments > 0)) ||
       this.waitingForFlushCount > 0
@@ -476,7 +477,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override async captureFrame(frame: AudioFrame): Promise<void> {
-    if (this.fallbackFlushTask !== null) {
+    while (this.fallbackFlushTask !== null) {
       await this.fallbackFlushTask;
     }
 
@@ -770,12 +771,17 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.fallbackCapturing = true;
     await super.captureFrame(frame);
     const targetChannels = resolveFallbackNumChannels(fallback);
-    const adaptedFrames = this.fallbackAdapter.push(frame, fallback.sampleRate, targetChannels);
-    for (const adapted of adaptedFrames) {
-      if (this.fallbackOutput !== fallback) {
-        return;
+    try {
+      const adaptedFrames = this.fallbackAdapter.push(frame, fallback.sampleRate, targetChannels);
+      for (const adapted of adaptedFrames) {
+        if (this.fallbackOutput !== fallback) {
+          return;
+        }
+        await fallback.captureFrame(adapted);
       }
-      await fallback.captureFrame(adapted);
+    } catch (err) {
+      this.fallbackAdapter.reset();
+      throw err;
     }
   }
 
@@ -794,12 +800,22 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       const fallback = this.fallbackOutput;
       if (this.fallbackCapturing) {
         this.fallbackCapturing = false;
-        const tailFrames = this.fallbackAdapter.flush();
+        let tailFrames: AudioFrame[] = [];
+        try {
+          tailFrames = this.fallbackAdapter.flush();
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          log().debug(
+            { error: redactSensitiveText(message) },
+            'ICOSIA fallback resampler flush error',
+          );
+        }
         if (tailFrames.length === 0) {
           fallback.flush();
         } else {
           const flushGen = ++this.fallbackFlushGeneration;
           const task = this.spawn(async () => {
+            let fallbackFlushed = false;
             try {
               for (const tailFrame of tailFrames) {
                 if (this.fallbackFlushGeneration !== flushGen || this.fallbackOutput !== fallback) {
@@ -810,6 +826,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
               if (this.fallbackFlushGeneration !== flushGen || this.fallbackOutput !== fallback) {
                 return;
               }
+              fallbackFlushed = true;
               fallback.flush();
             } catch (err) {
               const message = err instanceof Error ? err.message : String(err);
@@ -817,6 +834,28 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
                 { error: redactSensitiveText(message) },
                 'ICOSIA fallback resampler tail flush error',
               );
+              if (
+                !fallbackFlushed &&
+                this.fallbackFlushGeneration === flushGen &&
+                this.fallbackOutput === fallback
+              ) {
+                try {
+                  fallbackFlushed = true;
+                  fallback.flush();
+                } catch (flushErr) {
+                  const flushMessage =
+                    flushErr instanceof Error ? flushErr.message : String(flushErr);
+                  log().debug(
+                    { error: redactSensitiveText(flushMessage) },
+                    'ICOSIA fallback flush error after tail capture failure',
+                  );
+                  try {
+                    fallback.clearBuffer();
+                  } catch {
+                    // Ignore fallback clearBuffer errors during tail error recovery.
+                  }
+                }
+              }
             } finally {
               if (this.fallbackFlushTask === task) {
                 this.fallbackFlushTask = null;
@@ -976,6 +1015,26 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     if (this.fallbackOutput === null || this.sessionClosing) {
       this.fallbackFlushGeneration++;
       this.fallbackAdapter.reset();
+      if (
+        this.sessionClosing &&
+        this.fallbackOutput !== null &&
+        (this.fallbackCapturing ||
+          this.fallbackFlushTask !== null ||
+          this.fallbackOutput.pendingPlayoutSegments > 0)
+      ) {
+        const fallback = this.fallbackOutput;
+        this.fallbackCapturing = false;
+        try {
+          fallback.clearBuffer();
+        } catch {
+          // Ignore fallback clearBuffer errors during session close.
+        }
+        this.reconcileFallbackSegments(fallback);
+      } else if (this.fallbackOutput === null && this.pendingPlayoutSegments > 0) {
+        super.flush();
+        this.closedSegmentActive = false;
+        this.finishClosedSegments();
+      }
     }
 
     const clip = this.activeClip;
@@ -1588,6 +1647,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       this.directHandoffCallback !== null &&
       !this.fallbackCapturing &&
       this.fallbackFlushTask === null &&
+      this.fallbackWaiter === null &&
       this.pendingPlayoutSegments === 0 &&
       (this.fallbackOutput === null || this.fallbackOutput.pendingPlayoutSegments === 0)
     ) {
@@ -3317,6 +3377,10 @@ class FallbackAudioAdapter {
     targetRate: number | undefined,
     targetChannels: number | undefined,
   ): AudioFrame[] {
+    if (frame.samplesPerChannel <= 0) {
+      return [];
+    }
+
     const wantRate =
       typeof targetRate === 'number' && Number.isFinite(targetRate) && targetRate > 0
         ? targetRate
@@ -3356,16 +3420,18 @@ class FallbackAudioAdapter {
       this.resampler = new AudioResampler(channelAdapted.sampleRate, wantRate, wantChannels);
     }
 
-    return this.resampler.push(channelAdapted);
+    return this.resampler.push(channelAdapted).filter((f) => f.samplesPerChannel > 0);
   }
 
   flush(): AudioFrame[] {
     if (this.resampler === null) {
       return [];
     }
-    const frames = this.resampler.flush();
-    this.reset();
-    return frames;
+    try {
+      return this.resampler.flush().filter((f) => f.samplesPerChannel > 0);
+    } finally {
+      this.reset();
+    }
   }
 
   reset(): void {
