@@ -176,6 +176,7 @@ interface FakeServerOptions {
   holdLateWordBoundaries?: boolean;
   errorAfterFlushDones?: [number, Json];
   beginDelay?: number;
+  autoPong?: boolean;
   flushIdModel?: FlushIdModel;
   sessionSeconds?: number;
   wordBoundariesAfterCancelled?: boolean;
@@ -212,6 +213,7 @@ class FakeServer {
   readonly #holdLateWordBoundaries: boolean;
   readonly #errorAfterFlushDones?: [number, Json];
   readonly #beginDelay: number;
+  readonly #autoPong: boolean;
   readonly #flushIdModel: FlushIdModel;
   readonly #sessionSeconds: number;
   readonly #silentTexts: Set<string>;
@@ -232,6 +234,7 @@ class FakeServer {
     this.#holdLateWordBoundaries = options.holdLateWordBoundaries ?? false;
     this.#errorAfterFlushDones = options.errorAfterFlushDones;
     this.#beginDelay = options.beginDelay ?? 0;
+    this.#autoPong = options.autoPong ?? true;
     this.#flushIdModel = options.flushIdModel ?? 'live';
     this.#sessionSeconds = options.sessionSeconds ?? 3600;
     this.#silentTexts = options.silentTexts ?? new Set();
@@ -239,7 +242,12 @@ class FakeServer {
   }
 
   async start(): Promise<this> {
-    this.#wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/v1/ws' });
+    this.#wss = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      path: '/v1/ws',
+      autoPong: this.#autoPong,
+    });
     this.#wss.on('connection', (ws, request) => void this.#handle(ws, request));
     await once(this.#wss, 'listening');
     const address = this.#wss.address() as AddressInfo;
@@ -1391,6 +1399,29 @@ describe('AssemblyAI TTS streaming', () => {
         await engine.close();
       }
     });
+  });
+
+  it('replaces a socket that stopped answering while idle', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await withServer({ autoPong: false }, async (server) => {
+        const engine = makeTts(server);
+        try {
+          await speak(engine, ['Hello.']);
+          const closed = once(server.sessions[0]!.ws, 'close');
+          vi.advanceTimersByTime(8000);
+          await closed;
+          const { audio } = await speak(engine, ['Still here.']);
+          expect(server.sessions).toHaveLength(2);
+          expect(audio.length).toBeGreaterThan(0);
+        } finally {
+          await engine.close();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each<FlushIdModel>(['live', 'documented'])(

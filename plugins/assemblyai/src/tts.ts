@@ -25,6 +25,7 @@ import {
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
 import { type RawData, WebSocket } from 'ws';
+import { startWebSocketHeartbeat } from './_utils.js';
 
 const DEFAULT_BASE_URL = 'wss://tts.us.assemblyai.com';
 const DEFAULT_MODEL = 'assemblyai-tts-1-1';
@@ -1064,6 +1065,7 @@ class AssemblyAIConnection {
 
   constructor(ws: WebSocket, begin: ServerFrame, optionsGeneration: number) {
     this.#ws = ws;
+    startWebSocketHeartbeat(ws);
     this.optionsGeneration = optionsGeneration;
     this.sessionId = typeof begin.id === 'string' ? begin.id : null;
     this.configuration = begin.configuration ?? {};
