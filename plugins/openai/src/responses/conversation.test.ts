@@ -178,6 +178,14 @@ describe('ConversationState', () => {
     ]);
   });
 
+  it('drops a tool output whose call is unknown', async () => {
+    const state = new ConversationState('conv_1');
+    const ctx = baseCtx();
+    ctx.insert(llm.FunctionCallOutput.create({ callId: 'call_gone', output: 'x', isError: false }));
+
+    expect(await state.beginTurn(ctx).toInput()).toEqual([{ role: 'user', content: 'hi' }]);
+  });
+
   it('sends a reply prompt when a turn has only instructions', async () => {
     const state = new ConversationState('conv_1');
     const ctx = ChatContext.empty();

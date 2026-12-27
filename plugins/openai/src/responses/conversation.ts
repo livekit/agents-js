@@ -79,10 +79,21 @@ export class ConversationState {
 
     for (const item of chatCtx.items) {
       if (item.type === 'function_call') localCalls.set(item.callId, item);
+    }
 
+    for (const item of chatCtx.items) {
       if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) {
         const text = item.rawTextContent;
         if (text) instructions.push(text);
+        continue;
+      }
+
+      // OpenAI rejects an output whose call is in neither the input nor the conversation.
+      if (
+        item.type === 'function_call_output' &&
+        !localCalls.has(item.callId) &&
+        !this.#serverCallIds.has(item.callId)
+      ) {
         continue;
       }
 
