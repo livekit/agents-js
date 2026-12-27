@@ -5,6 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import * as z4 from 'zod/v4';
 import { log } from '../log.js';
 import {
   AgentHandoffItem,
@@ -22,6 +23,7 @@ import {
   executeToolCall,
   formatChatHistory,
   parseFunctionArguments,
+  parseToolArguments,
   serializeImage,
   stripThinkingTokens,
   validateChatContextStructure,
@@ -445,6 +447,48 @@ describe('executeToolCall', () => {
     expect(result.isError).toBe(false);
     expect(JSON.parse(result.output)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
     expect(JSON.parse(toolCall.args)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
+  });
+
+  describe('parseToolArguments', () => {
+    it.each([
+      ['a default that fails validation', z4.object({ v: z4.email().default('') }), { v: '' }],
+      [
+        'a default on a pipe',
+        z4.object({ v: z4.string().pipe(z4.coerce.number()).default(5) }),
+        { v: 5 },
+      ],
+      ['a zod v3 default', z.object({ v: z.string().min(3).default('abc') }), { v: 'abc' }],
+    ])('should treat null as omitted for %s', async (_, parameters, data) => {
+      expect(await parseToolArguments(parameters, { v: null })).toMatchObject({
+        success: true,
+        data,
+      });
+    });
+
+    it('should accept recursive schemas', async () => {
+      const node = z4.object({
+        name: z4.string().default('none'),
+        get children() {
+          return z4.array(node);
+        },
+      });
+
+      expect(
+        await parseToolArguments(node, { name: 'a', children: [{ name: null, children: [] }] }),
+      ).toMatchObject({
+        success: true,
+        data: { name: 'a', children: [{ name: 'none', children: [] }] },
+      });
+    });
+
+    it('should validate schemas that have no JSON Schema', async () => {
+      const parameters = z4.object({ date: z4.coerce.date() });
+
+      expect(await parseToolArguments(parameters, { date: '2024-01-01' })).toMatchObject({
+        success: true,
+        data: { date: new Date('2024-01-01') },
+      });
+    });
   });
 
   it('should use defaults for null non-nullable arguments', async () => {

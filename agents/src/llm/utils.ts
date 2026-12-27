@@ -23,6 +23,8 @@ import {
   sortedToolNames,
 } from './tool_context.js';
 import {
+  type ZodParseResult,
+  type ZodSchema,
   isZodSchema,
   jsonSchemaAllowsNull,
   parseZodSchema,
@@ -369,6 +371,7 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 }
 
 function resolveJsonSchemaRef(root: Record<string, unknown>, ref: string): unknown {
+  if (ref === '#') return root;
   if (!ref.startsWith('#/')) {
     throw new Error(`Unexpected $ref format ${ref}; does not start with #/`);
   }
@@ -485,7 +488,8 @@ function injectSchemaDefaults(
 
   if (value === null) {
     if ('default' in schema && !jsonSchemaAllowsNull(schema, root)) {
-      return structuredClone(schema.default);
+      // Zod applies its own default to undefined, without validating or transforming it.
+      return undefined;
     }
     return null;
   }
@@ -553,6 +557,26 @@ function injectSchemaDefaults(
   return value;
 }
 
+/**
+ * Validate LLM-provided arguments against a tool's Zod schema. Strict tool schemas let the LLM send
+ * null for a field with a default, so null is treated as an omitted field there.
+ *
+ * @internal
+ */
+export async function parseToolArguments(
+  parameters: ZodSchema,
+  args: object,
+): Promise<ZodParseResult<object>> {
+  let argsWithDefaults: unknown = args;
+  try {
+    const schema = zodSchemaToJsonSchema(parameters, false) as Record<string, unknown>;
+    argsWithDefaults = injectSchemaDefaults(args, schema, schema);
+  } catch {
+    // Not every Zod schema has a JSON Schema. Zod can still validate the arguments as they are.
+  }
+  return parseZodSchema<object>(parameters, argsWithDefaults);
+}
+
 export async function executeToolCall(
   toolCall: FunctionCall,
   toolCtx: ToolContext,
@@ -590,9 +614,7 @@ export async function executeToolCall(
   // Ensure valid arguments schema
   try {
     if (isZodSchema(tool.parameters)) {
-      const schema = zodSchemaToJsonSchema(tool.parameters, false) as Record<string, unknown>;
-      const argsWithDefaults = injectSchemaDefaults(args, schema, schema);
-      const result = await parseZodSchema<object>(tool.parameters, argsWithDefaults);
+      const result = await parseToolArguments(tool.parameters, args);
       if (result.success) {
         params = result.data;
       } else {
