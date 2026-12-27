@@ -115,7 +115,24 @@ export function zodSchemaToJsonSchema(
     // Source: https://github.com/vercel/ai/blob/main/packages/provider-utils/src/schema.ts#L255-L258
     result = z4.toJSONSchema(schema, {
       target: 'draft-7',
-      io: 'output',
+      // The LLM produces the arguments before parsing, so transforms must be described by their
+      // input type. Their output type may not be representable in JSON Schema at all.
+      io: 'input',
+      override: ({ zodSchema, jsonSchema }) => {
+        const { def } = zodSchema._zod;
+        // Input mode adds a `default` for prefaults, which strict mode would turn into a nullable
+        // field that parsing then rejects.
+        if (def.type === 'prefault') delete jsonSchema.default;
+        if (def.type !== 'object') return;
+
+        // Input mode leaves objects open and defaulted fields optional. Keep objects closed and
+        // defaulted fields required, as strict tool schemas expect.
+        if (!def.catchall) jsonSchema.additionalProperties = false;
+        const required = Object.keys(def.shape).filter(
+          (key) => def.shape[key]!._zod.optout === undefined,
+        );
+        if (required.length > 0) jsonSchema.required = required;
+      },
       reused: 'inline', // Don't use references by default (to support openapi conversion for google)
     }) as JSONSchema7;
   } else {

@@ -162,6 +162,61 @@ describe('Zod Utils', () => {
       });
     });
 
+    describe('Zod v4 schemas with transforms', () => {
+      it.each([false, true])('should describe the transform input (strict: %s)', (strict) => {
+        const schema = z4.object({
+          date: z4.string().transform((value) => new Date(value)),
+        });
+
+        expect(zodSchemaToJsonSchema(schema, true, strict)).toMatchObject({
+          properties: { date: { type: 'string' } },
+          required: ['date'],
+          additionalProperties: false,
+        });
+      });
+
+      it('should advertise the type that parsing accepts for a piped transform', async () => {
+        const schema = z4.object({
+          digits: z4
+            .string()
+            .transform((value) => value.length)
+            .pipe(z4.number()),
+        });
+
+        expect(zodSchemaToJsonSchema(schema).properties).toEqual({ digits: { type: 'string' } });
+        expect(await parseZodSchema(schema, { digits: '555' })).toMatchObject({
+          success: true,
+          data: { digits: 3 },
+        });
+      });
+
+      it('should describe the target type of a preprocessed field', () => {
+        const schema = z4.object({ count: z4.preprocess((value) => Number(value), z4.number()) });
+
+        expect(zodSchemaToJsonSchema(schema).properties).toEqual({ count: { type: 'number' } });
+      });
+
+      it('should not make prefaulted fields nullable in strict mode', () => {
+        const schema = z4.object({ unit: z4.string().prefault('celsius') });
+
+        expect(zodSchemaToJsonSchema(schema, true, true)).toMatchObject({
+          properties: { unit: { type: 'string' } },
+          required: ['unit'],
+        });
+      });
+
+      it('should keep loose objects open and nested objects closed', () => {
+        const schema = z4.object({
+          loose: z4.looseObject({ a: z4.string() }),
+          nested: z4.object({ b: z4.string().default('x'), c: z4.string().optional() }),
+        });
+
+        const { properties } = zodSchemaToJsonSchema(schema);
+        expect(properties?.loose).toMatchObject({ additionalProperties: {} });
+        expect(properties?.nested).toMatchObject({ required: ['b'], additionalProperties: false });
+      });
+    });
+
     describe('Zod v3 schemas', () => {
       it('should convert basic v3 object schema to JSON Schema', () => {
         const schema = z3.object({
