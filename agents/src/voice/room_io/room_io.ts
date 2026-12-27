@@ -167,7 +167,7 @@ export class RoomIO {
   private userTranscriptWriter: WritableStreamDefaultWriter<UserInputTranscribedEvent>;
   private forwardUserTranscriptTask?: Task<void>;
   private initTask?: Task<void>;
-  private fallbackAudioOutputStartTask?: Task<void>;
+  private readonly fallbackAudioOutputStartTasks = new Set<Task<void>>();
   private participantAudioOutputStarted = false;
   private closing = false;
   private deleteRoomTask?: Task<void>;
@@ -264,20 +264,29 @@ export class RoomIO {
     output: ParticipantAudioOutput,
     signal: AbortSignal,
   ): Promise<void> {
+    let failed = false;
     try {
       if (!this.room.isConnected) {
         await Promise.race([this.roomConnectedFuture.await, waitForAbort(signal)]);
       }
       if (signal.aborted || this.closing || this.agentSession._closing) {
-        await output.close().catch(() => undefined);
+        failed = true;
         return;
       }
       await output.start(signal);
     } catch (error) {
+      failed = true;
       if (!signal.aborted && !this.closing) {
         this.logger.error({ error }, 'failed to publish fallback participant audio output');
       }
-      await output.close().catch(() => undefined);
+    } finally {
+      if (failed) {
+        if (this.participantAudioOutput === output) {
+          this.participantAudioOutput = undefined;
+          this.participantAudioOutputStarted = false;
+        }
+        await output.close().catch(() => undefined);
+      }
     }
   }
 
@@ -562,9 +571,13 @@ export class RoomIO {
     });
     this.participantAudioOutput = output;
     this.participantAudioOutputStarted = true;
-    this.fallbackAudioOutputStartTask = Task.from((controller) =>
+    const startTask = Task.from((controller) =>
       this.startFallbackAudioOutput(output, controller.signal),
     );
+    this.fallbackAudioOutputStartTasks.add(startTask);
+    startTask.addDoneCallback(() => {
+      this.fallbackAudioOutputStartTasks.delete(startTask);
+    });
     return output;
   }
 
@@ -749,7 +762,9 @@ export class RoomIO {
     }
 
     await this.initTask?.cancelAndWait();
-    await this.fallbackAudioOutputStartTask?.cancelAndWait();
+    await Promise.allSettled(
+      Array.from(this.fallbackAudioOutputStartTasks, (task) => task.cancelAndWait()),
+    );
 
     // Close stream FIRST so reader.read() in forwardUserTranscript can exit.
     // Writer may already be closed or errored if a concurrent write failed

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { AudioFrame, TrackPublishOptions, TrackSource } from '@livekit/rtc-node';
+import { AudioFrame, AudioSource, TrackPublishOptions, TrackSource } from '@livekit/rtc-node';
 import { ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -814,5 +814,89 @@ describe('RoomIO fallback participant audio output', () => {
       process.off('unhandledRejection', onUnhandled);
       await roomIO.close();
     }
+  });
+
+  it('invalidates cached fallback output on publish failure so a subsequent acquisition creates and publishes a fresh track, without letting stale failures clear a replacement', async () => {
+    let attempt = 0;
+    let releaseFirstClose!: () => void;
+    const firstCloseGate = new Promise<void>((r) => {
+      releaseFirstClose = r;
+    });
+    const publishTrack = vi.fn(async () => {
+      attempt++;
+      if (attempt === 1) {
+        throw new Error('transient publish failure');
+      }
+      return {
+        sid: `TR_recovered_${attempt}`,
+        waitForSubscription: vi.fn(async () => {}),
+      };
+    });
+    const room = createPublishableRoom({ publishTrack });
+    const session = { ...createFakeSession(), _closing: false };
+    session.output.audio = new ExternalAudioOutput();
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: true, transcriptionEnabled: false },
+    });
+
+    const capturedFrames: AudioFrame[] = [];
+    vi.spyOn(AudioSource.prototype, 'captureFrame').mockImplementation(async (frame) => {
+      capturedFrames.push(frame);
+    });
+    vi.spyOn(AudioSource.prototype, 'waitForPlayout').mockResolvedValue(undefined);
+
+    try {
+      roomIO.start();
+      const ensure = () =>
+        (
+          roomIO as unknown as { _ensureParticipantAudioOutput: () => AudioOutput | undefined }
+        )._ensureParticipantAudioOutput();
+
+      // First acquisition fails publishTrack; hold output1.close() so we can also verify identity check
+      const first = ensure();
+      expect(first).toBeDefined();
+      const origClose = (first as unknown as { close: () => Promise<void> }).close.bind(first);
+      let closeStarted!: () => void;
+      const closeStartedPromise = new Promise<void>((r) => {
+        closeStarted = r;
+      });
+      vi.spyOn(first as unknown as { close: () => Promise<void> }, 'close').mockImplementation(
+        async () => {
+          closeStarted();
+          await firstCloseGate;
+          return origClose();
+        },
+      );
+
+      await closeStartedPromise;
+
+      // Second acquisition while first output's close is still pending MUST create a fresh output and publish
+      const second = ensure();
+      expect(second).toBeDefined();
+      expect(second).not.toBe(first);
+      await vi.waitFor(() => {
+        expect(publishTrack).toHaveBeenCalledTimes(2);
+      });
+
+      // Now finish the stale first close -> MUST NOT clear the replacement cached output!
+      releaseFirstClose();
+      await new Promise((r) => setImmediate(r));
+      expect(ensure()).toBe(second);
+
+      // Frames captured on the recovered fallback reach AudioSource
+      const frame = new AudioFrame(new Int16Array(480).fill(7), 24_000, 1, 480);
+      await second!.captureFrame(frame);
+      second!.flush();
+      const ev = await second!.waitForPlayout();
+      expect(ev.interrupted).toBe(false);
+      expect(capturedFrames).toHaveLength(1);
+    } finally {
+      releaseFirstClose();
+      await roomIO.close();
+    }
+    expect(room.unpublishTrack).toHaveBeenCalledWith('TR_recovered_2');
   });
 });
