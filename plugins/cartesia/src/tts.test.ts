@@ -7,6 +7,7 @@ import {
   APIStatusError,
   DEFAULT_API_CONNECT_OPTIONS,
   log,
+  tokenize,
   tts,
 } from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
@@ -406,7 +407,20 @@ describe('Cartesia streaming pool', () => {
     }
   });
 
-  it('replays complete input with fresh provider state after a retryable failure', async () => {
+  it('sends short sentences separately by default', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveCartesia(wss);
+    const cartesia = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    try {
+      await synthesizeTurn(cartesia, 'Welcome back. Your booking is confirmed.');
+      expect(server.transcripts()).toEqual([['Welcome back.', 'Your booking is confirmed.']]);
+    } finally {
+      await cartesia.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('replays complete input with the custom tokenizer after a retryable failure', async () => {
     const { wss, baseURL } = await startWebSocketServer();
     const server = serveCartesia(wss, (ws, contextId, connectionNumber) => {
       if (connectionNumber === 1) {
@@ -424,9 +438,17 @@ describe('Cartesia streaming pool', () => {
       return true;
     });
 
-    const cartesia = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    const text = 'Welcome back. Your booking is confirmed.';
+    const cartesia = new TTS({
+      apiKey: 'test-key',
+      baseUrl: baseURL,
+      tokenizer: new tokenize.blingfire.SentenceTokenizer({
+        minSentenceLength: 8,
+        minTokenLength: 120,
+      }),
+    });
     try {
-      const events = await synthesizeTurn(cartesia, 'replay this complete sentence.', {
+      const events = await synthesizeTurn(cartesia, text, {
         ...DEFAULT_API_CONNECT_OPTIONS,
         maxRetry: 1,
         retryIntervalMs: 0,
@@ -434,10 +456,7 @@ describe('Cartesia streaming pool', () => {
 
       expect(events).not.toHaveLength(0);
       expect(server.connectionCount()).toBe(2);
-      expect(server.transcripts()).toEqual([
-        ['replay this complete sentence.'],
-        ['replay this complete sentence.'],
-      ]);
+      expect(server.transcripts()).toEqual([[text], [text]]);
     } finally {
       await cartesia.close();
       await closeWebSocketServer(wss);
