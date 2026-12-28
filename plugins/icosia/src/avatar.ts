@@ -100,6 +100,7 @@ interface ActiveClip {
   flushed: boolean;
   finished: boolean;
   captureFailed: boolean;
+  speech: voice.SpeechHandle | null;
   finishTask?: Promise<void>;
 }
 
@@ -117,6 +118,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private readonly resampler: Pcm24kMonoResampler;
   private readonly fallbackAdapter = new FallbackAudioAdapter();
   private activeClip: ActiveClip | null = null;
+  private discardUntilFlush = false;
+  private suppressNextClearInterrupt = false;
   private closed = false;
   private fallbackCapturing = false;
   private fallbackFlushTask: Promise<void> | null = null;
@@ -445,6 +448,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override onAttached(): void {
+    this.discardUntilFlush = false;
     if (this.fallbackOutput !== null) {
       this.bindFallbackListeners();
       this.fallbackOutput.onAttached();
@@ -453,6 +457,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override onDetached(): void {
+    this.discardUntilFlush = false;
     if (this.fallbackOutput !== null) {
       this.fallbackOutput.onDetached();
     }
@@ -507,6 +512,10 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       await this.waitForPlayout();
     }
 
+    if (this.discardUntilFlush) {
+      return;
+    }
+
     if (this.closed) {
       await this.captureClosedFrame(frame);
       return;
@@ -517,6 +526,10 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       if (handled) {
         return;
       }
+    }
+
+    if (this.discardUntilFlush) {
+      return;
     }
 
     if (this.closed) {
@@ -604,8 +617,10 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         flushed: false,
         finished: false,
         captureFailed: false,
+        speech: this.fallbackHooks?.getCurrentSpeech?.() ?? null,
       };
       this.activeClip = seg;
+      this.suppressNextClearInterrupt = false;
       targetClip = seg;
       boundClipId = clip.clipId;
       for (const acceptedAtMs of earlyAccepted) {
@@ -792,6 +807,11 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override flush(): void {
+    if (this.discardUntilFlush) {
+      this.discardUntilFlush = false;
+      super.flush();
+      return;
+    }
     if ((this.closed || this.tempFallbackActive) && this.fallbackOutput !== null) {
       super.flush();
       const fallback = this.fallbackOutput;
@@ -932,6 +952,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   override clearBuffer(): void {
+    this.discardUntilFlush = false;
     this.wakeReconnectWait('interrupted');
     this.wakeTailDrainWait('interrupted');
     this.wakeFallbackWait('interrupted');
@@ -968,15 +989,21 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
 
     const clip = this.activeClip;
     this.resampler.reset();
+    let suppressServerInterrupt = false;
+    if (clip === null && this.suppressNextClearInterrupt) {
+      this.suppressNextClearInterrupt = false;
+      suppressServerInterrupt = true;
+    }
 
     if (clip !== null && !clip.finished) {
+      this.suppressNextClearInterrupt = false;
       this.recordClipAudioEnd(clip);
       const played = this.estimatedPlayedS(clip);
       clip.clip.cancel('Audio clip interrupted');
-      this.completeClip(clip, played, true);
+      this.completeClip(clip, played, true, false);
     }
 
-    if (!this.closed) {
+    if (!this.closed && !suppressServerInterrupt) {
       if (this.controller.isConnected) {
         this.spawn(() => this.sendInterrupt());
       } else {
@@ -1002,6 +1029,13 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.wakeFallbackWait(
       this.fallbackOutput !== null && !this.sessionClosing ? 'ready' : 'closed',
     );
+    const clip = this.activeClip;
+    if (clip !== null && !clip.finished) {
+      const played = this.estimatedPlayedS(clip);
+      clip.clip.cancel('Audio output closed');
+      this.completeClip(clip, played, true);
+    }
+
     if (this.fallbackOutput === null || this.sessionClosing) {
       this.fallbackFlushGeneration++;
       this.fallbackAdapter.reset();
@@ -1025,12 +1059,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       }
     }
 
-    const clip = this.activeClip;
-    if (clip !== null && !clip.finished) {
-      const played = this.estimatedPlayedS(clip);
-      clip.clip.cancel('Audio output closed');
-      this.completeClip(clip, played, true);
-    }
     this.resampler.reset();
     await Promise.allSettled(Array.from(this.bgTasks));
     this.bgTasks.clear();
@@ -1532,15 +1560,41 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
   }
 
-  private completeClip(clip: ActiveClip, playbackPosition: number, interrupted: boolean): void {
+  private interruptClipSpeech(clip: ActiveClip): boolean {
+    const speech = clip.speech ?? this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+    if (speech === null || speech.done() || speech.interrupted) {
+      return false;
+    }
+    try {
+      speech.interrupt(true);
+    } catch {
+      // Ignore if speech cannot be interrupted.
+    }
+    return speech.interrupted;
+  }
+
+  private completeClip(
+    clip: ActiveClip,
+    playbackPosition: number,
+    interrupted: boolean,
+    discardRemainingFrames?: boolean,
+  ): void {
     if (clip.finished) {
       return;
     }
+    const completedBeforeFlush = !clip.flushed;
     this.clearEstimatedStartTimer(clip);
     clip.flushed = true;
     clip.finished = true;
     if (this.activeClip === clip) {
       this.activeClip = null;
+      const shouldDiscard = discardRemainingFrames ?? completedBeforeFlush;
+      if (shouldDiscard) {
+        this.discardUntilFlush = true;
+      }
+    }
+    if (interrupted && this.interruptClipSpeech(clip)) {
+      this.suppressNextClearInterrupt = true;
     }
     if (!clip.segmentStartedEmitted && (!interrupted || playbackPosition > 0)) {
       clip.segmentStartedEmitted = true;
@@ -2865,6 +2919,10 @@ export class AvatarSession extends voice.AvatarSession {
   }
 
   private getActiveSpeechHandle(): voice.SpeechHandle | null {
+    const current = this.agentSessionRef?._activity?.currentSpeech;
+    if (current !== undefined && !current.done()) {
+      return current;
+    }
     for (const handle of this.activeSpeechHandles) {
       if (!handle.done()) {
         return handle;
