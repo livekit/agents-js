@@ -587,13 +587,18 @@ function injectSchemaDefaults(
   return value;
 }
 
+function containsNull(value: unknown): boolean {
+  if (value === null) return true;
+  return typeof value === 'object' && Object.values(value as object).some(containsNull);
+}
+
 /**
  * Validate LLM-provided arguments against a tool's Zod schema. Strict tool schemas let the LLM send
  * null for a field with a default, so null is treated as an omitted field there.
  *
  * In a union, null can be a value for one variant and an omitted field for another. The JSON Schema
  * match ignores constraints such as `minLength`, so each distinct reading of the whole arguments is
- * tried in turn, ending with the arguments as they are.
+ * tried in turn. The arguments as they are come last, and only if no reading could be validated.
  *
  * @internal
  */
@@ -601,6 +606,8 @@ export async function parseToolArguments(
   parameters: ZodSchema,
   args: object,
 ): Promise<ZodParseResult<object>> {
+  if (!containsNull(args)) return parseZodSchema<object>(parameters, args);
+
   const candidates: unknown[] = [];
   try {
     const schema = zodSchemaToJsonSchema(parameters, false) as Record<string, unknown>;
@@ -620,17 +627,19 @@ export async function parseToolArguments(
   );
 
   let failure: ZodParseResult<object> | undefined;
+  let thrown: ZodParseResult<object> | undefined;
   for (const candidate of distinct) {
-    let result: ZodParseResult<object>;
+    // A rejected default must not turn into a literal null, which `z.coerce` would accept.
+    if (candidate === args && failure) break;
     try {
-      result = await parseZodSchema<object>(parameters, candidate);
+      const result = await parseZodSchema<object>(parameters, candidate);
+      if (result.success) return result;
+      failure ??= result;
     } catch (error) {
-      result = { success: false, error };
+      thrown ??= { success: false, error };
     }
-    if (result.success) return result;
-    failure ??= result;
   }
-  return failure!;
+  return (failure ?? thrown)!;
 }
 
 export async function executeToolCall(

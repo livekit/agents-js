@@ -532,6 +532,16 @@ describe('executeToolCall', () => {
         });
       });
 
+      it('should not coerce null when the default is rejected', async () => {
+        const parameters = zod
+          .object({ offset: zod.coerce.number().default(5), limit: zod.number() })
+          .refine(({ offset, limit }) => offset <= limit);
+
+        expect(await parseToolArguments(parameters, { offset: null, limit: 3 })).toMatchObject({
+          success: false,
+        });
+      });
+
       it('should not preprocess a default', async () => {
         const parameters = zod.object({
           timeout: zod.preprocess(
