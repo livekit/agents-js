@@ -61,4 +61,14 @@ describe('startWebSocketHeartbeat', () => {
     await once(client, 'close');
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('does not watch a connection that is already closed', async () => {
+    const { client } = await connect({ autoPong: true });
+    client.terminate();
+    await once(client, 'close');
+
+    startWebSocketHeartbeat(client);
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

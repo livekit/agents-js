@@ -177,6 +177,7 @@ interface FakeServerOptions {
   errorAfterFlushDones?: [number, Json];
   beginDelay?: number;
   autoPong?: boolean;
+  dropFirstSession?: boolean;
   flushIdModel?: FlushIdModel;
   sessionSeconds?: number;
   wordBoundariesAfterCancelled?: boolean;
@@ -214,6 +215,7 @@ class FakeServer {
   readonly #errorAfterFlushDones?: [number, Json];
   readonly #beginDelay: number;
   readonly #autoPong: boolean;
+  readonly #dropFirstSession: boolean;
   readonly #flushIdModel: FlushIdModel;
   readonly #sessionSeconds: number;
   readonly #silentTexts: Set<string>;
@@ -235,6 +237,7 @@ class FakeServer {
     this.#errorAfterFlushDones = options.errorAfterFlushDones;
     this.#beginDelay = options.beginDelay ?? 0;
     this.#autoPong = options.autoPong ?? true;
+    this.#dropFirstSession = options.dropFirstSession ?? false;
     this.#flushIdModel = options.flushIdModel ?? 'live';
     this.#sessionSeconds = options.sessionSeconds ?? 3600;
     this.#silentTexts = options.silentTexts ?? new Set();
@@ -247,6 +250,8 @@ class FakeServer {
       port: 0,
       path: '/v1/ws',
       autoPong: this.#autoPong,
+      // The client's `ws` emits `close` in the same tick as a compressed last message.
+      perMessageDeflate: this.#dropFirstSession && { threshold: 0 },
     });
     this.#wss.on('connection', (ws, request) => void this.#handle(ws, request));
     await once(this.#wss, 'listening');
@@ -306,6 +311,9 @@ class FakeServer {
           voice_clone_preprocess: false,
         },
       }),
+      () => {
+        if (this.#dropFirstSession && this.sessions.length === 1) ws.terminate();
+      },
     );
 
     if (this.#errorAfterBegin) {
@@ -1422,6 +1430,19 @@ describe('AssemblyAI TTS streaming', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('replaces a socket that closed right after Begin', async () => {
+    await withServer({ dropFirstSession: true }, async (server) => {
+      const engine = makeTts(server);
+      try {
+        const { audio } = await speak(engine, ['Hello.'], 1);
+        expect(server.sessions).toHaveLength(2);
+        expect(audio.length).toBeGreaterThan(0);
+      } finally {
+        await engine.close();
+      }
+    });
   });
 
   it.each<FlushIdModel>(['live', 'documented'])(

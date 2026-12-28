@@ -406,6 +406,13 @@ export class TTS extends tts.TTS {
         });
       }
 
+      // AssemblyAIConnection waits for `close`, which `ws` can emit before the await above returns.
+      if (ws.readyState !== WebSocket.OPEN) {
+        throw new APIConnectionError({
+          message: 'AssemblyAI TTS connection closed right after Begin',
+        });
+      }
+
       const connection = new AssemblyAIConnection(ws, begin, optionsGeneration);
       const sessionModel = connection.configuration.model;
       if (

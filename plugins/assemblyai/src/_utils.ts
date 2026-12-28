@@ -13,6 +13,8 @@ const MAX_UNANSWERED_PINGS = 3;
  * `close`, as for any other connection that is lost. The heartbeat ends with the connection.
  */
 export function startWebSocketHeartbeat(ws: WebSocket): void {
+  if (ws.readyState === WebSocket.CLOSED) return;
+
   let unanswered = 0;
   for (const event of ['message', 'ping', 'pong']) ws.on(event, () => (unanswered = 0));
 
