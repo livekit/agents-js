@@ -457,6 +457,11 @@ describe('executeToolCall', () => {
         z4.object({ v: z4.string().pipe(z4.coerce.number()).default(5) }),
         { v: 5 },
       ],
+      [
+        'a default in a union',
+        z4.object({ v: z4.union([z4.string().default('x'), z4.array(z4.string())]) }),
+        { v: 'x' },
+      ],
       ['a zod v3 default', z.object({ v: z.string().min(3).default('abc') }), { v: 'abc' }],
     ])('should treat null as omitted for %s', async (_, parameters, data) => {
       expect(await parseToolArguments(parameters, { v: null })).toMatchObject({
@@ -465,21 +470,80 @@ describe('executeToolCall', () => {
       });
     });
 
-    it.each([
+    describe.each([
       ['v3', z],
       ['v4', z4 as unknown as typeof z],
-    ])('should handle null in unions and optional defaults (zod %s)', async (_, zod) => {
-      const parameters = zod.object({
+    ])('with zod %s', (_, zod) => {
+      const target = zod.object({
         target: zod.union([
-          zod.object({ name: zod.string().default('auto') }),
-          zod.object({ name: zod.null() }),
+          zod.object({ name: zod.string().default('auto'), area: zod.string() }),
+          zod.object({ name: zod.null(), area: zod.string().min(3) }),
         ]),
-        mode: zod.string().default('auto').optional(),
       });
 
-      expect(await parseToolArguments(parameters, { target: { name: null }, mode: null })).toEqual({
-        success: true,
-        data: { target: { name: null }, mode: 'auto' },
+      it.each([
+        ['keep null for a variant that accepts it', 'USA', null],
+        ['use the default when that variant fails validation', 'US', 'auto'],
+      ])('should %s', async (_, area, name) => {
+        expect(await parseToolArguments(target, { target: { name: null, area } })).toEqual({
+          success: true,
+          data: { target: { name, area } },
+        });
+      });
+
+      it('should keep null for a variant that accepts it inside an array', async () => {
+        const parameters = zod.object({
+          notes: zod.union([
+            zod.array(zod.object({ text: zod.string().default('auto') })),
+            zod.array(zod.object({ text: zod.string().nullable() })),
+          ]),
+        });
+
+        expect(await parseToolArguments(parameters, { notes: [{ text: null }] })).toEqual({
+          success: true,
+          data: { notes: [{ text: null }] },
+        });
+      });
+
+      it('should validate invalid arguments once', async () => {
+        const check = vi.fn(async () => false);
+        const parameters = zod.object({
+          pin: zod.string().refine(check),
+          unit: zod.string().default('C'),
+        });
+
+        expect(await parseToolArguments(parameters, { pin: '0000' })).toMatchObject({
+          success: false,
+        });
+        expect(check).toHaveBeenCalledTimes(1);
+      });
+
+      it('should try the arguments as they are when the default reading throws', async () => {
+        const parameters = zod.object({
+          name: zod.preprocess(
+            (value) => (value === null ? 'auto' : (value as string).trim()),
+            zod.string().default('none'),
+          ),
+        });
+
+        expect(await parseToolArguments(parameters, { name: null })).toEqual({
+          success: true,
+          data: { name: 'auto' },
+        });
+      });
+
+      it('should not preprocess a default', async () => {
+        const parameters = zod.object({
+          timeout: zod.preprocess(
+            (value) => (typeof value === 'number' ? value * 60 : value),
+            zod.number().default(300),
+          ),
+        });
+
+        expect(await parseToolArguments(parameters, { timeout: null })).toEqual({
+          success: true,
+          data: { timeout: 300 },
+        });
       });
     });
 
