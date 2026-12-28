@@ -2,11 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { ChatContext, initializeLogger, llm } from '@livekit/agents';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ConversationState,
   INTERRUPTED_TOOL_OUTPUT,
   MAX_TOOL_OUTPUT_RECOVERIES,
+  MAX_TURN_WAIT_MS,
   REPLY_PROMPT,
   parseMissingToolOutputCallId,
 } from './conversation.js';
@@ -239,5 +240,61 @@ describe('ConversationState', () => {
       expect(turn.recoverMissingToolOutput(`call_${i}`)).toBe(true);
     }
     expect(turn.recoverMissingToolOutput('call_over_budget')).toBe(false);
+  });
+});
+
+describe('ConversationState.runTurn', () => {
+  const never = new AbortController().signal;
+
+  it('keeps later turns waiting when a turn between them is aborted', async () => {
+    const state = new ConversationState('conv_1');
+    const order: string[] = [];
+    let finishFirst = () => {};
+    const first = state.runTurn(baseCtx(), never, async () => {
+      order.push('first');
+      await new Promise<void>((resolve) => (finishFirst = resolve));
+    });
+    const aborted = new AbortController();
+    const second = state.runTurn(baseCtx(), aborted.signal, async () => void order.push('second'));
+    const third = state.runTurn(baseCtx(), never, async () => void order.push('third'));
+
+    aborted.abort();
+    await second;
+    expect(order).toEqual(['first']);
+
+    finishFirst();
+    await Promise.all([first, third]);
+    expect(order).toEqual(['first', 'third']);
+  });
+
+  it('lets the next turn run after one fails', async () => {
+    const state = new ConversationState('conv_1');
+    const failed = state.runTurn(baseCtx(), never, async () => {
+      throw new Error('request failed');
+    });
+    const send = vi.fn(async () => {});
+    const next = state.runTurn(baseCtx(), never, send);
+
+    await expect(failed).rejects.toThrow('request failed');
+    await next;
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('stops waiting for a response that never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const state = new ConversationState('conv_1');
+      void state.runTurn(baseCtx(), never, () => new Promise(() => {}));
+      const send = vi.fn(async () => {});
+      const next = state.runTurn(baseCtx(), never, send);
+
+      await vi.advanceTimersByTimeAsync(MAX_TURN_WAIT_MS - 1);
+      expect(send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await next;
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

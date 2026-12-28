@@ -15,11 +15,12 @@ import OpenAI from 'openai';
 import type { ChatModels, Reasoning } from '../models.js';
 import { defaultReasoningEffort } from '../models.js';
 import { toResponsesTools } from '../tool_utils.js';
-import { WSLLM, joinInstructions } from '../ws/llm.js';
+import { WSLLM } from '../ws/llm.js';
 import {
   ConversationState,
   type ConversationTurn,
   MAX_TOOL_OUTPUT_RECOVERIES,
+  conversationLockedError,
   parseMissingToolOutputCallId,
 } from './conversation.js';
 
@@ -48,8 +49,9 @@ export interface LLMOptions {
    *
    * OpenAI stores a response as soon as it completes, even if the agent then discards it. Disable
    * `turnHandling.preemptiveGeneration` on the session so speculative replies are not stored. A
-   * reply the user interrupts stays in the conversation in full. Chat history summarization
-   * (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
+   * reply the user interrupts stays in the conversation in full, and the next request waits for it
+   * to finish generating, because OpenAI locks the conversation until then. Chat history
+   * summarization (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
    *
    * Every request this instance makes is stored, so do not share it with other sessions or with
    * features that send their own prompts, such as answering machine detection.
@@ -178,27 +180,16 @@ class ResponsesHttpLLM extends llm.LLM {
       modelOptions.reasoning = this.#opts.reasoning;
     }
 
-    let conversationTurn: ConversationTurn | undefined;
-    if (this.#conversation) {
-      conversationTurn = this.#conversation.beginTurn(chatCtx);
-      modelOptions.conversation = conversationTurn.conversationId;
-      if (conversationTurn.instructions) {
-        modelOptions.instructions = joinInstructions(
-          modelOptions.instructions,
-          conversationTurn.instructions,
-        );
-      }
-    }
-
     return new ResponsesHttpLLMStream(this, {
       model: this.#opts.model,
       client: this.#client,
-      chatCtx,
+      // A conversation turn builds its input when it starts, so keep the context as it is now.
+      chatCtx: this.#conversation ? new llm.ChatContext([...chatCtx.items]) : chatCtx,
       toolCtx,
       connOptions,
       modelOptions,
       strictToolSchema: this.#opts.strictToolSchema ?? true,
-      conversationTurn,
+      conversation: this.#conversation,
     });
   }
 }
@@ -209,6 +200,7 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
   private modelOptions: Record<string, unknown>;
   private strictToolSchema: boolean;
   private responseId: string;
+  private conversation?: ConversationState;
   private conversationTurn?: ConversationTurn;
 
   constructor(
@@ -221,7 +213,7 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
       connOptions,
       modelOptions,
       strictToolSchema,
-      conversationTurn,
+      conversation,
     }: {
       model: string | ChatModels;
       client: OpenAI;
@@ -230,7 +222,7 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
       connOptions: APIConnectOptions;
       modelOptions: Record<string, unknown>;
       strictToolSchema: boolean;
-      conversationTurn?: ConversationTurn;
+      conversation?: ConversationState;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -239,10 +231,18 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
     this.modelOptions = modelOptions;
     this.strictToolSchema = strictToolSchema;
     this.responseId = '';
-    this.conversationTurn = conversationTurn;
+    this.conversation = conversation;
   }
 
   protected async run(): Promise<void> {
+    if (!this.conversation) return this.request();
+    await this.conversation.runTurn(this.chatCtx, this.abortController.signal, (turn) => {
+      this.conversationTurn = turn;
+      return this.request();
+    });
+  }
+
+  private async request(): Promise<void> {
     let retryable = true;
 
     try {
@@ -251,7 +251,9 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
         ? toResponsesTools(this.toolCtx, this.strictToolSchema)
         : undefined;
 
-      const requestOptions: Record<string, unknown> = { ...this.modelOptions };
+      const requestOptions: Record<string, unknown> = this.conversationTurn
+        ? this.conversationTurn.withConversation(this.modelOptions)
+        : { ...this.modelOptions };
       if (!tools) {
         delete requestOptions.tool_choice;
       }
@@ -304,6 +306,8 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
       } else if (error instanceof OpenAI.APIConnectionTimeoutError) {
         throw new APITimeoutError({ options: { retryable } });
       } else if (error instanceof OpenAI.APIError) {
+        const lockedError = conversationLockedError(error.code, error.message);
+        if (lockedError && retryable) throw lockedError;
         throw new APIStatusError({
           message: error.message,
           options: {

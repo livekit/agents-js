@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { APIStatusError, ChatContext, initializeLogger } from '@livekit/agents';
 import { llm, llmStrict } from '@livekit/agents-plugins-test';
-import type OpenAI from 'openai';
+import OpenAI from 'openai';
 import { describe, expect, it } from 'vitest';
 import { wsServerEventSchema } from '../ws/types.js';
 import { LLM } from './llm.js';
@@ -113,6 +113,78 @@ describe('OpenAI Responses HTTP retry eligibility', () => {
 
   it('does not retry once generated text has reached the caller', async () => {
     expect(await attemptsUntilStall([RESPONSE_CREATED, TEXT_DELTA], 2)).toBe(1);
+  });
+});
+
+describe('OpenAI Responses HTTP conversation mode', () => {
+  type CreateParams = { input: unknown; conversation?: string };
+
+  function conversationModel(create: (params: CreateParams) => Promise<unknown>) {
+    const model = new LLM({
+      model: 'gpt-4.1',
+      apiKey: 'test-key',
+      useWebSocket: false,
+      conversation: 'conv_1',
+      client: { responses: { create } } as unknown as OpenAI,
+    });
+    model.on('error', () => {});
+    return model;
+  }
+
+  async function* reply(text: string, until: Promise<void> = Promise.resolve()) {
+    yield RESPONSE_CREATED;
+    yield { type: 'response.output_text.delta', delta: text };
+    await until;
+    yield { type: 'response.completed', response: { id: 'resp_1' } };
+  }
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('sends the next turn only after an interrupted response has finished', async () => {
+    const inputs: unknown[] = [];
+    let finishFirst = () => {};
+    const firstFinished = new Promise<void>((resolve) => (finishFirst = resolve));
+    const model = conversationModel(async ({ input }) => {
+      inputs.push(input);
+      return inputs.length === 1 ? reply('Once upon a time.', firstFinished) : reply('Okay.');
+    });
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'tell me a story' });
+
+    const interrupted = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    interrupted.close();
+    chatCtx.addMessage({ role: 'assistant', content: 'Once upon', interrupted: true });
+    chatCtx.addMessage({ role: 'user', content: 'stop' });
+    const next = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    expect(inputs).toHaveLength(1);
+
+    finishFirst();
+    expect((await next.collect()).text).toBe('Okay.');
+    expect(inputs[1]).toEqual([{ role: 'user', content: 'stop' }]);
+    await model.aclose();
+  });
+
+  it('retries while the conversation is locked', async () => {
+    let attempts = 0;
+    const model = conversationModel(async () => {
+      if (++attempts < 3) {
+        const error = { code: 'conversation_locked', message: 'Another process is operating.' };
+        throw OpenAI.APIError.generate(400, { error }, undefined, new Headers());
+      }
+      return reply('Hello!');
+    });
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+
+    const { text } = await model
+      .chat({ chatCtx, connOptions: { maxRetry: 3, retryIntervalMs: 0, timeoutMs: 5000 } })
+      .collect();
+
+    expect(text).toBe('Hello!');
+    expect(attempts).toBe(3);
+    await model.aclose();
   });
 });
 

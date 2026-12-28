@@ -10,7 +10,7 @@ import {
 } from '@livekit/agents';
 import { llm, llmStrict } from '@livekit/agents-plugins-test';
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LLM } from '../responses/llm.js';
 import { ResponsesWebSocket, WSLLM, WSLLMStream, buildResponsesWsUrl } from './llm.js';
 import type { WsResponseCreateEvent, WsServerEvent } from './types.js';
@@ -337,6 +337,10 @@ if (hasOpenAIApiKey) {
 }
 
 describe('OpenAI Responses WS conversation mode', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   /** Answers each response.create with the next scripted frame sequence. */
   class ScriptedConnection {
     payloads: WsResponseCreateEvent[] = [];
@@ -420,6 +424,118 @@ describe('OpenAI Responses WS conversation mode', () => {
       },
       { role: 'user', content: 'hi' },
     ]);
+    await model.aclose();
+  });
+
+  /** Leaves every response open until the test sends its frames. */
+  class ManualConnection {
+    requests: { payload: WsResponseCreateEvent; channel: stream.StreamChannel<WsServerEvent> }[] =
+      [];
+
+    sendRequest(payload: WsResponseCreateEvent): stream.StreamChannel<WsServerEvent> {
+      const channel = stream.createStreamChannel<WsServerEvent>();
+      this.requests.push({ payload, channel });
+      return channel;
+    }
+
+    async respond(index: number, frames: WsServerEvent[]) {
+      const { channel } = this.requests[index]!;
+      for (const frame of frames) await channel.write(frame);
+      await channel.close();
+    }
+
+    close(): void {}
+  }
+
+  /** Hands `conn` to every request instead of opening a real socket. */
+  function useConnection(conn: ManualConnection | ScriptedConnection) {
+    const get = vi
+      .spyOn(ConnectionPool.prototype, 'get')
+      .mockImplementation(async () => conn as never);
+    const remove = vi.spyOn(ConnectionPool.prototype, 'remove');
+    return { get, remove };
+  }
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('sends the next turn only after an interrupted response has finished', async () => {
+    const model = new WSLLM({ model: 'gpt-4.1', apiKey: 'test-key', conversation: 'conv_1' });
+    const conn = new ManualConnection();
+    useConnection(conn);
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'tell me a story' });
+
+    const interrupted = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    interrupted.close();
+
+    chatCtx.addMessage({ role: 'assistant', content: 'Once upon', interrupted: true });
+    chatCtx.addMessage({ role: 'user', content: 'stop' });
+    const next = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    expect(conn.requests).toHaveLength(1);
+
+    await conn.respond(0, completed('Once upon a time there was a fox.'));
+    await settle();
+    expect(conn.requests).toHaveLength(2);
+    // The conversation stored the interrupted turn, so none of it is sent again.
+    expect(conn.requests[1]!.payload.input).toEqual([{ role: 'user', content: 'stop' }]);
+
+    await conn.respond(1, completed('Okay.'));
+    expect((await next.collect()).text).toBe('Okay.');
+    await model.aclose();
+  });
+
+  it('never sends a turn that was closed while waiting', async () => {
+    const model = new WSLLM({ model: 'gpt-4.1', apiKey: 'test-key', conversation: 'conv_1' });
+    const conn = new ManualConnection();
+    useConnection(conn);
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+
+    const first = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    model.chat({ chatCtx: chatCtx.copy() }).close();
+    chatCtx.addMessage({ role: 'user', content: 'are you there?' });
+    const third = model.chat({ chatCtx: chatCtx.copy() });
+    await settle();
+    expect(conn.requests).toHaveLength(1);
+
+    await conn.respond(0, completed('Hello!'));
+    await first.collect();
+    await settle();
+    expect(conn.requests).toHaveLength(2);
+    expect(conn.requests[1]!.payload.input).toEqual([{ role: 'user', content: 'are you there?' }]);
+
+    await conn.respond(1, completed('Yes.'));
+    expect((await third.collect()).text).toBe('Yes.');
+    await model.aclose();
+  });
+
+  it('retries on the same connection while the conversation is locked', async () => {
+    const model = new WSLLM({ model: 'gpt-4.1', apiKey: 'test-key', conversation: 'conv_1' });
+    model.on('error', () => {});
+    const locked: WsServerEvent = {
+      type: 'error',
+      status: 400,
+      error: {
+        code: 'conversation_locked',
+        message: 'Another process is currently operating on this conversation.',
+      },
+    };
+    const conn = new ScriptedConnection([[locked], [locked], completed('Hello!')]);
+    const { remove } = useConnection(conn);
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+
+    const { text } = await model
+      .chat({ chatCtx, connOptions: { maxRetry: 3, retryIntervalMs: 0, timeoutMs: 5000 } })
+      .collect();
+
+    expect(text).toBe('Hello!');
+    expect(conn.payloads).toHaveLength(3);
+    expect(conn.payloads[2]!.input).toEqual([{ role: 'user', content: 'hi' }]);
+    expect(remove).not.toHaveBeenCalled();
     await model.aclose();
   });
 });

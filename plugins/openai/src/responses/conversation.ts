@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { llm } from '@livekit/agents';
+import { APIStatusError, delay, llm, log } from '@livekit/agents';
 import type OpenAI from 'openai';
 
 type InputItem = OpenAI.Responses.ResponseInputItem;
@@ -23,11 +23,29 @@ export const REPLY_PROMPT: InputItem = {
 /** Upper bound on server-reported missing tool outputs patched within a single turn. */
 export const MAX_TOOL_OUTPUT_RECOVERIES = 3;
 
+/** How long a turn waits for the previous response to finish before it is sent anyway. */
+export const MAX_TURN_WAIT_MS = 10_000;
+
 const MISSING_TOOL_OUTPUT_RE = /No tool output found for function call ([A-Za-z0-9_-]+)/;
 
 /** Extracts the call id from OpenAI's "No tool output found for function call ..." error. */
 export function parseMissingToolOutputCallId(message: string | undefined): string | undefined {
   return message?.match(MISSING_TOOL_OUTPUT_RE)?.[1];
+}
+
+/**
+ * OpenAI rejects a request while another one is running on the same conversation. The lock clears
+ * once that response finishes, so the error is worth retrying even though it is a 400.
+ */
+export function conversationLockedError(
+  code: string | null | undefined,
+  message: string | undefined,
+): APIStatusError | undefined {
+  if (code !== 'conversation_locked') return undefined;
+  return new APIStatusError({
+    message: message ?? 'The OpenAI conversation is locked by another request',
+    options: { retryable: true },
+  });
 }
 
 function normalizeText(text: string): string {
@@ -50,7 +68,9 @@ function normalizeText(text: string): string {
  *   user) would make OpenAI reject the request, so a placeholder output is sent for it. If the
  *   real result arrives later, it is sent as a new call/output pair.
  *
- * State only advances when a response completes, which is when OpenAI commits the items.
+ * State only advances when a response completes, which is when OpenAI commits the items. Turns
+ * therefore run one at a time: OpenAI locks the conversation while a response is generated, and
+ * the next turn's input depends on what that response stored.
  */
 export class ConversationState {
   readonly conversationId: string;
@@ -65,9 +85,43 @@ export class ConversationState {
   #placeholderCallIds = new Set<string>();
   /** Assistant text the model produced that is not yet matched to a local chat item. */
   #serverAssistantTexts: string[] = [];
+  /** Settles once the most recently queued turn is done. */
+  #lastTurn: Promise<void> = Promise.resolve();
 
   constructor(conversationId: string) {
     this.conversationId = conversationId;
+  }
+
+  /**
+   * Runs `send` once every earlier turn is done, including interrupted ones: their responses keep
+   * generating and are stored in full. Does nothing if `signal` aborts before then.
+   */
+  async runTurn(
+    chatCtx: llm.ChatContext,
+    signal: AbortSignal,
+    send: (turn: ConversationTurn) => Promise<void>,
+  ): Promise<void> {
+    const previous = this.#lastTurn;
+    let finish = () => {};
+    this.#lastTurn = new Promise<void>((resolve) => (finish = resolve));
+
+    if ((await waitForTurn(previous, signal)) === 'timeout') {
+      log().warn(
+        { conversationId: this.conversationId, waitedMs: MAX_TURN_WAIT_MS },
+        'previous OpenAI conversation response is still running; sending the next turn anyway',
+      );
+    }
+    if (signal.aborted) {
+      // Turns queued behind this one still have to wait for the one before it.
+      void previous.then(finish);
+      return;
+    }
+
+    try {
+      await send(this.beginTurn(chatCtx));
+    } finally {
+      finish();
+    }
   }
 
   beginTurn(chatCtx: llm.ChatContext): ConversationTurn {
@@ -211,6 +265,16 @@ export class ConversationTurn {
     return this.#state.conversationId;
   }
 
+  /** Adds the conversation and this turn's instructions to the caller's request options. */
+  withConversation(options: Record<string, unknown>): Record<string, unknown> {
+    const instructions = [options.instructions, this.instructions].filter(Boolean).join('\n\n');
+    return {
+      ...options,
+      conversation: this.conversationId,
+      ...(instructions ? { instructions } : {}),
+    };
+  }
+
   /**
    * Builds the request input. Unlike `ChatContext.toProviderFormat`, a function call output is
    * kept even when its call is not part of this input, because the call lives server-side.
@@ -311,6 +375,25 @@ export class ConversationTurn {
       placeholderCallIds: [...this.#placeholderCallIds, ...runningCallIds],
       outputText: this.#outputText,
     });
+  }
+}
+
+async function waitForTurn(
+  turn: Promise<void>,
+  signal: AbortSignal,
+): Promise<'done' | 'aborted' | 'timeout'> {
+  const settled = new AbortController();
+  const timer = delay(MAX_TURN_WAIT_MS, { signal: AbortSignal.any([signal, settled.signal]) });
+  try {
+    return await Promise.race([
+      turn.then(() => 'done' as const),
+      timer.then(
+        () => 'timeout' as const,
+        () => 'aborted' as const,
+      ),
+    ]);
+  } finally {
+    settled.abort();
   }
 }
 

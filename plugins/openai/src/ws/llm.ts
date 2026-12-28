@@ -20,6 +20,7 @@ import {
   ConversationState,
   type ConversationTurn,
   MAX_TOOL_OUTPUT_RECOVERIES,
+  conversationLockedError,
   parseMissingToolOutputCallId,
 } from '../responses/conversation.js';
 import { toResponsesTools } from '../tool_utils.js';
@@ -193,8 +194,9 @@ export interface WSLLMOptions {
    *
    * OpenAI stores a response as soon as it completes, even if the agent then discards it. Disable
    * `turnHandling.preemptiveGeneration` on the session so speculative replies are not stored. A
-   * reply the user interrupts stays in the conversation in full. Chat history summarization
-   * (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
+   * reply the user interrupts stays in the conversation in full, and the next request waits for it
+   * to finish generating, because OpenAI locks the conversation until then. Chat history
+   * summarization (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
    *
    * Every request this instance makes is stored, so do not share it with other sessions or with
    * features that send their own prompts, such as answering machine detection.
@@ -361,18 +363,11 @@ export class WSLLM extends llm.LLM {
     let inputChatCtx = chatCtx;
     let prevResponseId: string | undefined;
     const canUseStoredResponse = modelOptions.store !== false;
-    let conversationTurn: ConversationTurn | undefined;
 
     if (this.#conversation) {
       // The conversation holds prior turns server-side; previous_response_id must not be sent.
-      conversationTurn = this.#conversation.beginTurn(chatCtx);
-      modelOptions.conversation = conversationTurn.conversationId;
-      if (conversationTurn.instructions) {
-        modelOptions.instructions = joinInstructions(
-          modelOptions.instructions,
-          conversationTurn.instructions,
-        );
-      }
+      // The input is built when the turn starts, so keep the context as it is now.
+      inputChatCtx = new llm.ChatContext([...chatCtx.items]);
     } else if (canUseStoredResponse && this.#prevChatCtx && this.#prevResponseId) {
       const diff = llm.computeChatCtxDiff(this.#prevChatCtx, chatCtx);
       const lastPrevItemId = this.#prevChatCtx.items.at(-1)?.id ?? null;
@@ -409,7 +404,7 @@ export class WSLLM extends llm.LLM {
       modelOptions,
       prevResponseId,
       strictToolSchema: this.#opts.strictToolSchema ?? true,
-      conversationTurn,
+      conversation: this.#conversation,
     });
   }
 
@@ -445,7 +440,9 @@ export class WSLLMStream extends llm.LLMStream {
    * that reads chunks sits in #runWithConn, one call down from run().
    */
   #retryable = true;
-  /** Set in Conversations API mode; owns the request input and tracks what the server stored. */
+  /** Set in Conversations API mode; orders the turns and tracks what the server stored. */
+  #conversation?: ConversationState;
+  /** The turn being sent in Conversations API mode; owns the request input. */
   #conversationTurn?: ConversationTurn;
 
   constructor(
@@ -460,7 +457,7 @@ export class WSLLMStream extends llm.LLMStream {
       modelOptions,
       prevResponseId,
       strictToolSchema,
-      conversationTurn,
+      conversation,
     }: {
       pool: ConnectionPool<ResponsesWebSocket>;
       model: string | ChatModels;
@@ -471,7 +468,7 @@ export class WSLLMStream extends llm.LLMStream {
       modelOptions: Record<string, unknown>;
       prevResponseId?: string;
       strictToolSchema: boolean;
-      conversationTurn?: ConversationTurn;
+      conversation?: ConversationState;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -482,10 +479,18 @@ export class WSLLMStream extends llm.LLMStream {
     this.#strictToolSchema = strictToolSchema;
     this.#prevResponseId = prevResponseId;
     this.#fullChatCtx = fullChatCtx;
-    this.#conversationTurn = conversationTurn;
+    this.#conversation = conversation;
   }
 
   protected async run(): Promise<void> {
+    if (!this.#conversation) return this.#request();
+    await this.#conversation.runTurn(this.chatCtx, this.abortController.signal, (turn) => {
+      this.#conversationTurn = turn;
+      return this.#request();
+    });
+  }
+
+  async #request(): Promise<void> {
     this.#retryable = true;
     let responseError: APIStatusError | undefined;
 
@@ -553,7 +558,9 @@ export class WSLLMStream extends llm.LLMStream {
 
     const tools = this.toolCtx ? toResponsesTools(this.toolCtx, this.#strictToolSchema) : undefined;
 
-    const requestOptions: Record<string, unknown> = { ...this.#modelOptions };
+    const requestOptions: Record<string, unknown> = this.#conversationTurn
+      ? this.#conversationTurn.withConversation(this.#modelOptions)
+      : { ...this.#modelOptions };
     if (!tools) {
       delete requestOptions.tool_choice;
     }
@@ -591,7 +598,7 @@ export class WSLLMStream extends llm.LLMStream {
         switch (event.type) {
           case 'error': {
             const retry = this.#handleError(event, conn);
-            if (retry) return true;
+            if (retry) return retry;
             break;
           }
           case 'response.created':
@@ -631,9 +638,13 @@ export class WSLLMStream extends llm.LLMStream {
 
   /**
    * Returns `true` when the caller should retry with full context
-   * (`previous_response_not_found`), throws for all other errors.
+   * (`previous_response_not_found`), or an error that leaves the connection usable. Throws for
+   * all other errors.
    */
-  #handleError(event: WsServerEvent & { type: 'error' }, conn: ResponsesWebSocket): boolean {
+  #handleError(
+    event: WsServerEvent & { type: 'error' },
+    conn: ResponsesWebSocket,
+  ): boolean | APIStatusError {
     const code = event.error?.code ?? event.code;
 
     if (code === 'previous_response_not_found') {
@@ -648,6 +659,9 @@ export class WSLLMStream extends llm.LLMStream {
       // process). Answer it with a placeholder and resend; nothing has reached the caller yet.
       return true;
     }
+
+    const lockedError = conversationLockedError(code, event.error?.message ?? event.message);
+    if (lockedError) return lockedError;
 
     if (code === 'websocket_connection_limit_reached' || code === 'websocket_closed') {
       // Transient connection issue (timeout, network drop, or 60-min limit).
@@ -756,11 +770,6 @@ export class WSLLMStream extends llm.LLMStream {
 // ============================================================================
 // Internal helpers
 // ============================================================================
-
-/** Combines caller-supplied `instructions` (e.g. via extraKwargs) with the chat context's. */
-export function joinInstructions(existing: unknown, instructions: string): string {
-  return typeof existing === 'string' && existing ? `${existing}\n\n${instructions}` : instructions;
-}
 
 async function connectWs(url: string, apiKey: string, timeoutMs: number): Promise<WebSocket> {
   return new Promise<WebSocket>((resolve, reject) => {
