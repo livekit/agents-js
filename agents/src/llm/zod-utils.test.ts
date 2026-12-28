@@ -180,18 +180,39 @@ describe('Zod Utils', () => {
         });
       });
 
-      it.each([false, true])('should not change the other fields (strict: %s)', (strict) => {
+      it('should not change the other fields in strict mode', () => {
         const shared = z4.object({ default: z4.string(), mode: z4.string().default('standard') });
         const fields = {
           primary: shared.nullable(),
           backup: shared.describe('Backup'),
           list: z4.array(z4.union([shared, z4.string()])),
-          loose: z4.looseObject({ a: z4.string() }),
         };
 
-        const expected = zodSchemaToJsonSchema(z4.object(fields), true, strict);
-        const { properties } = zodSchemaToJsonSchema(z4.object({ ...fields, date }), true, strict);
+        const expected = zodSchemaToJsonSchema(z4.object(fields), true, true);
+        const { properties } = zodSchemaToJsonSchema(z4.object({ ...fields, date }), true, true);
         expect(properties).toEqual({ ...expected.properties, date: { type: 'string' } });
+      });
+
+      it('should only require fields without a default when not strict', () => {
+        const nested = z4.object({
+          city: z4.string(),
+          unit: z4.string().default('c'),
+          unitOrNull: z4.string().default('c').nullable(),
+          unitOrNone: z4.string().default('c').optional(),
+        });
+        const loose = z4.looseObject({ a: z4.string() });
+
+        const { properties } = zodSchemaToJsonSchema(z4.object({ date, nested, loose }));
+        expect(properties?.nested).toMatchObject({
+          required: ['city'],
+          additionalProperties: false,
+        });
+        expect(properties?.loose).toEqual({
+          type: 'object',
+          properties: { a: { type: 'string' } },
+          required: ['a'],
+          additionalProperties: {},
+        });
       });
 
       it('should leave a transform with a default optional', () => {

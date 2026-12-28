@@ -92,12 +92,12 @@ export function isZodObjectSchema(schema: ZodSchema): boolean {
 }
 
 /**
- * Input mode leaves objects open and defaulted fields optional. Close objects and require defaulted
- * fields, as output mode does and strict tool schemas expect.
+ * Input mode leaves objects open and defaulted fields optional. Close objects, as output mode does,
+ * and require defaulted fields in strict mode, where every field has to be required.
  */
-function closeObjects(node: unknown): void {
+function closeObjects(node: unknown, strict: boolean): void {
   if (Array.isArray(node)) {
-    node.forEach(closeObjects);
+    node.forEach((item) => closeObjects(item, strict));
     return;
   }
   if (!isPlainObject(node)) return;
@@ -105,15 +105,17 @@ function closeObjects(node: unknown): void {
   for (const [key, value] of Object.entries(node)) {
     if (key === 'default' || key === 'const' || key === 'enum' || key === 'examples') continue;
     if (['properties', '$defs', 'definitions'].includes(key) && isPlainObject(value)) {
-      Object.values(value).forEach(closeObjects);
+      Object.values(value).forEach((item) => closeObjects(item, strict));
     } else {
-      closeObjects(value);
+      closeObjects(value, strict);
     }
   }
 
   const { properties } = node;
   if (node.type !== 'object' || !isPlainObject(properties)) return;
   node.additionalProperties ??= false;
+  if (!strict) return;
+
   const required = Array.isArray(node.required) ? node.required : [];
   const fields = Object.keys(properties).filter((key) => {
     const field = properties[key];
@@ -154,7 +156,7 @@ export function zodSchemaToJsonSchema(
       // The output of `.transform()` has no JSON Schema. Describe its input instead, which is what
       // the LLM has to produce.
       result = z4.toJSONSchema(schema, { ...options, io: 'input' }) as JSONSchema7;
-      closeObjects(result);
+      closeObjects(result, strict);
     }
   } else {
     // Zod v3 requires the zod-to-json-schema library
