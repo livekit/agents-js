@@ -604,18 +604,22 @@ function expandSchema(schema: unknown, root: Record<string, unknown>): Record<st
 /**
  * Omit each null that stands for a default, unless a union variant accepts null in that place. Unlike
  * `injectSchemaDefaults`, this does not pick a variant by the types of the other values, which
- * coercion and preprocessing can change.
+ * coercion and preprocessing can change. The path of each null that can stand for a default is
+ * added to `defaulted`.
  */
 function omitDefaultedNulls(
   value: unknown,
   schemas: unknown[],
   root: Record<string, unknown>,
+  defaulted: string[][],
+  path: string[] = [],
 ): unknown {
   const variants = schemas.flatMap((schema) => expandSchema(schema, root));
 
   if (value === null) {
-    const hasDefault = variants.some((v) => 'default' in v);
-    return hasDefault && !variants.some((v) => jsonSchemaAllowsNull(v, root)) ? undefined : null;
+    if (!variants.some((v) => 'default' in v)) return null;
+    defaulted.push(path);
+    return variants.some((v) => jsonSchemaAllowsNull(v, root)) ? null : undefined;
   }
 
   if (Array.isArray(value)) {
@@ -624,7 +628,7 @@ function omitDefaultedNulls(
         const tuple = [v.prefixItems, v.items].find(Array.isArray);
         return tuple ? tuple[index] : v.items;
       });
-      return omitDefaultedNulls(item, itemSchemas, root);
+      return omitDefaultedNulls(item, itemSchemas, root, defaulted, [...path, String(index)]);
     });
   }
 
@@ -642,12 +646,19 @@ function omitDefaultedNulls(
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => {
         const itemSchemas = possible.map((v) => propertiesOf(v)[key] ?? v.additionalProperties);
-        return [key, omitDefaultedNulls(item, itemSchemas, root)];
+        return [key, omitDefaultedNulls(item, itemSchemas, root, defaulted, [...path, key])];
       }),
     );
   }
 
   return value;
+}
+
+/** Whether `z.coerce` turned the null at this path into a value, instead of a variant accepting it. */
+function isCoercedNull(args: unknown, data: unknown, path: string[]): boolean {
+  const valueAt = (root: unknown) =>
+    path.reduce<unknown>((value, key) => (value as Record<string, unknown> | null)?.[key], root);
+  return valueAt(args) === null && [0, false, 'null'].includes(valueAt(data) as string);
 }
 
 function containsNull(value: unknown): boolean {
@@ -672,12 +683,13 @@ export async function parseToolArguments(
   if (!containsNull(args)) return parseZodSchema<object>(parameters, args);
 
   const candidates: unknown[] = [];
+  const defaulted: string[][] = [];
   try {
     const schema = zodSchemaToJsonSchema(parameters, false) as Record<string, unknown>;
     candidates.push(
       injectSchemaDefaults(args, schema, schema, true),
       injectSchemaDefaults(args, schema, schema, false),
-      omitDefaultedNulls(args, [schema], schema),
+      omitDefaultedNulls(args, [schema], schema, defaulted),
     );
   } catch {
     // Not every Zod schema has a JSON Schema. Zod can still validate the arguments as they are.
@@ -697,8 +709,13 @@ export async function parseToolArguments(
     if (candidate === args && failure) break;
     try {
       const result = await parseZodSchema<object>(parameters, candidate);
-      if (result.success) return result;
-      failure ??= result;
+      if (!result.success) {
+        failure ??= result;
+      } else if (defaulted.some((path) => isCoercedNull(candidate, result.data, path))) {
+        failure ??= { success: false, error: new Error('null was coerced to another value') };
+      } else {
+        return result;
+      }
     } catch (error) {
       thrown ??= { success: false, error };
     }

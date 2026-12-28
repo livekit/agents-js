@@ -575,6 +575,15 @@ describe('executeToolCall', () => {
       it.each([
         ['has no such field', zod.object({ cursor: zod.string() })],
         ['needs another field', zod.object({ offset: zod.null(), cursor: zod.string() })],
+        ['rejects another field', zod.object({ offset: zod.null(), limit: zod.string() })],
+        [
+          'rejects another field and has a default',
+          zod.object({
+            offset: zod.null(),
+            limit: zod.string(),
+            sort: zod.string().default('asc'),
+          }),
+        ],
       ])('should not coerce null when another variant %s', async (_, variant) => {
         const page = zod
           .object({ offset: zod.coerce.number().default(5), limit: zod.number() })
@@ -584,6 +593,23 @@ describe('executeToolCall', () => {
         expect(
           await parseToolArguments(parameters, { page: { offset: null, limit: 3 } }),
         ).toMatchObject({ success: false });
+        expect(
+          await parseToolArguments(parameters, { page: { offset: null, limit: 3, sort: null } }),
+        ).toMatchObject({ success: false });
+      });
+
+      it('should use the default instead of a coerced null', async () => {
+        const parameters = zod.object({
+          page: zod.union([
+            zod.object({ offset: zod.coerce.number().default(5), limit: zod.number() }),
+            zod.object({ offset: zod.null(), limit: zod.number() }),
+          ]),
+        });
+
+        expect(await parseToolArguments(parameters, { page: { offset: null, limit: 9 } })).toEqual({
+          success: true,
+          data: { page: { offset: 5, limit: 9 } },
+        });
       });
 
       it('should not preprocess a default', async () => {
