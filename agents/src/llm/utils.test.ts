@@ -465,6 +465,24 @@ describe('executeToolCall', () => {
       });
     });
 
+    it.each([
+      ['v3', z],
+      ['v4', z4 as unknown as typeof z],
+    ])('should handle null in unions and optional defaults (zod %s)', async (_, zod) => {
+      const parameters = zod.object({
+        target: zod.union([
+          zod.object({ name: zod.string().default('auto') }),
+          zod.object({ name: zod.null() }),
+        ]),
+        mode: zod.string().default('auto').optional(),
+      });
+
+      expect(await parseToolArguments(parameters, { target: { name: null }, mode: null })).toEqual({
+        success: true,
+        data: { target: { name: null }, mode: 'auto' },
+      });
+    });
+
     it('should accept recursive schemas', async () => {
       const node = z4.object({
         name: z4.string().default('none'),
