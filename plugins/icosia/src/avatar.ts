@@ -63,6 +63,7 @@ type ReconnectWaitOutcome = 'reconnected' | 'fallback' | 'interrupted' | 'closed
 type TailDrainOutcome = 'drained' | 'interrupted' | 'closed';
 type PermanentDrainOutcome = 'drained' | 'participant_disconnected' | 'interrupted' | 'closed';
 type FallbackWaitOutcome = 'ready' | 'reconnected' | 'interrupted' | 'closed';
+type ClipEndReason = 'completed' | 'external_cancel' | 'failed';
 
 const MIN_RECONNECT_FALLBACK_GRACE_MS = 1_000;
 const DEFAULT_ON_AIR_DELAY_MS = 5_000;
@@ -164,7 +165,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     getCurrentSpeech?: () => voice.SpeechHandle | null;
   } | null = null;
   private directHandoffCallback: (() => void) | null = null;
-  private directHandoffSpeech: voice.SpeechHandle | null = null;
   private readonly bgTasks = new Set<Promise<void>>();
 
   constructor(controller: IcosiaRealtimeController, options: IcosiaAudioOutputOptions = {}) {
@@ -210,14 +210,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
 
   /** @internal */
   get _hasActiveFallbackSegment(): boolean {
-    const activeSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
-    const continuingSpeech =
-      (this.activeClip === null || this.activeClip.finished) &&
-      activeSpeech !== null &&
-      !activeSpeech.done() &&
-      !activeSpeech.interrupted;
     return (
-      continuingSpeech ||
       (this.fallbackOutput !== null &&
         (this.fallbackCapturing ||
           this.fallbackFlushTask !== null ||
@@ -243,29 +236,11 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.pendingReturnToAvatar = false;
     this.fallbackCapturing = false;
     this.directHandoffCallback = null;
-    this.directHandoffSpeech = null;
   }
 
   /** @internal */
   _scheduleDirectHandoff(cb: () => void): void {
     this.directHandoffCallback = cb;
-    const activeSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
-    this.directHandoffSpeech =
-      (this.activeClip === null || this.activeClip.finished) &&
-      activeSpeech !== null &&
-      !activeSpeech.done() &&
-      !activeSpeech.interrupted
-        ? activeSpeech
-        : null;
-    if (this.directHandoffSpeech !== null) {
-      const speech = this.directHandoffSpeech;
-      speech.addDoneCallback(() => {
-        if (this.directHandoffSpeech === speech) {
-          this.directHandoffSpeech = null;
-        }
-        this.maybeRunDirectHandoff();
-      });
-    }
     this.maybeRunDirectHandoff();
   }
 
@@ -362,7 +337,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       this.wakeTailDrainWait('interrupted');
       if (!clip.finished) {
         this.recordClipAudioEnd(clip);
-        this.completeClip(clip, this.estimatedPlayedS(clip), true, { interruptSpeech: true });
+        this.completeClip(clip, this.estimatedPlayedS(clip), 'failed');
       }
       this.notifyPermanentDrainDone('participant_disconnected');
       return;
@@ -828,6 +803,9 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       return;
     }
     await super.captureFrame(frame);
+    if (!this.sessionClosing) {
+      this.interruptSpeech(this.fallbackHooks?.getCurrentSpeech?.() ?? null);
+    }
   }
 
   override flush(): void {
@@ -944,10 +922,9 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     clip.flushed = true;
     if (this.isClipInvalidated(clip)) {
       this.resampler.reset();
-      const shouldDrain = this.permanentDrainActive || (this.reconnecting && !clip.captureFailed);
       clip.finishTask = this.spawn(async () => {
         await Promise.resolve();
-        await this.drainAndCompleteInvalidatedClip(clip, shouldDrain);
+        await this.drainAndCompleteInvalidatedClip(clip);
       });
       return;
     }
@@ -999,7 +976,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       this.recordClipAudioEnd(clip);
       const played = this.estimatedPlayedS(clip);
       clip.clip.cancel('Audio clip interrupted');
-      this.completeClip(clip, played, true, { discardRemainingFrames: false });
+      this.completeClip(clip, played, 'external_cancel', false);
     }
 
     if (!this.closed && (hadActiveClip || this.lastServerAudioEndAtMs > Date.now())) {
@@ -1032,7 +1009,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     if (clip !== null && !clip.finished) {
       const played = this.estimatedPlayedS(clip);
       clip.clip.cancel('Audio output closed');
-      this.completeClip(clip, played, true, { interruptSpeech: !this.sessionClosing });
+      this.completeClip(clip, played, this.sessionClosing ? 'external_cancel' : 'failed');
     }
 
     if (this.fallbackOutput === null || this.sessionClosing) {
@@ -1281,7 +1258,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       this.wakeReconnectWait('fallback');
     } else {
       this.recordClipAudioEnd(seg);
-      this.completeClip(seg, this.estimatedPlayedS(seg), true, { interruptSpeech: true });
+      this.completeClip(seg, this.estimatedPlayedS(seg), 'failed');
       this.wakeReconnectWait('closed');
     }
   }
@@ -1298,63 +1275,57 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     this.notifyPermanentDrainDone(outcome);
   }
 
-  private async drainAndCompleteInvalidatedClip(
-    clip: ActiveClip,
-    shouldDrain: boolean,
-  ): Promise<void> {
+  private async drainAndCompleteInvalidatedClip(clip: ActiveClip): Promise<void> {
     if (clip.finished) {
       return;
     }
     this.recordClipAudioEnd(clip);
+    const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
+    let outcome: TailDrainOutcome | null = null;
     if (
-      shouldDrain &&
       !clip.captureFailed &&
       !this.closed &&
       !this.sessionClosing &&
       !this.permanentDrainAborted &&
-      clip.clipBytesSent > 0
+      clip.clipBytesSent > 0 &&
+      !currentSpeech?.interrupted
     ) {
-      const currentSpeech = this.fallbackHooks?.getCurrentSpeech?.() ?? null;
-      if (!currentSpeech?.interrupted) {
-        this.clearPermanentDrainTimer();
-        this.scheduleEstimatedStartIfNeeded(clip);
-        const remainingMs = this.computeOfflineWaitMs(clip);
-        const outcome = remainingMs > 0 ? await this.waitForTailDrain(remainingMs) : 'drained';
-        if (
-          outcome === 'drained' &&
-          !this.closed &&
-          !this.sessionClosing &&
-          !this.permanentDrainAborted &&
-          !clip.finished
-        ) {
-          this.completeClip(
-            clip,
-            this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent),
-            false,
-          );
-          return;
-        }
+      this.clearPermanentDrainTimer();
+      this.scheduleEstimatedStartIfNeeded(clip);
+      const remainingMs = this.computeOfflineWaitMs(clip);
+      outcome = remainingMs > 0 ? await this.waitForTailDrain(remainingMs) : 'drained';
+      if (
+        outcome === 'drained' &&
+        !this.closed &&
+        !this.sessionClosing &&
+        !this.permanentDrainAborted &&
+        !clip.finished
+      ) {
+        this.completeClip(
+          clip,
+          this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent),
+          'completed',
+        );
+        return;
       }
     }
-    this.completeClip(clip, this.estimatedPlayedS(clip), true);
+    const reason: ClipEndReason =
+      this.sessionClosing || currentSpeech?.interrupted || outcome === 'interrupted'
+        ? 'external_cancel'
+        : 'failed';
+    this.completeClip(clip, this.estimatedPlayedS(clip), reason);
   }
 
   private async finishClip(clip: ActiveClip, tail: Uint8Array): Promise<void> {
     if (this.isClipInvalidated(clip)) {
-      await this.drainAndCompleteInvalidatedClip(
-        clip,
-        this.permanentDrainActive || this.reconnecting,
-      );
+      await this.drainAndCompleteInvalidatedClip(clip);
       return;
     }
     let receipt: CommandReceipt | undefined;
     try {
       if (tail.byteLength > 0 && !clip.finished) {
         if (this.isClipInvalidated(clip)) {
-          await this.drainAndCompleteInvalidatedClip(
-            clip,
-            this.permanentDrainActive || this.reconnecting,
-          );
+          await this.drainAndCompleteInvalidatedClip(clip);
           return;
         }
         await this.controller.sendAudioBytes(tail);
@@ -1362,10 +1333,7 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
       }
       if (!clip.finished) {
         if (this.isClipInvalidated(clip)) {
-          await this.drainAndCompleteInvalidatedClip(
-            clip,
-            this.permanentDrainActive || this.reconnecting,
-          );
+          await this.drainAndCompleteInvalidatedClip(clip);
           return;
         }
         await this.controller.closeAudioClip(clip.clipId);
@@ -1383,17 +1351,26 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         { clipId: clip.clipId, error: redactSensitiveText(message) },
         'ICOSIA audio clip completion notice',
       );
-      if (!(err instanceof IcosiaCommandError) && this.isClipInvalidated(clip)) {
-        await this.drainAndCompleteInvalidatedClip(
-          clip,
-          clip.endSent || this.permanentDrainActive || this.reconnecting,
-        );
+      if (err instanceof IcosiaCommandError) {
+        this.lastServerAudioEndAtMs = 0;
+        this.completeClip(clip, this.estimatedPlayedS(clip), 'failed');
+        return;
+      }
+      if (this.isClipInvalidated(clip)) {
+        await this.drainAndCompleteInvalidatedClip(clip);
         return;
       }
       this.recordClipAudioEnd(clip);
-      this.completeClip(clip, this.estimatedPlayedS(clip), true, {
-        interruptSpeech: err instanceof IcosiaCommandError,
-      });
+      if (clip.clipBytesSent > 0) {
+        const minUnconfirmedEndMs =
+          Date.now() +
+          Math.ceil(this.clipDurationS(clip.clipBytesSent) * 1000) +
+          PLAYOUT_END_MARGIN_MS;
+        if (minUnconfirmedEndMs > this.lastServerAudioEndAtMs) {
+          this.lastServerAudioEndAtMs = minUnconfirmedEndMs;
+        }
+      }
+      this.completeClip(clip, this.estimatedPlayedS(clip), 'failed');
       return;
     }
     this.lastServerAudioEndAtMs = 0;
@@ -1404,10 +1381,14 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
         { clipId: clip.clipId, code, message: msg ? redactSensitiveText(msg) : undefined },
         'ICOSIA audio clip finished with interrupted or unsuccessful status',
       );
-      this.completeClip(clip, this.estimatedPlayedS(clip), true, { interruptSpeech: true });
+      this.completeClip(clip, this.estimatedPlayedS(clip), 'failed');
       return;
     }
-    this.completeClip(clip, this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent), false);
+    this.completeClip(
+      clip,
+      this.clipDurationS(clip.priorBytesSent + clip.clipBytesSent),
+      'completed',
+    );
   }
 
   private async sendInterrupt(): Promise<void> {
@@ -1588,9 +1569,8 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     }
   }
 
-  private interruptClipSpeech(clip: ActiveClip): boolean {
-    const speech = clip.speech ?? this.fallbackHooks?.getCurrentSpeech?.() ?? null;
-    if (speech === null || speech.done() || speech.interrupted) {
+  private interruptSpeech(speech: voice.SpeechHandle | null): boolean {
+    if (this.sessionClosing || speech === null || speech.done() || speech.interrupted) {
       return false;
     }
     try {
@@ -1604,28 +1584,26 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private completeClip(
     clip: ActiveClip,
     playbackPosition: number,
-    interrupted: boolean,
-    options: {
-      interruptSpeech?: boolean;
-      discardRemainingFrames?: boolean;
-    } = {},
+    reason: ClipEndReason,
+    discardRemainingFrames?: boolean,
   ): void {
     if (clip.finished) {
       return;
     }
+    const interrupted = reason !== 'completed';
     const completedBeforeFlush = !clip.flushed;
     this.clearEstimatedStartTimer(clip);
     clip.flushed = true;
     clip.finished = true;
     if (this.activeClip === clip) {
       this.activeClip = null;
-      const shouldDiscard = options.discardRemainingFrames ?? completedBeforeFlush;
+      const shouldDiscard = discardRemainingFrames ?? completedBeforeFlush;
       if (shouldDiscard) {
         this.discardUntilFlush = true;
       }
     }
-    if (options.interruptSpeech) {
-      this.interruptClipSpeech(clip);
+    if (reason === 'failed') {
+      this.interruptSpeech(clip.speech ?? this.fallbackHooks?.getCurrentSpeech?.() ?? null);
     }
     if (!clip.segmentStartedEmitted && (!interrupted || playbackPosition > 0)) {
       clip.segmentStartedEmitted = true;
@@ -1643,6 +1621,9 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   }
 
   private finishClosedSegments(): void {
+    if (this.closed && this.fallbackOutput === null && !this.sessionClosing) {
+      this.interruptSpeech(this.fallbackHooks?.getCurrentSpeech?.() ?? null);
+    }
     while (this.pendingPlayoutSegments > 0) {
       this.finishSegment({ playbackPosition: 0, interrupted: true });
     }
@@ -1726,7 +1707,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
   private maybeRunDirectHandoff(): void {
     if (
       this.directHandoffCallback !== null &&
-      (this.directHandoffSpeech === null || this.directHandoffSpeech.done()) &&
       !this.fallbackCapturing &&
       this.fallbackFlushTask === null &&
       this.fallbackWaiter === null &&
@@ -1735,7 +1715,6 @@ export class IcosiaAudioOutput extends voice.AudioOutput {
     ) {
       const cb = this.directHandoffCallback;
       this.directHandoffCallback = null;
-      this.directHandoffSpeech = null;
       cb();
     }
   }
@@ -2300,7 +2279,7 @@ export class AvatarSession extends voice.AvatarSession {
       this.audioOutputValue._setFallbackHooks({
         canFallback: () => this.canUseRoomFallback(),
         acquireFallback: () => this.resolveRoomFallback(),
-        getCurrentSpeech: () => this.getActiveSpeechHandle(),
+        getCurrentSpeech: () => this.getActiveSpeechHandle(agentSession),
       });
       this.previousAudioOutput = agentSession.output.audio;
       agentSession.output.audio = this.audioOutputValue;
@@ -2447,6 +2426,8 @@ export class AvatarSession extends voice.AvatarSession {
       this.isPreexistingAvatarStillCurrent();
     this.detachRoomListeners();
 
+    this.restoreAudioOutput();
+
     if (this.closeHandler !== null && this.agentSessionRef !== null) {
       try {
         this.agentSessionRef.off(voice.AgentSessionEventTypes.Close, this.closeHandler);
@@ -2484,7 +2465,6 @@ export class AvatarSession extends voice.AvatarSession {
       this.keepaliveTimer = null;
     }
 
-    this.restoreAudioOutput();
     this.agentSessionRef = null;
 
     if (this.audioOutputValue !== null) {
@@ -2951,8 +2931,10 @@ export class AvatarSession extends voice.AvatarSession {
     );
   }
 
-  private getActiveSpeechHandle(): voice.SpeechHandle | null {
-    const current = this.agentSessionRef?._activity?.currentSpeech;
+  private getActiveSpeechHandle(
+    sessionRef: voice.AgentSession | null = this.agentSessionRef,
+  ): voice.SpeechHandle | null {
+    const current = sessionRef?._activity?.currentSpeech;
     if (current !== undefined && !current.done()) {
       return current;
     }
@@ -2962,6 +2944,20 @@ export class AvatarSession extends voice.AvatarSession {
       }
     }
     return null;
+  }
+
+  private getPendingSpeechHandles(): voice.SpeechHandle[] {
+    const handles = new Set<voice.SpeechHandle>();
+    const current = this.agentSessionRef?._activity?.currentSpeech;
+    if (current !== undefined && !current.done()) {
+      handles.add(current);
+    }
+    for (const handle of this.activeSpeechHandles) {
+      if (!handle.done()) {
+        handles.add(handle);
+      }
+    }
+    return Array.from(handles);
   }
 
   private isAvatarParticipantInRoom(): boolean {
@@ -3196,14 +3192,77 @@ export class AvatarSession extends voice.AvatarSession {
     }
 
     if (isDirect) {
-      if (target !== null && audio._hasActiveFallbackSegment) {
+      const pendingSpeeches = agentSession._closing ? [] : this.getPendingSpeechHandles();
+      if (target !== null && (audio._hasActiveFallbackSegment || pendingSpeeches.length > 0)) {
         audio._attachFallbackOutput(target);
-        audio._scheduleDirectHandoff(() => {
-          if (output.audio === audio) {
-            audio._releaseFallbackForDirectSwap();
-            output.audio = target;
+        const trackedSpeeches = new Set<voice.SpeechHandle>();
+        let handoffCompleted = false;
+
+        const cleanupHandoffListeners = () => {
+          try {
+            agentSession.off(voice.AgentSessionEventTypes.SpeechCreated, onHandoffSpeechCreated);
+          } catch {
+            // Ignore listener detachment errors.
           }
-        });
+          try {
+            agentSession.off(voice.AgentSessionEventTypes.Close, onHandoffSessionClose);
+          } catch {
+            // Ignore listener detachment errors.
+          }
+        };
+
+        const tryCompleteHandoff = () => {
+          if (handoffCompleted || trackedSpeeches.size > 0) {
+            return;
+          }
+          audio._scheduleDirectHandoff(() => {
+            if (handoffCompleted || trackedSpeeches.size > 0) {
+              return;
+            }
+            handoffCompleted = true;
+            cleanupHandoffListeners();
+            if (output.audio === audio) {
+              audio._releaseFallbackForDirectSwap();
+              output.audio = target;
+            }
+          });
+        };
+
+        const trackSpeech = (handle: voice.SpeechHandle | undefined) => {
+          if (handoffCompleted || handle === undefined || handle.done()) {
+            return;
+          }
+          if (trackedSpeeches.has(handle)) {
+            return;
+          }
+          trackedSpeeches.add(handle);
+          handle.addDoneCallback((sh) => {
+            trackedSpeeches.delete(sh);
+            tryCompleteHandoff();
+          });
+        };
+
+        const onHandoffSpeechCreated = (ev: voice.SpeechCreatedEvent) => {
+          if (output.audio === audio) {
+            trackSpeech(ev?.speechHandle);
+          }
+        };
+
+        const onHandoffSessionClose = () => {
+          if (handoffCompleted) {
+            return;
+          }
+          handoffCompleted = true;
+          trackedSpeeches.clear();
+          cleanupHandoffListeners();
+        };
+
+        agentSession.on(voice.AgentSessionEventTypes.SpeechCreated, onHandoffSpeechCreated);
+        agentSession.on(voice.AgentSessionEventTypes.Close, onHandoffSessionClose);
+        for (const handle of pendingSpeeches) {
+          trackSpeech(handle);
+        }
+        tryCompleteHandoff();
         return true;
       }
       if (target !== null && audio._isDelegatingTo(target)) {
