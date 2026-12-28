@@ -587,6 +587,69 @@ function injectSchemaDefaults(
   return value;
 }
 
+/** The schema itself and every schema nested in its unions and intersections. */
+function expandSchema(schema: unknown, root: Record<string, unknown>): Record<string, unknown>[] {
+  if (!isJsonObject(schema)) return [];
+  if (typeof schema.$ref === 'string') {
+    const { $ref, ...rest } = schema;
+    const resolved = resolveJsonSchemaRef(root, $ref as string);
+    return expandSchema({ ...(isJsonObject(resolved) ? resolved : {}), ...rest }, root);
+  }
+  const nested = [schema.anyOf, schema.oneOf, schema.allOf].flatMap((v) =>
+    Array.isArray(v) ? v : [],
+  );
+  return [schema, ...nested.flatMap((v) => expandSchema(v, root))];
+}
+
+/**
+ * Omit each null that stands for a default, unless a union variant accepts null in that place. Unlike
+ * `injectSchemaDefaults`, this does not pick a variant by the types of the other values, which
+ * coercion and preprocessing can change.
+ */
+function omitDefaultedNulls(
+  value: unknown,
+  schemas: unknown[],
+  root: Record<string, unknown>,
+): unknown {
+  const variants = schemas.flatMap((schema) => expandSchema(schema, root));
+
+  if (value === null) {
+    const hasDefault = variants.some((v) => 'default' in v);
+    return hasDefault && !variants.some((v) => jsonSchemaAllowsNull(v, root)) ? undefined : null;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item, index) => {
+      const itemSchemas = variants.map((v) => {
+        const tuple = [v.prefixItems, v.items].find(Array.isArray);
+        return tuple ? tuple[index] : v.items;
+      });
+      return omitDefaultedNulls(item, itemSchemas, root);
+    });
+  }
+
+  if (isJsonObject(value)) {
+    const propertiesOf = (v: Record<string, unknown>) =>
+      isJsonObject(v.properties) ? v.properties : {};
+    // Skip variants that the value cannot be, because a tag differs or a required field is missing.
+    const possible = variants.filter((v) =>
+      Object.entries(propertiesOf(v)).every(([key, property]) => {
+        if (!isJsonObject(property)) return true;
+        if (key in value) return !('const' in property) || property.const === value[key];
+        return 'default' in property || !Array.isArray(v.required) || !v.required.includes(key);
+      }),
+    );
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => {
+        const itemSchemas = possible.map((v) => propertiesOf(v)[key] ?? v.additionalProperties);
+        return [key, omitDefaultedNulls(item, itemSchemas, root)];
+      }),
+    );
+  }
+
+  return value;
+}
+
 function containsNull(value: unknown): boolean {
   if (value === null) return true;
   return typeof value === 'object' && Object.values(value as object).some(containsNull);
@@ -614,6 +677,7 @@ export async function parseToolArguments(
     candidates.push(
       injectSchemaDefaults(args, schema, schema, true),
       injectSchemaDefaults(args, schema, schema, false),
+      omitDefaultedNulls(args, [schema], schema),
     );
   } catch {
     // Not every Zod schema has a JSON Schema. Zod can still validate the arguments as they are.

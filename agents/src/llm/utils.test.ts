@@ -491,6 +491,36 @@ describe('executeToolCall', () => {
         });
       });
 
+      it.each([
+        ['coerces another field', zod.object({ name: zod.null(), area: zod.coerce.number() }), 12],
+        ['strips an unknown key', zod.object({ name: zod.null() }), undefined],
+        [
+          'also has a default',
+          zod.object({
+            name: zod.string().nullable(),
+            area: zod.coerce.number(),
+            size: zod.string().default('M'),
+          }),
+          12,
+          'M',
+        ],
+      ])('should keep null for a variant that %s', async (_, variant, area, size) => {
+        const parameters = zod.object({
+          unit: zod.string().default('C'),
+          target: zod.union([
+            zod.object({ name: zod.string().default('auto'), area: zod.string().min(3) }),
+            variant,
+          ]),
+        });
+
+        expect(
+          await parseToolArguments(parameters, {
+            unit: null,
+            target: { name: null, area: '12', ...(size && { size: null }) },
+          }),
+        ).toEqual({ success: true, data: { unit: 'C', target: { name: null, area, size } } });
+      });
+
       it('should keep null for a variant that accepts it inside an array', async () => {
         const parameters = zod.object({
           notes: zod.union([
@@ -540,6 +570,20 @@ describe('executeToolCall', () => {
         expect(await parseToolArguments(parameters, { offset: null, limit: 3 })).toMatchObject({
           success: false,
         });
+      });
+
+      it.each([
+        ['has no such field', zod.object({ cursor: zod.string() })],
+        ['needs another field', zod.object({ offset: zod.null(), cursor: zod.string() })],
+      ])('should not coerce null when another variant %s', async (_, variant) => {
+        const page = zod
+          .object({ offset: zod.coerce.number().default(5), limit: zod.number() })
+          .refine(({ offset, limit }) => offset <= limit);
+        const parameters = zod.object({ page: zod.union([page, variant]) });
+
+        expect(
+          await parseToolArguments(parameters, { page: { offset: null, limit: 3 } }),
+        ).toMatchObject({ success: false });
       });
 
       it('should not preprocess a default', async () => {
