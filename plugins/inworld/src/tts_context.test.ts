@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { initializeLogger } from '@livekit/agents';
-import { EventEmitter, once } from 'node:events';
+import { initializeLogger, tokenize } from '@livekit/agents';
+import { EventEmitter, on, once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ws from 'ws';
 import { TTS } from './tts.js';
@@ -56,8 +56,8 @@ async function startServer({ answerClose }: { answerClose: boolean }) {
   endpoint.url = `ws://127.0.0.1:${address.port}`;
 }
 
-function startStream() {
-  const provider = new TTS({ apiKey: 'test', wsURL: endpoint.url });
+function startStream(tokenizer?: tokenize.SentenceTokenizer) {
+  const provider = new TTS({ apiKey: 'test', wsURL: endpoint.url, tokenizer });
   return provider.stream({ connOptions: { maxRetry: 0, retryIntervalMs: 1, timeoutMs: 1000 } });
 }
 
@@ -97,7 +97,73 @@ function holdSend(kind: string, forward: boolean) {
   return held;
 }
 
+function connectionStatus(errorType: string) {
+  const detail = {
+    errorType,
+    reconnectType: 'UNDEFINED',
+    reconnectTime: null,
+    serverDraining: { closeTime: '2030-01-02T03:04:05Z' },
+  };
+  return JSON.stringify({ result: { contextId: '', status: { code: 0, details: [detail] } } });
+}
+
 describe('inworld TTS context lifecycle', () => {
+  it('drains the old socket while the next turn uses a fresh one', async () => {
+    await startServer({ answerClose: true });
+    const provider = new TTS({ apiKey: 'test', wsURL: endpoint.url });
+    const stream = provider.stream();
+    stream.pushText('Hello there.');
+    await waitFor('send_text');
+    const old = await provider.pool.getConnection();
+    const [peer] = server.clients;
+    const sendStatus = async (errorType: string) => {
+      const frame = connectionStatus(errorType);
+      // The create acknowledgement can still be in flight when the server sees send_text.
+      const messages = on(old, 'message');
+      peer!.send(frame);
+      for await (const [data] of messages) {
+        if (data.toString() === frame) return;
+      }
+    };
+
+    await sendStatus('OTHER');
+    expect(await provider.pool.getConnection()).toBe(old);
+    await sendStatus('SERVER_DRAINING');
+    const next = await provider.pool.getConnection();
+    expect(next).not.toBe(old);
+    expect(old.readyState).toBe(ws.WebSocket.OPEN);
+    await sendStatus('SERVER_DRAINING');
+    const later = provider.stream();
+    later.pushText('Next turn.');
+    later.endInput();
+    for await (const _ of later) {
+      /* drain */
+    }
+    expect(old.readyState).toBe(ws.WebSocket.OPEN);
+    const closed = once(old, 'close');
+    stream.endInput();
+    for await (const _ of stream) {
+      /* drain */
+    }
+    await closed;
+    expect(await provider.pool.getConnection()).toBe(next);
+    expect(received.filter((m) => 'create' in m)).toHaveLength(2);
+    expect(received.filter((m) => 'close_context' in m)).toHaveLength(2);
+    await provider.close();
+  });
+
+  it('closes an idle draining socket immediately', async () => {
+    await startServer({ answerClose: true });
+    const provider = new TTS({ apiKey: 'test', wsURL: endpoint.url });
+    const old = await provider.pool.getConnection();
+    const [peer] = server.clients;
+    const closed = once(old, 'close');
+    peer!.send(connectionStatus('SERVER_DRAINING'));
+    await closed;
+    expect(await provider.pool.getConnection()).not.toBe(old);
+    await provider.close();
+  });
+
   it('closes the context when the input ends', async () => {
     await startServer({ answerClose: true });
     const stream = startStream();
@@ -156,7 +222,8 @@ describe('inworld TTS context lifecycle', () => {
     process.on('unhandledRejection', unhandled);
     try {
       const textSent = holdSend('send_text', false);
-      const stream = startStream();
+      // Client segmentation runs the sender independently of the input loop.
+      const stream = startStream(new tokenize.basic.SentenceTokenizer({ minSentenceLength: 1 }));
       stream.pushText('Hello there. How are you doing today? ');
       stream.flush();
       const failText = await textSent;

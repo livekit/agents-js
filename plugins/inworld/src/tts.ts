@@ -145,7 +145,7 @@ interface InworldResult {
   flushCompleted?: boolean;
   audioChunk?: AudioChunk;
   audioContent?: string;
-  status?: { code: number; message: string };
+  status?: { code: number; message: string; details?: { errorType?: string }[] };
 }
 
 interface InworldMessage {
@@ -198,7 +198,8 @@ class WSConnectionPool {
   #url: string;
   #auth: string;
   #connecting?: Promise<WebSocket>;
-  #listeners: Map<string, (msg: InworldMessage) => void> = new Map();
+  #listeners = new Map<string, { ws: WebSocket; cb: (msg: InworldMessage) => void }>();
+  #draining = new Set<WebSocket>();
   #logger = log();
 
   constructor(url: string, auth: string) {
@@ -282,8 +283,9 @@ class WSConnectionPool {
       });
 
       ws.on('close', () => {
-        this.#ws = undefined;
-        this.#connecting = undefined;
+        // A draining socket can outlive the handshake for its replacement.
+        if (this.#ws === ws) this.#ws = undefined;
+        this.#draining.delete(ws);
       });
 
       ws.on('message', (data: RawData) => {
@@ -292,8 +294,17 @@ class WSConnectionPool {
           const result = json.result;
           if (result) {
             const contextId = result.contextId || json.contextId;
-            if (contextId && this.#listeners.has(contextId)) {
-              this.#listeners.get(contextId)!(json);
+            if (contextId) {
+              const listener = this.#listeners.get(contextId);
+              if (listener?.ws === ws) listener.cb(json);
+            } else if (
+              this.#ws === ws &&
+              result.status?.code === 0 &&
+              result.status.details?.some((detail) => detail?.errorType === 'SERVER_DRAINING')
+            ) {
+              this.#ws = undefined;
+              this.#draining.add(ws);
+              this.#closeIfDrained(ws);
             }
           } else if (json.error) {
             this.#logger.warn({ error: json.error }, 'Inworld received error message');
@@ -305,15 +316,27 @@ class WSConnectionPool {
     });
   }
 
-  registerListener(contextId: string, cb: (msg: InworldMessage) => void) {
-    this.#listeners.set(contextId, cb);
+  registerListener(contextId: string, cb: (msg: InworldMessage) => void, ws = this.#ws) {
+    if (ws) this.#listeners.set(contextId, { ws, cb });
   }
 
   unregisterListener(contextId: string) {
+    const listener = this.#listeners.get(contextId);
     this.#listeners.delete(contextId);
+    if (listener) this.#closeIfDrained(listener.ws);
+  }
+
+  #closeIfDrained(ws: WebSocket) {
+    if (!this.#draining.has(ws)) return;
+    for (const listener of this.#listeners.values()) {
+      if (listener.ws === ws) return;
+    }
+    ws.close();
   }
 
   close() {
+    for (const ws of this.#draining) ws.close();
+    this.#draining.clear();
     if (this.#ws) {
       this.#ws.close();
       this.#ws = undefined;
@@ -747,7 +770,7 @@ class SynthesizeStream extends tts.SynthesizeStream {
       }
     };
 
-    pool.registerListener(this.#contextId, handleMessage);
+    pool.registerListener(this.#contextId, handleMessage, ws);
 
     // Closing the stream also closes its input, so the input loop below ends and
     // the reply is abandoned: the context is cancelled instead of closed.
