@@ -37,7 +37,7 @@ import { z } from 'zod';
 // Warning: (ae-missing-release-tag) "PhonicConfig" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-type PhonicConfig = Partial<Omit<RealtimeModelOptions, 'apiKey' | 'model' | 'connOptions' | 'baseUrl' | 'externalId' | 'dataRetentionPolicy' | 'externalStoragePolicy' | 'instructions'>>;
+type PhonicConfig = Partial<Omit<RealtimeModelOptions, 'apiKey' | 'connOptions' | 'baseUrl' | 'externalId' | 'dataRetentionPolicy' | 'externalStoragePolicy' | 'instructions'>>;
 
 // Warning: (ae-missing-release-tag) "PhonicToolConfig" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -209,7 +209,7 @@ interface RealtimeModelOptions {
     onConversationCreated?: (conversationId: string) => void;
     // (undocumented)
     phonicAgent?: string;
-    // (undocumented)
+    // @deprecated (undocumented)
     phonicModel?: 'phonic_v0_5' | 'phonic_v1' | 'phonic_v1_1';
     // (undocumented)
     phonicTools?: string[];
@@ -247,7 +247,7 @@ type Voice = 'sabrina' | 'grant' | 'virginia' | 'landon' | 'eleanor' | 'shelby' 
 
 // Warnings were encountered during analysis:
 //
-// src/realtime/realtime_model.ts:357:7 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/realtime/realtime_model.ts:373:7 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

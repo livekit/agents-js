@@ -23,6 +23,7 @@ const PHONIC_INPUT_SAMPLE_RATE = 24000;
 const PHONIC_OUTPUT_SAMPLE_RATE = 24000;
 const PHONIC_NUM_CHANNELS = 1;
 const PHONIC_INPUT_FRAME_MS = 20;
+// Reported by `RealtimeModel.model` when no model is set. Selects nothing in Phonic, so it isn't sent.
 const DEFAULT_MODEL = 'merritt';
 const WS_CLOSE_NORMAL = 1000;
 const TOOL_CALL_OUTPUT_TIMEOUT_MS = 60_000;
@@ -53,6 +54,7 @@ export interface RealtimeModelOptions {
   noInputPokeSec?: number;
   noInputPokeText?: string;
   noInputEndConversationSec?: number;
+  /** @deprecated Use `model` instead. Ignored when `model` is also set. */
   phonicModel?: 'phonic_v0_5' | 'phonic_v1' | 'phonic_v1_1';
   websocketTimeoutSec?: number;
   intelligenceLevel?: Phonic.ConfigOptions['intelligence_level'];
@@ -85,7 +87,7 @@ export interface RealtimeModelOptions {
 /**
  * Phonic config fields that can be changed mid-session via `RealtimeModel.updateOptions` /
  * `RealtimeSession.updateOptions` — every field is optional so an update carries only what changes.
- * Connection-level fields (`apiKey`, `model`, `connOptions`, `baseUrl`), fields fixed for the
+ * Connection-level fields (`apiKey`, `connOptions`, `baseUrl`), fields fixed for the
  * conversation (`externalId`, `dataRetentionPolicy`, `externalStoragePolicy`) and `instructions`
  * (managed through the Agent handoff) are excluded.
  */
@@ -93,7 +95,6 @@ export type PhonicConfig = Partial<
   Omit<
     RealtimeModelOptions,
     | 'apiKey'
-    | 'model'
     | 'connOptions'
     | 'baseUrl'
     | 'externalId'
@@ -147,6 +148,21 @@ export function toPhonicToolDefinitions(
   return toolContext.flatten().filter(llm.isFunctionTool).map(toPhonicToolDefinition);
 }
 
+let warnedPhonicModel = false;
+
+/** Fold the deprecated `phonicModel` into `model`. Phonic takes the same names in both. */
+function resolveModel(model?: string, phonicModel?: string): string {
+  if (phonicModel !== undefined && !warnedPhonicModel) {
+    warnedPhonicModel = true;
+    log().warn(
+      { hint: 'use model instead; phonicModel is ignored when both are set' },
+      'phonicModel is deprecated',
+    );
+  }
+  // An explicit 'merritt' selects nothing, so it must not hide a phonicModel set next to it.
+  return (model === DEFAULT_MODEL ? undefined : model) ?? phonicModel ?? DEFAULT_MODEL;
+}
+
 export class RealtimeModel extends llm.RealtimeModel {
   /** @internal */
   _options: RealtimeModelOptions;
@@ -173,7 +189,8 @@ export class RealtimeModel extends llm.RealtimeModel {
        */
       apiKey?: string;
       /**
-       * The name of the model to use. Defaults to 'merritt'
+       * Phonic model to use, e.g. `phonic-0.5`, `phonic-1` or `phonic-1.1`. Defaults to the Phonic
+       * agent's model, or to Phonic's default model without one
        */
       model?: Phonic.ConfigPayload['model'] | string;
       /**
@@ -247,8 +264,7 @@ export class RealtimeModel extends llm.RealtimeModel {
        */
       noInputEndConversationSec?: number;
       /**
-       * Phonic model version. Defaults server-side to `phonic_v0_5` when omitted; `phonic_v1` /
-       * `phonic_v1_1` select newer versions.
+       * @deprecated Use `model` instead. Ignored when `model` is also set.
        */
       phonicModel?: 'phonic_v0_5' | 'phonic_v1' | 'phonic_v1_1';
       /**
@@ -421,7 +437,6 @@ export class RealtimeModel extends llm.RealtimeModel {
       noInputPokeSec: options.noInputPokeSec,
       noInputPokeText: options.noInputPokeText,
       noInputEndConversationSec: options.noInputEndConversationSec,
-      phonicModel: options.phonicModel,
       websocketTimeoutSec: options.websocketTimeoutSec,
       intelligenceLevel: options.intelligenceLevel,
       isWelcomeMessageInterruptible: options.isWelcomeMessageInterruptible,
@@ -446,7 +461,7 @@ export class RealtimeModel extends llm.RealtimeModel {
       forbidSpeechAfterToolCall: options.forbidSpeechAfterToolCall,
       onConversationCreated: options.onConversationCreated,
       connOptions: options.connOptions ?? DEFAULT_API_CONNECT_OPTIONS,
-      model: options.model ?? DEFAULT_MODEL,
+      model: resolveModel(options.model, options.phonicModel),
       baseUrl: options.baseUrl,
     };
 
@@ -824,7 +839,10 @@ export class RealtimeSession extends llm.RealtimeSession {
   updateOptions(options: PhonicConfig & { toolChoice?: llm.ToolChoice | null }): void {
     // toolChoice is the base updateOptions param (the framework sends it every turn); Phonic does
     // not support it and ignores it. Every other field is an optional config change.
-    const { toolChoice: _toolChoice, ...config } = options;
+    const { toolChoice: _toolChoice, phonicModel, ...config } = options;
+    if ('model' in options || 'phonicModel' in options) {
+      config.model = resolveModel(config.model, phonicModel);
+    }
     if (this.closed || Object.keys(config).length === 0) {
       return;
     }
@@ -1053,7 +1071,6 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.configSent = true;
     this.socket.sendConfig({
       type: 'config',
-      model: this.options.model as Phonic.ConfigPayload['model'],
       ...this.buildConfigOptions({
         systemPrompt: this.instructions + this.systemPromptPostfix,
         toolsPayload: [...this.serializePhonicTools(), ...this.toolDefinitions],
@@ -1331,7 +1348,9 @@ export class RealtimeSession extends llm.RealtimeSession {
     toolsPayload: Phonic.ToolDefinition[];
   }): Phonic.ConfigOptions {
     return {
-      phonic_model: this.options.phonicModel,
+      ...(this.options.model !== DEFAULT_MODEL && {
+        model: this.options.model as Phonic.ConfigOptions['model'],
+      }),
       agent: this.options.phonicAgent,
       project: this.options.project,
       welcome_message: this.options.welcomeMessage,
