@@ -129,6 +129,35 @@ describe('LemonSlice AvatarSession', () => {
     expect(body).not.toHaveProperty('aspect_ratio');
   });
 
+  it.each([
+    { name: 'defaults to 45 seconds', connOptions: undefined, expected: 45_000 },
+    {
+      name: 'can be overridden with connOptions',
+      connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 5_000 },
+      expected: 5_000,
+    },
+  ])('session creation timeout $name', async ({ connOptions, expected }) => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ session_id: 'test-session-id' }),
+    } as Response);
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+
+    const avatar = new AvatarSession({
+      apiKey: 'test-api-key',
+      agentImageUrl: 'https://example.com/avatar.png',
+      connOptions,
+    });
+
+    await (
+      avatar as unknown as {
+        startAgent(livekitUrl: string, livekitToken: string): Promise<void>;
+      }
+    ).startAgent('wss://livekit.example.com', 'livekit-token');
+
+    expect(timeoutSpy).toHaveBeenCalledWith(expected);
+  });
+
   it('calls base AvatarSession.start first', async () => {
     const sentinel = new Error('super-start-called');
     const superStartSpy = vi
