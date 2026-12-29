@@ -264,14 +264,14 @@ describe('VLM Run LLM', () => {
         await agent.updateChatCtx(chatCtx);
 
         const messages = await messagesSent(agent.chatCtx.copy());
-        const text = withConversation
-          ? 'The office closes at six.'
-          : 'The office closes at six.\nConfirm the date before booking.';
         expect(messages[0]).toEqual({
           role: 'system',
           content: [
+            { type: 'text', text: 'The office closes at six.' },
             { type: 'image_url', image_url: expect.objectContaining({ url: PIXEL }) },
-            { type: 'text', text },
+            ...(withConversation
+              ? []
+              : [{ type: 'text', text: 'Confirm the date before booking.' }]),
           ],
         });
         expect(messages.slice(1)).toEqual(
@@ -320,13 +320,12 @@ describe('VLM Run LLM', () => {
 
     const message = (await messagesSent(chatCtx)).at(-1);
     expect(message?.role).toBe('user');
-    const parts = message?.content as Array<{ type: string; text?: string }>;
-    expect(parts[0]).toMatchObject({ type: 'image_url', image_url: { url: PIXEL } });
-    if (withText) {
-      expect(parts[1]?.text).toContain('Describe this frame.');
-    } else {
-      expect(parts).toHaveLength(1);
-    }
+    const image = { type: 'image_url', image_url: expect.objectContaining({ url: PIXEL }) };
+    expect(message?.content).toEqual(
+      withText
+        ? [{ type: 'text', text: expect.stringContaining('Describe this frame.') }, image]
+        : [image],
+    );
   });
 
   it('normalizes the SDK v1 base URL suffix', async () => {

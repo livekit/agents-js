@@ -10,6 +10,7 @@ import {
   FunctionCall,
   FunctionCallOutput,
   Instructions,
+  createImageContent,
 } from '../chat_context.js';
 import { serializeImage } from '../utils.js';
 import { toChatCtx, toResponsesChatCtx } from './openai.js';
@@ -691,6 +692,52 @@ describe('toChatCtx', () => {
   });
 });
 
+it('joins adjacent text and instructions and skips empty segments between images in both APIs', async () => {
+  const first = 'https://example.com/first.png';
+  const second = 'https://example.com/second.png';
+  vi.mocked(serializeImage)
+    .mockResolvedValueOnce({ inferenceDetail: 'high', externalUrl: first })
+    .mockResolvedValueOnce({ inferenceDetail: 'high', externalUrl: second });
+
+  const ctx = ChatContext.empty();
+  ctx.addMessage({
+    role: 'user',
+    content: [
+      'Sales',
+      new Instructions({ audio: 'Audio variant', text: 'Last quarter' }).asModality('text'),
+      createImageContent({ image: first, inferenceDetail: 'high' }),
+      '',
+      new Instructions({ audio: 'Spoken only', text: '' }).asModality('text'),
+      createImageContent({ image: second, inferenceDetail: 'high' }),
+      'Describe the trend.',
+      'Use one sentence.',
+    ],
+  });
+
+  expect(await toChatCtx(ctx)).toEqual([
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Sales\nLast quarter' },
+        { type: 'image_url', image_url: { url: first, detail: 'high' } },
+        { type: 'image_url', image_url: { url: second, detail: 'high' } },
+        { type: 'text', text: 'Describe the trend.\nUse one sentence.' },
+      ],
+    },
+  ]);
+  expect(await toResponsesChatCtx(ctx)).toEqual([
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Sales\nLast quarter' },
+        { type: 'input_image', image_url: first, detail: 'high' },
+        { type: 'input_image', image_url: second, detail: 'high' },
+        { type: 'input_text', text: 'Describe the trend.\nUse one sentence.' },
+      ],
+    },
+  ]);
+});
+
 describe('toResponsesChatCtx', () => {
   const serializeImageMock = vi.mocked(serializeImage);
 
@@ -891,30 +938,6 @@ describe('toResponsesChatCtx', () => {
           },
         ],
       },
-    ]);
-  });
-
-  it('joins adjacent text and instructions without moving them across an image', async () => {
-    const url = 'https://example.com/chart.png';
-    serializeImageMock.mockResolvedValue({ inferenceDetail: 'high', externalUrl: url });
-    const ctx = ChatContext.empty();
-    ctx.addMessage({
-      role: 'user',
-      content: [
-        'Sales',
-        new Instructions({ audio: 'Audio variant', text: 'Last quarter' }).asModality('text'),
-        { id: 'chart', type: 'image_content', image: url, inferenceDetail: 'high', _cache: {} },
-        'Describe the trend.',
-        'Use one sentence.',
-      ],
-    });
-
-    const result = await toResponsesChatCtx(ctx);
-
-    expect(result[0]?.content).toEqual([
-      { type: 'input_text', text: 'Sales\nLast quarter' },
-      { type: 'input_image', image_url: url, detail: 'high' },
-      { type: 'input_text', text: 'Describe the trend.\nUse one sentence.' },
     ]);
   });
 
