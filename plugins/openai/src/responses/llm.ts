@@ -45,7 +45,7 @@ export interface LLMOptions {
 type HttpLLMOptions = Omit<LLMOptions, 'useWebSocket'>;
 
 const defaultLLMOptions: LLMOptions = {
-  model: 'gpt-4.1',
+  model: 'gpt-6-luna',
   apiKey: process.env.OPENAI_API_KEY,
   strictToolSchema: true,
   useWebSocket: true,

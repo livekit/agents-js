@@ -44,6 +44,35 @@ describe('OpenAI LLM prewarm', () => {
   });
 });
 
+it('uses the default model with function tools', async () => {
+  let body: Record<string, unknown> = {};
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(streamWithNullUsage, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const client = new OpenAI({ apiKey: 'test-key', fetch });
+  const model = new LLM({ client });
+  const chatCtx = new llm.ChatContext();
+  chatCtx.addMessage({ role: 'user', content: 'ping' });
+  const toolCtx = {
+    ping: llm.tool({ description: 'Ping.', execute: async () => 'pong' }),
+  };
+
+  try {
+    for await (const _chunk of model.chat({ chatCtx, toolCtx })) {
+      // Consume the reply so the request runs.
+    }
+  } finally {
+    await model.aclose();
+  }
+
+  expect(body.model).toBe('gpt-6-luna');
+  expect(body.reasoning_effort).toBe('none');
+  expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
+});
+
 it('does not crash the stream when usage token counts are null', async () => {
   // Null fields inside a non-null usage object must not terminate the stream. Missing counts
   // default to zero.

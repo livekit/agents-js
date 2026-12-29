@@ -51,6 +51,40 @@ const TEXT_DELTA: ResponsesEvent = {
   delta: 'hello',
 };
 
+it('uses the default model and reasoning effort', async () => {
+  let body: Record<string, unknown> = {};
+  const client = {
+    responses: {
+      create: async (request: Record<string, unknown>) => {
+        body = request;
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield RESPONSE_CREATED;
+          },
+        };
+      },
+    },
+  };
+  const model = new LLM({
+    apiKey: 'test-key',
+    useWebSocket: false,
+    client: client as unknown as OpenAI,
+  });
+  const chatCtx = ChatContext.empty();
+  chatCtx.addMessage({ role: 'user', content: 'hi' });
+
+  try {
+    for await (const _chunk of model.chat({ chatCtx })) {
+      // Consume the reply so the request runs.
+    }
+  } finally {
+    await model.aclose();
+  }
+
+  expect(body.model).toBe('gpt-6-luna');
+  expect(body.reasoning).toEqual({ effort: 'none' });
+});
+
 /**
  * Replays the given events, then dies the way a provider going quiet does.
  * Returns how many times the request was attempted.
