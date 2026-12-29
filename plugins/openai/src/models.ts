@@ -56,7 +56,7 @@ export type STTModels =
   | 'gpt-live-transcribe'
   | 'gpt-realtime-whisper';
 
-export type TTSModels = 'tts-1' | 'tts-1-hd' | 'gpt-4o-mini-tts';
+export type TTSModels = 'gpt-realtime-2.1-mini' | 'tts-1' | 'tts-1-hd' | 'gpt-4o-mini-tts';
 
 export type TTSVoices =
   | 'alloy'
@@ -68,7 +68,10 @@ export type TTSVoices =
   | 'nova'
   | 'onyx'
   | 'sage'
-  | 'shimmer';
+  | 'shimmer'
+  | 'verse'
+  | 'marin'
+  | 'cedar';
 
 export type DalleModels = 'dall-e-2' | 'dall-e-3';
 
