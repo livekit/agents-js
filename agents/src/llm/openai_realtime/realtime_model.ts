@@ -126,6 +126,9 @@ const DEFAULT_TURN_DETECTION: api_proto.TurnDetectionType = {
   interrupt_response: true,
 };
 const DEFAULT_INPUT_AUDIO_TRANSCRIPTION: api_proto.InputAudioTranscription = {
+  model: 'gpt-transcribe',
+};
+const COMPATIBLE_INPUT_AUDIO_TRANSCRIPTION: api_proto.InputAudioTranscription = {
   model: 'gpt-4o-mini-transcribe',
 };
 const DEFAULT_TOOL_CHOICE: llm.ToolChoice = 'auto';
@@ -255,14 +258,28 @@ export class RealtimeModel extends llm.RealtimeModel {
       options.baseURL = `${azureEndpoint.replace(/\/$/, '')}/openai`;
     }
 
+    const baseURL = options.baseURL || process.env.OPENAI_BASE_URL || BASE_URL;
+    let isOpenAIEndpoint = false;
+    try {
+      isOpenAIEndpoint = new URL(baseURL).hostname === 'api.openai.com';
+    } catch {
+      // Treat invalid or non-standard URLs as compatible endpoints.
+    }
+
     const { modalities: _, ...optionsWithoutModalities } = options;
     this._options = {
       ...DEFAULT_REALTIME_MODEL_OPTIONS,
       ...optionsWithoutModalities,
-      baseURL: options.baseURL || process.env.OPENAI_BASE_URL || BASE_URL,
+      baseURL,
       apiKey,
       isAzure,
       model: options.model ?? (isAzure ? AZURE_DEFAULT_MODEL : DEFAULT_MODEL),
+      inputAudioTranscription:
+        options.inputAudioTranscription !== undefined
+          ? options.inputAudioTranscription
+          : isAzure || !isOpenAIEndpoint
+            ? COMPATIBLE_INPUT_AUDIO_TRANSCRIPTION
+            : DEFAULT_INPUT_AUDIO_TRANSCRIPTION,
       modalities,
     };
   }
