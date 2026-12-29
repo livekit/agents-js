@@ -10,6 +10,7 @@ import {
   AudioByteStream,
   ConnectionPool,
   DEFAULT_API_CONNECT_OPTIONS,
+  log,
   shortuuid,
   tts,
 } from '@livekit/agents';
@@ -30,58 +31,25 @@ const NUM_CHANNELS = 1;
 const DEFAULT_MODEL: MistralTTSModels = 'voxtral-mini-tts-3';
 const DEFAULT_VOICE: MistralTTSVoices = 'en_paul_neutral';
 const DEFAULT_RESPONSE_FORMAT: SpeechOutputFormat = 'pcm';
+const APPEND_INTERVAL_MS = 50;
 const SPLIT_AFTER_CHARS = 1500;
 const MAX_REQUEST_CHARS = 2500;
 const SENTENCE_ENDS = new Set(['.', '!', '?', '…', '\n']);
 
-const VOXTRAL_3_VOICES = new Set<string>([
-  'voice_479',
-  'voice_3143',
-  'voice_481',
-  'voice_1788',
-  'voice_591',
-  'voice_590',
-  'voice_3147',
-  'voice_3149',
-  'voice_1787',
-  'voice_1786',
-  'voice_3150',
-  'voice_447',
-  'voice_485',
-  'voice_478',
-  'voice_483',
-  'voice_3141',
-  'voice_589',
-  'voice_3137',
-  'voice_592',
-  'voice_3139',
-  'voice_3153',
-  'voice_3146',
-  'voice_482',
-  'voice_3133',
-  'voice_3135',
-  'voice_3136',
-  'voice_3145',
-  'voice_3134',
-  'voice_3154',
-  'voice_480',
-  'voice_3155',
-  'voice_3132',
-  'voice_3138',
-  'voice_3140',
-  'voice_3144',
-  'voice_3142',
-]);
+const DEPRECATED_MODELS = new Map([['voxtral-mini-tts-2603', 'voxtral-mini-tts-3']]);
+const APPEND_DUE = Symbol('APPEND_DUE');
 
 export interface TTSOptions {
   model?: MistralTTSModels | string;
   voice?: MistralTTSVoices | string;
+  /** Language or accent locale for a localized custom voice, such as `fr` or `en_gb`. */
+  voiceLocale?: string | null;
   refAudio?: string;
-  /** How expressive speech is, from 1 to 5. Voxtral 3 only. */
+  /** How expressive speech is, from 1 to 5. */
   expressiveness?: number;
-  /** Case-sensitive words mapped to ordered IPA phones. Voxtral 3 HTTP only. */
+  /** Case-sensitive words mapped to ordered IPA phones. */
   phonemeHints?: Record<string, IPAPhoneme[]> | null;
-  /** Stream text and speech over the realtime WebSocket API. Voxtral 3 only. */
+  /** Stream text and speech over the realtime WebSocket API. Defaults to true. */
   useRealtime?: boolean;
   apiKey?: string;
   client?: Mistral;
@@ -90,6 +58,7 @@ export interface TTSOptions {
 interface ResolvedTTSOptions {
   model: string;
   voice?: string;
+  voiceLocale?: string;
   refAudio?: string;
   responseFormat: SpeechOutputFormat;
   expressiveness?: number;
@@ -100,7 +69,11 @@ interface ResolvedTTSOptions {
 const realtimeConnectionAccess = new WeakMap<
   TTS,
   <T>(
-    fn: (connection: RealtimeSpeechConnection) => Promise<T>,
+    fn: (
+      connection: RealtimeSpeechConnection,
+      acquireTimeMs: number,
+      connectionReused: boolean,
+    ) => Promise<T>,
     connOptions: APIConnectOptions,
     signal: AbortSignal,
   ) => Promise<T>
@@ -115,6 +88,8 @@ export class TTS extends tts.TTS {
   #optionsGeneration = 0;
   #pendingConnectionCleanup = new Set<Promise<void>>();
   #streams = new Set<WeakRef<SynthesizeStream>>();
+  #useRealtimeExplicit: boolean;
+  #closing = false;
   label = 'mistral.TTS';
 
   constructor(opts: TTSOptions = {}) {
@@ -123,10 +98,11 @@ export class TTS extends tts.TTS {
     }
 
     const model = opts.model ?? DEFAULT_MODEL;
-    const phonemeHints = opts.phonemeHints || undefined;
-    checkOptions(model, opts.voice, opts.expressiveness, opts.useRealtime ?? false, phonemeHints);
+    const phonemeHints = clonePhonemeHints(opts.phonemeHints);
+    const useRealtimeExplicit = opts.useRealtime !== undefined;
+    const useRealtime = opts.useRealtime ?? model !== 'voxtral-mini-tts-2603';
 
-    super(SAMPLE_RATE, NUM_CHANNELS, { streaming: opts.useRealtime ?? false });
+    super(SAMPLE_RATE, NUM_CHANNELS, { streaming: useRealtime });
 
     const apiKey = opts.apiKey ?? process.env.MISTRAL_API_KEY;
     if (!apiKey && !opts.client) {
@@ -138,17 +114,20 @@ export class TTS extends tts.TTS {
     this.#opts = {
       model,
       voice: opts.refAudio ? undefined : opts.voice ?? DEFAULT_VOICE,
+      voiceLocale: opts.refAudio ? undefined : opts.voiceLocale || undefined,
       refAudio: opts.refAudio,
       responseFormat: DEFAULT_RESPONSE_FORMAT,
       expressiveness: opts.expressiveness,
       phonemeHints,
-      useRealtime: opts.useRealtime ?? false,
+      useRealtime,
     };
+    this.#useRealtimeExplicit = useRealtimeExplicit;
+    warnIfDeprecatedModel(model);
     this.#client = opts.client ?? new Mistral({ apiKey });
     this.#realtime = new RealtimeSpeech(this.#client._options);
     this.#pool = new ConnectionPool<RealtimeSpeechConnection>({
       connectCb: (timeout, signal) => this.#connectRealtime(timeout, signal),
-      closeCb: (connection) => connection.close(),
+      closeCb: (connection) => this.#closeRealtime(connection),
       connectTimeout: DEFAULT_API_CONNECT_OPTIONS.timeoutMs,
     });
     realtimeConnectionAccess.set(this, (fn, connOptions, signal) =>
@@ -170,31 +149,48 @@ export class TTS extends tts.TTS {
     }
 
     const model = opts.model ?? this.#opts.model;
-    const voice = opts.voice ?? (opts.refAudio !== undefined ? undefined : this.#opts.voice);
     const expressiveness = opts.expressiveness ?? this.#opts.expressiveness;
-    const phonemeHints =
-      opts.phonemeHints === undefined ? this.#opts.phonemeHints : opts.phonemeHints || undefined;
-    const useRealtime = opts.useRealtime ?? this.#opts.useRealtime;
-    checkOptions(model, voice, expressiveness, useRealtime, phonemeHints);
+    const phonemeHints = Object.hasOwn(opts, 'phonemeHints')
+      ? clonePhonemeHints(opts.phonemeHints)
+      : this.#opts.phonemeHints;
+    if (opts.useRealtime !== undefined) this.#useRealtimeExplicit = true;
+    const useRealtime = this.#useRealtimeExplicit
+      ? opts.useRealtime ?? this.#opts.useRealtime
+      : model !== 'voxtral-mini-tts-2603';
 
-    const previousSession = JSON.stringify([this.#opts.model, this.#realtimeSessionOptions()]);
-    if (opts.model !== undefined) this.#opts.model = opts.model;
+    const previousSession = JSON.stringify([
+      this.#opts.model,
+      this.#opts.useRealtime,
+      this.#realtimeSessionOptions(),
+    ]);
+    if (opts.model !== undefined) {
+      warnIfDeprecatedModel(opts.model);
+      this.#opts.model = opts.model;
+    }
     if (opts.voice !== undefined) {
       this.#opts.voice = opts.voice;
       this.#opts.refAudio = undefined;
     }
+    if (Object.hasOwn(opts, 'voiceLocale')) {
+      this.#opts.voiceLocale = opts.voiceLocale || undefined;
+    }
     if (opts.refAudio !== undefined) {
       this.#opts.refAudio = opts.refAudio;
       this.#opts.voice = undefined;
+      this.#opts.voiceLocale = undefined;
     }
     this.#opts.expressiveness = expressiveness;
     this.#opts.phonemeHints = phonemeHints;
     this.#opts.useRealtime = useRealtime;
     this.capabilities.streaming = useRealtime;
 
-    if (previousSession !== JSON.stringify([this.#opts.model, this.#realtimeSessionOptions()])) {
+    if (
+      previousSession !==
+      JSON.stringify([this.#opts.model, this.#opts.useRealtime, this.#realtimeSessionOptions()])
+    ) {
       this.#optionsGeneration += 1;
       this.#pool.invalidate();
+      this.prewarm();
     }
   }
 
@@ -218,7 +214,7 @@ export class TTS extends tts.TTS {
   }
 
   prewarm(): void {
-    if (this.capabilities.streaming) this.#pool.prewarm();
+    if (this.capabilities.streaming && !this.#closing) this.#pool.prewarm();
   }
 
   override async releaseIdleConnections(): Promise<void> {
@@ -226,6 +222,7 @@ export class TTS extends tts.TTS {
   }
 
   override async close(): Promise<void> {
+    this.#closing = true;
     const streams = [...this.#streams].flatMap((ref) => {
       const stream = ref.deref();
       return stream ? [stream] : [];
@@ -240,10 +237,15 @@ export class TTS extends tts.TTS {
   }
 
   async #withRealtimeConnection<T>(
-    fn: (connection: RealtimeSpeechConnection) => Promise<T>,
+    fn: (
+      connection: RealtimeSpeechConnection,
+      acquireTimeMs: number,
+      connectionReused: boolean,
+    ) => Promise<T>,
     connOptions: APIConnectOptions,
     signal: AbortSignal,
   ): Promise<T> {
+    const started = performance.now();
     while (true) {
       const connection = await this.#pool.get(connOptions.timeoutMs, signal);
       if (
@@ -254,11 +256,16 @@ export class TTS extends tts.TTS {
         continue;
       }
       try {
-        const result = await fn(connection);
+        const result = await fn(
+          connection,
+          performance.now() - started,
+          this.#pool.lastConnectionReused,
+        );
         this.#pool.put(connection);
         return result;
       } catch (error) {
         this.#pool.remove(connection);
+        this.prewarm();
         throw error;
       }
     }
@@ -280,6 +287,14 @@ export class TTS extends tts.TTS {
       void cleanup.finally(() => this.#pendingConnectionCleanup.delete(cleanup));
       throw signal?.reason ?? new Error('aborted');
     }
+    if (this.#opts.voiceLocale && !this.#opts.refAudio) {
+      try {
+        await sendRealtimeSessionUpdate(connection, { voice_locale: this.#opts.voiceLocale });
+      } catch (error) {
+        void this.#closeRealtime(connection);
+        throw error;
+      }
+    }
     this.#connectionGenerations.set(connection, generation);
     return connection;
   }
@@ -291,7 +306,15 @@ export class TTS extends tts.TTS {
       responseFormat: 'pcm' as const,
       streamingMode: 'responsive' as const,
       expressiveness: this.#opts.expressiveness,
+      phonemeHints: this.#opts.phonemeHints,
     };
+  }
+
+  #closeRealtime(connection: RealtimeSpeechConnection): Promise<void> {
+    const cleanup = connection.close().catch(() => {});
+    this.#pendingConnectionCleanup.add(cleanup);
+    void cleanup.finally(() => this.#pendingConnectionCleanup.delete(cleanup));
+    return Promise.resolve();
   }
 }
 
@@ -307,6 +330,7 @@ export class ChunkedStream extends tts.ChunkedStream {
     opts: {
       model: string;
       voice?: string;
+      voiceLocale?: string;
       refAudio?: string;
       responseFormat: SpeechOutputFormat;
       expressiveness?: number;
@@ -333,6 +357,7 @@ export class ChunkedStream extends tts.ChunkedStream {
         responseFormat: this.#opts.responseFormat,
         stream: true as const,
         voiceId: this.#opts.refAudio ? undefined : this.#opts.voice ?? DEFAULT_VOICE,
+        voiceLocale: this.#opts.refAudio ? undefined : this.#opts.voiceLocale,
         refAudio: this.#opts.refAudio,
         expressiveness: this.#opts.expressiveness,
         phonemeHints: this.#opts.phonemeHints,
@@ -350,11 +375,13 @@ export class ChunkedStream extends tts.ChunkedStream {
         lastFrame = undefined;
       };
 
+      const pcm = this.#opts.responseFormat === 'pcm' ? new Float32ToInt16() : undefined;
       // SSE events arrive wrapped as `{ event, data }`; the payload lives in `data`.
       for await (const { data } of stream) {
         if (this.abortController.signal.aborted) break;
         if (data.type === 'speech.audio.delta') {
-          for (const frame of audioByteStream.write(f32leToS16le(audioBytes(data)))) {
+          const chunk = audioBytes(data);
+          for (const frame of audioByteStream.write(pcm ? pcm.convert(chunk) : chunk)) {
             sendLastFrame(false);
             lastFrame = frame;
           }
@@ -395,9 +422,15 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   }
 
   protected async run(): Promise<void> {
+    const firstText = await this.#nextText(false, this.abortSignal);
+    if (firstText === null) return;
+
     try {
       await this.#withRealtimeConnection(
-        (connection) => this.#synthesize(connection),
+        (connection, acquireTimeMs, connectionReused) => {
+          this.setConnectionMetrics(acquireTimeMs, connectionReused);
+          return this.#synthesize(connection, firstText);
+        },
         this.connOptions,
         this.abortSignal,
       );
@@ -412,8 +445,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     this.#resolveDone();
   }
 
-  async #synthesize(connection: RealtimeSpeechConnection): Promise<void> {
-    let text = await this.#nextText(false, this.abortSignal);
+  async #synthesize(connection: RealtimeSpeechConnection, firstText: string): Promise<void> {
+    let text: string | null = firstText;
     while (text !== null) {
       await this.#synthesizeSegment(connection, text);
       text = await this.#nextText(false, this.abortSignal);
@@ -472,7 +505,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         [sent, usage] = await Promise.all([send, receive]);
       } catch (error) {
         requestController.abort(error);
-        await connection.close().catch(() => {});
+        void connection.close().catch(() => {});
         await Promise.allSettled([send, receive]);
         throw error;
       } finally {
@@ -483,12 +516,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       text = sent.rest || (sent.split ? await this.#nextText(true, this.abortSignal) : null);
     }
 
+    this.setTokenUsage({ inputTokens, outputTokens });
     for (const frame of audioByteStream.flush()) {
       sendLastFrame(false);
       lastFrame = frame;
     }
     sendLastFrame(true);
-    this.setTokenUsage({ inputTokens, outputTokens });
   }
 
   async #sendText(
@@ -501,32 +534,71 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     this.markStarted();
     // Input already sent to the provider cannot be replayed safely by the base retry loop.
     this.connOptions.maxRetry = 0;
-    let [head, rest] = cut(text, MAX_REQUEST_CHARS, true);
-    await connection.sendText(head);
+    const [head, initialRest] = cut(text, MAX_REQUEST_CHARS, true);
+    let rest = initialRest;
+    let pending = head;
     let sent = head.length;
     let split = Boolean(rest);
+    let due = performance.now() + APPEND_INTERVAL_MS;
 
     while (!split) {
-      const item = await this.input.next({ signal });
+      const item = await this.#nextInput(pending ? due : null, signal);
+      if (item === APPEND_DUE) {
+        await connection.sendText(pending);
+        pending = '';
+        due = performance.now() + APPEND_INTERVAL_MS;
+        continue;
+      }
       if (item.done || typeof item.value !== 'string') break;
-      [head, rest] = cut(item.value, MAX_REQUEST_CHARS - sent, false);
-      if (head) {
-        await connection.sendText(head);
-        sent += head.length;
+      const [chunkHead, chunkRest] = cut(item.value, MAX_REQUEST_CHARS - sent, false);
+      rest = chunkRest;
+      if (chunkHead) {
+        if (!pending) due = performance.now() + APPEND_INTERVAL_MS;
+        pending += chunkHead;
+        sent += chunkHead.length;
       }
       if (
         rest ||
         sent >= MAX_REQUEST_CHARS ||
-        (sent >= SPLIT_AFTER_CHARS && SENTENCE_ENDS.has(head.trimEnd().at(-1) ?? ''))
+        (sent >= SPLIT_AFTER_CHARS && SENTENCE_ENDS.has(chunkHead.trimEnd().at(-1) ?? ''))
       ) {
         split = true;
       }
     }
 
-    await connection.flush();
+    await connection.flush(pending || undefined);
     flushState.flushed = true;
     markFlushed();
     return { split, rest };
+  }
+
+  async #nextInput(
+    due: number | null,
+    signal: AbortSignal,
+  ): Promise<IteratorResult<string | typeof SynthesizeStream.FLUSH_SENTINEL> | typeof APPEND_DUE> {
+    if (due === null) return this.input.next({ signal });
+
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    const next = this.input.next({ signal: controller.signal });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        next,
+        new Promise<typeof APPEND_DUE>((resolve) => {
+          timer = setTimeout(() => resolve(APPEND_DUE), Math.max(0, due - performance.now()));
+        }),
+      ]);
+      if (result === APPEND_DUE) {
+        controller.abort();
+        await next.catch(() => {});
+      }
+      return result;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
   }
 
   async #nextText(untilFlush: boolean, signal: AbortSignal): Promise<string | null> {
@@ -583,6 +655,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           });
         }
       }
+    } catch (error) {
+      // Unblock a pending iterator read before return() waits for the generator to finish.
+      void connection.close().catch(() => {});
+      throw error;
     } finally {
       await events.return?.();
     }
@@ -665,29 +741,30 @@ function f32leToS16le(data: Uint8Array): Uint8Array {
   return new Uint8Array(out.buffer);
 }
 
-function isVoxtral3(model: string): boolean {
-  return /-tts-3(?:-|$)/u.test(model);
+function clonePhonemeHints(
+  hints: Record<string, IPAPhoneme[]> | null | undefined,
+): Record<string, IPAPhoneme[]> | undefined {
+  if (!hints || Object.keys(hints).length === 0) return undefined;
+  return Object.fromEntries(Object.entries(hints).map(([word, phones]) => [word, [...phones]]));
 }
 
-function checkOptions(
-  model: string,
-  voice: string | undefined,
-  expressiveness: number | undefined,
-  useRealtime: boolean,
-  phonemeHints: Record<string, IPAPhoneme[]> | undefined,
-): void {
-  if (voice && VOXTRAL_3_VOICES.has(voice) && !isVoxtral3(model)) {
-    throw new Error(`voice ${JSON.stringify(voice)} is only supported by the latest speech model`);
-  }
-  if (expressiveness !== undefined && !isVoxtral3(model)) {
-    throw new Error('expressiveness is only supported by the latest speech model');
-  }
-  if ((useRealtime || phonemeHints) && !isVoxtral3(model)) {
-    throw new Error('useRealtime and phonemeHints are only supported by the latest speech model');
-  }
-  if (useRealtime && phonemeHints) {
-    throw new Error('phonemeHints is not supported with useRealtime');
-  }
+function warnIfDeprecatedModel(model: string): void {
+  const replacement = DEPRECATED_MODELS.get(model);
+  if (!replacement) return;
+  log().warn(
+    { model, replacementModel: replacement, retirementDate: '2027-04-30' },
+    `Mistral TTS model is deprecated; use ${replacement}`,
+  );
+}
+
+async function sendRealtimeSessionUpdate(
+  connection: RealtimeSpeechConnection,
+  session: Record<string, unknown>,
+): Promise<void> {
+  // The API supports voice_locale, but the current JS SDK's public session type omits it.
+  await (
+    connection as unknown as { sendJson(payload: Record<string, unknown>): Promise<void> }
+  ).sendJson({ type: 'session.update', session });
 }
 
 function cut(text: string, room: number, force: boolean): [string, string] {
@@ -714,10 +791,31 @@ function mistralError(error: unknown, operation: string): APIError {
     });
   }
   if (error instanceof RealtimeSpeechException) {
+    if (error.code === 4403) {
+      return new APIStatusError({
+        message: error.message || 'the realtime speech connection was refused',
+        options: { statusCode: 403, body: error.message, retryable: false },
+      });
+    }
     if (error.code === 1008) {
       return new APIStatusError({
         message: error.message || 'the realtime speech connection was rejected',
-        options: { statusCode: error.code, body: error.message, retryable: false },
+        options: {
+          statusCode: error.code,
+          body: error.message,
+          retryable: /internal server error/iu.test(error.message),
+        },
+      });
+    }
+    const handshakeStatus = handshakeStatusCode(error);
+    if (handshakeStatus !== undefined) {
+      return new APIStatusError({
+        message: error.message,
+        options: {
+          statusCode: handshakeStatus,
+          body: error.message,
+          retryable: handshakeStatus === 408 || handshakeStatus >= 500,
+        },
       });
     }
     if (/timeout/i.test(error.message)) {
@@ -737,7 +835,7 @@ function mistralError(error: unknown, operation: string): APIError {
   if (statusCode !== undefined) {
     return new APIStatusError({
       message: `Mistral ${operation} failed: ${err.message ?? 'unknown error'}`,
-      options: { statusCode, retryable: statusCode !== 429 },
+      options: { statusCode, retryable: statusCode === 408 || statusCode >= 500 },
     });
   }
   if (err.name === 'TimeoutError' || err.name === 'RequestTimeoutError') {
@@ -746,4 +844,16 @@ function mistralError(error: unknown, operation: string): APIError {
   return new APIConnectionError({
     message: `Mistral ${operation} failed: ${err.message ?? 'unknown error'}`,
   });
+}
+
+function handshakeStatusCode(error: Error): number | undefined {
+  let current: unknown = error;
+  while (current instanceof Error) {
+    const statusCode = (current as Error & { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === 'number') return statusCode;
+    const match = /unexpected server response:\s*(\d{3})/iu.exec(current.message);
+    if (match?.[1]) return Number(match[1]);
+    current = current.cause;
+  }
+  return undefined;
 }

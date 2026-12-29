@@ -94,6 +94,10 @@ export type TTSMetrics = {
   timestamp: number;
   /** Time to first byte in milliseconds. */
   ttfbMs: number;
+  /** Time to acquire the realtime connection, in milliseconds. */
+  acquireTimeMs?: number;
+  /** Whether an existing realtime connection was reused. */
+  connectionReused?: boolean;
   /** Total synthesis duration in milliseconds. */
   durationMs: number;
   /** Generated audio duration in milliseconds. */

@@ -78,6 +78,7 @@ export class ConnectionPool<T> {
   private readonly connectLock = new Mutex();
   // Prewarm task reference
   private prewarmController?: AbortController;
+  private _lastConnectionReused = false;
 
   constructor(options: ConnectionPoolOptions<T>) {
     this.maxSessionDuration = options.maxSessionDuration;
@@ -85,6 +86,11 @@ export class ConnectionPool<T> {
     this.connectCb = options.connectCb;
     this.closeCb = options.closeCb;
     this.connectTimeout = options.connectTimeout ?? 10_000;
+  }
+
+  /** Whether the most recent get() returned an existing connection. */
+  get lastConnectionReused(): boolean {
+    return this._lastConnectionReused;
   }
 
   /**
@@ -155,6 +161,7 @@ export class ConnectionPool<T> {
           if (this.markRefreshedOnGet) {
             this.connections.set(conn, now);
           }
+          this._lastConnectionReused = true;
           return conn;
         }
 
@@ -167,6 +174,7 @@ export class ConnectionPool<T> {
         await this._maybeCloseConnection(conn);
       }
 
+      this._lastConnectionReused = false;
       return await this._connect(timeout ?? this.connectTimeout, signal);
     } finally {
       unlock();
@@ -233,6 +241,10 @@ export class ConnectionPool<T> {
    * request, so it is retired instead: it finishes and then closes on return.
    */
   invalidate(): void {
+    if (this.prewarmController) {
+      this.prewarmController.abort();
+      this.prewarmController = undefined;
+    }
     for (const conn of this.connections.keys()) {
       if (this.available.has(conn)) {
         this.toClose.add(conn);

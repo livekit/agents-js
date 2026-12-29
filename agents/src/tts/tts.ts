@@ -423,6 +423,8 @@ export abstract class SynthesizeStream
   #currentAttemptSpan?: Span;
   #startedTime?: number;
   #startedHrTime?: bigint;
+  #acquireTimeMs?: number;
+  #connectionReused?: boolean;
   #error?: Error;
   #attemptAudioPushed = false;
   #inputBuffer: Array<string | typeof SynthesizeStream.FLUSH_SENTINEL> = [];
@@ -709,6 +711,12 @@ export abstract class SynthesizeStream
     this.#outputTokens = outputTokens;
   }
 
+  /** Record connection-pool acquisition details for the current segment. */
+  protected setConnectionMetrics(acquireTimeMs: number, connectionReused: boolean): void {
+    this.#acquireTimeMs = acquireTimeMs;
+    this.#connectionReused = connectionReused;
+  }
+
   protected async monitorMetrics() {
     let audioDurationMs = 0;
     let ttfb: bigint = BigInt(-1);
@@ -727,6 +735,8 @@ export abstract class SynthesizeStream
           timestamp: Date.now(),
           requestId,
           ttfbMs: ttfb === BigInt(-1) ? -1 : Math.trunc(Number(ttfb / BigInt(1000000))),
+          acquireTimeMs: this.#acquireTimeMs,
+          connectionReused: this.#connectionReused,
           durationMs: Math.trunc(Number(duration / BigInt(1000000))),
           charactersCount: text.length,
           audioDurationMs: roundedAudioDurationMs,
