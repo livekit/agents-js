@@ -31,10 +31,7 @@ const SUPPORTED_AUDIO_SAMPLE_RATES = [16000, 22050, 24000, 44100, 48000];
 // New reference images are optimized the first time they're used, which can take just over 10s (the
 // shared default). See
 // https://lemonslice.com/docs/prompting-guide/avatar-image-tips#how-to-get-the-best-quality-avatars
-const DEFAULT_CONN_OPTIONS: APIConnectOptions = {
-  ...DEFAULT_API_CONNECT_OPTIONS,
-  timeoutMs: 45_000,
-};
+const DEFAULT_CREATE_SESSION_TIMEOUT_MS = 45_000;
 const AVATAR_AGENT_IDENTITY = 'lemonslice-avatar-agent';
 const AVATAR_AGENT_NAME = 'lemonslice-avatar-agent';
 const MEETING_BROADCAST_IDENTITY = 'lemonslice-meeting-broadcast';
@@ -116,7 +113,8 @@ export interface AvatarSessionOptions {
    */
   avatarParticipantName?: string;
   /**
-   * Connection options for API requests. The timeout defaults to 45 seconds.
+   * Connection options for API requests. The timeout defaults to 45 seconds for creating a
+   * session and 10 seconds for other requests.
    */
   connOptions?: APIConnectOptions;
 }
@@ -183,6 +181,7 @@ export class AvatarSession extends voice.AvatarSession {
   private avatarParticipantIdentity: string;
   private avatarParticipantName: string;
   private connOptions: APIConnectOptions;
+  private createSessionTimeoutMs: number;
 
   private agentSession: voice.AgentSession | null = null;
   private livekitUrl: string | null = null;
@@ -260,7 +259,9 @@ export class AvatarSession extends voice.AvatarSession {
 
     this.avatarParticipantIdentity = options.avatarParticipantIdentity || AVATAR_AGENT_IDENTITY;
     this.avatarParticipantName = options.avatarParticipantName || AVATAR_AGENT_NAME;
-    this.connOptions = options.connOptions || DEFAULT_CONN_OPTIONS;
+    this.connOptions = options.connOptions || DEFAULT_API_CONNECT_OPTIONS;
+    this.createSessionTimeoutMs =
+      options.connOptions?.timeoutMs ?? DEFAULT_CREATE_SESSION_TIMEOUT_MS;
   }
 
   override get avatarIdentity(): string {
@@ -590,7 +591,7 @@ export class AvatarSession extends voice.AvatarSession {
           method: 'POST',
           headers,
           body,
-          signal: AbortSignal.timeout(this.connOptions.timeoutMs),
+          signal: AbortSignal.timeout(this.createSessionTimeoutMs),
         });
 
         if (!response.ok) {

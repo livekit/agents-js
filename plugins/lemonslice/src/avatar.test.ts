@@ -158,6 +158,24 @@ describe('LemonSlice AvatarSession', () => {
     expect(timeoutSpy).toHaveBeenCalledWith(expected);
   });
 
+  it('keeps the 10 second default timeout for meeting requests', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+
+    const avatar = new AvatarSession({
+      apiKey: 'test-api-key',
+      agentImageUrl: 'https://example.com/avatar.png',
+    });
+
+    await (
+      avatar as unknown as {
+        callLeaveMeeting(sessionId: string, meetingBotId: string): Promise<void>;
+      }
+    ).callLeaveMeeting('test-session-id', 'test-bot-id');
+
+    expect(timeoutSpy).toHaveBeenCalledWith(10_000);
+  });
+
   it('calls base AvatarSession.start first', async () => {
     const sentinel = new Error('super-start-called');
     const superStartSpy = vi
