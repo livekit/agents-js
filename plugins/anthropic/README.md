@@ -19,3 +19,9 @@ const session = new voice.AgentSession({
   }),
 });
 ```
+
+### Prompt caching
+
+Use `new anthropic.LLM({ caching: 'ephemeral' })` to enable
+[automatic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+The plugin leaves caching off by default. A request's `extraKwargs.cache_control` takes precedence.

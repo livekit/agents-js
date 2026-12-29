@@ -28,6 +28,8 @@ export interface LLMOptions {
   apiKey?: string;
   /** Custom base URL for the Anthropic API. */
   baseURL?: string;
+  /** Enable automatic prompt caching for this model. Off by default. */
+  caching?: 'ephemeral';
   /** Sampling temperature. */
   temperature?: number;
   /** Pre-configured Anthropic client instance. */
@@ -222,7 +224,10 @@ export class LLM extends llm.LLM {
     toolChoice?: llm.ToolChoice;
     extraKwargs?: Record<string, unknown>;
   }): LLMStream {
-    const extras: Record<string, unknown> = { ...extraKwargs };
+    const extras: Record<string, unknown> = {
+      ...(this.#opts.caching && { cache_control: { type: this.#opts.caching } }),
+      ...extraKwargs,
+    };
 
     if (this.#opts.temperature !== undefined) extras.temperature = this.#opts.temperature;
 
