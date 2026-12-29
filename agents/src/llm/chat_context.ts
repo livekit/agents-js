@@ -425,7 +425,7 @@ export class ChatMessage {
       interrupted: this.interrupted,
     };
 
-    if (!excludeTimestamp) {
+    if (excludeTimestamp !== true) {
       result.createdAt = this.createdAt;
     }
 
@@ -540,7 +540,7 @@ export class FunctionCall {
       result.thoughtSignature = this.thoughtSignature;
     }
 
-    if (!excludeTimestamp) {
+    if (excludeTimestamp !== true) {
       result.createdAt = this.createdAt;
     }
 
@@ -621,7 +621,7 @@ export class FunctionCallOutput {
       replyRequired: this.replyRequired,
     };
 
-    if (!excludeTimestamp) {
+    if (excludeTimestamp !== true) {
       result.createdAt = this.createdAt;
     }
 
@@ -673,7 +673,7 @@ export class AgentHandoffItem {
       result.oldAgentId = this.oldAgentId;
     }
 
-    if (!excludeTimestamp) {
+    if (excludeTimestamp !== true) {
       result.createdAt = this.createdAt;
     }
 
@@ -742,7 +742,7 @@ export class AgentConfigUpdate {
     if (this.toolsRemoved !== undefined) {
       result.toolsRemoved = this.toolsRemoved;
     }
-    if (!excludeTimestamp) {
+    if (excludeTimestamp !== true) {
       result.createdAt = this.createdAt;
     }
 
