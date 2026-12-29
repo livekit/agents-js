@@ -109,6 +109,7 @@ describe('toChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'text', text: 'Check out this image:' },
           {
             type: 'image_url',
             image_url: {
@@ -116,7 +117,6 @@ describe('toChatCtx', () => {
               detail: 'high',
             },
           },
-          { type: 'text', text: 'Check out this image:' },
         ],
       },
     ]);
@@ -438,7 +438,7 @@ describe('toChatCtx', () => {
     expect(result).toContainEqual({ role: 'assistant', content: 'Hi!' });
   });
 
-  it('should handle mixed content with text and multiple images', async () => {
+  it('keeps each caption beside its image and preserves trailing text', async () => {
     serializeImageMock
       .mockResolvedValueOnce({
         inferenceDetail: 'high',
@@ -480,6 +480,7 @@ describe('toChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'text', text: 'Here are two images:' },
           {
             type: 'image_url',
             image_url: {
@@ -487,6 +488,7 @@ describe('toChatCtx', () => {
               detail: 'high',
             },
           },
+          { type: 'text', text: 'And the second one:' },
           {
             type: 'image_url',
             image_url: {
@@ -494,10 +496,7 @@ describe('toChatCtx', () => {
               detail: 'low',
             },
           },
-          {
-            type: 'text',
-            text: 'Here are two images:\nAnd the second one:\nWhat do you think?',
-          },
+          { type: 'text', text: 'What do you think?' },
         ],
       },
     ]);
@@ -884,14 +883,38 @@ describe('toResponsesChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'input_text', text: 'Check this out:' },
           {
             type: 'input_image',
             image_url: 'https://example.com/image.jpg',
             detail: 'high',
           },
-          { type: 'input_text', text: 'Check this out:' },
         ],
       },
+    ]);
+  });
+
+  it('joins adjacent text and instructions without moving them across an image', async () => {
+    const url = 'https://example.com/chart.png';
+    serializeImageMock.mockResolvedValue({ inferenceDetail: 'high', externalUrl: url });
+    const ctx = ChatContext.empty();
+    ctx.addMessage({
+      role: 'user',
+      content: [
+        'Sales',
+        new Instructions({ audio: 'Audio variant', text: 'Last quarter' }).asModality('text'),
+        { id: 'chart', type: 'image_content', image: url, inferenceDetail: 'high', _cache: {} },
+        'Describe the trend.',
+        'Use one sentence.',
+      ],
+    });
+
+    const result = await toResponsesChatCtx(ctx);
+
+    expect(result[0]?.content).toEqual([
+      { type: 'input_text', text: 'Sales\nLast quarter' },
+      { type: 'input_image', image_url: url, detail: 'high' },
+      { type: 'input_text', text: 'Describe the trend.\nUse one sentence.' },
     ]);
   });
 
