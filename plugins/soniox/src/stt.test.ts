@@ -11,6 +11,8 @@ import {
 import { AudioFrame } from '@livekit/rtc-node';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import {
@@ -981,6 +983,44 @@ describe('SpeechStream reconnect', () => {
       stream.close();
       await drain.catch(() => {});
     } finally {
+      await closeWebSocketServer(wss);
+    }
+  });
+});
+
+describe('SpeechStream memory', () => {
+  it('releases audio frames once they are sent, while the stream stays open', async () => {
+    setFlagsFromString('--expose-gc');
+    const collectGarbage = runInNewContext('gc') as () => void;
+    const { wss, baseUrl } = await startWebSocketServer();
+    let received = 0;
+    wss.on('connection', (ws) => {
+      ws.on('message', (_data, isBinary) => {
+        if (isBinary) received += 1;
+      });
+    });
+
+    const soniox = new STT({ apiKey: 'test-key', baseUrl });
+    const stream = soniox.stream({ connOptions: { maxRetry: 0 } });
+    const drain = consumeSpeechStream(stream);
+    try {
+      const frames: WeakRef<AudioFrame>[] = [];
+      for (let index = 0; index < 200; index += 1) {
+        const frame = new AudioFrame(new Int16Array(160), 16000, 1, 160);
+        frames.push(new WeakRef(frame));
+        stream.pushFrame(frame);
+      }
+      await expect.poll(() => received).toBe(200);
+
+      await expect
+        .poll(() => {
+          collectGarbage();
+          return frames.filter((frame) => frame.deref() !== undefined).length;
+        })
+        .toBeLessThan(5);
+    } finally {
+      stream.close();
+      await drain.catch(() => {});
       await closeWebSocketServer(wss);
     }
   });

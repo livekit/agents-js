@@ -124,7 +124,8 @@ export function createEndCallTool<UserData = UnknownUserData>({
         execute: async (_args, { ctx, abortSignal }) => {
           log().debug('end_call tool called');
           const session = ctx.session;
-          const llm = session.currentAgent.getActivityOrThrow().llm;
+          const activity = session.currentAgent.getActivityOrThrow();
+          const llm = activity.llm;
 
           // Lifetime of this invocation: aborts when the session closes, and also when the tool
           // call itself is aborted. All listeners/timers below are scoped to it.
@@ -153,7 +154,10 @@ export function createEndCallTool<UserData = UnknownUserData>({
             .catch((error) => log().error({ error }, 'error during end call shutdown'));
 
           ctx.speechHandle.addDoneCallback(() => {
-            if (!(llm instanceof RealtimeModel) || !llm.capabilities.autoToolReplyGeneration) {
+            // read from the active session, so a fallback adapter reports the model in use
+            const autoToolReply =
+              activity.realtimeLLMSession?.capabilities.autoToolReplyGeneration ?? false;
+            if (!(llm instanceof RealtimeModel) || !autoToolReply) {
               session.shutdown();
               return;
             }

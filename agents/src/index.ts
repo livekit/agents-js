@@ -28,6 +28,7 @@ export * as llm from './llm/index.js';
 export * from './log.js';
 export * from './metrics/index.js';
 export * as metrics from './metrics/index.js';
+export * from './observability.js';
 export * from './plugin.js';
 export * from './simulation.js';
 export * as stream from './stream/index.js';

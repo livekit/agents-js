@@ -151,6 +151,7 @@ describe('AMD detector turns', () => {
 
       const hooks: TurnHooks = {
         replyInstructions: undefined,
+        gatesReplies: true,
         onUserTurnCommitted(transcript, endOfTurnDelay) {
           expect(transcript).toBe('hello');
           expect(endOfTurnDelay).toBeUndefined();
@@ -216,6 +217,7 @@ describe('AMD detector turns', () => {
     async (outcome) => {
       const hooks = {
         replyInstructions: undefined,
+        gatesReplies: true,
         onUserTurnCommitted: vi.fn((): TurnHooks => hooks),
         onUserTurnCompleted: vi.fn(),
         onReplyGeneration: vi.fn((tools: ToolContext) => tools),
@@ -301,6 +303,28 @@ describe('AMD detector turns', () => {
     expect(preemptive.interrupted && queued.interrupted).toBe(true);
     expect(state._preemptiveGeneration).toBeUndefined();
     expect(session.output.audio!.capturedPlayoutSegments).toBe(0);
+  });
+
+  it('ungated AMD keeps the session preemptive reply', async () => {
+    const { detector, session, classifier } = await running({ gateReplies: false });
+    const activity = session._activity!;
+    session.sessionOptions.turnHandling.preemptiveGeneration.enabled = true;
+    activity.onPreemptiveGeneration({
+      newTranscript: 'Hello, who is this?',
+      transcriptConfidence: 1,
+      startedSpeakingAt: undefined,
+    });
+    const state = activity as unknown as {
+      _preemptiveGeneration?: { speechHandle: SpeechHandle };
+    };
+    const preemptive = state._preemptiveGeneration!.speechHandle;
+
+    commitTurn(detector, endOfTurn('Hello, who is this?'));
+    const request = await classifier.request();
+    classifier.prediction(request.currentTurn.extra.turn_id as number, AMDCategory.HUMAN);
+    await waitFor(detector.execute());
+    expect(state._preemptiveGeneration).toBeDefined();
+    expect(preemptive.interrupted).toBe(false);
   });
 
   it.each(['reused', 'inference_error', 'inference_timeout'])(

@@ -76,10 +76,10 @@ function resolveAuthProvider(explicit?: AuthProvider): AuthProvider {
     return explicit;
   }
   if (process.env.KRISP_VIVA_SDK_LICENSE_KEY && process.env.KRISP_VIVA_FILTER_MODEL_PATH) {
-    log().debug('Krisp: using license auth (env vars set)');
+    log().debug('using Krisp license authentication');
     return new KrispLicenseAuthProvider();
   }
-  log().debug('Krisp: using LiveKit Cloud auth');
+  log().debug('using LiveKit Cloud authentication for Krisp');
   return new LiveKitCloudAuthProvider();
 }
 

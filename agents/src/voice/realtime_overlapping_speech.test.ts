@@ -388,7 +388,8 @@ describe('realtime overlapping speech', () => {
       try {
         await session.start({ agent: new Agent({ instructions: 'test' }) });
         expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining('allowInterruptions cannot be false'),
+          { hint: 'disable server-side turn detection and configure VAD on AgentSession' },
+          'server-side turn detection requires interruptions',
         );
       } finally {
         await session.close();

@@ -18,6 +18,7 @@ import {
   normalizeLanguage,
   shortuuid,
   stream,
+  telemetry,
   tokenize,
   tts,
 } from '@livekit/agents';
@@ -42,6 +43,8 @@ import {
   isFlushDoneMessage,
   isPhonemeTimestampsMessage,
 } from './types.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const AUTHORIZATION_HEADER = 'X-API-Key';
 const VERSION_HEADER = 'Cartesia-Version';
@@ -134,9 +137,13 @@ const checkGenerationConfig = (opts: TTSOptions) => {
   ) {
     if (opts.speed || opts.emotion) {
       logger.warn(
-        { model: opts.model, speed: opts.speed, emotion: opts.emotion },
-        `speed and emotion controls are only supported for model '${MODEL_WITH_EXPERIMENTAL_CONTROLS}' ` +
-          `or sonic-3 models, see https://docs.cartesia.ai/developer-tools/changelog for details`,
+        {
+          model: opts.model,
+          speed: opts.speed,
+          emotion: opts.emotion,
+          supportedModel: MODEL_WITH_EXPERIMENTAL_CONTROLS,
+        },
+        'speed and emotion controls are not supported by this model',
       );
     }
   }
@@ -404,9 +411,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
   #opts: TTSOptions;
   #pool: ConnectionPool<WebSocket>;
   #logger = log();
-  #tokenizer = new tokenize.blingfire.SentenceTokenizer({
-    minSentenceLength: BUFFERED_WORDS_COUNT,
-  }).stream();
   label = 'cartesia.SynthesizeStream';
 
   constructor(tts: TTS, opts: TTSOptions, connOptions?: APIConnectOptions) {
@@ -432,12 +436,15 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
   protected async run() {
     const requestId = shortuuid();
+    const tokenizer = new tokenize.blingfire.SentenceTokenizer({
+      minSentenceLength: BUFFERED_WORDS_COUNT,
+    }).stream();
     // Only finish the generation once both: 1) Cartesia returns done, AND 2) all sentences have been sent
     let sentenceStreamClosed = false;
 
     const sentenceStreamTask = async (ws: WebSocket) => {
       const packet = _toCartesiaOptions(this.#opts, true);
-      for await (const event of this.#tokenizer) {
+      for await (const event of tokenizer) {
         const msg = {
           ...packet,
           context_id: requestId,
@@ -462,13 +469,13 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     const inputTask = async () => {
       for await (const data of this.input) {
         if (data === SynthesizeStream.FLUSH_SENTINEL) {
-          this.#tokenizer.flush();
+          tokenizer.flush();
           continue;
         }
-        this.#tokenizer.pushText(data);
+        tokenizer.pushText(data);
       }
-      this.#tokenizer.endInput();
-      this.#tokenizer.close();
+      tokenizer.endInput();
+      tokenizer.close();
     };
 
     // Use event channel and set up listeners ONCE to avoid missing messages during listener re-registration
@@ -518,7 +525,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // Set up WebSocket listeners ONCE (not in a loop)
       const onMessage = (data: RawData) => {
         void eventChannel.write(data).catch((error: unknown) => {
-          this.#logger.debug({ error }, 'Failed writing Cartesia event to channel (likely closed)');
+          this.#logger.debug({ error }, 'failed writing Cartesia event to channel (likely closed)');
         });
       };
 
@@ -527,7 +534,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         // socket lifecycle and does not close it between turns. If it happens
         // before `done`, surface it so the turn retries rather than ending mid
         // speech, and so withConnection discards the dead socket.
-        this.#logger.debug(`WebSocket closed with code ${code}: ${reason.toString()}`);
+        this.#logger.debug(
+          { code, 'lk.pii.reason': reason.toString() },
+          'Cartesia WebSocket closed',
+        );
         clearTTSChunkTimeout();
         if (!completed && !timedOut && !streamError) {
           streamError = new APIConnectionError({
@@ -566,7 +576,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             const json = JSON.parse(rawMsg.toString());
             serverMsg = cartesiaMessageSchema.parse(json);
           } catch (parseErr) {
-            this.#logger.warn({ parseErr }, 'Failed to parse Cartesia message');
+            this.#logger.debug({ error: parseErr }, 'failed to parse Cartesia TTS message');
             continue;
           }
 
@@ -582,9 +592,11 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           // below. 5xx bubbles up so the base SynthesizeStream can retry.
           if (isErrorMessage(serverMsg)) {
             if (serverMsg.status_code >= 400 && serverMsg.status_code < 500) {
-              this.#logger.debug({ error: serverMsg.error }, 'Cartesia sent a non-fatal error');
+              this.#logger.debug(
+                { statusCode: serverMsg.status_code, [ATTR_LK_ERROR]: serverMsg.error },
+                'Cartesia TTS returned a recoverable error',
+              );
             } else {
-              this.#logger.error({ error: serverMsg.error }, 'Cartesia returned error');
               throw new APIStatusError({
                 message: `Cartesia returned error: ${serverMsg.error}`,
                 options: { statusCode: serverMsg.status_code, retryable: true },
@@ -611,7 +623,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             timeout = setTimeout(() => {
               // cartesia chunk timeout quite often, so we make it a debug log
               this.#logger.debug(
-                `Cartesia WebSocket TTS chunk stream timeout after ${this.#opts.chunkTimeout}ms`,
+                { chunkTimeoutMs: this.#opts.chunkTimeout },
+                'Cartesia TTS chunk stream timed out',
               );
               // The socket is stuck mid-generation, so it must not return to the
               // pool. Poison it and unblock the reader; the post-loop check turns
@@ -661,7 +674,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           } else if (!isFlushDoneMessage(serverMsg) && !isErrorMessage(serverMsg)) {
             // flush_done is an ack with nothing to do; error frames without
             // done:true were already logged above.
-            this.#logger.warn({ 'lk.pii.message': serverMsg }, 'Unknown Cartesia message');
+            this.#logger.warn({ 'lk.pii.message': serverMsg }, 'unknown Cartesia message');
           }
         }
 
@@ -685,10 +698,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           ) {
             this.#logger.warn(
               { err },
-              'Channel closed during transcript processing (expected during disconnect)',
+              'channel closed during transcript processing (expected during disconnect)',
             );
           } else {
-            this.#logger.error({ err }, 'Error in recvTask from Cartesia WebSocket');
+            this.#logger.error({ err }, 'error in recvTask from Cartesia WebSocket');
           }
         }
       } finally {
@@ -709,7 +722,18 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           if (ws.readyState !== WebSocket.OPEN) {
             throw new APIConnectionError({ message: 'Cartesia pooled websocket is not open' });
           }
-          await Promise.all([inputTask(), sentenceStreamTask(ws), recvTask(ws)]);
+          const tasks = [inputTask(), sentenceStreamTask(ws), recvTask(ws)];
+          try {
+            await Promise.all(tasks);
+          } catch (error) {
+            // Stop every task that belongs to the failed attempt before the
+            // base stream replays input into a fresh tokenizer and context.
+            if (!this.input.closed) this.input.close();
+            tokenizer.close();
+            safeCloseWebSocket(ws);
+            await Promise.allSettled(tasks);
+            throw error;
+          }
         },
         { timeout: this.connOptions.timeoutMs, signal: this.abortSignal },
       );
@@ -719,6 +743,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       }
       if (e instanceof APIError) throw e;
       throw toRetryableConnectionError(e);
+    } finally {
+      tokenizer.close();
     }
   }
 }

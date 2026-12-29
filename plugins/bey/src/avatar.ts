@@ -8,6 +8,7 @@ import {
   DEFAULT_API_CONNECT_OPTIONS,
   getJobContext,
   intervalForRetry,
+  telemetry,
   voice,
   waitForParticipant,
   waitForTrackPublication,
@@ -17,6 +18,8 @@ import { TrackKind } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
 import { AccessToken } from 'livekit-server-sdk';
 import { log } from './log.js';
+
+const { ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 
@@ -166,7 +169,9 @@ export class AvatarSession extends voice.AvatarSession {
     const livekitApiKey = options.livekitApiKey || process.env.LIVEKIT_API_KEY;
     const livekitApiSecret = options.livekitApiSecret || process.env.LIVEKIT_API_SECRET;
 
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    // in a job, a missing key and secret are left to createParticipantToken (token mode)
+    const jobCtx = getJobContext(false);
+    if (!livekitUrl || (!jobCtx && (!livekitApiKey || !livekitApiSecret))) {
       throw new BeyException(
         'livekitUrl, livekitApiKey, and livekitApiSecret must be set ' +
           'by arguments or environment variables',
@@ -174,36 +179,46 @@ export class AvatarSession extends voice.AvatarSession {
     }
 
     let localParticipantIdentity: string;
-    try {
-      const jobCtx = getJobContext();
-      localParticipantIdentity = jobCtx.job.participant?.identity || '';
-      if (!localParticipantIdentity && room.localParticipant) {
-        localParticipantIdentity = room.localParticipant.identity;
-      }
-    } catch (e) {
+    if (jobCtx) {
+      localParticipantIdentity = jobCtx.localParticipantIdentity;
+    } else {
       if (!room.isConnected || !room.localParticipant) {
         throw new BeyException('failed to get local participant identity');
       }
       localParticipantIdentity = room.localParticipant.identity;
     }
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
-      identity: this.avatarParticipantIdentity,
-      name: this.avatarParticipantName,
-    });
-    at.kind = 'agent';
+    let livekitToken: string;
+    if (jobCtx) {
+      livekitToken = await jobCtx.createParticipantToken({
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+        kind: 'agent',
+        grant: { roomJoin: true, room: room.name },
+        // allow the avatar agent to publish audio and video on behalf of your local agent
+        attributes: { [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity },
+        apiKey: livekitApiKey,
+        apiSecret: livekitApiSecret,
+      });
+    } else {
+      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+        identity: this.avatarParticipantIdentity,
+        name: this.avatarParticipantName,
+      });
+      at.kind = 'agent';
 
-    at.addGrant({
-      roomJoin: true,
-      room: room.name,
-    } as VideoGrant);
+      at.addGrant({
+        roomJoin: true,
+        room: room.name,
+      } as VideoGrant);
 
-    // allow the avatar agent to publish audio and video on behalf of your local agent
-    at.attributes = {
-      [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
-    };
+      // allow the avatar agent to publish audio and video on behalf of your local agent
+      at.attributes = {
+        [ATTRIBUTE_PUBLISH_ON_BEHALF]: localParticipantIdentity,
+      };
 
-    const livekitToken = await at.toJwt();
+      livekitToken = await at.toJwt();
+    }
 
     this.#logger.debug('starting avatar session');
     await this.startAgent(livekitUrl, livekitToken);
@@ -225,7 +240,7 @@ export class AvatarSession extends voice.AvatarSession {
         this.#logger.warn(
           {
             destinationIdentity: this.avatarParticipantIdentity,
-            'lk.pii.error': String(err),
+            [ATTR_LK_ERROR]: String(err),
             attempt,
           },
           'avatar participant join wait failed, retrying (transient disconnect/reconnect is expected during avatar startup)',
@@ -268,9 +283,17 @@ export class AvatarSession extends voice.AvatarSession {
         return;
       } catch (e) {
         if (e instanceof APIConnectionError) {
-          this.#logger.warn({ error: String(e) }, 'failed to call bey presence api');
+          this.#logger.warn({ error: e }, 'failed to call bey presence api');
         } else {
-          this.#logger.error({ error: e }, 'failed to call bey presence api');
+          this.#logger.error(
+            {
+              error: e,
+              ...(e instanceof APIStatusError
+                ? { statusCode: e.statusCode, retryable: e.retryable }
+                : {}),
+            },
+            'failed to call bey presence api',
+          );
         }
 
         if (i < this.connOptions.maxRetry - 1) {

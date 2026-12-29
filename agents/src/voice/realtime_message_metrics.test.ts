@@ -129,14 +129,14 @@ class FakeRealtimeModel extends RealtimeModel {
 }
 
 const REALTIME_REDACTION_WARNING =
-  'RealtimeModel user turns lack complete speech timestamps, so audio redaction may be inaccurate; disable audio recording to prevent redaction leak.';
+  'RealtimeModel user turns lack complete speech timestamps, so audio redaction may be inaccurate; disable audio recording to prevent redaction leak';
 
 function fakeJobContext(enableRedaction: boolean): JobContext {
   return {
     job: { enableRecording: true, enableRedaction },
     _redactionEnabled: enableRedaction,
     simulationContext: () => undefined,
-    initRecording: vi.fn(async () => {}),
+    _initRecording: vi.fn(async () => {}),
     _primaryAgentSession: undefined,
     sessionDirectory: undefined,
   } as unknown as JobContext;

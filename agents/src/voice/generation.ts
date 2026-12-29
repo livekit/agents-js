@@ -6,7 +6,7 @@ import { AudioResampler } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import type { Span } from '@opentelemetry/api';
 import { context as otelContext } from '@opentelemetry/api';
-import type { ReadableStream, ReadableStreamDefaultReader } from 'stream/web';
+import { ReadableStream, type ReadableStreamDefaultReader } from 'stream/web';
 import type { Instructions } from '../llm/chat_context.js';
 import {
   type ChatContext,
@@ -18,6 +18,7 @@ import {
 import type { ChatChunk } from '../llm/llm.js';
 import { hasResponse } from '../llm/llm.js';
 import {
+  CONFIRM_DUPLICATE_PARAM,
   type JSONObject,
   type ToolChoice,
   type ToolContext,
@@ -31,6 +32,7 @@ import {
 import { parseFunctionArguments } from '../llm/utils.js';
 import { isZodSchema, parseZodSchema } from '../llm/zod-utils.js';
 import { log } from '../log.js';
+import { exceptionLogFields } from '../log_core.js';
 import { IdentityTransform } from '../stream/identity_transform.js';
 import { genAI, inputDelta, traceTypes, tracer } from '../telemetry/index.js';
 import { stripAllMarkup } from '../tts/provider_format.js';
@@ -45,8 +47,10 @@ import {
   Future,
   IdleTimeoutError,
   Task,
+  readStream,
   shortuuid,
   toError,
+  toStream,
   waitForAbort,
   waitUntilTimeout,
 } from '../utils.js';
@@ -354,11 +358,8 @@ export class _JsOutput {
 
     if (!isValidToolOutput(toolOutput)) {
       this.#logger.error(
-        {
-          callId: this.toolCall.callId,
-          function: this.toolCall.name,
-        },
-        `AI function ${this.toolCall.name} returned an invalid output`,
+        { callId: this.toolCall.callId, function: this.toolCall.name },
+        'tool returned an invalid output',
       );
       return _SanitizedOutput.create({
         toolCall: FunctionCall.create({ ...this.toolCall }),
@@ -450,8 +451,8 @@ export function createToolOutput(params: {
     const handoffs = finalOutput.filter(isAgentHandoff);
     if (handoffs.length > 1) {
       logger.error(
-        { callId: toolCall.callId, 'lk.pii.output': finalOutput },
-        `AI function ${toolCall.name} returned more than one agent`,
+        { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
+        'tool returned more than one agent',
       );
       return ToolExecutionOutput.create({
         toolCall: FunctionCall.create({ ...toolCall }),
@@ -491,11 +492,8 @@ export function createToolOutput(params: {
 
   if (!isValidToolOutput(toolOutput)) {
     logger.error(
-      {
-        callId: toolCall.callId,
-        'lk.pii.output': finalOutput,
-      },
-      `AI function ${toolCall.name} returned an invalid output`,
+      { callId: toolCall.callId, 'lk.pii.output': finalOutput, function: toolCall.name },
+      'tool returned an invalid output',
     );
     return ToolExecutionOutput.create({
       toolCall: FunctionCall.create({ ...toolCall }),
@@ -893,10 +891,17 @@ export function performLLMInference(
           });
         }
       }
-      llmStreamReader?.releaseLock();
-      await llmStream?.cancel();
-      await textWriter.close();
-      await toolCallWriter.close();
+      try {
+        llmStreamReader?.releaseLock();
+        await llmStream?.cancel();
+      } finally {
+        try {
+          await textWriter.close();
+        } finally {
+          // the tool executor waits for this stream to end, whatever happened before
+          await toolCallWriter.close();
+        }
+      }
     }
   };
 
@@ -916,6 +921,49 @@ export function performLLMInference(
     Task.from((controller) => inferenceTask(controller.signal), controller, 'performLLMInference'),
     data,
   ];
+}
+
+/**
+ * Stand in for an LLM step whose whole output is calls to `toolCalls`.
+ *
+ * No request is made and no `llm_node` span is recorded, so the calls reach the normal tool
+ * executor without being attributed to the LLM.
+ */
+export function performDirectToolCalls(
+  toolCalls: Readonly<Record<string, JSONObject>>,
+  toolCtx: ToolContext,
+): [Task<void>, _LLMGenerationData] {
+  let toolCallController!: ReadableStreamDefaultController<FunctionCall>;
+  const textStream = new ReadableStream<string | FlushSentinel>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  const toolCallStream = new ReadableStream<FunctionCall>({
+    start(controller) {
+      toolCallController = controller;
+    },
+  });
+  const data = new _LLMGenerationData(textStream, toolCallStream);
+
+  for (const [name, args] of Object.entries(toolCalls)) {
+    // onDuplicate: 'confirm' adds a required parameter that only the LLM answers. A direct
+    // call leaves it unset, as the LLM does for a call it hasn't been asked to confirm.
+    const unconfirmed =
+      toolCtx.getFunctionTool(name)?.onDuplicate === 'confirm' &&
+      !Object.hasOwn(args, CONFIRM_DUPLICATE_PARAM);
+    const toolCall = FunctionCall.create({
+      id: `${data.id}/fnc_${data.generatedToolCalls.length}`,
+      callId: shortuuid('call_'),
+      name,
+      args: JSON.stringify(unconfirmed ? { ...args, [CONFIRM_DUPLICATE_PARAM]: null } : args),
+    });
+    data.generatedToolCalls.push(toolCall);
+    toolCallController.enqueue(toolCall);
+  }
+  toolCallController.close();
+
+  return [Task.from(async () => {}, undefined, 'performDirectToolCalls'), data];
 }
 
 export function performTTSInference(
@@ -1131,6 +1179,46 @@ export function performTTSInference(
     Task.from((controller) => inferenceTask(controller.signal), controller, 'performTTSInference'),
     genData,
   ];
+}
+
+/**
+ * Forward the TTS-aligned transcript, falling back to the generated text.
+ *
+ * `alignedTranscript` says the TTS was asked for word timings, not that the provider that
+ * served this turn returned any. A server-side fallback in LiveKit Inference can serve a
+ * turn without the requested options, so the timed stream can end without a single item.
+ * Forwarding it alone would leave the turn with no transcript, so the generated text is
+ * forwarded instead, without word timings. This matches the Python SDK.
+ *
+ * The generated text is only forwarded after a clean synthesis end. When `synthesisFailed`
+ * reports a failure, that text may include words that were never spoken, so nothing is
+ * forwarded.
+ *
+ * Neither source is cancelled: the generated text is also written by the segment producer,
+ * which must finish independently. Aborting `signal` stops reading and releases both
+ * sources without a fallback.
+ */
+export function alignedTranscriptOrText(
+  timedTexts: ReadableStream<TimedString>,
+  text: ReadableStream<string>,
+  signal: AbortSignal,
+  synthesisFailed: () => boolean = () => false,
+): ReadableStream<string | TimedString> {
+  return toStream(
+    (async function* () {
+      let aligned = false;
+      for await (const timedText of readStream(timedTexts, signal)) {
+        aligned = true;
+        yield timedText;
+      }
+      if (aligned || signal.aborted || synthesisFailed()) return;
+      log().warn(
+        'no aligned transcript was returned from tts, ' +
+          'forwarding the generated text without word timings',
+      );
+      yield* readStream(text, signal);
+    })(),
+  );
 }
 
 export interface _TextOut {
@@ -1494,11 +1582,8 @@ export function performToolExecutions({
         const availableTools = sortedToolNames(toolCtx).join(', ');
         const message = `Unknown function: ${toolCall.name} - available tools: ${availableTools}`;
         logger.warn(
-          {
-            function: toolCall.name,
-            speech_id: speechHandle.id,
-          },
-          `unknown AI function ${toolCall.name}`,
+          { function: toolCall.name, speech_id: speechHandle.id },
+          'ignoring call to an unknown tool',
         );
         try {
           toolCall.args = JSON.stringify(parseFunctionArguments(toolCall.args || '{}'));
@@ -1517,11 +1602,8 @@ export function performToolExecutions({
 
       if (!isFunctionTool(tool)) {
         logger.error(
-          {
-            function: toolCall.name,
-            speech_id: speechHandle.id,
-          },
-          `unknown tool type: ${typeof tool}`,
+          { function: toolCall.name, speech_id: speechHandle.id, toolType: typeof tool },
+          'received an unsupported tool type',
         );
         continue;
       }
@@ -1556,9 +1638,9 @@ export function performToolExecutions({
             function: toolCall.name,
             'lk.pii.arguments': toolCall.args,
             speech_id: speechHandle.id,
-            'lk.pii.error': error.message,
+            ...exceptionLogFields(error),
           },
-          `tried to call AI function ${toolCall.name} with invalid arguments`,
+          'invalid tool arguments',
         );
         if (!argumentsParsed) {
           toolCall.args = '{}';
@@ -1587,7 +1669,7 @@ export function performToolExecutions({
           'lk.pii.arguments': parsedArgs,
           speech_id: speechHandle.id,
         },
-        'Executing LLM tool call',
+        'executing LLM tool call',
       );
 
       const _tracableToolExecutionImpl = async (
@@ -1628,7 +1710,7 @@ export function performToolExecutions({
             {
               function: toolCall.name,
               speech_id: speechHandle.id,
-              error: toError(rawError).message,
+              error: toError(rawError),
             },
             'exception occurred while executing tool',
           );

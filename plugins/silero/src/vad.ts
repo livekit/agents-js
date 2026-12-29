@@ -225,7 +225,10 @@ export class VADStream extends baseStream {
             );
           }
         } else if (frame.sampleRate !== this.#inputSampleRate) {
-          this.#logger.error('a frame with a different sample rate was already published');
+          this.#logger.debug(
+            { expectedSampleRateHz: this.#inputSampleRate, actualSampleRateHz: frame.sampleRate },
+            'dropped a VAD input frame with a different sample rate',
+          );
           continue;
         }
 
@@ -289,16 +292,22 @@ export class VADStream extends baseStream {
             this.#extraInferenceTime + inferenceDuration - windowDuration,
           );
           if (this.#extraInferenceTime > SLOW_INFERENCE_THRESHOLD) {
-            this.#logger
-              .child({ delay: this.#extraInferenceTime })
-              .warn('VAD inference is slower than realtime');
+            this.#logger.warn(
+              { delayMs: this.#extraInferenceTime },
+              'VAD inference is slower than realtime',
+            );
           }
 
+          const isSpeech = p > this.#opts.activationThreshold;
           if (pubSpeaking) {
             pubSpeechDuration += windowDuration;
           } else {
             pubSilenceDuration += windowDuration;
           }
+
+          // Silence after the last speech window only counts once speech resumes,
+          // so it can't push the speech duration over the interruption threshold.
+          const trailingSilence = isSpeech ? 0 : silenceThresholdDuration + windowDuration;
 
           if (
             !this.sendVADEvent({
@@ -306,7 +315,7 @@ export class VADStream extends baseStream {
               samplesIndex: pubCurrentSample,
               timestamp: pubTimestamp,
               silenceDuration: pubSilenceDuration,
-              speechDuration: pubSpeechDuration,
+              speechDuration: Math.max(0, pubSpeechDuration - trailingSilence),
               probability: p,
               inferenceDuration,
               frames: [
@@ -350,7 +359,7 @@ export class VADStream extends baseStream {
             );
           };
 
-          if (p > this.#opts.activationThreshold) {
+          if (isSpeech) {
             speechThresholdDuration += windowDuration;
             silenceThresholdDuration = 0;
             if (!pubSpeaking && speechThresholdDuration >= this.#opts.minSpeechDuration) {
@@ -386,7 +395,6 @@ export class VADStream extends baseStream {
 
             if (pubSpeaking && silenceThresholdDuration > this.#opts.minSilenceDuration) {
               pubSpeaking = false;
-              pubSpeechDuration = 0;
               pubSilenceDuration = silenceThresholdDuration;
 
               if (
@@ -395,7 +403,7 @@ export class VADStream extends baseStream {
                   samplesIndex: pubCurrentSample,
                   timestamp: pubTimestamp,
                   silenceDuration: pubSilenceDuration,
-                  speechDuration: pubSpeechDuration,
+                  speechDuration: Math.max(0, pubSpeechDuration - silenceThresholdDuration),
                   probability: p,
                   inferenceDuration,
                   frames: [copySpeechBuffer()],
@@ -407,6 +415,7 @@ export class VADStream extends baseStream {
                 continue;
               }
 
+              pubSpeechDuration = 0;
               resetWriteCursor();
             }
           }
@@ -427,7 +436,7 @@ export class VADStream extends baseStream {
     };
     this.#task = runInference()
       .catch((error) => {
-        this.#logger.error(error, 'Error in VAD inference task');
+        this.#logger.error({ error }, 'error in VAD inference task');
         if (!this.closed) this.close();
       })
       .finally(() => resampler?.close());

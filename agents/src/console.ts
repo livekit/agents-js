@@ -169,7 +169,7 @@ export async function runConsole({
       try {
         await fn();
       } catch (error) {
-        logger.error({ error }, `error in ${step}`);
+        logger.error({ error, step }, 'console operation failed');
       }
     };
 
