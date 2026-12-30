@@ -71,7 +71,7 @@ export class GeminiLiveDuplexModel<
     }
     const credentials = resolveCredentials(options.apiKey, options.apiSecret);
     super({
-      model: options.model.split('/', 2)[1]!,
+      model: options.model.slice(options.model.indexOf('/') + 1),
       baseURL: interactionsURL(options.baseURL || getDefaultInferenceUrl()),
       ...(options.voice !== undefined ? { voice: options.voice } : {}),
       ...(options.language !== undefined ? { language: options.language } : {}),

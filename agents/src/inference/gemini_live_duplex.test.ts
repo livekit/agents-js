@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
+import { AudioFrame, AudioResampler, VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import { once } from 'node:events';
 import { type IncomingHttpHeaders, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
+import * as z3 from 'zod/v3';
 import { APIStatusError } from '../_exceptions.js';
-import { ProviderTool, ToolContext } from '../llm/tool_context.js';
+import { FunctionCallOutput } from '../llm/chat_context.js';
+import { ProviderTool, ToolContext, tool } from '../llm/tool_context.js';
 import { DuplexModel, isDuplexModel } from './duplex.js';
 import {
   GeminiLiveDuplexModel,
@@ -199,6 +201,131 @@ describe('inference GeminiLiveDuplexModel', () => {
       await Promise.all(sessions.map((session) => session.close()));
       await gateway.stop();
     }
+  });
+
+  it('advertises optional arguments as optional and leaves out the schema dialect', async () => {
+    const gateway = new Gateway();
+    await once(gateway.server, 'listening');
+    try {
+      const session = track(model({ baseURL: gateway.url, language: 'en_us' }).session());
+      const weather = tool({
+        name: 'weather',
+        description: 'Get the weather',
+        parameters: z3.object({ city: z3.string(), units: z3.string().optional() }),
+        execute: async () => 'sunny',
+      });
+      await session._updateSession('', undefined, new ToolContext([weather]));
+      await vi.waitFor(() => expect(gateway.ofType('interaction.create')).toHaveLength(1));
+
+      const create = gateway.ofType('interaction.create')[0]!;
+      const [{ parameters }] = create.tools as [{ parameters: Event }];
+      expect(parameters).not.toHaveProperty('$schema');
+      expect(parameters).toMatchObject({
+        required: ['city'],
+        properties: { units: { type: 'string' } },
+      });
+      expect(create.generation_config).toEqual({ speech_config: [{ language: 'en-US' }] });
+    } finally {
+      await Promise.all(sessions.map((session) => session.close()));
+      await gateway.stop();
+    }
+  });
+
+  it.each([
+    [JSON.stringify(['Monday', 'Tuesday']), { result: ['Monday', 'Tuesday'] }],
+    [JSON.stringify('sunny'), { result: 'sunny' }],
+    [JSON.stringify(21), { result: '21' }],
+    [JSON.stringify({ temp: 21 }), { temp: 21 }],
+    ['An internal error occurred', { result: 'An internal error occurred' }],
+  ])('sends the tool output %s decoded', async (output, result) => {
+    const gateway = new Gateway();
+    await once(gateway.server, 'listening');
+    try {
+      const session = track(model({ baseURL: gateway.url }).session());
+      const called = once(session, 'function_call');
+      await session._updateSession('');
+      await vi.waitFor(() => expect(session.interactionId).toBe('int_test'));
+      gateway.sockets[0]!.send(
+        JSON.stringify({ event_type: 'function_call', call_id: 'c1', name: 'f', arguments: {} }),
+      );
+      const [call] = await called;
+      await session._appendItems([
+        new FunctionCallOutput({ callId: call.callId, name: 'f', output, isError: false }),
+      ]);
+      await vi.waitFor(() => expect(gateway.ofType('function_result')).toHaveLength(1));
+      expect(gateway.ofType('function_result')[0]).toMatchObject({ result });
+    } finally {
+      await Promise.all(sessions.map((session) => session.close()));
+      await gateway.stop();
+    }
+  });
+
+  it('closes the input resampler when the session closes mid-speech', async () => {
+    const gateway = new Gateway();
+    await once(gateway.server, 'listening');
+    try {
+      const close = vi.spyOn(AudioResampler.prototype, 'close');
+      const session = track(model({ baseURL: gateway.url }).session());
+      await session._updateSession('Be brief.');
+      await vi.waitFor(() => expect(gateway.ofType('interaction.create')).toHaveLength(1));
+      session.pushAudio(new AudioFrame(new Int16Array(4_800), 48_000, 1, 4_800));
+      expect(close).not.toHaveBeenCalled();
+      await session.close();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await gateway.stop();
+    }
+  });
+
+  it('opens no connection when closed while the token is being signed', async () => {
+    const gateway = new Gateway();
+    await once(gateway.server, 'listening');
+    try {
+      let sign!: (token: string) => void;
+      const signing = vi
+        .spyOn(inferenceUtils, 'createAccessToken')
+        .mockReturnValue(new Promise((resolve) => (sign = resolve)));
+      const session = track(model({ baseURL: gateway.url }).session());
+      await vi.waitFor(() => expect(signing).toHaveBeenCalled());
+      const closed = session.close();
+      await vi.waitFor(() => expect(session['shutdown'].signal.aborted).toBe(true));
+      sign('token');
+      await closed;
+      expect(gateway.requests).toHaveLength(0);
+    } finally {
+      await gateway.stop();
+    }
+  });
+
+  it('fails without retrying when the interaction cannot be built', async () => {
+    const gateway = new Gateway();
+    await once(gateway.server, 'listening');
+    try {
+      const session = track(model({ baseURL: gateway.url }).session());
+      const errorEvent = once(session, 'error');
+      vi.spyOn(session as unknown as { createEvent(): Event }, 'createEvent').mockImplementation(
+        () => {
+          throw new TypeError('cannot convert the tool schema');
+        },
+      );
+      await session._updateSession('');
+      const [event] = await errorEvent;
+      expect(event.recoverable).toBe(false);
+      expect(event.error.message).toContain('session failed');
+      expect(gateway.requests).toHaveLength(1);
+    } finally {
+      await Promise.all(sessions.map((session) => session.close()));
+      await gateway.stop();
+    }
+  });
+
+  it('keeps every segment after the provider prefix', () => {
+    const live = new GeminiLiveDuplexModel({
+      model: 'google/models/custom',
+      apiKey: 'key',
+      apiSecret: SECRET,
+    });
+    expect(live._opts.model).toBe('models/custom');
   });
 
   it('refuses hosted tools', async () => {

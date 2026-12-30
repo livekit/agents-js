@@ -5755,6 +5755,8 @@ export type LLMCallbacks = {
     ['error']: (error: LLMError) => void;
 };
 
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@livekit/agents" does not have an export "GeminiLiveDuplexModel"
+//
 // @public
 function llmFromModelString(model: string): LLM_2 | RealtimeModel_2 | DuplexModel_2 | GeminiLiveDuplexModel;
 

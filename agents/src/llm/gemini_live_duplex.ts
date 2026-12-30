@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import WebSocket from 'ws';
 import { APIConnectionError, APIError, APITimeoutError } from '../_exceptions.js';
 import { AudioByteStream } from '../audio.js';
-import type { LanguageCode } from '../language.js';
+import { type LanguageCode, normalizeLanguage } from '../language.js';
 import { log } from '../log.js';
 import { ATTR_LK_ERROR } from '../telemetry/trace_types.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
@@ -120,9 +120,11 @@ export class GeminiLiveDuplexModel extends llm.DuplexModel {
       midSessionInstructionsUpdate: false,
       midSessionToolsUpdate: false,
     });
-    if (options.language !== undefined && options.language !== SUPPORTED_LANGUAGE) {
+    const language =
+      options.language === undefined ? undefined : normalizeLanguage(options.language);
+    if (language !== undefined && language !== SUPPORTED_LANGUAGE) {
       log().warn(
-        { language: options.language },
+        { language },
         `Gemini Live Duplex supports ${SUPPORTED_LANGUAGE} only; the server may refuse the language`,
       );
     }
@@ -130,7 +132,7 @@ export class GeminiLiveDuplexModel extends llm.DuplexModel {
     this._opts = {
       model: options.model,
       voice: options.voice,
-      language: options.language,
+      language,
       thinkingLevel: options.thinkingLevel,
       apiKey: options.apiKey ?? '',
       baseURL: options.baseURL,
@@ -332,6 +334,7 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
           }
           if (this._closing) return;
           if (!(error instanceof APIError)) {
+            this.logger.error({ [ATTR_LK_ERROR]: error }, 'Gemini Live Duplex session failed');
             const wrapped = new APIConnectionError({
               message: 'Gemini Live Duplex session failed',
               options: { retryable: false },
@@ -369,6 +372,8 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
       this.queueClosed = true;
       this.wakeQueue();
       this.dropInteraction(false);
+      this.inputResampler?.close();
+      this.inputResampler = undefined;
       if (!this.audioClosed) {
         this.audioClosed = true;
         this.audioController.close();
@@ -439,6 +444,10 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
 
   protected async createWsConnection(): Promise<WebSocket> {
     const { url, headers } = await this.createWsUrlAndHeaders();
+    // an abort during that await has already fired, so the listener below would miss it
+    if (this.shutdown.signal.aborted) {
+      throw new APIConnectionError({ message: 'Gemini Live Duplex connection closed' });
+    }
     const started = performance.now();
     return await new Promise<WebSocket>((resolve, reject) => {
       const ws = new WebSocket(url, { headers, handshakeTimeout: this.opts.connOptions.timeoutMs });
@@ -604,7 +613,8 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
       done.resolve(undefined);
     })().catch((error: unknown) => {
       done.resolve(
-        error instanceof APIError
+        // wsSend reports send failures as API errors; anything else can't be fixed by a retry
+        error instanceof Error
           ? error
           : new APIConnectionError({ message: 'Gemini Live Duplex send failed' }),
       );
@@ -1002,7 +1012,7 @@ function buildTools(
         name: tool.name,
         description: tool.description,
         parameters: portableParameters(
-          llm.toJsonSchema(tool.parameters, true, false) as WireEvent,
+          llm.toJsonSchema(tool.parameters, false, false) as WireEvent,
           tool.name,
           warn,
           logger,
@@ -1058,6 +1068,8 @@ function portableParameters(
   warn: boolean,
   logger: ReturnType<typeof log>,
 ): WireEvent {
+  // the dialect marker isn't part of the parameters, and some endpoints refuse it
+  schema = Object.fromEntries(Object.entries(schema).filter(([key]) => key !== '$schema'));
   let portable: unknown;
   try {
     portable = portableSchema(schema, logger);
@@ -1232,7 +1244,9 @@ function pcmRate(mimeType: unknown): number {
 function toResult(output: string): WireEvent {
   try {
     const parsed: unknown = JSON.parse(output);
-    return isRecord(parsed) ? parsed : { result: output };
+    if (isRecord(parsed)) return parsed;
+    // tool results are serialized: decode strings and lists, but keep a scalar's exact text
+    return { result: typeof parsed === 'string' || Array.isArray(parsed) ? parsed : output };
   } catch {
     return { result: output };
   }
