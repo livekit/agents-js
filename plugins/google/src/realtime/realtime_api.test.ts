@@ -804,6 +804,45 @@ describe('Google Realtime usage metadata', () => {
   });
 });
 
+async function eventsOfServerInitiatedGeneration({ manualActivity }: { manualActivity: boolean }) {
+  const closeActiveSession = vi
+    .spyOn(
+      RealtimeSession.prototype as unknown as { closeActiveSession(): Promise<void> },
+      'closeActiveSession',
+    )
+    .mockReturnValue(new Promise<void>(() => {}));
+  const session = new RealtimeModel({
+    model: 'gemini-3.8-live',
+    apiKey: 'fake-key',
+    realtimeInputConfig: { automaticActivityDetection: { disabled: manualActivity } },
+  }).session();
+  closeActiveSession.mockRestore();
+  const events: unknown[] = [];
+  session.on('input_speech_started', () => events.push('input_speech_started'));
+  session.on('generation_created', ({ userInitiated }: llm.GenerationCreatedEvent) =>
+    events.push({ generation_created: { userInitiated } }),
+  );
+
+  (session as unknown as { startNewGeneration(): void }).startNewGeneration();
+  await session.close();
+  return events;
+}
+
+describe('Google Realtime agent-initiated generation', () => {
+  it('does not emit input_speech_started with manual activity detection', async () => {
+    expect(await eventsOfServerInitiatedGeneration({ manualActivity: true })).toEqual([
+      { generation_created: { userInitiated: false } },
+    ]);
+  });
+
+  it('emits input_speech_started first with automatic activity detection', async () => {
+    expect(await eventsOfServerInitiatedGeneration({ manualActivity: false })).toEqual([
+      'input_speech_started',
+      { generation_created: { userInitiated: false } },
+    ]);
+  });
+});
+
 describe('Google Realtime client content params', () => {
   it('omits an empty turns array so the SDK sends a bare turnComplete', () => {
     // generateReply() sends no turns on models that take no placeholder user
