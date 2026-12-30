@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { decode, encode } from '@msgpack/msgpack';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
-import { once } from 'node:events';
-import { type ServerResponse, createServer, globalAgent } from 'node:http';
+import { getEventListeners, once } from 'node:events';
+import { ClientRequest, type ServerResponse, createServer, globalAgent } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -151,6 +151,34 @@ describe('FishAudio interruption', () => {
       await fishAudio.close();
       server.closeAllConnections();
       server.close();
+    }
+  });
+
+  it('cleans up when the request cannot be set up', async () => {
+    const connOptions = { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 };
+    const errors: unknown[] = [];
+
+    // Node rejects the header.
+    const badKey = new TTS({ apiKey: 'test-key\n', baseURL: 'https://127.0.0.1:1' });
+    badKey.on('error', ({ error }) => errors.push(error));
+    const rejected = badKey.synthesize('Never sent.', connOptions);
+    expect((await rejected.next()).done).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(getEventListeners(rejected.abortSignal, 'abort')).toEqual([]);
+
+    const write = vi.spyOn(ClientRequest.prototype, 'write').mockImplementationOnce(() => {
+      throw new Error('write failed');
+    });
+    try {
+      const fishAudio = new TTS({ apiKey: 'test-key', baseURL: 'https://127.0.0.1:1' });
+      fishAudio.on('error', ({ error }) => errors.push(error));
+      const failed = fishAudio.synthesize('Never sent.', connOptions);
+      expect((await failed.next()).done).toBe(true);
+      expect(errors).toHaveLength(2);
+      expect(getEventListeners(failed.abortSignal, 'abort')).toEqual([]);
+      expect(write.mock.contexts[0]).toHaveProperty('destroyed', true);
+    } finally {
+      write.mockRestore();
     }
   });
 

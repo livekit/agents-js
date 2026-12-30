@@ -445,12 +445,6 @@ export class ChunkedStream extends tts.ChunkedStream {
     const doneFut = new Future<void>();
     let hasErrorStatus = false;
 
-    // The request reports an abort only once it has a socket, which it may still be waiting for.
-    const onAbort = () => {
-      if (!doneFut.done) doneFut.resolve();
-    };
-    this.abortSignal.addEventListener('abort', onAbort, { once: true });
-
     const req = request(
       {
         hostname: baseUrl.hostname,
@@ -463,7 +457,6 @@ export class ChunkedStream extends tts.ChunkedStream {
           model: this.#opts.model,
           'Content-Length': payload.byteLength,
         },
-        signal: this.abortSignal,
       },
       (res) => {
         const status = res.statusCode ?? -1;
@@ -530,18 +523,28 @@ export class ChunkedStream extends tts.ChunkedStream {
     );
 
     req.on('error', (err) => {
-      if (err.name === 'AbortError') return;
+      if (this.abortSignal.aborted) return;
       // The error response fails too, and reports its status.
       if (hasErrorStatus) return;
       this.#logger.error({ err }, 'Fish Audio TTS request error');
       if (!doneFut.done) doneFut.reject(err);
     });
-    req.write(payload);
-    req.end();
+
+    // Not the request's own `signal` option: Node leaves a listener behind when request() throws,
+    // and reports an abort only once the request has a socket, which it may still be waiting for.
+    const onAbort = () => {
+      req.destroy();
+      if (!doneFut.done) doneFut.resolve();
+    };
+    this.abortSignal.addEventListener('abort', onAbort, { once: true });
 
     try {
+      req.write(payload);
+      req.end();
       await doneFut.await;
     } catch (e) {
+      // Sending threw, so nothing else ends the request.
+      if (!doneFut.done) req.destroy();
       if (this.abortSignal.aborted) return;
       if (!this.queue.closed) this.queue.close();
       if (e instanceof APIStatusError || e instanceof APIConnectionError) {
