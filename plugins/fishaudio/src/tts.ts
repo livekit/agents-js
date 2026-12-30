@@ -13,6 +13,7 @@ import {
   tokenize,
   tts,
 } from '@livekit/agents';
+import { AudioFrame } from '@livekit/rtc-node';
 import { decode, encode } from '@msgpack/msgpack';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
@@ -604,6 +605,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     };
 
     const recvTask = async (ws: WebSocket) => {
+      let frameSent = false;
       // No per-receive timeout: Fish has natural inter-sentence gaps that can
       // exceed connOptions.timeoutMs when the LLM is slow.
       const onMessage = (raw: RawData) => {
@@ -633,6 +635,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           if (audio && audio.byteLength > 0) {
             for (const frame of bstream.write(audio)) {
               this.queue.put({ requestId, segmentId: requestId, frame, final: false });
+              frameSent = true;
             }
           }
         } else if (event === 'finish') {
@@ -647,6 +650,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             return;
           }
           const remainingFrames = [...bstream.flush()];
+          if (remainingFrames.length === 0 && frameSent) {
+            // Every frame is already out, so an empty one marks the end of the segment.
+            remainingFrames.push(
+              new AudioFrame(new Int16Array(), this.#opts.sampleRate, NUM_CHANNELS, 0),
+            );
+          }
           for (const [idx, frame] of remainingFrames.entries()) {
             this.queue.put({
               requestId,
