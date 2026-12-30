@@ -113,9 +113,11 @@ describe('FishAudio interruption', () => {
       const aborted = fishAudio.synthesize('Never spoken.', undefined, controller.signal);
       let result: IteratorResult<unknown> | undefined;
       void aborted.next().then((next) => (result = next));
-      await requested;
+      const [, response] = await requested;
+      const disconnected = once(response, 'close');
       controller.abort();
       await vi.waitFor(() => expect(result?.done).toBe(true));
+      await disconnected;
       expect(errors).toEqual([]);
     } finally {
       await fishAudio.close();
@@ -213,28 +215,37 @@ describe('FishAudio interruption', () => {
     await once(server, 'listening');
     const { port } = server.address() as AddressInfo;
     const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
     const { maxSockets } = globalAgent;
     globalAgent.maxSockets = 1;
+    const waiting = () =>
+      Object.entries(globalAgent.requests).flatMap(([origin, requests]) =>
+        origin.startsWith(`127.0.0.1:${port}:`) ? requests ?? [] : [],
+      );
 
     try {
       const requested = once(server, 'request');
       const first = fishAudio.synthesize('Holds the socket.');
-      const ended: string[] = [];
-      void first.next().then(() => ended.push('first'));
+      const ended: [string, boolean | undefined][] = [];
+      void first.next().then(({ done }) => ended.push(['first', done]));
       await requested;
 
       const controller = new AbortController();
       const queued = fishAudio.synthesize('Never sent.', undefined, controller.signal);
-      void queued.next().then(() => ended.push('queued'));
-      await vi.waitFor(() => expect(Object.keys(globalAgent.requests)).toHaveLength(1));
+      void queued.next().then(({ done }) => ended.push(['queued', done]));
+      await vi.waitFor(() => expect(waiting()).toHaveLength(1));
+      const [request] = waiting();
       controller.abort();
-      await vi.waitFor(() => expect(ended).toEqual(['queued']));
+      await vi.waitFor(() => expect(ended).toEqual([['queued', true]]));
+      expect(request).toHaveProperty('destroyed', true);
 
       const early = new AbortController();
       const notStarted = fishAudio.synthesize('Never sent.', undefined, early.signal);
-      void notStarted.next().then(() => ended.push('not started'));
+      void notStarted.next().then(({ done }) => ended.push(['not started', done]));
       early.abort();
-      await vi.waitFor(() => expect(ended).toEqual(['queued', 'not started']));
+      await vi.waitFor(() => expect(ended.slice(1)).toEqual([['not started', true]]));
+      expect(errors).toEqual([]);
       first.close();
     } finally {
       globalAgent.maxSockets = maxSockets;
@@ -259,7 +270,10 @@ describe('FishAudio interruption', () => {
     const errors: unknown[] = [];
     fishAudio.on('error', ({ error }) => errors.push(error));
     // Reset only once the client has the headers.
-    const reset = () => response?.socket?.resetAndDestroy();
+    const reset = (message: unknown) => {
+      const { request } = message as { request: ClientRequest };
+      if (request.getHeader('host') === `127.0.0.1:${port}`) response?.socket?.resetAndDestroy();
+    };
     subscribe('http.client.response.finish', reset);
 
     try {
