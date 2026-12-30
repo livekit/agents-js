@@ -154,6 +154,14 @@ class MockChunkedStream extends ChunkedStream {
   }
 }
 
+/** Keeps synthesizing for a while after its audio, like a provider still sending a long sentence. */
+class SlowChunkedStream extends MockChunkedStream {
+  protected override async run(): Promise<void> {
+    await super.run();
+    await delay(50);
+  }
+}
+
 /** A chunked stream that runs `script` and never produces audio. */
 class ScriptedChunkedStream extends ChunkedStream {
   label = 'scripted.ChunkedStream';
@@ -1317,5 +1325,76 @@ describe('TTS FallbackAdapter', () => {
     // goes to it first, so that is what model and provider report
     adapter.status[0]!.available = true;
     expect(adapter.model).toBe('primary-model');
+  });
+  it('replaces a sentence that fails before the caller reads any of its audio', async () => {
+    const primary = new MockTTS('primary', SAMPLE_RATE, false);
+    primary.shouldFail = true;
+    primary.failAfterAudio = true;
+    const secondary = new MockTTS('secondary', SAMPLE_RATE, false);
+    const secondarySynthesize = vi.spyOn(secondary, 'synthesize');
+    const adapter = new FallbackAdapter({
+      ttsInstances: [primary, secondary],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: 60_000,
+    });
+    const adapterErrors: TTSError[] = [];
+    adapter.on('error', (error) => adapterErrors.push(error));
+
+    // the primary sends a frame and fails before anyone reads the stream
+    const stream = adapter.synthesize('hello world.');
+    await primary.started.await;
+    await delay(20);
+    let frameCount = 0;
+    for await (const _event of stream) {
+      frameCount++;
+    }
+
+    expect(frameCount).toBe(1);
+    expect(secondarySynthesize).toHaveBeenCalledOnce();
+    expect(adapterErrors).toEqual([]);
+    await adapter.close();
+  });
+
+  it('replaces a prefetched sentence that fails while StreamAdapter still reads the previous one', async () => {
+    const primary = new MockTTS('primary', SAMPLE_RATE, false);
+    primary.failAfterAudio = true;
+    primary.synthesize = (text, connOptions, abortSignal) =>
+      text.includes('second')
+        ? new MockChunkedStream(primary, text, true, false, connOptions, abortSignal)
+        : new SlowChunkedStream(primary, text, false, false, connOptions, abortSignal);
+    const secondary = new MockTTS('secondary', SAMPLE_RATE, false);
+    const secondarySynthesize = vi.spyOn(secondary, 'synthesize');
+    const fallback = new FallbackAdapter({
+      ttsInstances: [primary, secondary],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: 60_000,
+    });
+    const adapterErrors: TTSError[] = [];
+    fallback.on('error', (error) => adapterErrors.push(error));
+    const adapter = new StreamAdapter(fallback, new basic.SentenceTokenizer());
+
+    const stream = adapter.stream();
+    stream.updateInputStream(
+      new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue('The first sentence takes a while to synthesize. ');
+          controller.enqueue('The second sentence fails after its first frame.');
+          controller.close();
+        },
+      }),
+    );
+    let frameCount = 0;
+    for await (const event of stream) {
+      if (event === SynthesizeStream.END_OF_STREAM) break;
+      frameCount++;
+    }
+
+    // one frame per sentence, the second one from the secondary
+    expect(frameCount).toBe(2);
+    expect(secondarySynthesize).toHaveBeenCalledOnce();
+    expect(secondarySynthesize.mock.calls[0]![0]).toContain('second');
+    expect(stream.error).toBeUndefined();
+    expect(adapterErrors).toEqual([]);
+    await adapter.close();
   });
 });

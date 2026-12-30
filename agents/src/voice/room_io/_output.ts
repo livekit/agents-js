@@ -779,6 +779,7 @@ export class ParticipantAudioOutput extends AudioOutput {
   private pushedDuration: number = 0;
   private sourcePushedDuration: number = 0;
   private sourceDiscardedDuration: number = 0;
+  private pauseDiscardedMs = 0;
   private interruptionGeneration: number = 0;
   private forwardingCount: number = 0;
   /** Resolved only while no capture is held or being submitted to AudioSource. */
@@ -813,8 +814,14 @@ export class ParticipantAudioOutput extends AudioOutput {
     this.forwardingIdleFuture.resolve();
   }
 
+  /** @internal */
+  override get _pauseDiscardedMs(): number {
+    return this.pauseDiscardedMs;
+  }
+
   pause(): void {
     if (this.playbackEnabledFuture.done) {
+      this.pauseDiscardedMs = 0;
       this.playbackEnabledFuture = new Future();
     }
     super.pause();
@@ -922,6 +929,7 @@ export class ParticipantAudioOutput extends AudioOutput {
       while (!this.playbackEnabledFuture.done) {
         const queuedDuration = this.audioSource.queuedDuration;
         this.sourceDiscardedDuration += queuedDuration / 1000;
+        this.pauseDiscardedMs += queuedDuration;
         // the dropped queue never plays, so the next run resumes past it
         this.reportRun({
           offset: this.sourcePushedDuration * 1000 - queuedDuration,
