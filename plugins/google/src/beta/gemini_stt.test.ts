@@ -712,7 +712,10 @@ describe('Gemini STT', () => {
     ['gemini-transcribe-live-1', undefined, 'global', 'us'],
     ['gemini-transcribe-1', undefined, 'us-central1', 'us'],
     ['gemini-transcribe-live-1', undefined, 'us-central1', 'us'],
-    ['gemini-3.5-transcribe-live', undefined, 'us-central1', 'us-central1'],
+    ['gemini-3.5-transcribe-live', undefined, 'us-central1', 'global'],
+    ['gemini-3.5-transcribe-live', undefined, 'eu', 'eu'],
+    ['custom-model', undefined, 'us-central1', 'us-central1'],
+    ['custom-model', undefined, undefined, 'global'],
   ])(
     'uses model-specific Vertex location for %s / %s / %s',
     (model, location, envLocation, expected) => {
@@ -721,6 +724,24 @@ describe('Gemini STT', () => {
       expect(mocks.clientOptions.at(-1)!.location).toBe(expected);
     },
   );
+
+  it('uses the model location when only the environment selects Vertex', () => {
+    vi.stubEnv('GOOGLE_GENAI_USE_ENTERPRISE', undefined);
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'p');
+    vi.stubEnv('GOOGLE_CLOUD_LOCATION', 'us-central1');
+    new STT({ model: 'gemini-transcribe-live-1' });
+    expect(mocks.clientOptions.at(-1)).toMatchObject({ enterprise: true, location: 'us' });
+  });
+
+  it('leaves the backend to the SDK in Vertex express mode', () => {
+    vi.stubEnv('GOOGLE_GENAI_USE_ENTERPRISE', undefined);
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', undefined);
+    new STT({ model: 'gemini-transcribe-live-1' });
+    expect(mocks.clientOptions.at(-1)!.enterprise).toBeUndefined();
+    expect(mocks.clientOptions.at(-1)!.location).toBeUndefined();
+  });
 
   it('uses the request timeout from httpOptions, else the default', async () => {
     const configured = await recognize(interaction('hi', []), { httpOptions: { timeout: 60000 } });

@@ -602,7 +602,6 @@ interface STTOptions_2 {
     language: string | null;
     // (undocumented)
     languageCodes?: string[];
-    // (undocumented)
     location?: string;
     // (undocumented)
     mode?: TranscriptionMode;
