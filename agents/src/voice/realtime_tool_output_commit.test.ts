@@ -381,6 +381,62 @@ describe('Realtime tool output commit', () => {
     }
   });
 
+  it('answers a call the model made although tools were turned off', async () => {
+    const model = new FakeRealtimeModel();
+    const realtime = model.activeSession;
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const execute = vi.fn(async () => 'ships tomorrow');
+    const agent = new Agent({
+      instructions: 'test',
+      tools: { lookup_order: tool({ description: 'x', execute }) },
+    });
+    // a model that ignores the tool choice
+    vi.spyOn(realtime, 'updateOptions').mockImplementation(() => {});
+    await session.start({ agent });
+    try {
+      await session.generateReply({ toolChoice: 'none' }).waitForPlayout();
+      await vi.waitFor(() => expect(realtime.abandoned).toHaveLength(1));
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('answers the calls of a generation skipped while scheduling is paused', async () => {
+    const model = new FakeRealtimeModel();
+    const realtime = model.activeSession;
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    try {
+      const activity = (session as unknown as { activity: object }).activity;
+      vi.spyOn(
+        activity as { schedulingPaused: boolean },
+        'schedulingPaused',
+        'get',
+      ).mockReturnValue(true);
+      realtime.emit('generation_created', {
+        messageStream: stream(),
+        functionStream: stream(
+          FunctionCall.create({ callId: 'skipped', name: 'lookup_order', args: '{}' }),
+        ),
+        userInitiated: false,
+        responseId: 'skipped',
+      } satisfies GenerationCreatedEvent);
+      await vi.waitFor(() => expect(realtime.abandoned[0]?.callId).toBe('skipped'));
+    } finally {
+      vi.restoreAllMocks();
+      await session.close();
+    }
+  });
+
   it('ends active speech before waiting for a tool', async () => {
     const toolStarted = new Future<void>();
     const releaseTool = new Future<void>();

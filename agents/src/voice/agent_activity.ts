@@ -1550,7 +1550,7 @@ export class AgentActivity implements RecognitionHooks {
       removeInstructions(chatCtx);
       const unlock = await this.realtimeChatCtxLock.lock();
       try {
-        await this.realtimeSession.updateChatCtx(chatCtx);
+        await this.realtimeSession?.updateChatCtx(chatCtx);
       } finally {
         unlock();
       }
@@ -2327,6 +2327,9 @@ export class AgentActivity implements RecognitionHooks {
     if (this.schedulingPaused || this.newTurnsBlocked) {
       // TODO(shubhra): should we "forward" this new turn to the next agent?
       this.logger.warn('skipping new realtime generation, the speech scheduling is not running');
+      if (this.realtimeSession) {
+        void this.answerUnstartedCalls(this.realtimeSession, ev.functionStream);
+      }
       return;
     }
 
@@ -5776,9 +5779,7 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
-    if (speechHandle.interrupted) {
-      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
-    }
+    await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -6031,7 +6032,7 @@ export class AgentActivity implements RecognitionHooks {
     }
   }
 
-  /** Answer the calls of a generation that was interrupted before any of them ran. */
+  /** Answer the calls of a generation that ended before any of them ran. */
   private async answerUnstartedCalls(
     realtimeSession: RealtimeSession,
     functionStream: ReadableStream<FunctionCall>,
@@ -6041,7 +6042,7 @@ export class AgentActivity implements RecognitionHooks {
         await this.answerAbandonedCalls(realtimeSession, [call]);
       }
     } catch (error) {
-      this.logger.debug({ error }, 'the tool calls of an interrupted generation ended early');
+      this.logger.debug({ error }, 'the tool calls of an unplayed generation ended early');
     }
   }
 
@@ -6196,13 +6197,17 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (userInput) {
+      const message = ChatMessage.create({ role: 'user', content: userInput });
       const unlock = await this.realtimeChatCtxLock.lock();
-      const chatCtx = this.realtimeSession.chatCtx.copy();
-      const message = chatCtx.addMessage({
-        role: 'user',
-        content: userInput,
-      });
       try {
+        // the activity can have paused or closed while this waited
+        if (!this.realtimeSession) {
+          this.agent._chatCtx.insert(message);
+          this.agentSession._conversationItemAdded(message);
+          return;
+        }
+        const chatCtx = this.realtimeSession.chatCtx.copy();
+        chatCtx.items.push(message);
         await this.realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         if (error instanceof RealtimeError) {

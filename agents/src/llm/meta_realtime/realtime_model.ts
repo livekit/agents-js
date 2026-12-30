@@ -361,6 +361,8 @@ export class RealtimeSession extends llm.RealtimeSession {
     for (const chunk of this.byteStream.flush()) {
       this.send(proto.buildAudioAppend(asBytes(chunk.data)));
     }
+    // left by a silent turn whose reply was never asked for
+    this.skipNextBareReply = false;
     if (!this.speechSinceCommit) {
       if (this.speechWait) clearTimeout(this.speechWait);
       this.speechWait = setTimeout(() => this.onSpeechWaitExpired(), SPEECH_GRACE_MS);

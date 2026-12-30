@@ -829,6 +829,28 @@ describe('Meta Muse Realtime Voice model', () => {
     expect(JSON.stringify(session.sockets[0]!.events)).toContain('the tool call was interrupted');
   });
 
+  it('replies to a turn that follows a silent one cleared before its reply', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }), {
+      turnDetectionDisabled: true,
+    });
+    sessions.push(session);
+    await session._updateSession('help', ChatContext.empty(), ToolContext.empty());
+    await settle();
+    const socket = session.sockets[0]!;
+    await session.commitAudio();
+    await session.clearAudio();
+    await session.commitAudio();
+    const reply = session.generateReply();
+    reply.catch(() => undefined);
+    socket.server('input_audio_buffer.speech_started', { item_id: 'turn' });
+    socket.server('conversation.item.input_audio_transcription.completed', {
+      item_id: 'turn',
+      transcript: 'hello',
+    });
+    await settle();
+    expect(socket.events.filter((event) => event.type === 'response.create')).toHaveLength(1);
+  });
+
   it('advertises only required parameters as required and omits empty parameters', async () => {
     const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
     sessions.push(session);

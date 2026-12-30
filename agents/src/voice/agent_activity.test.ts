@@ -1709,6 +1709,22 @@ describe('AgentActivity - realtime reply chat context push', () => {
     ).toEqual(expect.arrayContaining(['assistant', 'user']));
   });
 
+  it('releases the context lock when the session goes away while a typed message waits', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+    const unlock = await activity.realtimeChatCtxLock.lock();
+    const reply = runRealtimeReplyTask(activity, handle);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    (activity as { realtimeSession?: unknown }).realtimeSession = undefined;
+    unlock();
+    await reply;
+
+    expect(activity.realtimeChatCtxLock.isLocked()).toBe(false);
+    expect(activity.agent._chatCtx.items).toHaveLength(1);
+    expect(realtimeSession.generateReply).not.toHaveBeenCalled();
+  });
+
   it('keeps a typed message and an unheard-results note that sync at the same time', async () => {
     const { activity, realtimeSession } = buildRealtimeReplyActivity();
     // like OpenAI's session: the update applies later and drops the items it leaves out
