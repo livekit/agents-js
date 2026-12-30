@@ -15,7 +15,6 @@ import {
   normalizeLanguage,
   stt,
 } from '@livekit/agents';
-import type { AudioFrame } from '@livekit/rtc-node';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket } from 'ws';
 import { AUDIO_ENCODING, type STTModel } from './models.js';
@@ -420,7 +419,6 @@ export class SpeechStream extends stt.SpeechStream {
     );
     const audioBstream = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerChunk);
 
-    let hasEnded = false;
     const nextInput = async () => {
       try {
         return await this.input.next({ signal: abortSignal });
@@ -432,32 +430,23 @@ export class SpeechStream extends stt.SpeechStream {
 
     while (true) {
       const result = await nextInput();
-      if (result === undefined) return; // aborted
+      if (result === undefined || this.closed) return;
 
-      if (result.done) {
-        hasEnded = true;
-      } else {
-        const data = result.value;
-        const frames: AudioFrame[] = [];
+      // EOF also needs to drain the last audio, even without an explicit flush.
+      // Pass the typed array directly so AudioByteStream respects its byteOffset and byteLength.
+      const frames =
+        result.done || result.value === SpeechStream.FLUSH_SENTINEL
+          ? audioBstream.flush()
+          : audioBstream.write(result.value.data);
 
-        if (data === SpeechStream.FLUSH_SENTINEL) {
-          frames.push(...audioBstream.flush());
-        } else {
-          // Pass the typed array directly so AudioByteStream uses byteOffset/
-          // byteLength — `.buffer` would include foreign bytes when rtc-node
-          // hands us a view over a pooled allocator.
-          frames.push(...audioBstream.write(data.data));
-        }
-
-        for (const frame of frames) {
-          this.#speechDuration += calculateAudioDurationSeconds(frame);
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(frame.data);
-          }
+      for (const frame of frames) {
+        this.#speechDuration += calculateAudioDurationSeconds(frame);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(frame.data);
         }
       }
 
-      if (hasEnded) break;
+      if (result.done) break;
     }
 
     if (ws.readyState === WebSocket.OPEN) {
