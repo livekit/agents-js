@@ -151,6 +151,7 @@ describe('Google Gemini 4 model behavior', () => {
     ['gemini-4-carbon', true],
     ['gemini-4-hydrogen', true],
     ['gemini-4-neon', true],
+    ['gemini-helium', true],
     ['gemini-3-pro-preview', false],
     ['gemini-2.5-flash', false],
     ['gemma-4-27b-it', false],
@@ -232,6 +233,12 @@ describe('Google Gemini 4 request shaping', () => {
     expect(config.maxOutputTokens).toBe(LONG_DECODE_MIN_OUTPUT_TOKENS);
   });
 
+  it('shapes Helium like Gemini 4', async () => {
+    const config = await requestConfig(google('gemini-helium', { temperature: 0.8 }));
+    expect(config.temperature).toBeUndefined();
+    expect(config.maxOutputTokens).toBe(LONG_DECODE_MIN_OUTPUT_TOKENS);
+  });
+
   it('leaves an explicit ceiling alone', async () => {
     const config = await requestConfig(google(ARGON, { maxOutputTokens: 256 }));
     expect(config.maxOutputTokens).toBe(256);
@@ -257,6 +264,10 @@ describe('Google Gemini 4 request shaping', () => {
     ['gemini-4-hydrogen', 'XHIGH'],
     ['gemini-4-neon', 'xhigh'],
     ['gemini-4-neon', 'XHIGH'],
+    ['gemini-helium', 'xhigh'],
+    ['gemini-helium', 'XHIGH'],
+    ['gemini-4-helium', 'xhigh'],
+    ['gemini-4-helium', 'XHIGH'],
   ] as const)('sends %s %s upper case where supported', async (model, thinkingLevel) => {
     const config = await requestConfig(
       google(model, {
@@ -266,7 +277,7 @@ describe('Google Gemini 4 request shaping', () => {
     expect(config.thinkingConfig?.thinkingLevel).toBe('XHIGH');
   });
 
-  it.each(['gemini-4-hydrogen', 'gemini-4-neon'])(
+  it.each(['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-helium', 'gemini-4-helium'])(
     'sends a per-call xhigh upper case for %s',
     async (model) => {
       const config = await requestConfig(google(model), {
@@ -283,6 +294,15 @@ describe('Google Gemini 4 request shaping', () => {
         extraKwargs: { thinkingConfig: { thinkingLevel: 'xhigh' } },
       }),
     ).toThrow(/xhigh/);
+  });
+
+  it.each(['minimal', 'MINIMAL'] as const)('sends Helium %s upper case', async (thinkingLevel) => {
+    const config = await requestConfig(
+      google('gemini-helium', {
+        thinkingConfig: { thinkingLevel },
+      }),
+    );
+    expect(config.thinkingConfig?.thinkingLevel).toBe('MINIMAL');
   });
 
   it.each([ARGON, 'gemini-4-carbon', 'gemini-3-pro-preview'])(

@@ -103,6 +103,7 @@ export type ChatModels =
   | 'gemini-4-carbon'
   | 'gemini-4-hydrogen'
   | 'gemini-4-neon'
+  | 'gemini-helium'
   | 'gemini-3.5-flash'
   | 'gemini-3-pro-preview'
   | 'gemini-3-flash-preview'
