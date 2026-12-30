@@ -135,6 +135,11 @@ export class FallbackAdapter extends LLM {
     return this.nextInstance().provider;
   }
 
+  /** @internal */
+  override get _storesHistory(): boolean {
+    return this.llms.some((llm) => llm._storesHistory);
+  }
+
   label(): string {
     return 'FallbackAdapter';
   }

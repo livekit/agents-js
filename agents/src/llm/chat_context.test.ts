@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { initializeLogger } from '../log.js';
 import { encodeChatItem } from '../proto.js';
 import { INSTRUCTIONS_MESSAGE_ID, applyInstructionsModality } from '../voice/generation.js';
@@ -516,6 +516,22 @@ describe('ChatContext._summarize', () => {
     const originalIds = ctx.items.map((item) => item.id);
 
     const result = await ctx._summarize(llm, { keepLastTurns: 1 });
+
+    expect(result).toBe(ctx);
+    expect(llm.chatCalls).toBe(0);
+    expect(ctx.items.map((item) => item.id)).toEqual(originalIds);
+  });
+
+  it('skips summarization when the provider stores the history', async () => {
+    const ctx = new ChatContext();
+    ctx.addMessage({ role: 'user', content: 'hello', createdAt: 1000 });
+    ctx.addMessage({ role: 'assistant', content: 'hi there', createdAt: 2000 });
+
+    const llm = new TrackingFakeLLM();
+    vi.spyOn(llm, '_storesHistory', 'get').mockReturnValue(true);
+    const originalIds = ctx.items.map((item) => item.id);
+
+    const result = await ctx._summarize(llm, { keepLastTurns: 0 });
 
     expect(result).toBe(ctx);
     expect(llm.chatCalls).toBe(0);

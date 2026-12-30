@@ -629,6 +629,17 @@ export class FunctionCallOutput {
   }
 }
 
+/** @internal Id prefix of the outputs the session adds for tools that are still running. */
+export const RUNNING_TOOL_OUTPUT_ID_PREFIX = 'lk_running_placeholder/';
+
+/**
+ * Whether an item is the temporary output the session adds for a tool that is still running. The
+ * real output follows later with the same `callId`.
+ */
+export function isRunningToolPlaceholder(item: ChatItem): boolean {
+  return item.type === 'function_call_output' && item.id.startsWith(RUNNING_TOOL_OUTPUT_ID_PREFIX);
+}
+
 export class AgentHandoffItem {
   readonly id: string;
 
@@ -1212,6 +1223,10 @@ export class ChatContext {
   }
 
   async _summarize(llm: LLM, options: { keepLastTurns?: number } = {}): Promise<ChatContext> {
+    // The provider replays its own copy of the history, so replacing the local one compacts
+    // nothing, and the summary request itself would be stored in that history.
+    if (llm._storesHistory) return this;
+
     const { keepLastTurns = 2 } = options;
 
     // Split the history into a head/tail over the full item stream so recent

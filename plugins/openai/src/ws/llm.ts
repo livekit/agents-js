@@ -16,6 +16,13 @@ import type OpenAI from 'openai';
 import { WebSocket } from 'ws';
 import type { ChatModels, Reasoning } from '../models.js';
 import { defaultReasoningEffort } from '../models.js';
+import {
+  ConversationState,
+  type ConversationTurn,
+  MAX_TOOL_OUTPUT_RECOVERIES,
+  conversationLockedError,
+  parseMissingToolOutputCallId,
+} from '../responses/conversation.js';
 import { toResponsesTools } from '../tool_utils.js';
 import type {
   WsOutputItemDoneEvent,
@@ -179,6 +186,23 @@ export interface WSLLMOptions {
   maxOutputTokens?: number;
   /** Configuration options for reasoning models. */
   reasoning?: Reasoning | null;
+  /**
+   * OpenAI Conversations API conversation ID. When set, every response is stored in this
+   * conversation and OpenAI supplies the prior turns server-side, so each request only carries
+   * the items the conversation does not hold yet. System instructions are sent through the
+   * request's `instructions` field so they are not persisted into the conversation.
+   *
+   * OpenAI stores a response as soon as it completes, even if the agent then discards it. Disable
+   * `turnHandling.preemptiveGeneration` on the session so speculative replies are not stored. A
+   * reply the user interrupts stays in the conversation in full, and the next request waits for it
+   * to finish generating, because OpenAI locks the conversation until then. Chat history
+   * summarization (e.g. in `TaskGroup`) is skipped, since OpenAI keeps the original turns.
+   *
+   * Every request this instance makes is stored, so do not share it with other sessions or with
+   * features that send their own prompts, such as answering machine detection.
+   * Mutually exclusive with `previous_response_id` chaining.
+   */
+  conversation?: string;
 }
 
 const defaultLLMOptions: WSLLMOptions = {
@@ -197,6 +221,7 @@ export class WSLLM extends llm.LLM {
   #prevResponseId = '';
   #prevChatCtx: llm.ChatContext | null = null;
   #pendingToolCalls = new Set<string>();
+  #conversation?: ConversationState;
 
   /**
    * Create a new instance of the OpenAI Responses API WebSocket LLM.
@@ -218,6 +243,10 @@ export class WSLLM extends llm.LLM {
       if (effort !== undefined) {
         this.#opts.reasoning = { effort };
       }
+    }
+
+    if (this.#opts.conversation) {
+      this.#conversation = new ConversationState(this.#opts.conversation);
     }
 
     if (!this.#opts.apiKey) {
@@ -243,6 +272,11 @@ export class WSLLM extends llm.LLM {
 
   get model(): string {
     return this.#opts.model;
+  }
+
+  /** @internal */
+  override get _storesHistory(): boolean {
+    return this.#conversation !== undefined;
   }
 
   prewarm(): void {
@@ -330,7 +364,11 @@ export class WSLLM extends llm.LLM {
     let prevResponseId: string | undefined;
     const canUseStoredResponse = modelOptions.store !== false;
 
-    if (canUseStoredResponse && this.#prevChatCtx && this.#prevResponseId) {
+    if (this.#conversation) {
+      // The conversation holds prior turns server-side; previous_response_id must not be sent.
+      // The input is built when the turn starts, so keep the context as it is now.
+      inputChatCtx = new llm.ChatContext([...chatCtx.items]);
+    } else if (canUseStoredResponse && this.#prevChatCtx && this.#prevResponseId) {
       const diff = llm.computeChatCtxDiff(this.#prevChatCtx, chatCtx);
       const lastPrevItemId = this.#prevChatCtx.items.at(-1)?.id ?? null;
 
@@ -366,6 +404,7 @@ export class WSLLM extends llm.LLM {
       modelOptions,
       prevResponseId,
       strictToolSchema: this.#opts.strictToolSchema ?? true,
+      conversation: this.#conversation,
     });
   }
 
@@ -401,6 +440,10 @@ export class WSLLMStream extends llm.LLMStream {
    * that reads chunks sits in #runWithConn, one call down from run().
    */
   #retryable = true;
+  /** Set in Conversations API mode; orders the turns and tracks what the server stored. */
+  #conversation?: ConversationState;
+  /** The turn being sent in Conversations API mode; owns the request input. */
+  #conversationTurn?: ConversationTurn;
 
   constructor(
     llm: WSLLM,
@@ -414,6 +457,7 @@ export class WSLLMStream extends llm.LLMStream {
       modelOptions,
       prevResponseId,
       strictToolSchema,
+      conversation,
     }: {
       pool: ConnectionPool<ResponsesWebSocket>;
       model: string | ChatModels;
@@ -424,6 +468,7 @@ export class WSLLMStream extends llm.LLMStream {
       modelOptions: Record<string, unknown>;
       prevResponseId?: string;
       strictToolSchema: boolean;
+      conversation?: ConversationState;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -434,15 +479,34 @@ export class WSLLMStream extends llm.LLMStream {
     this.#strictToolSchema = strictToolSchema;
     this.#prevResponseId = prevResponseId;
     this.#fullChatCtx = fullChatCtx;
+    this.#conversation = conversation;
   }
 
   protected async run(): Promise<void> {
+    if (!this.#conversation) return this.#request();
+    await this.#conversation.runTurn(this.chatCtx, this.abortController.signal, (turn) => {
+      this.#conversationTurn = turn;
+      return this.#request();
+    });
+  }
+
+  async #request(): Promise<void> {
     this.#retryable = true;
     let responseError: APIStatusError | undefined;
 
     try {
       await this.#pool.withConnection(async (conn: ResponsesWebSocket) => {
-        const result = await this.#runWithConn(conn, this.chatCtx, this.#prevResponseId);
+        let result = await this.#runWithConn(conn, this.chatCtx, this.#prevResponseId);
+
+        if (this.#conversationTurn) {
+          // `true` here means a missing tool output was patched into the turn; resend it.
+          for (let i = 0; result === true && i < MAX_TOOL_OUTPUT_RECOVERIES; i++) {
+            this.#retryable = true;
+            result = await this.#runWithConn(conn, this.chatCtx, undefined);
+          }
+          if (result instanceof APIStatusError) responseError = result;
+          return;
+        }
 
         if (result instanceof APIStatusError) {
           responseError = result;
@@ -477,21 +541,26 @@ export class WSLLMStream extends llm.LLMStream {
 
   /**
    * Execute a single response.create round-trip on the given connection.
-   * Returns `true` when the caller should retry with the full chat context
-   * (i.e. `previous_response_not_found`), `false` otherwise.
+   * Returns `true` when the caller should retry: with the full chat context after
+   * `previous_response_not_found`, or with the patched turn in Conversations mode.
    */
   async #runWithConn(
     conn: ResponsesWebSocket,
     chatCtx: llm.ChatContext,
     prevResponseId: string | undefined,
   ): Promise<boolean | APIStatusError> {
-    const messages = (await chatCtx.toProviderFormat(
-      'openai.responses',
-    )) as OpenAI.Responses.ResponseInputItem[];
+    this.#conversationTurn?.resetOutput();
+    const messages = this.#conversationTurn
+      ? await this.#conversationTurn.toInput()
+      : ((await chatCtx.toProviderFormat(
+          'openai.responses',
+        )) as OpenAI.Responses.ResponseInputItem[]);
 
     const tools = this.toolCtx ? toResponsesTools(this.toolCtx, this.#strictToolSchema) : undefined;
 
-    const requestOptions: Record<string, unknown> = { ...this.#modelOptions };
+    const requestOptions: Record<string, unknown> = this.#conversationTurn
+      ? this.#conversationTurn.withConversation(this.#modelOptions)
+      : { ...this.#modelOptions };
     if (!tools) {
       delete requestOptions.tool_choice;
     }
@@ -529,7 +598,7 @@ export class WSLLMStream extends llm.LLMStream {
         switch (event.type) {
           case 'error': {
             const retry = this.#handleError(event, conn);
-            if (retry) return true;
+            if (retry) return retry;
             break;
           }
           case 'response.created':
@@ -569,9 +638,13 @@ export class WSLLMStream extends llm.LLMStream {
 
   /**
    * Returns `true` when the caller should retry with full context
-   * (`previous_response_not_found`), throws for all other errors.
+   * (`previous_response_not_found`), or an error that leaves the connection usable. Throws for
+   * all other errors.
    */
-  #handleError(event: WsServerEvent & { type: 'error' }, conn: ResponsesWebSocket): boolean {
+  #handleError(
+    event: WsServerEvent & { type: 'error' },
+    conn: ResponsesWebSocket,
+  ): boolean | APIStatusError {
     const code = event.error?.code ?? event.code;
 
     if (code === 'previous_response_not_found') {
@@ -579,6 +652,16 @@ export class WSLLMStream extends llm.LLMStream {
       // or reconnect). Signal the caller to retry with the full context.
       return true;
     }
+
+    const missingToolCallId = parseMissingToolOutputCallId(event.error?.message ?? event.message);
+    if (missingToolCallId && this.#conversationTurn?.recoverMissingToolOutput(missingToolCallId)) {
+      // The conversation holds a function call with no output (e.g. left by an earlier agent
+      // process). Answer it with a placeholder and resend; nothing has reached the caller yet.
+      return true;
+    }
+
+    const lockedError = conversationLockedError(code, event.error?.message ?? event.message);
+    if (lockedError) return lockedError;
 
     if (code === 'websocket_connection_limit_reached' || code === 'websocket_closed') {
       // Transient connection issue (timeout, network drop, or 60-min limit).
@@ -607,6 +690,7 @@ export class WSLLMStream extends llm.LLMStream {
   #handleOutputItemDone(event: WsOutputItemDoneEvent): llm.ChatChunk | undefined {
     if (event.item.type === 'function_call') {
       this.#pendingToolCalls.add(event.item.call_id);
+      this.#conversationTurn?.recordFunctionCall(event.item.call_id);
       return {
         id: this.#responseId,
         delta: {
@@ -635,6 +719,7 @@ export class WSLLMStream extends llm.LLMStream {
   }
 
   #handleOutputTextDelta(event: WsOutputTextDeltaEvent): llm.ChatChunk {
+    this.#conversationTurn?.recordText(event.delta);
     return {
       id: this.#responseId,
       delta: {
@@ -645,8 +730,12 @@ export class WSLLMStream extends llm.LLMStream {
   }
 
   #handleResponseCompleted(event: WsResponseCompletedEvent): llm.ChatChunk | undefined {
-    this.#llm._onResponseCompleted(event.response.id, this.#fullChatCtx);
-    this.#llm._setPendingToolCalls(this.#pendingToolCalls);
+    if (this.#conversationTurn) {
+      this.#conversationTurn.commit();
+    } else {
+      this.#llm._onResponseCompleted(event.response.id, this.#fullChatCtx);
+      this.#llm._setPendingToolCalls(this.#pendingToolCalls);
+    }
 
     if (event.response.usage) {
       return {
