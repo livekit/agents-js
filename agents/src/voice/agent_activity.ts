@@ -758,6 +758,8 @@ export class AgentActivity implements RecognitionHooks {
 
   // default to null as None, which maps to the default provider tool choice value
   private toolChoice: ToolChoice | null = null;
+  /** The reply whose own tool choice the realtime session has now. */
+  private realtimeToolChoiceOverride?: { toolChoice: ToolChoice | null };
   private _preemptiveGeneration?: PreemptiveGeneration;
   private _preemptiveGenerationCount = 0;
   private _toolsetsSetup = false;
@@ -6239,7 +6241,11 @@ export class AgentActivity implements RecognitionHooks {
     const perResponseToolChoice =
       !!this.realtimeSession.realtimeModel.capabilities.perResponseToolChoice;
     const originalToolChoice = this.toolChoice;
-    let resetToolChoice = false;
+    const replyToolChoice = toolChoice ?? originalToolChoice;
+    const toolChoiceOverride =
+      perResponseToolChoice || isSameToolChoice(replyToolChoice, originalToolChoice)
+        ? undefined
+        : { toolChoice: replyToolChoice };
     let resetTools = false;
     const onEnterData = onEnterStorage.getStore();
     const onEnterScope =
@@ -6252,9 +6258,10 @@ export class AgentActivity implements RecognitionHooks {
     try {
       if (!perResponseToolChoice) {
         // update the tools and tool choice at the session level if they are specified
-        if (toolChoice !== undefined && !isSameToolChoice(toolChoice, originalToolChoice)) {
-          resetToolChoice = true;
-          this.realtimeSession.updateOptions({ toolChoice });
+        // an interrupted reply resets its own only after the next one starts, so replace it here
+        if (toolChoiceOverride || this.realtimeToolChoiceOverride) {
+          this.realtimeToolChoiceOverride = toolChoiceOverride;
+          this.realtimeSession.updateOptions({ toolChoice: replyToolChoice });
         }
 
         if (turnTools !== undefined) {
@@ -6296,7 +6303,8 @@ export class AgentActivity implements RecognitionHooks {
     } finally {
       if (onEnterScope) this.realtimeOnEnterScopes.delete(onEnterScope);
       // reset toolChoice and tools
-      if (resetToolChoice) {
+      if (toolChoiceOverride && this.realtimeToolChoiceOverride === toolChoiceOverride) {
+        this.realtimeToolChoiceOverride = undefined;
         try {
           this.realtimeSession.updateOptions({ toolChoice: originalToolChoice });
         } catch (error) {

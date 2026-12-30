@@ -381,6 +381,48 @@ describe('Realtime tool output commit', () => {
     }
   });
 
+  it("doesn't leak an interrupted reply's tool choice into the next reply", async () => {
+    const model = new FakeRealtimeModel();
+    const realtime = model.activeSession;
+    realtime.emitAudio = true;
+    realtime.includeTool = false;
+    const updateOptions = vi.spyOn(realtime, 'updateOptions');
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const audio = new InterruptibleAudioOutput();
+    const playing = new Promise((resolve) =>
+      audio.once(AudioOutput.EVENT_PLAYBACK_STARTED, resolve),
+    );
+    session.output.audio = audio;
+    await session.start({ agent: new Agent({ instructions: 'test' }) });
+    try {
+      session.generateReply({ toolChoice: 'none' });
+      await playing;
+      // the interrupted reply is still cleaning up when the next one starts
+      const release = new Future<void>();
+      const activity = (session as unknown as { activity: Record<string, unknown> }).activity;
+      vi.spyOn(
+        activity as { cancelToolExecutions(): Promise<void> },
+        'cancelToolExecutions',
+      ).mockImplementationOnce(() => release.await);
+      session.interrupt({ force: true });
+      session.generateReply({ instructions: 'next' });
+      await vi.waitFor(() => expect(realtime.generatedToolChoices).toHaveLength(2));
+      expect(realtime.generatedToolChoices).toEqual(['none', null]);
+
+      const updates = updateOptions.mock.calls.length;
+      release.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(updateOptions.mock.calls).toHaveLength(updates);
+    } finally {
+      vi.restoreAllMocks();
+      await session.close();
+    }
+  });
+
   it('answers a call the model made although tools were turned off', async () => {
     const model = new FakeRealtimeModel();
     const realtime = model.activeSession;
