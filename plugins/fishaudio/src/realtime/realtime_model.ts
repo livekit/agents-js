@@ -17,6 +17,7 @@ import { realtime } from '@livekit/agents-plugin-openai';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket } from 'ws';
 import type { RealtimeClock, RealtimeModels } from '../models.js';
+import { USER_AGENT } from '../user_agent.js';
 
 const FISH_REALTIME_BASE_URL = 'wss://api.fish.audio/v1/realtime';
 const DEFAULT_MODEL: RealtimeModels = 'realtime-1-mini';
@@ -195,7 +196,9 @@ export class RealtimeSession extends realtime.RealtimeSession {
       isAzure: false,
     });
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${opts.apiKey}` } });
+      const ws = new WebSocket(url, {
+        headers: { Authorization: `Bearer ${opts.apiKey}`, 'User-Agent': USER_AGENT },
+      });
       let waiting = true;
       const fail = (error: Error) => {
         if (!waiting) return;

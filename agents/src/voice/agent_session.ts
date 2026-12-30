@@ -868,7 +868,13 @@ export class AgentSession<
     // pinning every event's graph (SpeechHandle, OTel spans/contexts, streams)
     // and leaking memory even though the events are never reported. The buffer
     // is only consumed by makeSessionReport() when recording is enabled.
-    if (this._enableRecording) {
+    // Reports already include aggregate model usage, so retaining these high-volume events only
+    // increases memory use during long sessions.
+    if (
+      this._enableRecording &&
+      event !== AgentSessionEventTypes.MetricsCollected &&
+      event !== AgentSessionEventTypes.SessionUsageUpdated
+    ) {
       const eventData = args[0] as AgentEvent;
       this._recordedEvents.push(eventData);
     }
