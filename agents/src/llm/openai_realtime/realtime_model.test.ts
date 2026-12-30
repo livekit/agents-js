@@ -1766,3 +1766,45 @@ it('retries a failed WebSocket handshake', async () => {
     });
   }
 });
+
+describe('RealtimeSession.close', () => {
+  const servers: WebSocketServer[] = [];
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      server.clients.forEach((socket) => socket.terminate());
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  const listen = async (
+    options: Omit<ConstructorParameters<typeof WebSocketServer>[0], 'port'> = {},
+  ) => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0, ...options });
+    servers.push(server);
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    return { server, baseURL: `http://127.0.0.1:${port}/v1` };
+  };
+
+  const settlesWithin = (promise: Promise<unknown>, ms: number) =>
+    Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms)),
+    ]);
+
+  it('abandons a handshake still in progress', async () => {
+    const { server, baseURL } = await listen({
+      verifyClient: (_info, done) => setTimeout(() => done(true), 1500),
+    });
+    const session = new RealtimeModel({ apiKey: 'test-key', baseURL }).session();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(await settlesWithin(session.close(), 1000)).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    expect([...server.clients].filter((socket) => socket.readyState === socket.OPEN)).toEqual([]);
+  });
+});
