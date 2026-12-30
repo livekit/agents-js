@@ -170,6 +170,11 @@ export abstract class AudioOutput extends EventEmitter {
     return this.capabilities.pause && (this.nextInChain?.canPause ?? true);
   }
 
+  /** @internal Audio cleared during the most recent pause, in milliseconds. */
+  get _pauseDiscardedMs(): number {
+    return this.nextInChain?._pauseDiscardedMs ?? 0;
+  }
+
   /** @internal Whether the playback start event can be emitted before playback. */
   get _playbackStartIsEstimated(): boolean {
     return this.nextInChain?._playbackStartIsEstimated ?? false;
