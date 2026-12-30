@@ -136,16 +136,28 @@ export class JobProcExecutor extends SupervisedProc implements JobExecutor {
       this.logger.warn('inference request received but no inference executor');
       proc.send({
         case: 'inferenceResponse',
-        value: { requestId: req.requestId, error: new Error('no inference executor') },
-      });
+        value: {
+          requestId: req.requestId,
+          error: `inference of ${req.method} failed: no inference executor`,
+        },
+      } satisfies IPCMessage);
       return;
     }
 
     try {
       const data = await this.#inferenceExecutor.doInference(req.method, req.data);
-      proc.send({ case: 'inferenceResponse', value: { requestId: req.requestId, data } });
+      proc.send({
+        case: 'inferenceResponse',
+        value: { requestId: req.requestId, data },
+      } satisfies IPCMessage);
     } catch (error) {
-      proc.send({ case: 'inferenceResponse', value: { requestId: req.requestId, error } });
+      proc.send({
+        case: 'inferenceResponse',
+        value: {
+          requestId: req.requestId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      } satisfies IPCMessage);
     }
   }
 

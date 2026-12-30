@@ -8,11 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JobToken } from '../job_token.js';
 import { initializeLogger } from '../log.js';
+import { InferenceProcExecutor } from './inference_proc_executor.js';
 import { JobStatus } from './job_executor.js';
 import { JobProcExecutor } from './job_proc_executor.js';
 import type { IPCMessage } from './message.js';
 
 initializeLogger({ pretty: false, level: 'silent' });
+
+const tsxImport = ['--import', import.meta.resolve('tsx')];
 
 // Exercise the actual child entrypoint and exit code, without depending on a prior build.
 class TestJobProcExecutor extends JobProcExecutor {
@@ -30,8 +33,7 @@ class TestJobProcExecutor extends JobProcExecutor {
           // The build and Vitest normally supply this compile-time constant.
           '--import',
           'data:text/javascript,globalThis.__PACKAGE_VERSION__="0.0.0-test"',
-          '--import',
-          import.meta.resolve('tsx'),
+          ...tsxImport,
         ],
         env: {
           ...process.env,
@@ -159,6 +161,62 @@ describe('job entrypoint failures', () => {
     15_000,
   );
 });
+
+it('preserves an inference failure across both process hops', async () => {
+  const options = {
+    initializeTimeout: 10_000,
+    closeTimeout: 1000,
+    memoryWarnMB: 0,
+    memoryLimitMB: 0,
+    pingInterval: 2500,
+    pingTimeout: 60_000,
+    highPingThreshold: 500,
+  };
+  const runner = `export default class {
+    initialize() {}
+    close() {}
+    async run(data) {
+      if (data === 'fail') throw new Error('native prediction failed');
+      return { probability: 0.75 };
+    }
+  }`;
+  const runners = { test: `data:text/javascript,${encodeURIComponent(runner)}` };
+  const inferenceExecutor = new InferenceProcExecutor({ ...options, runners });
+  vi.spyOn(inferenceExecutor, 'createProcess').mockImplementation(() =>
+    fork(new URL('./inference_proc_lazy_main.ts', import.meta.url), [JSON.stringify(runners)], {
+      execArgv: tsxImport,
+    }),
+  );
+  const proc = new TestJobProcExecutor({ ...options, agent: 'unused', inferenceExecutor });
+  const results: unknown[] = [];
+
+  try {
+    await inferenceExecutor.start();
+    await inferenceExecutor.initialize();
+    await proc.start();
+    proc.proc!.on('message', (message: { case: string; value: unknown }) => {
+      if (message.case === 'testInferenceResult') results.push(message.value);
+    });
+    await proc.initialize({ sessionEndTimeout: 1000 });
+    await proc.launchJob({
+      acceptArguments: { name: 'n', identity: 'i', metadata: '' },
+      job: new Job({ id: 'AJ_inference', metadata: 'job inference' }),
+      url: 'wss://example.com',
+      token: 'token',
+      workerId: 'W_1',
+      fakeJob: true,
+    });
+    await proc.join();
+    expect(proc.status).toBe(JobStatus.SUCCESS);
+    expect(results).toEqual([
+      'inference of test failed: native prediction failed',
+      { probability: 0.75 },
+    ]);
+  } finally {
+    await proc.close();
+    await inferenceExecutor.close();
+  }
+}, 20_000);
 
 describe('job API tokens', () => {
   const originalEnv = { ...process.env };

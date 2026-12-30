@@ -14,7 +14,7 @@ import type { DecisionModels } from './models.js';
 const REQUEST_ID_HEADER = 'x-request-id';
 
 /**
- * Options for a Gemini Developer API decision model.
+ * Options for a Gemini decision model.
  *
  * @public
  */
@@ -23,23 +23,25 @@ export interface DecisionModelOptions {
   model?: DecisionModels | (string & NonNullable<unknown>);
   /** Gemini API key. Defaults to `GOOGLE_API_KEY`. */
   apiKey?: string;
-  /** Caller-owned Gemini Developer API client, used instead of `apiKey`. */
+  /**
+   * Caller-owned client, used instead of `apiKey`. Pass one to configure HTTP options or to use
+   * Vertex AI.
+   * Per-call headers can override custom client defaults. The SDK still sets authentication
+   * and JSON headers for the Decisions endpoint.
+   */
   client?: GoogleGenAI;
 }
 
-/** Gemini's Decisions API (`POST /v1beta/decisions`). */
+/** Gemini's Decisions API. */
 export class DecisionModel extends llm.DecisionModel {
   readonly #model: string;
   readonly #client: GoogleGenAI;
 
-  constructor({ model = 'gemini-decision-1', apiKey, client }: DecisionModelOptions = {}) {
+  constructor({ model = 'gemini-decision-2', apiKey, client }: DecisionModelOptions = {}) {
     super({ capabilities: { decisionKinds: ['probability', 'choice', 'score'] } });
     this.#model = model;
 
     if (client) {
-      if (client.vertexai) {
-        throw new TypeError('Gemini Decisions requires a Gemini Developer API client');
-      }
       this.#client = client;
       return;
     }
@@ -71,14 +73,22 @@ export class DecisionModel extends llm.DecisionModel {
     decisions,
     connOptions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, llm.Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<llm.DecisionResponse> {
     let raw: unknown;
     try {
+      const headers = new Headers(extraHeaders);
+      // The SDK skips configured authentication when a request already has credentials.
+      headers.delete('authorization');
+      headers.delete('x-goog-api-key');
+      headers.delete('content-type');
+      headers.delete('accept');
       raw = await this.#client.decisions.create(
         {
           model: this.#model,
@@ -89,13 +99,15 @@ export class DecisionModel extends llm.DecisionModel {
               encodeQuestion(definition),
             ]),
           ),
-          // The SDK defaults to v1, which has no decisions endpoint.
-          api_version: 'v1beta',
+          // The Gemini Developer API defaults to v1, which has no decisions endpoint.
+          // Vertex AI keeps its default, which carries the project and location.
+          api_version: this.#client.vertexai ? undefined : 'v1beta',
         },
         {
           timeout_ms: connOptions.timeoutMs,
           signal: abortSignal,
           retries: { strategy: 'none' },
+          headers,
         },
       );
     } catch (error) {

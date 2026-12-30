@@ -12,6 +12,38 @@ import * as traceTypes from './trace_types.js';
 
 export const REDACTED_EXCEPTION_MESSAGE = 'exception details redacted';
 
+export function redactSerializedException(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return REDACTED_EXCEPTION_MESSAGE;
+  }
+
+  const exception = value as Record<string, unknown>;
+  const redacted: Record<string, unknown> = { message: REDACTED_EXCEPTION_MESSAGE };
+  if (typeof exception.type === 'string') redacted.type = exception.type;
+  // Keep only structured protocol and transport diagnostics.
+  for (const key of [
+    'code',
+    'statusCode',
+    'status_code',
+    'status',
+    'errno',
+    'retryable',
+    'retryAfterMs',
+    'requestId',
+    'request_id',
+  ]) {
+    const diagnostic = exception[key];
+    if (
+      typeof diagnostic === 'string' ||
+      typeof diagnostic === 'boolean' ||
+      (typeof diagnostic === 'number' && Number.isFinite(diagnostic))
+    ) {
+      redacted[key] = diagnostic;
+    }
+  }
+  return redacted;
+}
+
 /**
  * Mirrors the LiveKit Cloud collector's matcher: a whole dot-delimited `pii` segment,
  * case-insensitive (`lk.chatpii` does not match, `lk.PII.x` does).

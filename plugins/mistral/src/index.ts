@@ -9,8 +9,7 @@
 import { Plugin } from '@livekit/agents';
 
 console.warn(
-  '[@livekit/agents-plugin-mistral] This package is deprecated. ' +
-    'Please migrate to @livekit/agents-plugin-mistralai.',
+  'the @livekit/agents-plugin-mistral package is deprecated; use @livekit/agents-plugin-mistralai',
 );
 
 export { LLM, LLMStream } from '@livekit/agents-plugin-mistralai';

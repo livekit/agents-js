@@ -63,18 +63,26 @@ export class DecisionModel extends BaseDecisionModel {
     decisions,
     connOptions: _connOptions,
     abortSignal,
+    extraHeaders,
   }: {
     input: string;
     decisions: Readonly<Record<string, Decision>>;
     connOptions: APIConnectOptions;
     abortSignal: AbortSignal;
+    extraHeaders?: Readonly<Record<string, string>>;
   }): Promise<DecisionResponse> {
     const questions = systemone.encodeQuestions(decisions);
 
     try {
+      const headers = new Headers(extraHeaders);
+      if (this.#headers.has('api-key') || this.#headers.has('authorization')) {
+        headers.delete('api-key');
+        headers.delete('authorization');
+      }
+      this.#headers.forEach((value, name) => headers.set(name, value));
       const response = await (this.#fetch ?? globalThis.fetch)(this.#url, {
         method: 'POST',
-        headers: new Headers(this.#headers),
+        headers,
         body: JSON.stringify({ model: this.#model, state: input, questions }),
         redirect: 'manual',
         signal: abortSignal,

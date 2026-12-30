@@ -1027,13 +1027,11 @@ describe('ElevenLabs STT', () => {
           retryable,
         });
         const providerLog = logged.mock.calls.find(
-          (call) => call[1] === `ElevenLabs STT error [${messageType}]`,
+          (call) => call[1] === 'ElevenLabs STT rejected the stream',
         );
         expect(providerLog?.[0]).toEqual({
-          'lk.pii.data': expect.objectContaining({
-            message: 'customer transcript',
-            details: 'provider credential',
-          }),
+          messageType,
+          'lk.pii.error': 'customer transcript',
         });
         expect(providerLog?.[1]).not.toContain('customer transcript');
         expect(providerLog?.[1]).not.toContain('provider credential');

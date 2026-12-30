@@ -91,9 +91,13 @@ describe('Google Realtime model API compatibility', () => {
     expect(realtimeModel.provider).toBe(vertexai ? 'Vertex AI' : 'Gemini');
     expect(warn).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining(`Model '${model}' may not be available`),
+      { model },
+      expect.stringContaining(
+        vertexai
+          ? 'model may not be available on Vertex AI'
+          : 'model may not be available on the Gemini API',
+      ),
     );
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`vertexai=${vertexai}`));
     warn.mockRestore();
   });
 

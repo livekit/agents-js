@@ -12,6 +12,7 @@ import {
   Probability,
   Score,
 } from '@livekit/agents';
+import { OAuth2Client } from 'google-auth-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DecisionModel } from './decision_model.js';
 
@@ -86,19 +87,62 @@ afterEach(() => {
 });
 
 describe('DecisionModel', () => {
-  it('rejects a project-based Vertex AI client before sending a request', () => {
-    const fetch = vi.fn();
+  it('preserves an explicit v1 model', () => {
+    const model = new DecisionModel({ client, model: 'gemini-decision-1' });
+    expect(model.model).toBe('gemini-decision-1');
+  });
+
+  it('sends extra headers with the SDK credentials and content type', async () => {
+    const handler = vi.fn((request: Request) => {
+      expect(request.headers.get('x-trace-id')).toBe('trace');
+      expect(request.headers.get('x-goog-api-key')).toBe('test-key');
+      expect(request.headers.has('authorization')).toBe(false);
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(request.headers.get('accept')).toBe('application/json');
+      return Response.json(responseBody());
+    });
+    handlers.push(handler);
+
+    await new DecisionModel({ client }).evaluate({
+      input: 'Please book a table.',
+      decisions: questions,
+      extraHeaders: {
+        'X-Trace-Id': 'trace',
+        'X-Goog-Api-Key': 'caller-value',
+        Authorization: 'caller-value',
+        'Content-Type': 'text/plain',
+        Accept: 'text/plain',
+      },
+    });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it('sends a Vertex AI request to its project and location', async () => {
+    const paths: string[] = [];
+    const authClient = new OAuth2Client();
+    authClient.setCredentials({ access_token: 'test-token', expiry_date: Date.now() + 3_600_000 });
+    const fetch = vi.fn((input: Request | string | URL) => {
+      const requestURL = new URL(input instanceof Request ? input.url : input);
+      paths.push(requestURL.pathname);
+      return Promise.resolve(Response.json(responseBody()));
+    });
     const vertex = new GoogleGenAI({
       vertexai: true,
-      project: 'test-project',
+      project: 'example-project',
       location: 'us-central1',
+      googleAuthOptions: { authClient },
       httpOptions: { fetch },
     });
+    const context = ChatContext.empty();
+    context.addMessage({ role: 'user', content: 'Please book a table.' });
 
-    expect(() => new DecisionModel({ client: vertex })).toThrow(
-      'Gemini Decisions requires a Gemini Developer API client',
-    );
-    expect(fetch).not.toHaveBeenCalled();
+    const response = await new DecisionModel({ client: vertex }).evaluate({
+      input: context,
+      decisions: questions,
+    });
+
+    expect(paths).toEqual(['/v1beta1/projects/example-project/locations/us-central1/decisions']);
+    expect(Object.keys(response.results).sort()).toEqual(Object.keys(questions).sort());
   });
 
   it('sends a batch as questions keyed by name', async () => {
@@ -110,7 +154,7 @@ describe('DecisionModel', () => {
 
     expect(requests).toEqual([
       {
-        model: 'gemini-decision-1',
+        model: 'gemini-decision-2',
         input: 'user: Please book a table.',
         questions: {
           human: { type: 'noul', instructions: 'The caller wants a human.' },
@@ -150,7 +194,7 @@ describe('DecisionModel', () => {
     expect([score.value, score.probabilities]).toEqual([1.4, { 0: 0.1, 1: 0.4, 2: 0.5 }]);
     expect(score.levels).toEqual(['Calm', 'Annoyed', 'Angry']);
     expect(response.errors).toEqual({});
-    expect([response.model, response.provider]).toEqual(['gemini-decision-1', 'google']);
+    expect([response.model, response.provider]).toEqual(['gemini-decision-2', 'google']);
     expect([response.inputTokens, response.outputTokens]).toEqual([50, 5]);
     expect(response.requestId).toBe('request-1');
     expect(metrics[0]!.requestId).toBe('request-1');

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { DEFAULT_API_CONNECT_OPTIONS, getJobContext, voice } from '@livekit/agents';
+import { DEFAULT_API_CONNECT_OPTIONS, getJobContext, telemetry, voice } from '@livekit/agents';
 import type { RemoteParticipant, RemoteTrackPublication, Room } from '@livekit/rtc-node';
 import { RoomEvent, TrackKind } from '@livekit/rtc-node';
 import type { VideoGrant } from 'livekit-server-sdk';
@@ -18,6 +18,8 @@ import {
   DEFAULT_SWAP_TIMEOUT,
   TOKEN_TTL,
 } from './types.js';
+
+const { ATTR_ERROR_TYPE, ATTR_LK_ERROR } = telemetry.traceTypes;
 
 const ATTRIBUTE_PUBLISH_ON_BEHALF = 'lk.publish_on_behalf';
 
@@ -233,7 +235,7 @@ export class AvatarSession extends voice.AvatarSession {
     if (!isRecord(response) || response.error || typeof result !== 'string') {
       if (isRecord(response) && response.error) {
         // the worker's error text is provider content, so it only goes to a redactable field
-        log().warn({ 'lk.pii.error': String(response.error) }, 'avatar swap failed');
+        log().warn({ [ATTR_LK_ERROR]: String(response.error) }, 'avatar swap failed');
         throw new SynthesiaError('avatar swap failed');
       }
       throw new SynthesiaError('avatar swap returned an unrecognized response');
@@ -395,7 +397,7 @@ export class AvatarSession extends voice.AvatarSession {
     this.teardownPromise = this.aclose();
     void this.teardownPromise.catch((error) =>
       log().error(
-        { errorType: errorName(error), 'lk.pii.error': String(error) },
+        { [ATTR_ERROR_TYPE]: errorName(error), [ATTR_LK_ERROR]: String(error) },
         'avatar teardown failed',
       ),
     );

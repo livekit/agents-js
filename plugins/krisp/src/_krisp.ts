@@ -91,7 +91,10 @@ class KrispLicenseSdkManager {
       log().debug('Krisp Audio SDK (license) initialized');
     }
     this.referenceCount += 1;
-    log().debug(`Krisp SDK (license) reference count: ${this.referenceCount}`);
+    log().debug(
+      { referenceCount: this.referenceCount },
+      'Krisp SDK license reference count changed',
+    );
     // Non-null once refCount > 0: release() only nulls the module at refCount 0.
     return this.module!;
   }
@@ -102,13 +105,16 @@ class KrispLicenseSdkManager {
       return;
     }
     this.referenceCount -= 1;
-    log().debug(`Krisp SDK (license) reference count: ${this.referenceCount}`);
+    log().debug(
+      { referenceCount: this.referenceCount },
+      'Krisp SDK license reference count changed',
+    );
     if (this.referenceCount === 0 && this.module !== null) {
       try {
         this.module.globalDestroy();
         log().debug('Krisp Audio SDK (license) destroyed');
       } catch (e) {
-        log().error(`Error during Krisp SDK cleanup: ${e}`);
+        log().error({ error: e }, 'failed to clean up Krisp SDK');
       } finally {
         this.module = null;
       }
@@ -212,14 +218,14 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       );
     }
 
-    log().info(`Creating Krisp session for sample rate: ${sampleRate}Hz`);
+    log().info({ sampleRateHz: sampleRate }, 'creating Krisp session');
 
     // Free the previous session (if any) before replacing it on a rate change.
     if (this.session !== null) {
       try {
         this.session.destroy();
       } catch (e) {
-        log().error(`Error destroying Krisp session: ${e}`);
+        log().error({ error: e }, 'failed to close Krisp session');
       }
       this.session = null;
     }
@@ -276,9 +282,9 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
 
     if (frame.channels !== 1) {
       if (!this.warnedChannels) {
-        log().warn(
-          `Krisp filter not applied: expected mono audio but got ${frame.channels} ` +
-            'channels; frames are passed through unprocessed.',
+        log().debug(
+          { channelCount: frame.channels, expectedChannelCount: 1 },
+          'Krisp filter skipped because audio is not mono; passing frames through unprocessed',
         );
         this.warnedChannels = true;
       }
@@ -313,12 +319,13 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
           const outputBuf = this.session!.process(inputBuf, this.level);
           chunkOut = bufferToInt16(outputBuf);
         } catch (e) {
-          log().error(`Error processing frame: ${e}`);
+          log().debug({ error: e }, 'failed to process Krisp audio chunk; using original audio');
           chunkOut = chunkIn;
         }
         if (chunkOut.length !== chunk) {
-          log().warn(
-            `Krisp returned ${chunkOut.length} samples, expected ${chunk}; using original audio`,
+          log().debug(
+            { actualSamples: chunkOut.length, expectedSamples: chunk },
+            'Krisp returned an unexpected sample count; using original audio',
           );
           chunkOut = chunkIn;
         }
@@ -347,7 +354,7 @@ export class KrispLicenseFrameProcessor extends FrameProcessor<AudioFrame> {
       try {
         this.session.destroy();
       } catch (e) {
-        log().error(`Error destroying Krisp session: ${e}`);
+        log().error({ error: e }, 'failed to close Krisp session');
       }
       this.session = null;
     }

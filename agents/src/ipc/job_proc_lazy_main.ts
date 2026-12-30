@@ -44,7 +44,7 @@ import { defaultInitializeProcessFunc } from '../worker.js';
 import { preload } from './_preload.js';
 import type { InferenceExecutor } from './inference_executor.js';
 import { joinTiming, monotonicUs, startJobSpan } from './job_trace.js';
-import type { IPCMessage } from './message.js';
+import type { IPCMessage, InferenceResponse } from './message.js';
 
 const ORPHANED_TIMEOUT = 15 * 1000;
 const EXIT_REASON = {
@@ -79,12 +79,10 @@ type JobTask = {
 };
 
 class PendingInference {
-  promise = new ThrowsPromise<{ requestId: string; data: unknown; error?: Error }, never>(
-    (resolve) => {
-      this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-    },
-  );
-  resolve(arg: { requestId: string; data: unknown; error?: Error }) {
+  promise = new ThrowsPromise<InferenceResponse, never>((resolve) => {
+    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
+  });
+  resolve(arg: InferenceResponse) {
     arg; // useless call to counteract TypeScript E6133
   }
 }
@@ -123,8 +121,8 @@ class InfClient implements InferenceExecutor {
 
     this.#requests[requestId] = new PendingInference();
     const resp = await this.#requests[requestId]!.promise;
-    if (resp.error) {
-      throw new Error(`inference of ${method} failed: ${resp.error.message}`);
+    if (resp.error !== undefined) {
+      throw new Error(resp.error);
     }
     return resp.data;
   }
@@ -437,7 +435,7 @@ const startJob = (
     let logger = log().child({ pid: proc.pid });
 
     process.on('unhandledRejection', (reason) => {
-      logger.debug({ error: reason }, 'Unhandled promise rejection in job process');
+      logger.debug({ error: reason }, 'unhandled promise rejection in job process');
     });
 
     logger.debug('initializing job runner');
@@ -455,7 +453,7 @@ const startJob = (
     // skip the graceful shutdown when the worker is gone: a job that leaves its room is taken as
     // done by the server, while a dropped connection lets the server dispatch the job again
     const exitOrphaned = (reason: string) => {
-      logger.warn(`${reason}, exiting without leaving the room`);
+      logger.warn({ reason }, 'exiting without leaving the room');
       process.kill(process.pid, 'SIGKILL');
     };
 
@@ -537,7 +535,7 @@ const startJob = (
       logger.warn({ error }, 'failed to dispose native resources');
     }
 
-    logger.debug('Job process shutdown');
+    logger.debug('job process shutdown');
     process.exit(Number((job as JobTask | undefined)?.failed ?? false));
   }
 })();

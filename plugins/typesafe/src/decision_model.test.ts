@@ -101,9 +101,9 @@ describe('DecisionModel', () => {
     const model = new DecisionModel({ model: 'jev-1.13.0' });
     const response = await model.evaluate({ input: '', decisions: QUESTIONS });
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.typesafe.ai/v1/systemone');
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
-      Authorization: 'Bearer env-key',
-    });
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer env-key',
+    );
     expect(payload(fetchMock).model).toBe('jev-1.13.0');
     expect([model.model, model.provider]).toEqual(['jev-1.13.0', 'typesafe']);
     expect(response.provider).toBe('typesafe');
@@ -120,15 +120,16 @@ describe('DecisionModel', () => {
     const direct = new DecisionModel({ apiKey });
     const router = DecisionModel.withOpenRouter({ apiKey });
 
-    await direct.evaluate({ input: '', decisions: QUESTIONS });
-    await router.evaluate({ input: '', decisions: QUESTIONS });
+    const extraHeaders = { authorization: 'caller-value', 'x-trace-id': 'trace' };
+    await direct.evaluate({ input: '', decisions: QUESTIONS, extraHeaders });
+    await router.evaluate({ input: '', decisions: QUESTIONS, extraHeaders });
 
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
-      Authorization: `Bearer ${directKey}`,
-    });
-    expect(fetchMock.mock.calls[1]?.[1]?.headers).toMatchObject({
-      Authorization: `Bearer ${routerKey}`,
-    });
+    const directHeaders = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    const routerHeaders = new Headers(fetchMock.mock.calls[1]?.[1]?.headers);
+    expect(directHeaders.get('authorization')).toBe(`Bearer ${directKey}`);
+    expect(routerHeaders.get('authorization')).toBe(`Bearer ${routerKey}`);
+    expect(directHeaders.get('x-trace-id')).toBe('trace');
+    expect(routerHeaders.get('x-trace-id')).toBe('trace');
   });
 
   it('fails at construction when the API key is missing', () => {

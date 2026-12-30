@@ -225,7 +225,10 @@ export class VADStream extends baseStream {
             );
           }
         } else if (frame.sampleRate !== this.#inputSampleRate) {
-          this.#logger.error('a frame with a different sample rate was already published');
+          this.#logger.debug(
+            { expectedSampleRateHz: this.#inputSampleRate, actualSampleRateHz: frame.sampleRate },
+            'dropped a VAD input frame with a different sample rate',
+          );
           continue;
         }
 
@@ -289,9 +292,10 @@ export class VADStream extends baseStream {
             this.#extraInferenceTime + inferenceDuration - windowDuration,
           );
           if (this.#extraInferenceTime > SLOW_INFERENCE_THRESHOLD) {
-            this.#logger
-              .child({ delay: this.#extraInferenceTime })
-              .warn('VAD inference is slower than realtime');
+            this.#logger.warn(
+              { delayMs: this.#extraInferenceTime },
+              'VAD inference is slower than realtime',
+            );
           }
 
           const isSpeech = p > this.#opts.activationThreshold;
@@ -432,7 +436,7 @@ export class VADStream extends baseStream {
     };
     this.#task = runInference()
       .catch((error) => {
-        this.#logger.error(error, 'Error in VAD inference task');
+        this.#logger.error({ error }, 'error in VAD inference task');
         if (!this.closed) this.close();
       })
       .finally(() => resampler?.close());

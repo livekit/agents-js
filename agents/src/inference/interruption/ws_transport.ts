@@ -215,9 +215,9 @@ export function createWsTransport(
         logger.warn(
           {
             'lk.pii.data': data.toString(),
-            err: err instanceof Error ? err.message : String(err),
+            error: err,
           },
-          'Failed to parse WebSocket message',
+          'failed to parse interruption detection message',
         );
         return;
       }
@@ -227,8 +227,8 @@ export function createWsTransport(
         handleMessage(message);
       } catch (err) {
         logger.warn(
-          { type: message.type, err: err instanceof Error ? err.message : String(err) },
-          'Failed to handle WebSocket message',
+          { type: message.type, error: err },
+          'failed to handle interruption detection message',
         );
       }
     });
@@ -240,7 +240,7 @@ export function createWsTransport(
     });
 
     socket.on('close', (code: number, reason: Buffer) => {
-      logger.debug({ code, reason: reason.toString() }, 'WebSocket closed');
+      logger.debug({ code, 'lk.pii.reason': reason.toString() }, 'WebSocket closed');
     });
   }
 
@@ -462,7 +462,7 @@ export function createWsTransport(
       try {
         activeWs.send(closeMsg);
       } catch (e: unknown) {
-        logger.error(e, 'failed to send close message');
+        logger.error({ error: e }, 'failed to send close message');
       }
     }
     // The abandoned socket can still emit 'error' during its close handshake; that handler closes

@@ -135,7 +135,10 @@ export class RealtimeModel extends OpenAIRealtimeModel {
     }
     const replacement = DEPRECATED_REALTIME_MODELS.get(options.model);
     if (replacement) {
-      log().warn(`${options.model} is deprecated, use ${replacement} instead`);
+      log().warn(
+        { model: options.model, replacementModel: replacement, hint: 'use the replacement model' },
+        'realtime model is deprecated',
+      );
     }
 
     const credentials = resolveCredentials(options.apiKey, options.apiSecret);

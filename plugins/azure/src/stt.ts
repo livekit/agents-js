@@ -421,9 +421,9 @@ export class SpeechStream extends stt.SpeechStream {
         {
           code: evt.errorCode,
           reason: evt.reason,
-          errorDetails: evt.errorDetails,
+          'lk.pii.errorDetails': evt.errorDetails,
         },
-        `Speech recognition canceled: ${evt.errorDetails || evt.reason}`,
+        'speech recognition canceled',
       );
       this._cancellationError = evt;
       this._sessionStoppedEvent.set();
