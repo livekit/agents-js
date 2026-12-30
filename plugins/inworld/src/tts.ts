@@ -151,7 +151,7 @@ interface InworldResult {
 interface InworldMessage {
   result?: InworldResult;
   contextId?: string;
-  error?: { message: string };
+  error?: { code: number; message: string };
 }
 
 export interface Voice {
@@ -486,65 +486,74 @@ class ChunkedStream extends tts.ChunkedStream {
 
     const segmentId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
+    let audioEmitted = false;
+    const emitFrames = (frames: AudioFrame[]) => {
+      for (const frame of frames) {
+        this.queue.put({ requestId: segmentId, segmentId, frame, final: false });
+        audioEmitted = true;
+      }
+    };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const lines = buffer.split('\n');
+        buffer = done ? '' : lines.pop() ?? '';
 
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
 
-      for (const line of lines) {
-        if (line.trim()) {
+          let data: InworldMessage | null;
           try {
-            const data = JSON.parse(line);
-            if (data.result) {
-              if (data.result.audioContent) {
-                const audio = Buffer.from(data.result.audioContent, 'base64');
-
-                let pcmData = audio;
-                if (audio.length > 44 && audio.subarray(0, 4).toString() === 'RIFF') {
-                  // This is a WAV header, skip 44 bytes
-                  pcmData = audio.subarray(44);
-                }
-
-                for (const frame of bstream.write(
-                  pcmData.buffer.slice(pcmData.byteOffset, pcmData.byteOffset + pcmData.byteLength),
-                )) {
-                  this.queue.put({
-                    requestId: segmentId,
-                    segmentId,
-                    frame,
-                    final: false,
-                  });
-                }
-              }
-            } else if (data.error) {
-              throw new Error(data.error.message);
-            }
-          } catch (e) {
+            data = JSON.parse(line) as InworldMessage | null;
+          } catch (error) {
             log().warn(
               {
-                error: e,
+                error,
                 'lk.pii.line': line,
               },
               'failed to parse Inworld chunk',
             );
+            continue;
+          }
+
+          if (data?.error) {
+            // Complete the audio already offered to the caller; an attempt that
+            // has produced no frames can still be retried or fall back.
+            if (audioEmitted) emitFrames(bstream.flush());
+            const { code, message } = data.error;
+            throw new APIStatusError({
+              message: `Inworld stream error: ${message}`,
+              options: {
+                requestId,
+                statusCode: code,
+                // Retrying after the first audio frame would replay speech.
+                retryable: !audioEmitted && RETRYABLE_STATUS_CODES.has(code),
+              },
+            });
+          }
+
+          const audioContent = data?.result?.audioContent;
+          if (typeof audioContent === 'string' && audioContent) {
+            const audio = Buffer.from(audioContent, 'base64');
+            const pcmData =
+              audio.length > 44 && audio.subarray(0, 4).toString() === 'RIFF'
+                ? audio.subarray(44)
+                : audio;
+
+            emitFrames(bstream.write(pcmData));
           }
         }
+
+        if (done) break;
       }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
 
-    // Flush remaining frames
-    for (const frame of bstream.flush()) {
-      this.queue.put({
-        requestId: segmentId,
-        segmentId,
-        frame,
-        final: false,
-      });
-    }
+    emitFrames(bstream.flush());
   }
 }
 
