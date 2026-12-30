@@ -1,5 +1,11 @@
 # @livekit/agents-plugin-google
 
+## 1.12.1
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.1
+
 ## 1.12.0
 
 ### Minor Changes

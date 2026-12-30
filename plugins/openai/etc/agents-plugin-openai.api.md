@@ -1486,6 +1486,11 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected currentGeneration?: ResponseGeneration | DiscardedGeneration;
     // (undocumented)
+    protected emitError(input: {
+        error: Error;
+        recoverable: boolean;
+    }): void;
+    // (undocumented)
     generateReply(instructions?: string, options?: {
         signal?: AbortSignal;
         toolChoice?: llm_2.ToolChoice;
@@ -1494,21 +1499,51 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void;
     // (undocumented)
+    protected handleConversationItemDeleted(event: api_proto.ConversationItemDeletedEvent): void;
+    // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: api_proto.ConversationItemInputAudioTranscriptionCompletedEvent): void;
     // (undocumented)
     protected handleInputAudioBufferSpeechStarted(_event: api_proto.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
     protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void;
     // (undocumented)
+    protected handleResponseAudioDone(_event: api_proto.ResponseAudioDoneEvent): void;
+    // (undocumented)
+    protected handleResponseAudioTranscriptDelta(event: api_proto.ResponseAudioTranscriptDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseAudioTranscriptDone(_event: api_proto.ResponseAudioTranscriptDoneEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartAdded(event: api_proto.ResponseContentPartAddedEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartDone(event: api_proto.ResponseContentPartDoneEvent): void;
+    // (undocumented)
     protected handleResponseCreated(event: api_proto.ResponseCreatedEvent): void;
     // (undocumented)
+    protected handleResponseDone(_event: api_proto.ResponseDoneEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemAdded(event: api_proto.ResponseOutputItemAddedEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemDone(event: api_proto.ResponseOutputItemDoneEvent): void;
+    // (undocumented)
     protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseTextDone(_event: api_proto.ResponseTextDoneEvent): void;
+    // (undocumented)
+    protected hasInflightResponse(): boolean;
+    // (undocumented)
+    protected instructions?: string;
     // (undocumented)
     interrupt(): Promise<void>;
     // (undocumented)
     protected isFatalError(error: unknown): boolean;
+    // @internal (undocumented)
+    protected isResponseCreatePending(eventId: string | undefined): boolean;
     // (undocumented)
     pushAudio(frame: AudioFrame): void;
+    // @internal (undocumented)
+    protected get realtimeOptions(): Readonly<RealtimeOptions>;
+    // @internal (undocumented)
+    protected rejectPendingResponse(eventId: string | undefined, error: Error): void;
     // (undocumented)
     protected remoteChatCtx: llm_2.RemoteChatContext;
     // (undocumented)

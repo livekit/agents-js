@@ -17,8 +17,9 @@ import { decode, encode } from '@msgpack/msgpack';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { LatencyMode, MP3Bitrate, OpusBitrate, TTSModels } from './models.js';
+import { USER_AGENT } from './user_agent.js';
 
-const DEFAULT_MODEL: TTSModels = 's2.1-pro';
+const DEFAULT_MODEL: TTSModels = 's3-pro';
 const DEFAULT_VOICE_ID = '933563129e564b19a115bedd57b7406a';
 const DEFAULT_BASE_URL = 'https://api.fish.audio';
 const NUM_CHANNELS = 1;
@@ -30,7 +31,9 @@ const connectionPools = new WeakMap<TTS, ConnectionPool<WebSocket>>();
 /** @public */
 export interface TTSOptions {
   apiKey?: string;
-  /** TTS model to use: `s1`, `s2-pro`, `s2.1-pro`, or `drama-3`. Defaults to `s2.1-pro`. */
+  /**
+   * TTS model to use: `s1`, `s2-pro`, `s2.1-pro`, `s3-pro`, or `drama-3`. Defaults to `s3-pro`.
+   */
   model?: TTSModels | string;
   voiceId?: string;
   sampleRate?: number;
@@ -386,6 +389,7 @@ export class TTS extends tts.TTS {
       url: wsUrl,
       headers: {
         Authorization: `Bearer ${this.#opts.apiKey}`,
+        'User-Agent': USER_AGENT,
         model,
       },
       timeoutMs,
@@ -446,6 +450,7 @@ export class ChunkedStream extends tts.ChunkedStream {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.#opts.apiKey}`,
+          'User-Agent': USER_AGENT,
           'Content-Type': 'application/msgpack',
           model: this.#opts.model,
           'Content-Length': payload.byteLength,
@@ -494,15 +499,18 @@ export class ChunkedStream extends tts.ChunkedStream {
           }
         });
         res.on('close', () => {
-          for (const frame of bstream.flush()) {
-            this.queue.put({
-              requestId,
-              segmentId: requestId,
-              frame,
-              final: false,
-            });
+          // Closing the stream closes the queue first, then the response.
+          if (!this.queue.closed) {
+            for (const frame of bstream.flush()) {
+              this.queue.put({
+                requestId,
+                segmentId: requestId,
+                frame,
+                final: false,
+              });
+            }
+            this.queue.close();
           }
-          if (!this.queue.closed) this.queue.close();
           if (!doneFut.done) doneFut.resolve();
         });
         res.on('error', (err) => {
@@ -602,6 +610,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // No per-receive timeout: Fish has natural inter-sentence gaps that can
       // exceed connOptions.timeoutMs when the LLM is slow.
       const onMessage = (raw: RawData) => {
+        // Audio still arrives after the stream is closed, until the socket has closed too.
+        if (this.queue.closed) return;
+
         let frame: Buffer;
         if (Buffer.isBuffer(raw)) {
           frame = raw;

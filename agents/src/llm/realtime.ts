@@ -227,6 +227,14 @@ export abstract class RealtimeSession extends EventEmitter {
     audioTranscript?: string;
   }): Promise<void>;
 
+  /**
+   * Capabilities of the model serving this session. A fallback session reports its active model,
+   * so per-turn decisions should read this rather than `realtimeModel.capabilities`.
+   */
+  get capabilities(): RealtimeCapabilities {
+    return this.realtimeModel.capabilities;
+  }
+
   async _updateSession(
     instructions?: string,
     chatCtx?: ChatContext,

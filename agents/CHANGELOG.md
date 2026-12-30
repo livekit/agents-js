@@ -1,5 +1,19 @@
 # @livekit/agents
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Cancel a turn's preemptive reply when `onUserTurnCompleted` throws `StopResponse`. - [#3213](https://github.com/livekit/agents-js/pull/3213) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add decision-model guardrails for blocking, steering, sentence checks, and direct tool routing in voice sessions. - [#3175](https://github.com/livekit/agents-js/pull/3175) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Fish Audio's speech-to-speech Realtime API model. - [#3210](https://github.com/livekit/agents-js/pull/3210) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Support audio input in decision models and add Hume Audio Decisions. Remove the Hume `TTS` export because Hume sunset its TTS API. - [#3114](https://github.com/livekit/agents-js/pull/3114) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Skip expressive markup on Inference TTS models that don't support it: Cartesia models before sonic-3 and Inworld tts-2-flash. - [#3219](https://github.com/livekit/agents-js/pull/3219) ([@davidzhao](https://github.com/davidzhao))
+- Add `RealtimeModelFallbackAdapter` to fall back between realtime models (or restart one) while preserving chat context, instructions, tools, and session event handlers, including provider-specific events. - [#3208](https://github.com/livekit/agents-js/pull/3208) ([@live-realtimekit-ai](https://github.com/live-realtimekit-ai))
+- Treat line breaks as sentence boundaries in the basic and BlingFire sentence tokenizers. - [#3218](https://github.com/livekit/agents-js/pull/3218) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
 ## 1.12.0
 
 ### Minor Changes

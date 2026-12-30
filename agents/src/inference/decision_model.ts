@@ -23,7 +23,7 @@ const DECISIONS_MODEL_FALLBACK_HEADER = 'X-LiveKit-Inference-Decisions-Model-Fal
 
 export type DecisionModels =
   | 'openai/gpt-6-luna-decisions'
-  | 'google/gemini-decision-1'
+  | 'google/gemini-decision-2'
   | 'microsoft/decision-1'
   | 'microsoft-eu/decision-1'
   | AnyString;
