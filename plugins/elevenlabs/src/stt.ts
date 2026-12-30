@@ -932,7 +932,7 @@ export class SpeechStream extends stt.SpeechStream {
           }
         }, sessionController);
 
-        // VADStream.endInput() does not close its output iterator. Keep consuming VAD events for
+        // VADStream.endInput() may not close its output iterator. Keep consuming VAD events for
         // forced-commit classification, but do not make clean connection completion wait on it.
         tasks.push(keepaliveTask, sendTask, recvTask);
         void this.#turnDetection.runVad();

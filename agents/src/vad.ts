@@ -110,6 +110,7 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
   protected outputReader: ReadableStreamDefaultReader<VADEvent>;
   protected closed = false;
   protected inputClosed = false;
+  private outputClosed = false;
 
   protected vad: VAD;
   protected lastActivityTime = BigInt(0);
@@ -147,9 +148,13 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        // `endInput()` and `close()` close the input writer, so stop forwarding frames.
+        if (this.inputClosed || this.closed) break;
         await this.inputWriter.write(value);
       }
     } catch (e) {
+      // A write that races with `endInput()` or `close()` rejects because the writer is closed.
+      if (this.inputClosed || this.closed) return;
       this.logger.error({ error: e }, 'failed to forward deferred audio');
       throw e;
     } finally {
@@ -214,6 +219,19 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
     }
   }
 
+  /**
+   * End the output stream once the input has reached EOF, so consumers iterating this stream
+   * receive `done` after already queued events have been delivered. Implementations call this when
+   * their processing loop finishes. Does nothing after `close()`.
+   */
+  protected closeOutput() {
+    if (this.closed || this.outputClosed) {
+      return;
+    }
+    this.outputClosed = true;
+    this.outputWriter.close().catch(() => {});
+  }
+
   updateInputStream(audioStream: ReadableStream<AudioFrame>) {
     this.deferredInputStream.setSource(audioStream);
   }
@@ -276,7 +294,9 @@ export abstract class VADStream implements AsyncIterableIterator<VADEvent> {
   close() {
     this.outputWriter.releaseLock();
     this.outputReader.cancel();
-    this.output.writable.close();
+    if (!this.outputClosed) {
+      this.output.writable.close();
+    }
     this.closed = true;
   }
 
