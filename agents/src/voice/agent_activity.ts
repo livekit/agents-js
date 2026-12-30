@@ -5862,7 +5862,6 @@ export class AgentActivity implements RecognitionHooks {
     try {
       await realtimeSession._answerAbandonedCalls(
         calls.map((call) => abandonedCallOutput(call, toolsDisabled)),
-        toolsDisabled,
       );
     } catch (error) {
       this.logger.warn({ error }, 'failed to answer interrupted tool calls');

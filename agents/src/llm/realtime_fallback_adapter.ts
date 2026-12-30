@@ -327,11 +327,8 @@ export class RealtimeFallbackSession extends RealtimeSession {
     return this.active.backgroundWorkRunning;
   }
 
-  override async _answerAbandonedCalls(
-    outputs: FunctionCallOutput[],
-    toolsDisabled = false,
-  ): Promise<void> {
-    await this.active._answerAbandonedCalls(outputs, toolsDisabled);
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    await this.active._answerAbandonedCalls(outputs);
   }
 
   private ensureExtraForwarder(event: string | symbol): void {

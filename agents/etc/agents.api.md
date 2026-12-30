@@ -6957,7 +6957,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
     // @internal
-    _answerAbandonedCalls(_outputs: FunctionCallOutput[], _toolsDisabled?: boolean): Promise<void>;
+    _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void>;
     get backgroundWorkRunning(): boolean;
     get capabilities(): RealtimeCapabilities;
     // (undocumented)
