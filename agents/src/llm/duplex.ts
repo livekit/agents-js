@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import type { ReadableStream } from 'node:stream/web';
 import type { LLMMetrics, RealtimeModelMetrics } from '../metrics/base.js';
 import { Event } from '../utils.js';
-import type { ChatContext, ChatItem, FunctionCall } from './chat_context.js';
+import type { ChatContext, ChatItem, FunctionCall, FunctionCallOutput } from './chat_context.js';
 import type { AudioGate } from './duplex_adapter.js';
 import {
   type InputSpeechStartedEvent,
@@ -153,6 +153,15 @@ export abstract class DuplexSession<
   /** Whether the model is working on something it will speak about when done. */
   get backgroundWorkRunning(): boolean {
     return false;
+  }
+  /**
+   * Answer tool calls that will never have a result. Unlike `_appendItems`, the answers aren't
+   * part of the conversation.
+   *
+   * @internal
+   */
+  async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    if (this.backgroundWorkRunning) await this._appendItems(outputs);
   }
   /** Feed an input audio frame to the provider. */
   abstract pushAudio(frame: AudioFrame): void;

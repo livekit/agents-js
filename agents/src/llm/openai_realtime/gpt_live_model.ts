@@ -245,6 +245,8 @@ export class GPTLiveSession extends llm.DuplexSession<{
   private readonly backendRunningResponses = new Map<string | null, Set<string>>();
   private readonly backendOpenCalls = new Set<string>();
   private backendResponsePending = false;
+  /** The response.create that continues after tool outputs, until its response starts. */
+  private continuationRequestId?: string;
   private readonly delegationIds = new Set<string>();
   private readonly bstream = new AudioByteStream(SAMPLE_RATE, 1, SAMPLE_RATE / 10);
   private inputResampler?: AudioResampler;
@@ -463,6 +465,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
                 this.backendRunningResponses.clear();
                 this.backendOpenCalls.clear();
                 this.backendResponsePending = false;
+                this.continuationRequestId = undefined;
                 this.delegationIds.clear();
                 this.usageSeconds = 0;
                 this._sessionId = undefined;
@@ -692,6 +695,10 @@ export class GPTLiveSession extends llm.DuplexSession<{
         break;
       case 'error': {
         const error = event.error ?? {};
+        // a refused response.create starts nothing; an error without an id may be about it
+        if (!error.client_event_id || error.client_event_id === this.continuationRequestId) {
+          this.continuationRequestId = undefined;
+        }
         const recoverable = !this.isFatalError(error);
         this.logger.error({ [ATTR_LK_ERROR]: error }, 'GPT-Live returned an error');
         const apiError = new APIError('GPT-Live returned an error', {
@@ -773,6 +780,7 @@ export class GPTLiveSession extends llm.DuplexSession<{
     switch (event.type) {
       case 'response.created':
         this.backendRunningResponses.set(delegationId, new Set());
+        this.continuationRequestId = undefined;
         break;
       case 'response.output_item.done': {
         const item = event.item;
@@ -871,10 +879,11 @@ export class GPTLiveSession extends llm.DuplexSession<{
     )
       return;
     this.backendResponsePending = false;
+    this.continuationRequestId = shortuuid('response_create_');
     this.queueEvent(
       {
         type: 'response.create',
-        event_id: shortuuid('response_create_'),
+        event_id: this.continuationRequestId,
       } satisfies ClientEvent,
       false,
     );
@@ -1066,18 +1075,30 @@ export class GPTLiveSession extends llm.DuplexSession<{
     this._tools = tools.copy();
     this.sendDelegationUpdate({ tools: this.buildTools() });
   }
-  /** Retain framework chat items for reconnects and send their context or tool results. */
+
   override get backgroundWorkRunning(): boolean {
     // client work is the application's, so nothing here knows whether it still runs
     return (
       this.backendRunningResponses.size > 0 ||
       this.backendOpenCalls.size > 0 ||
-      this.backendResponsePending
+      this.backendResponsePending ||
+      this.continuationRequestId !== undefined
     );
   }
 
+  /** Retain framework chat items for reconnects and send their context or tool results. */
   async _appendItems(items: llm.ChatItem[]): Promise<void> {
     this.history.insert(items);
+    this.sendItems(items);
+  }
+
+  /** @internal */
+  override async _answerAbandonedCalls(outputs: llm.FunctionCallOutput[]): Promise<void> {
+    // kept out of the history, which a reconnect replays
+    if (this.backgroundWorkRunning) this.sendItems(outputs);
+  }
+
+  private sendItems(items: llm.ChatItem[]): void {
     if (!this.sessionStartSent) return;
     const outputs: llm.FunctionCallOutput[] = [];
     const lines: string[] = [];

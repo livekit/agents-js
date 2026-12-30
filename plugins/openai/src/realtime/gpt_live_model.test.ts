@@ -892,7 +892,28 @@ describe('GPTLiveModel', () => {
     expect(session.backgroundWorkRunning).toBe(true);
     await session._answerAbandonedCalls([output('c1')]);
     await waitCount(3);
+    // a reconnect would replay it from the history
+    const { history } = provider as unknown as { history: llm.ChatContext };
+    expect(history.items.some((item) => item.type === 'function_call_output')).toBe(false);
     expect(types()).toEqual(['response.item.create', 'response.create']);
+    // until the continuation starts and ends, or is refused
+    expect(session.backgroundWorkRunning).toBe(true);
+    await server.response(provider, { type: 'response.created' });
+    await server.response(provider, callDone('c2'));
+    await server.response(provider, completed());
+    expect(session.backgroundWorkRunning).toBe(true);
+    await session._answerAbandonedCalls([output('c2')]);
+    await waitCount(5);
+    session.on('error', () => {});
+    await server.send(provider, {
+      type: 'error',
+      error: { code: 'other', client_event_id: 'another' },
+    });
+    expect(session.backgroundWorkRunning).toBe(true);
+    await server.send(provider, {
+      type: 'error',
+      error: { code: 'refused', client_event_id: server.events()[4]!.event_id },
+    });
     expect(session.backgroundWorkRunning).toBe(false);
     await session.close();
   });

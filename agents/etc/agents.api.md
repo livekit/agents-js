@@ -3531,6 +3531,8 @@ export interface DuplexRealtimeAdapterOptions {
 export abstract class DuplexSession<Events extends EventMap = Record<never, never>> extends DuplexSession_base<Events> {
     constructor(
     duplexModel: DuplexModel);
+    // @internal
+    _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void>;
     abstract _appendItems(items: ChatItem[]): Promise<void>;
     abstract get audioStream(): ReadableStream_2<DuplexAudioFrame>;
     get backgroundWorkRunning(): boolean;
@@ -6955,7 +6957,7 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
     // @internal
-    _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void>;
+    _answerAbandonedCalls(_outputs: FunctionCallOutput[], _toolsDisabled?: boolean): Promise<void>;
     get backgroundWorkRunning(): boolean;
     get capabilities(): RealtimeCapabilities;
     // (undocumented)

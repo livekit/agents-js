@@ -496,7 +496,7 @@ export class DuplexRealtimeSession extends RealtimeSession {
   }
 
   override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
-    if (this.duplexSession.backgroundWorkRunning) await this.duplexSession._appendItems(outputs);
+    await this.duplexSession._answerAbandonedCalls(outputs);
   }
 
   async _updateSession(
