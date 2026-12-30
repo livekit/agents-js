@@ -4,8 +4,9 @@
 import { Plugin } from '@livekit/agents';
 
 export { DecisionModel, type DecisionModelOptions } from './decision_model.js';
-export { LLM, type LLMOptions } from './llm.js';
-export type { ChatModels, DecisionModels } from './models.js';
+export { LLM, type ImageEncodeOptions, type LLMOptions } from './llm.js';
+export type { ChatModels, DecisionModels, VisionModels } from './models.js';
+export type { VLMRunChatModels } from '@livekit/agents-plugin-openai';
 
 class VLMRunPlugin extends Plugin {
   constructor() {

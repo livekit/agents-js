@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { APIConnectOptions } from '@livekit/agents';
-import { DEFAULT_API_CONNECT_OPTIONS, inference, llm } from '@livekit/agents';
+import type { APIConnectOptions, _SessionLLMConnectOptions } from '@livekit/agents';
+import { DEFAULT_API_CONNECT_OPTIONS, _inheritedAPITimeout, inference, llm } from '@livekit/agents';
 import { AzureOpenAI, OpenAI } from 'openai';
 import type {
   CerebrasChatModels,
@@ -15,6 +15,7 @@ import type {
   ReasoningEffort,
   TelnyxChatModels,
   TogetherChatModels,
+  VLMRunChatModels,
   XAIChatModels,
 } from './models.js';
 import { defaultReasoningEffort } from './models.js';
@@ -530,6 +531,30 @@ export class LLM extends llm.LLM {
     });
   }
 
+  /**
+   * Create a VLM Run gateway chat-completions LLM.
+   *
+   * @remarks
+   * `apiKey` must be set to your VLM Run API key, either using the argument or by setting
+   * `VLMRUN_API_KEY`. For realtime WebSocket vision models, use the VLM Run plugin's `LLM`.
+   */
+  static withVLMRun(
+    opts: Partial<{
+      model: string | VLMRunChatModels;
+      apiKey: string;
+      baseURL: string;
+      client: OpenAI;
+      temperature: number;
+      topP: number;
+      parallelToolCalls: boolean;
+      toolChoice: llm.ToolChoice;
+      maxCompletionTokens: number;
+      extraBody: Record<string, unknown>;
+    }> = {},
+  ): LLM {
+    return new VLMRunLLM(opts);
+  }
+
   /** @internal */
   protected get _streamReadTimeoutEnabled(): boolean {
     return false;
@@ -624,3 +649,171 @@ export class LLM extends llm.LLM {
 }
 
 export class LLMStream extends inference.LLMStream {}
+
+const VLMRUN_TIMEOUT_MS = 70_000;
+const VLMRUN_UNSUPPORTED_SAMPLING: Readonly<Record<string, ReadonlySet<string>>> = {
+  'google/diffusiongemma-26b-a4b-it': new Set(['temperature']),
+};
+
+class VLMRunLLM extends LLM {
+  readonly #extraBody?: Record<string, unknown>;
+
+  constructor(
+    opts: Partial<{
+      model: string | VLMRunChatModels;
+      apiKey: string;
+      baseURL: string;
+      client: OpenAI;
+      temperature: number;
+      topP: number;
+      parallelToolCalls: boolean;
+      toolChoice: llm.ToolChoice;
+      maxCompletionTokens: number;
+      extraBody: Record<string, unknown>;
+    }>,
+  ) {
+    const model = opts.model ?? 'qwen/qwen4-35b-a3b';
+    for (const [name, value] of [
+      ['temperature', opts.temperature],
+      ['top_p', opts.topP],
+    ] as const) {
+      if (value !== undefined && VLMRUN_UNSUPPORTED_SAMPLING[model]?.has(name)) {
+        throw new Error(`VLM Run model ${JSON.stringify(model)} does not accept ${name}`);
+      }
+    }
+
+    const apiKey = opts.apiKey || process.env.VLMRUN_API_KEY;
+    if (!apiKey && !opts.client) {
+      throw new Error(
+        'VLMRUN_API_KEY is required, either as argument or set VLMRUN_API_KEY environment variable',
+      );
+    }
+    const client =
+      opts.client ??
+      new OpenAI({
+        apiKey,
+        baseURL: opts.baseURL ?? 'https://gateway.vlm.run/openai',
+        defaultHeaders: { 'X-VLMRun-Client': `livekit-agents/${__PACKAGE_VERSION__}` },
+        maxRetries: 0,
+      });
+    super({
+      model,
+      client,
+      temperature: opts.temperature,
+      topP: opts.topP,
+      parallelToolCalls: opts.parallelToolCalls,
+      toolChoice: opts.toolChoice,
+      maxCompletionTokens: opts.maxCompletionTokens,
+      strictToolSchema: false,
+    });
+    this.#extraBody = opts.extraBody;
+  }
+
+  override label(): string {
+    return 'openai.LLM.withVLMRun';
+  }
+
+  override get _defaultTimeoutMs(): number {
+    return VLMRUN_TIMEOUT_MS;
+  }
+
+  override get _honorRetryAfter(): boolean {
+    return true;
+  }
+
+  override chat({
+    chatCtx,
+    connOptions,
+    ...options
+  }: {
+    chatCtx: llm.ChatContext;
+    toolCtx?: llm.ToolContextLike;
+    connOptions?: APIConnectOptions;
+    parallelToolCalls?: boolean;
+    toolChoice?: llm.ToolChoice;
+    extraKwargs?: Record<string, unknown>;
+  }): LLMStream {
+    const extraHeaders = {
+      ...((options.extraKwargs?.extra_headers as Record<string, string> | undefined) ?? {}),
+      'X-VLMRun-Client': `livekit-agents/${__PACKAGE_VERSION__}`,
+    };
+    return super.chat({
+      ...options,
+      chatCtx: vlmrunChatContext(chatCtx),
+      connOptions: vlmrunConnOptions(connOptions),
+      extraKwargs: {
+        ...options.extraKwargs,
+        extra_headers: extraHeaders,
+        ...(this.#extraBody === undefined ? {} : { extra_body: this.#extraBody }),
+      },
+    });
+  }
+}
+
+function vlmrunConnOptions(connOptions?: APIConnectOptions): APIConnectOptions {
+  return !connOptions ||
+    connOptions === DEFAULT_API_CONNECT_OPTIONS ||
+    (connOptions as _SessionLLMConnectOptions)[_inheritedAPITimeout]
+    ? { ...DEFAULT_API_CONNECT_OPTIONS, ...connOptions, timeoutMs: VLMRUN_TIMEOUT_MS }
+    : connOptions;
+}
+
+function vlmrunChatContext(chatCtx: llm.ChatContext): llm.ChatContext {
+  let preambleIndex = -1;
+  let lastWireIndex = -1;
+  const items: llm.ChatItem[] = [];
+
+  for (const item of chatCtx.items) {
+    if (item.type === 'message' && (item.role === 'system' || item.role === 'developer')) {
+      const preamble = items[preambleIndex];
+      if (lastWireIndex === -1) {
+        preambleIndex = items.length;
+        lastWireIndex = preambleIndex;
+        items.push(
+          item.role === 'developer' ? llm.ChatMessage.create({ ...item, role: 'system' }) : item,
+        );
+      } else if (
+        lastWireIndex === preambleIndex &&
+        preamble?.type === 'message' &&
+        item.role === 'system' &&
+        item.id === 'lk.agent_task.instructions'
+      ) {
+        items[preambleIndex] = llm.ChatMessage.create({
+          ...preamble,
+          content: [...preamble.content, ...item.content],
+        });
+      } else {
+        const content: llm.ChatContent[] = item.content.filter(
+          (part) => typeof part !== 'string' && 'type' in part && part.type === 'image_content',
+        );
+        if (item.rawTextContent) {
+          content.unshift(
+            `New instructions received. Apply them carefully: ${item.rawTextContent}`,
+          );
+        }
+        if (content.length > 0) {
+          lastWireIndex = items.length;
+          items.push(
+            llm.ChatMessage.create({
+              role: 'user',
+              content,
+              id: item.id,
+              createdAt: item.createdAt,
+            }),
+          );
+        }
+      }
+      continue;
+    }
+
+    if (['message', 'function_call', 'function_call_output'].includes(item.type)) {
+      lastWireIndex = items.length;
+    }
+    items.push(item);
+  }
+
+  if (!items.some((item) => item.type === 'message' && item.role === 'user')) {
+    items.splice(preambleIndex + 1, 0, new llm.ChatMessage({ role: 'user', content: '(empty)' }));
+  }
+  return new llm.ChatContext(items);
+}
