@@ -196,15 +196,11 @@ export abstract class RealtimeSession extends EventEmitter {
 
   /**
    * Answer tool calls the framework stopped waiting for, so the model doesn't wait for their
-   * results. These answers aren't part of the conversation history. `toolsDisabled` says the
-   * reply that made the calls wasn't allowed any.
+   * results. These answers aren't part of the conversation history.
    *
    * @internal
    */
-  async _answerAbandonedCalls(
-    _outputs: FunctionCallOutput[],
-    _toolsDisabled = false,
-  ): Promise<void> {}
+  async _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void> {}
 
   abstract updateInstructions(instructions: string): Promise<void>;
 

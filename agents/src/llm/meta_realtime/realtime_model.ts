@@ -177,6 +177,7 @@ interface ReplyRequest {
   resolve: (event: llm.GenerationCreatedEvent) => void;
   reject: (error: Error) => void;
   instructions?: string;
+  toolsDisabled: boolean;
   eventId?: string;
   timer?: ReturnType<typeof setTimeout>;
   discarded: boolean;
@@ -186,8 +187,11 @@ interface ReplyRequest {
 }
 
 interface DelegationState {
-  /** Answers every further call: the reply that started this delegation had tools turned off. */
-  refusal?: string;
+  /**
+   * The requested reply that started this delegation had tools turned off. The delegation can
+   * outlive the reply, so its calls are refused here.
+   */
+  toolsDisabled: boolean;
   calls: string[];
   outputs: Map<string, string>;
   stepDone: boolean;
@@ -239,6 +243,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   private commitPending = false;
   private commitTimer?: ReturnType<typeof setTimeout>;
   private speechSinceCommit = false;
+  private toolChoice?: llm.ToolChoice | null;
+  private responseToolsDisabled = false;
   private speaking = false;
   private speechWait?: ReturnType<typeof setTimeout>;
   private skipNextBareReply = false;
@@ -310,6 +316,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   updateOptions({ toolChoice }: { toolChoice?: llm.ToolChoice | null }): void {
+    if (toolChoice !== undefined) this.toolChoice = toolChoice;
     if (toolChoice !== undefined && toolChoice !== null && toolChoice !== 'auto') {
       this.warnOnce('toolChoice', 'Muse Realtime Voice has no toolChoice; ignoring it');
     }
@@ -415,6 +422,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         resolve,
         reject,
         instructions: instructions || undefined,
+        toolsDisabled: (options.toolChoice ?? this.toolChoice) === 'none',
         discarded: false,
         settled: false,
         signal: options.signal,
@@ -1033,29 +1041,31 @@ export class RealtimeSession extends llm.RealtimeSession {
         this.onResponseDone(event);
         break;
       case 'delegationToolCall': {
-        this.callDelegation.set(event.callId, event.delegationId);
-        const delegation: DelegationState = this.delegations.get(event.delegationId) ?? {
-          calls: [],
-          outputs: new Map(),
-          stepDone: false,
-        };
+        const call = new llm.FunctionCall({
+          callId: event.callId,
+          name: event.name,
+          args: event.arguments,
+        });
+        const delegation = this.trackDelegation(event.delegationId);
         delegation.calls.push(event.callId);
-        this.delegations.set(event.delegationId, delegation);
-        if (delegation.refusal !== undefined) {
-          this.callDelegation.delete(event.callId);
-          delegation.outputs.set(event.callId, delegation.refusal);
+        if (delegation.toolsDisabled) {
+          this.logger.warn(
+            { function: event.name },
+            "refusing a tool call of a reply with toolChoice set to 'none'",
+          );
+          delegation.outputs.set(event.callId, abandonedCallOutput(call, true).output);
           break;
         }
-        this.surfaceCall(
-          new llm.FunctionCall({ callId: event.callId, name: event.name, args: event.arguments }),
-        );
+        this.callDelegation.set(event.callId, event.delegationId);
+        this.surfaceCall(call);
         break;
       }
       case 'delegationCreated':
         if (!this.delegationStepAt.has(event.delegationId)) {
           this.delegationStepAt.set(event.delegationId, Date.now());
         }
-        if (this.delegationMode !== 'RESPONSES') this.onClientDelegation(event.delegationId);
+        if (this.delegationMode === 'RESPONSES') this.trackDelegation(event.delegationId);
+        else this.onClientDelegation(event.delegationId);
         break;
       case 'delegationDone':
         this.onDelegationDone(event);
@@ -1128,6 +1138,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     const request = this.replyInflight;
     this.replyInflight = undefined;
     clearTimeout(request?.timer);
+    this.responseToolsDisabled = request?.toolsDisabled ?? false;
     if (request?.discarded) {
       this.discarding = true;
       this.cancelResponse();
@@ -1389,16 +1400,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   /** @internal Let a delegation go on after the user interrupted one of its calls. */
-  override async _answerAbandonedCalls(
-    outputs: llm.FunctionCallOutput[],
-    toolsDisabled = false,
-  ): Promise<void> {
-    for (const output of outputs) {
-      const delegation = this.delegations.get(this.callDelegation.get(output.callId) ?? '');
-      // its next step can call again once the reply that turned tools off is over
-      if (delegation && toolsDisabled) delegation.refusal = output.output;
-      this.onToolOutput(output, this._chatCtx);
-    }
+  override async _answerAbandonedCalls(outputs: llm.FunctionCallOutput[]): Promise<void> {
+    for (const output of outputs) this.onToolOutput(output, this._chatCtx);
   }
 
   private onToolOutput(item: llm.FunctionCallOutput, chatCtx: llm.ChatContext): void {
@@ -1460,6 +1463,20 @@ export class RealtimeSession extends llm.RealtimeSession {
       this.orphanedCalls.has(callId) ||
       (this.isPending(callId) && this.isFlagged(callId, chatCtx))
     );
+  }
+
+  private trackDelegation(delegationId: string): DelegationState {
+    let delegation = this.delegations.get(delegationId);
+    if (!delegation) {
+      delegation = {
+        toolsDisabled: this.responseActive && this.responseToolsDisabled,
+        calls: [],
+        outputs: new Map(),
+        stepDone: false,
+      };
+      this.delegations.set(delegationId, delegation);
+    }
+    return delegation;
   }
 
   private stepDelegation(delegationId: string): void {

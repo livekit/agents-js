@@ -829,48 +829,84 @@ describe('Meta Muse Realtime Voice model', () => {
     expect(JSON.stringify(session.sockets[0]!.events)).toContain('the tool call was interrupted');
   });
 
-  it('refuses the later calls of a delegation whose reply had tools turned off', async () => {
-    const lookup = tool({ name: 'lookup', description: 'x', execute: async () => 'done' });
-    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
-    sessions.push(session);
-    const generations: GenerationCreatedEvent[] = [];
-    session.on('generation_created', (event) => generations.push(event));
-    await session._updateSession('help', ChatContext.empty(), new ToolContext([lookup]));
-    await settle();
-    const step = (callId: string) => {
-      session['handle']({
-        kind: 'delegationToolCall',
-        callId,
-        delegationId: 'dlg-1',
-        name: 'lookup',
-        arguments: '{}',
-      } as proto.ServerEvent);
-      session['handle']({
-        kind: 'delegationDone',
-        delegationId: 'dlg-1',
-        status: 'completed',
-      } as proto.ServerEvent);
-    };
-    step('call-1');
-    expect(generations).toHaveLength(1);
-    await session._answerAbandonedCalls(
-      [
+  describe('a reply with tools turned off', () => {
+    async function start() {
+      const lookup = tool({ name: 'lookup', description: 'x', execute: async () => 'done' });
+      const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+      sessions.push(session);
+      const generations: GenerationCreatedEvent[] = [];
+      session.on('generation_created', (event) => generations.push(event));
+      await session._updateSession('help', ChatContext.empty(), new ToolContext([lookup]));
+      await settle();
+      const socket = session.sockets[0]!;
+      const handle = (event: Record<string, unknown>) =>
+        session['handle'](event as unknown as proto.ServerEvent);
+      return {
+        session,
+        generations,
+        create: (delegationId: string) => handle({ kind: 'delegationCreated', delegationId }),
+        step: (delegationId: string, callId: string) => {
+          handle({
+            kind: 'delegationToolCall',
+            callId,
+            delegationId,
+            name: 'lookup',
+            arguments: '{}',
+          });
+          handle({ kind: 'delegationDone', delegationId, status: 'completed' });
+        },
+        replyWithoutTools: async () => {
+          session.updateOptions({ toolChoice: 'none' });
+          const reply = session.generateReply('hold on');
+          session.updateOptions({ toolChoice: 'auto' });
+          session['onResponseStarted']('resp-none');
+          return reply;
+        },
+        refusals: () =>
+          socket.events.filter((event) => JSON.stringify(event).includes('tools are turned off'))
+            .length,
+      };
+    }
+
+    it('refuses every call of the delegation it starts', async () => {
+      const { session, generations, create, step, replyWithoutTools, refusals } = await start();
+      const reply = await replyWithoutTools();
+      create('dlg-1');
+      // an interrupt stops the framework from reading the reply's calls
+      await reply.functionStream.cancel();
+      step('dlg-1', 'call-1');
+      session['finishGeneration']('completed');
+      session['responseActive'] = false;
+      step('dlg-1', 'call-2');
+      await settle();
+      expect(generations).toHaveLength(1);
+      expect(refusals()).toBe(2);
+
+      step('dlg-2', 'call-3');
+      expect(generations).toHaveLength(2);
+    });
+
+    it("doesn't refuse calls of a delegation that was already running", async () => {
+      const { session, generations, create, step, replyWithoutTools, refusals } = await start();
+      create('dlg-1');
+      await replyWithoutTools();
+      step('dlg-1', 'call-1');
+      await session._answerAbandonedCalls([
         FunctionCallOutput.create({
           callId: 'call-1',
           name: 'lookup',
-          output: 'tools are turned off',
+          output: 'skipped',
           isError: true,
           replyRequired: false,
         }),
-      ],
-      true,
-    );
-    step('call-2');
-    await settle();
-    expect(generations).toHaveLength(1);
-    const sent = session.sockets[0]!.events.map((event) => JSON.stringify(event));
-    expect(sent.filter((event) => event.includes('tools are turned off'))).toHaveLength(2);
-    expect(sent.filter((event) => event.includes('delegation.response.create'))).toHaveLength(2);
+      ]);
+      session['finishGeneration']('completed');
+      session['responseActive'] = false;
+      step('dlg-1', 'call-2');
+      await settle();
+      expect(generations).toHaveLength(2);
+      expect(refusals()).toBe(0);
+    });
   });
 
   it('replies to a turn that follows a silent one cleared before its reply', async () => {
