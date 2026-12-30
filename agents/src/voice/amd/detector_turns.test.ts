@@ -327,6 +327,33 @@ describe('AMD detector turns', () => {
     expect(preemptive.interrupted).toBe(false);
   });
 
+  it.each([
+    ['keeps it for a person who answers first', AMDCategory.HUMAN, false],
+    ['cancels it for an IVR menu', AMDCategory.MACHINE_IVR, true],
+  ])('gated AMD %s', async (_, category, cancelled) => {
+    const { detector, session, classifier } = await running();
+    const activity = session._activity!;
+    session.sessionOptions.turnHandling.preemptiveGeneration.enabled = true;
+    activity.onPreemptiveGeneration({
+      newTranscript: 'Hello?',
+      transcriptConfidence: 1,
+      startedSpeakingAt: undefined,
+    });
+    const state = activity as unknown as {
+      _preemptiveGeneration?: { speechHandle: SpeechHandle };
+    };
+    const preemptive = state._preemptiveGeneration!.speechHandle;
+
+    commitTurn(detector, endOfTurn('Hello?'));
+    const request = await classifier.request();
+    classifier.prediction(request.currentTurn.extra.turn_id as number, category);
+    await eventually(() => internals(detector).turns.get(1)!.prediction !== null);
+    if (category === AMDCategory.HUMAN) await waitFor(detector.execute());
+
+    expect(state._preemptiveGeneration === undefined).toBe(cancelled);
+    expect(preemptive.interrupted).toBe(cancelled);
+  });
+
   it.each(['reused', 'inference_error', 'inference_timeout'])(
     'a fallback is uncertain and a reuse repeats the prediction (%s)',
     async (reason) => {
