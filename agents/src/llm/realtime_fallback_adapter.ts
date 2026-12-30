@@ -6,7 +6,7 @@ import type { AudioFrame } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { Task } from '../utils.js';
 import type { AgentSession } from '../voice/agent_session.js';
-import type { ChatContext } from './chat_context.js';
+import type { ChatContext, FunctionCallOutput } from './chat_context.js';
 import {
   type GenerationCreatedEvent,
   type RealtimeCapabilities,
@@ -604,6 +604,10 @@ export class RealtimeFallbackSession extends RealtimeSession {
   async updateTools(tools: ToolContext): Promise<void> {
     this.toolCtx = tools;
     await this.active.updateTools(tools);
+  }
+
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    await this.active._answerAbandonedCalls(outputs);
   }
 
   override async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {

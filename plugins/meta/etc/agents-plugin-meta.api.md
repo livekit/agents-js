@@ -152,6 +152,8 @@ interface RealtimeModelOptions {
 // @public (undocumented)
 class RealtimeSession_2 extends llm.RealtimeSession {
     constructor(model: RealtimeModel_2, options?: llm.RealtimeSessionOptions);
+    // @internal
+    _answerAbandonedCalls(outputs: llm.FunctionCallOutput[]): Promise<void>;
     // (undocumented)
     get chatCtx(): llm.ChatContext;
     // (undocumented)

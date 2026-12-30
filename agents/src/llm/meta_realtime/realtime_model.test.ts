@@ -5,6 +5,7 @@ import { AudioFrame } from '@livekit/rtc-node';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
+import { z } from 'zod';
 import { Agent, AgentSession } from '../../voice/index.js';
 import {
   ChatContext,
@@ -737,6 +738,212 @@ describe('Meta Muse Realtime Voice model', () => {
     );
     expect(refusal).toBeDefined();
     expect(JSON.stringify(refusal)).toContain("wasn't heard clearly");
+  });
+
+  it('refuses a delegation after a blank transcript instead of replaying the last request', async () => {
+    const delegate = tool({
+      name: 'delegate',
+      description: 'Hand over the request.',
+      parameters: { type: 'object', properties: { request: { type: 'string' } } },
+      execute: async () => 'done',
+    });
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    const generations: GenerationCreatedEvent[] = [];
+    session.on('generation_created', (event) => generations.push(event));
+    await session._updateSession('help', ChatContext.empty(), new ToolContext([delegate]));
+    await settle();
+    const socket = session.sockets[0]!;
+    for (const [itemId, transcript] of [
+      ['turn-1', 'cancel order 24'],
+      ['turn-2', '  '],
+    ]) {
+      socket.server('input_audio_buffer.speech_started', { item_id: itemId });
+      socket.server('conversation.item.input_audio_transcription.completed', {
+        item_id: itemId,
+        transcript,
+      });
+    }
+    socket.server('conversation.delegation.created', { delegation_id: 'dlg-1' });
+    await settle();
+    expect(generations).toHaveLength(0);
+    expect(JSON.stringify(socket.events)).toContain("wasn't heard clearly");
+  });
+
+  it('answers an interrupted backend call so its delegation goes on', async () => {
+    const lookup = tool({ name: 'lookup', description: 'x', execute: async () => 'done' });
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    await session._updateSession('help', ChatContext.empty(), new ToolContext([lookup]));
+    await settle();
+    const socket = session.sockets[0]!;
+    session['handle']({
+      kind: 'delegationToolCall',
+      callId: 'call-1',
+      delegationId: 'dlg-1',
+      name: 'lookup',
+      arguments: '{}',
+    } as proto.ServerEvent);
+    session['handle']({
+      kind: 'delegationDone',
+      delegationId: 'dlg-1',
+      status: 'completed',
+    } as proto.ServerEvent);
+    await session._answerAbandonedCalls([
+      FunctionCallOutput.create({
+        callId: 'call-1',
+        name: 'lookup',
+        output: 'the tool call was interrupted',
+        isError: true,
+        replyRequired: false,
+      }),
+    ]);
+    await settle();
+    expect(JSON.stringify(socket.events)).toContain('the tool call was interrupted');
+    expect(session['delegations'].get('dlg-1')?.calls).toEqual([]);
+  });
+
+  it('answers a backend call that arrives after its reply was interrupted', async () => {
+    const lookup = tool({ name: 'lookup', description: 'x', execute: async () => 'done' });
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    const generations: GenerationCreatedEvent[] = [];
+    session.on('generation_created', (event) => generations.push(event));
+    await session._updateSession('help', ChatContext.empty(), new ToolContext([lookup]));
+    await settle();
+    session['startGeneration']('resp-1', true);
+    await generations[0]!.functionStream.cancel();
+    for (const event of [
+      {
+        kind: 'delegationToolCall',
+        callId: 'call-1',
+        delegationId: 'dlg-1',
+        name: 'lookup',
+        arguments: '{}',
+      },
+      { kind: 'delegationDone', delegationId: 'dlg-1', status: 'completed' },
+    ]) {
+      session['handle'](event as proto.ServerEvent);
+    }
+    await settle();
+    expect(JSON.stringify(session.sockets[0]!.events)).toContain('the tool call was interrupted');
+  });
+
+  it('advertises only required parameters as required and omits empty parameters', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    const weather = tool({
+      name: 'weather',
+      description: 'x',
+      parameters: z.object({
+        city: z.string(),
+        unit: z.string().optional(),
+        n: z.number().default(5),
+      }),
+      execute: async () => 'sunny',
+    });
+    const ping = tool({ name: 'ping', description: 'x', execute: async () => 'pong' });
+    await session._updateSession('help', ChatContext.empty(), new ToolContext([weather, ping]));
+    await settle();
+    const { tools } = (
+      session.sockets[0]!.handshake as {
+        session: { delegation: { responses: { tools: Record<string, unknown>[] } } };
+      }
+    ).session.delegation.responses;
+    expect(tools[0]).toMatchObject({ name: 'weather', parameters: { required: ['city'] } });
+    expect(tools[1]).not.toHaveProperty('parameters');
+  });
+
+  it('frees the reply slot when an interrupted request is never answered', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    await session._updateSession('help', ChatContext.empty(), ToolContext.empty());
+    await settle();
+    const socket = session.sockets[0]!;
+    vi.useFakeTimers();
+    try {
+      const first = session.generateReply();
+      const rejected = expect(first).rejects.toThrow(/interrupted/);
+      await session.interrupt();
+      await rejected;
+      const second = session.generateReply();
+      second.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(socket.events.filter((event) => event.type === 'response.create')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('terminates a peer that stopped reading, whose ping never flushes', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      socket.readyState = 1;
+      socket.ping = () => {};
+      const heartbeat = session['heartbeatLoop'](
+        socket as unknown as WebSocket,
+        new AbortController().signal,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await heartbeat;
+      expect(socket.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens no socket and reports no error when closed while signing its headers', async () => {
+    let sign!: (headers: Record<string, string>) => void;
+    class SigningSession extends TestSession {
+      protected override webSocketHeaders(): Promise<Record<string, string>> {
+        return new Promise((resolve) => (sign = resolve));
+      }
+    }
+    const session = new SigningSession(new RealtimeModel({ apiKey: 'test-key' }));
+    const errors: unknown[] = [];
+    session.on('error', (error) => errors.push(error));
+    await session._updateSession('help', ChatContext.empty(), ToolContext.empty());
+    await settle();
+    const closed = session.close();
+    sign({});
+    await closed;
+    expect(session.sockets).toHaveLength(0);
+    expect(errors).toEqual([]);
+  });
+
+  it('rejects queued replies when the handshake fails and no one listens for errors', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    session.handshakeType = 'unexpected.handshake';
+    sessions.push(session);
+    await expect(session.generateReply()).rejects.toThrow(/failed/);
+  });
+
+  it('drops a pending commit when the turn is cleared', async () => {
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }), {
+      turnDetectionDisabled: true,
+    });
+    sessions.push(session);
+    await session._updateSession('help', ChatContext.empty(), ToolContext.empty());
+    await settle();
+    const socket = session.sockets[0]!;
+    const commits = () =>
+      socket.events.filter((event) => event.type === 'input_audio_buffer.commit').length;
+    await session.commitAudio();
+    const reply = session.generateReply();
+    await session.clearAudio();
+    await expect(reply).resolves.toBeDefined();
+    socket.server('input_audio_buffer.speech_started', { item_id: 'late' });
+    socket.server('input_audio_buffer.speech_stopped', { item_id: 'late' });
+    await settle();
+    expect(commits()).toBe(0);
+
+    await session.clearAudio();
+    await session.commitAudio();
+    await settle();
+    expect(commits()).toBe(0);
   });
 
   it('coordinates multiple RESPONSES calls, steps, late outputs, and orphaned calls', async () => {

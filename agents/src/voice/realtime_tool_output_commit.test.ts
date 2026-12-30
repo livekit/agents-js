@@ -4,7 +4,7 @@
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
-import { ChatContext, FunctionCall } from '../llm/chat_context.js';
+import { ChatContext, FunctionCall, type FunctionCallOutput } from '../llm/chat_context.js';
 import {
   type GenerationCreatedEvent,
   type RealtimeCapabilities,
@@ -104,6 +104,11 @@ class FakeRealtimeSession extends RealtimeSession {
   toolName = 'lookup_order';
   emitAudio = false;
   readonly generatedToolChoices: (ToolChoice | null)[] = [];
+  readonly abandoned: FunctionCallOutput[] = [];
+
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    this.abandoned.push(...outputs);
+  }
 
   get chatCtx(): ChatContext {
     return this._chatCtx;
@@ -247,6 +252,130 @@ describe('Realtime tool output commit', () => {
     try {
       await session.generateReply().waitForPlayout();
       await vi.waitFor(() => expect(activity.isInterruptionByAudioActivityEnabled).toBe(true));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('answers a tool call cut off by an interrupt, outside the chat history', async () => {
+    const toolStarted = new Future<void>();
+    const releaseTool = new Future<void>();
+    const model = new FakeRealtimeModel();
+    model.activeSession.emitAudio = true;
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const agent = new Agent({
+      instructions: 'test',
+      tools: {
+        lookup_order: tool({
+          description: 'x',
+          execute: async () => {
+            toolStarted.resolve();
+            await releaseTool.await;
+            return 'ships tomorrow';
+          },
+        }),
+      },
+    });
+    session.output.audio = new InterruptibleAudioOutput();
+
+    await session.start({ agent });
+    try {
+      const speech = session.generateReply();
+      await toolStarted.await;
+      session.interrupt();
+      await speech.waitForPlayout();
+      await vi.waitFor(() => expect(model.activeSession.abandoned).toHaveLength(1));
+      expect(model.activeSession.abandoned[0]).toMatchObject({
+        callId: TOOL_CALL_ID,
+        isError: true,
+      });
+      expect(agent.chatCtx.items.some((item) => item.type === 'function_call_output')).toBe(false);
+    } finally {
+      releaseTool.resolve();
+      await session.close();
+    }
+  });
+
+  it('answers the tool calls of a generation interrupted before it started', async () => {
+    const model = new FakeRealtimeModel();
+    const realtime = model.activeSession;
+    realtime.emitAudio = true;
+    realtime.includeTool = false;
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const execute = vi.fn(async () => 'ships tomorrow');
+    const agent = new Agent({
+      instructions: 'test',
+      tools: { lookup_order: tool({ description: 'x', execute }) },
+    });
+    const audio = new InterruptibleAudioOutput();
+    const playing = new Promise((resolve) =>
+      audio.once(AudioOutput.EVENT_PLAYBACK_STARTED, resolve),
+    );
+    session.output.audio = audio;
+    const call = (callId: string) =>
+      FunctionCall.create({ callId, name: 'lookup_order', args: '{}' });
+
+    await session.start({ agent });
+    try {
+      const speech = session.generateReply();
+      await playing;
+      realtime.emit('generation_created', {
+        messageStream: stream(),
+        functionStream: stream(call('queued')),
+        userInitiated: false,
+        responseId: 'queued',
+      } satisfies GenerationCreatedEvent);
+      session.interrupt();
+      await speech.waitForPlayout();
+      await vi.waitFor(() =>
+        expect(realtime.abandoned.map((output) => output.callId)).toEqual(['queued']),
+      );
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('answers a tool call aborted by a forced interrupt after its speech ended', async () => {
+    const toolStarted = new Future<void>();
+    const model = new FakeRealtimeModel();
+    const session = new AgentSession({
+      llm: model,
+      vad: null,
+      turnHandling: { turnDetection: null },
+    });
+    const agent = new Agent({
+      instructions: 'test',
+      tools: {
+        lookup_order: tool({
+          description: 'x',
+          execute: async (_, { abortSignal }) => {
+            toolStarted.resolve();
+            await new Promise((_resolve, reject) =>
+              abortSignal!.addEventListener('abort', () => reject(new Error('aborted'))),
+            );
+          },
+        }),
+      },
+    });
+
+    await session.start({ agent });
+    try {
+      const speech = session.generateReply();
+      await toolStarted.await;
+      await vi.waitFor(() => expect(session.currentSpeech).toBeUndefined());
+      session.interrupt({ force: true });
+      await speech.waitForPlayout();
+      await vi.waitFor(() => expect(model.activeSession.abandoned).toHaveLength(1));
+      expect(model.activeSession.abandoned[0]!.callId).toBe(TOOL_CALL_ID);
     } finally {
       await session.close();
     }

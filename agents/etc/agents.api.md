@@ -7132,6 +7132,8 @@ type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeM
 // @public (undocumented)
 export abstract class RealtimeSession extends EventEmitter {
     constructor(realtimeModel: RealtimeModel);
+    // @internal
+    _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void>;
     get capabilities(): RealtimeCapabilities;
     // (undocumented)
     abstract get chatCtx(): ChatContext;
@@ -7183,6 +7185,8 @@ export abstract class RealtimeSession extends EventEmitter {
 // @public (undocumented)
 class RealtimeSession_2 extends llm_2.RealtimeSession {
     constructor(model: RealtimeModel_2, options?: llm_2.RealtimeSessionOptions);
+    // @internal
+    _answerAbandonedCalls(outputs: llm_2.FunctionCallOutput[]): Promise<void>;
     // (undocumented)
     get chatCtx(): llm_2.ChatContext;
     // (undocumented)

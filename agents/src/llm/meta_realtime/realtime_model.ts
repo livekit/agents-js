@@ -19,6 +19,7 @@ import type { APIConnectOptions } from '../../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../../types.js';
 import { Task, delay, shortuuid, waitForWebSocketOpen } from '../../utils.js';
 import * as llm from '../index.js';
+import { abandonedCallOutput } from '../realtime.js';
 import * as proto from './api_proto.js';
 import { WebSearch } from './tools.js';
 
@@ -31,6 +32,7 @@ const SPEECH_GRACE_MS = 1_000;
 const DELEGATION_TRANSCRIPT_WAIT_MS = 2_000;
 const MIN_SESSION_DURATION_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const CLOSE_TIMEOUT_MS = 1_000;
 const IDLE_SILENCE_AFTER_MS = 30_000;
 const SILENCE_CHUNK_MS = 100;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -235,6 +237,7 @@ export class RealtimeSession extends llm.RealtimeSession {
   private commitPending = false;
   private commitTimer?: ReturnType<typeof setTimeout>;
   private speechSinceCommit = false;
+  private speaking = false;
   private speechWait?: ReturnType<typeof setTimeout>;
   private skipNextBareReply = false;
   private lastItemRole?: string;
@@ -368,6 +371,12 @@ export class RealtimeSession extends llm.RealtimeSession {
 
   async clearAudio(): Promise<void> {
     this.byteStream.flush();
+    // the server can't take back audio it already has, but a turn that's over isn't committed
+    if (!this.speaking) this.speechSinceCommit = false;
+    if (this.speechWait) {
+      clearTimeout(this.speechWait);
+      this.onSpeechWaitExpired();
+    }
   }
 
   async generateReply(
@@ -428,6 +437,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     for (const request of this.replyQueue) this.rejectRequest(request, 'generateReply interrupted');
     this.replyQueue = [];
     if (this.replyInflight) {
+      // its timer keeps running: it frees the slot if the server never answers the request
       this.replyInflight.discarded = true;
       this.rejectRequest(this.replyInflight, 'generateReply interrupted');
     }
@@ -461,7 +471,11 @@ export class RealtimeSession extends llm.RealtimeSession {
     clearTimeout(this.commitTimer);
     this.inputResampler?.close();
     this.inputResampler = undefined;
+    // a send to a peer that stopped reading only settles once the socket is gone
+    const socket = this.socket;
+    const terminate = setTimeout(() => socket?.terminate(), CLOSE_TIMEOUT_MS);
     await this.task.cancelAndWait().catch(() => undefined);
+    clearTimeout(terminate);
     await super.close();
     this.finishGeneration('cancelled');
     this.failReplies('Muse Realtime Voice session closed');
@@ -518,7 +532,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         type: 'function',
         name: tool.name,
         description: tool.description || undefined,
-        parameters: llm.toJsonSchema(tool.parameters) as proto.JsonSchema,
+        parameters: llm.toJsonSchema(tool.parameters, false) as proto.JsonSchema,
       }),
     );
     config.delegation = this.delegationType(schemas, webSearch);
@@ -590,6 +604,16 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private async main(signal: AbortSignal): Promise<void> {
+    try {
+      await this.runConnections(signal);
+    } finally {
+      this.failReplies(
+        this.closing ? 'Muse Realtime Voice session closed' : 'Muse Realtime Voice session failed',
+      );
+    }
+  }
+
+  private async runConnections(signal: AbortSignal): Promise<void> {
     await Promise.race([
       this.configuredPromise,
       new Promise<void>((_, reject) =>
@@ -605,6 +629,7 @@ export class RealtimeSession extends llm.RealtimeSession {
       try {
         socket = await this.connect(signal);
       } catch (error) {
+        if (this.closing || signal.aborted) break;
         this.historyTaken = false;
         this.dropQueuedEvents();
         const apiError = isAPIError(error)
@@ -649,9 +674,6 @@ export class RealtimeSession extends llm.RealtimeSession {
         signal,
       });
     }
-    this.failReplies(
-      this.closing ? 'Muse Realtime Voice session closed' : 'Muse Realtime Voice session failed',
-    );
   }
 
   private async connect(signal: AbortSignal): Promise<WebSocket> {
@@ -673,6 +695,9 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.delegationMode = config.delegation;
     const url = withQuery(this.modelClient._options.url, 'session_id', `lk_${shortuuid()}`);
     const headers = await this.webSocketHeaders({ 'User-Agent': USER_AGENT });
+    // closing during that await found no socket to close
+    signal.throwIfAborted();
+    if (this.closing) throw abortError();
     const socket = this.createWebSocket(url, headers);
     this.socket = socket;
     const timeoutMs = this.modelClient._options.connOptions.timeoutMs;
@@ -688,7 +713,10 @@ export class RealtimeSession extends llm.RealtimeSession {
       }
       throw error;
     }
-    signal.throwIfAborted();
+    if (signal.aborted) {
+      socket.close();
+      throw abortError();
+    }
     this.incoming = [];
     this.socketMessageHandler = (data: RawData) => {
       this.incoming.push(typeof data === 'string' ? data : data.toString());
@@ -898,7 +926,9 @@ export class RealtimeSession extends llm.RealtimeSession {
           return;
         }
         receivedPong = false;
-        await pingWebSocket(socket);
+        // not awaited: a peer that stopped reading never lets the ping flush, and it is the
+        // missing pong that must end the connection
+        socket.ping(() => undefined);
       }
     } finally {
       socket.off('pong', onPong);
@@ -921,6 +951,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.commitTimer = undefined;
     this.commitPending = false;
     this.speechSinceCommit = false;
+    this.speaking = false;
     clearTimeout(this.speechWait);
     this.speechWait = undefined;
     this.turnItem = undefined;
@@ -946,6 +977,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     switch (event.kind) {
       case 'speechStarted':
         this.speechSinceCommit = true;
+        this.speaking = true;
         if (event.itemId) this.turnItem = event.itemId;
         this.turnStartedAt.set(event.itemId, Date.now());
         if (this.speechWait) {
@@ -955,6 +987,7 @@ export class RealtimeSession extends llm.RealtimeSession {
         } else this.emit('input_speech_started', {} as llm.InputSpeechStartedEvent);
         break;
       case 'speechStopped':
+        this.speaking = false;
         this.emit('input_speech_stopped', {
           userTranscriptionEnabled: true,
         } as llm.InputSpeechStoppedEvent);
@@ -1070,7 +1103,11 @@ export class RealtimeSession extends llm.RealtimeSession {
     if (event.final) {
       this.turnStartedAt.delete(event.itemId);
       if (event.itemId) this.releaseDelegations(event.itemId, text);
-      if (event.itemId === this.turnItem) this.turnItem = undefined;
+      if (event.itemId === this.turnItem) {
+        this.turnItem = undefined;
+        // a delegation that follows mustn't act on the turn before's request
+        if (!text) this.lastTurnUnheard = true;
+      }
       this.onCommitSettled();
     }
   }
@@ -1268,7 +1305,10 @@ export class RealtimeSession extends llm.RealtimeSession {
     this.surfacedCalls.set(call.callId, call);
     if (this.generation && !this.generation.done && this.generation.fromResponse) {
       this.generation.calls.push(call);
-      void this.generation.functions.write(call);
+      // an interrupted reply stopped reading its calls, so nothing would answer this one
+      this.generation.functions
+        .write(call)
+        .catch(() => this._answerAbandonedCalls([abandonedCallOutput(call)]));
       return;
     }
     const generation = this.startGeneration(shortuuid('MUSE_DLG_'), false);
@@ -1337,6 +1377,11 @@ export class RealtimeSession extends llm.RealtimeSession {
       clearTimeout(this.delegationTextTimer);
       this.delegationTextTimer = undefined;
     }
+  }
+
+  /** @internal Let a delegation go on after the user interrupted one of its calls. */
+  override async _answerAbandonedCalls(outputs: llm.FunctionCallOutput[]): Promise<void> {
+    for (const output of outputs) this.onToolOutput(output, this._chatCtx);
   }
 
   private onToolOutput(item: llm.FunctionCallOutput, chatCtx: llm.ChatContext): void {
@@ -1496,7 +1541,6 @@ export class RealtimeSession extends llm.RealtimeSession {
   private rejectRequest(request: ReplyRequest, message: string): void {
     if (request.settled) return;
     request.settled = true;
-    clearTimeout(request.timer);
     if (request.abort) request.signal?.removeEventListener('abort', request.abort);
     request.reject(new llm.RealtimeError(message));
   }
@@ -1506,7 +1550,10 @@ export class RealtimeSession extends llm.RealtimeSession {
     if (this.replyInflight) requests.push(this.replyInflight);
     this.replyQueue = [];
     this.replyInflight = undefined;
-    for (const request of requests) this.rejectRequest(request, message);
+    for (const request of requests) {
+      clearTimeout(request.timer);
+      this.rejectRequest(request, message);
+    }
   }
 
   private cancelResponse(): void {
@@ -1742,12 +1789,6 @@ async function withTimeout<T>(
 function sendWebSocket(socket: WebSocket, data: string): Promise<void> {
   return new Promise((resolve, reject) => {
     socket.send(data, (error?: Error) => (error ? reject(error) : resolve()));
-  });
-}
-
-function pingWebSocket(socket: WebSocket): Promise<void> {
-  return new Promise((resolve, reject) => {
-    socket.ping((error?: Error) => (error ? reject(error) : resolve()));
   });
 }
 

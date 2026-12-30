@@ -14,6 +14,7 @@
  *
  * Related: #1124, #1089, #836
  */
+import { Mutex } from '@livekit/mutex';
 import { Heap } from 'heap-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -29,7 +30,7 @@ import {
   type RealtimeCapabilities,
   RealtimeError,
   RealtimeModel,
-  type RealtimeSession,
+  RealtimeSession,
 } from '../llm/realtime.js';
 import {
   type Tool,
@@ -1654,6 +1655,8 @@ describe('AgentActivity - realtime reply chat context push', () => {
       },
       userSilenceEvent,
       realtimeGenerationTask: vi.fn(async () => {}),
+      realtimeChatCtxLock: new Mutex(),
+      unheardResults: new _UnheardResults(),
       logger: { info() {}, debug() {}, warn: vi.fn(), error: vi.fn() },
     };
     Object.setPrototypeOf(activity, AgentActivity.prototype);
@@ -1684,6 +1687,58 @@ describe('AgentActivity - realtime reply chat context push', () => {
       userInput: 'hello',
     });
   }
+
+  it('keeps a context update made while a typed message is syncing', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    realtimeSession.updateChatCtx.mockImplementation(async (chatCtx: ChatContext) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      realtimeSession.chatCtx = chatCtx.copy();
+    });
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+    const updated = ChatContext.empty();
+    updated.addMessage({ role: 'assistant', content: 'earlier' });
+
+    await Promise.all([
+      (activity as unknown as AgentActivity).updateChatCtx(updated),
+      runRealtimeReplyTask(activity, handle),
+    ]);
+
+    expect(
+      realtimeSession.chatCtx.items.map((item) => item.type === 'message' && item.role),
+    ).toEqual(expect.arrayContaining(['assistant', 'user']));
+  });
+
+  it('keeps a typed message and an unheard-results note that sync at the same time', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    // like OpenAI's session: the update applies later and drops the items it leaves out
+    realtimeSession.updateChatCtx.mockImplementation(async (chatCtx: ChatContext) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      realtimeSession.chatCtx = chatCtx.copy();
+    });
+    const session = Object.assign(realtimeSession, {
+      capabilities: { midSessionChatCtxUpdate: true },
+      _sendUnheardResultsNote: RealtimeSession.prototype._sendUnheardResultsNote,
+    }) as unknown as RealtimeSession;
+    const results = activity.unheardResults;
+    results.add([
+      FunctionCallOutput.create({ callId: 'c', name: 'refund', output: 'NO', isError: false }),
+    ]);
+    const { onRealtimeReplyEnded } = activity as unknown as {
+      onRealtimeReplyEnded(...args: unknown[]): Promise<void>;
+    };
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+
+    await Promise.all([
+      onRealtimeReplyEnded.call(activity, results.beginReply(), '', true, session),
+      runRealtimeReplyTask(activity, handle),
+    ]);
+
+    expect(
+      realtimeSession.chatCtx.items.map((item) => item.type === 'message' && item.role),
+    ).toEqual(expect.arrayContaining(['system', 'user']));
+  });
 
   it('generates a reply when updateChatCtx succeeds', async () => {
     const { activity, realtimeSession } = buildRealtimeReplyActivity();
@@ -1801,7 +1856,7 @@ describe('realtime unheard tool results', () => {
     Object.assign(activity, {
       unheardResults: results,
       realtimeSession,
-      realtimeUnheardResultsLock: { lock: async () => () => {} },
+      realtimeChatCtxLock: { lock: async () => () => {} },
       agent: { _chatCtx: agentCtx },
       logger: { warn: vi.fn() },
     });

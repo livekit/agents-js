@@ -249,7 +249,10 @@ export function responsesTools(config: SessionConfig): Array<Record<string, unkn
     const tool: Record<string, unknown> = { type: 'function', name: fn.name };
     if (fn.description) tool.description = fn.description;
     const parameters = sanitizeSchema(fn.parameters);
-    if (object(parameters.properties) || parameters.type !== 'object') tool.parameters = parameters;
+    const properties = object(parameters.properties);
+    if ((properties && Object.keys(properties).length) || parameters.type !== 'object') {
+      tool.parameters = parameters;
+    }
     return tool;
   });
   if (config.webSearch) tools.push({ type: 'web_search' });

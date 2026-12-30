@@ -61,6 +61,7 @@ import {
   toToolContext,
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
+import { abandonedCallOutput } from '../llm/realtime.js';
 import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
 import { type JSONObject, isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
@@ -747,7 +748,9 @@ export class AgentActivity implements RecognitionHooks {
   private realtimeUserTurnCount = 0;
   private lock = new Mutex();
   private inlineTaskLock = new Mutex();
-  private realtimeUnheardResultsLock = new Mutex();
+  // held from reading the realtime session's context to updating it: a session deletes the
+  // items an update leaves out, so an update built from a stale copy would undo another
+  private realtimeChatCtxLock = new Mutex();
   private unheardResults = new _UnheardResults();
   private audioStream = new MultiInputStream<AudioFrame>();
   private audioStreamId?: string;
@@ -844,7 +847,7 @@ export class AgentActivity implements RecognitionHooks {
     const note = this.unheardResults.onReplyEnded(reply, text, interrupted);
     if (note === undefined) return;
 
-    const unlock = await this.realtimeUnheardResultsLock.lock();
+    const unlock = await this.realtimeChatCtxLock.lock();
     try {
       if (this.realtimeSession !== realtimeSession) return;
       await realtimeSession._sendUnheardResultsNote(this.agent._chatCtx, note);
@@ -1545,7 +1548,12 @@ export class AgentActivity implements RecognitionHooks {
 
     if (this.realtimeSession) {
       removeInstructions(chatCtx);
-      await this.realtimeSession.updateChatCtx(chatCtx);
+      const unlock = await this.realtimeChatCtxLock.lock();
+      try {
+        await this.realtimeSession.updateChatCtx(chatCtx);
+      } finally {
+        unlock();
+      }
     } else {
       updateInstructions({
         chatCtx,
@@ -5298,6 +5306,8 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      void this.answerUnstartedCalls(realtimeSession, ev.functionStream);
+      await this.onRealtimeReplyEnded(unheardReply, '', true, realtimeSession);
       return;
     }
 
@@ -5690,6 +5700,7 @@ export class AgentActivity implements RecognitionHooks {
 
       const anySkipped = messageOutputs.some((output) => output.played === 'skipped');
       if (anySkipped && realtimeModel.capabilities.midSessionChatCtxUpdate) {
+        const unlock = await this.realtimeChatCtxLock.lock();
         try {
           await realtimeSession.updateChatCtx(this.agent._chatCtx);
         } catch (error) {
@@ -5697,6 +5708,8 @@ export class AgentActivity implements RecognitionHooks {
             { error },
             'failed to sync chat context to remove never-played messages',
           );
+        } finally {
+          unlock();
         }
       }
 
@@ -5708,17 +5721,22 @@ export class AgentActivity implements RecognitionHooks {
 
       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
       if (interruptedOutputs.length > 0) {
-        const chatCtx = realtimeSession.chatCtx.copy();
-        chatCtx.items.push(...interruptedOutputs);
+        const unlock = await this.realtimeChatCtxLock.lock();
         try {
+          const chatCtx = realtimeSession.chatCtx.copy();
+          chatCtx.items.push(...interruptedOutputs);
           await realtimeSession.updateChatCtx(chatCtx);
         } catch (error) {
           this.logger.warn(
             { error },
             'failed to sync the tool results of an interrupted generation',
           );
+        } finally {
+          unlock();
         }
       }
+
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
 
       await this.onRealtimeReplyEnded(unheardReply, replyText(), replyWasCut(), realtimeSession);
 
@@ -5758,6 +5776,9 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
+    if (speechHandle.interrupted) {
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
+    }
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -5813,9 +5834,6 @@ export class AgentActivity implements RecognitionHooks {
           await new ThrowsPromise<void, never>((resolve) => setImmediate(resolve));
         }
       }
-      const chatCtx = realtimeSession.chatCtx.copy();
-      chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
-
       // Also commit the outputs to the agent's own chat context. The FunctionCall items were
       // added by onToolExecutionStarted, so without this the agent ctx keeps dangling calls with
       // no results — breaking history summarization (which distills tool results) and agent
@@ -5865,7 +5883,10 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
+      const unlock = await this.realtimeChatCtxLock.lock();
       try {
+        const chatCtx = realtimeSession.chatCtx.copy();
+        chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
         await realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         this.logger.warn(
@@ -5878,6 +5899,8 @@ export class AgentActivity implements RecognitionHooks {
           }
           fut.resolve();
         }
+      } finally {
+        unlock();
       }
     }
 
@@ -5990,6 +6013,36 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
     return true;
+  }
+
+  /** Answer tool calls that will never have a result, so the model doesn't wait for them. */
+  private async answerAbandonedCalls(
+    realtimeSession: RealtimeSession,
+    toolCalls: FunctionCall[],
+    toolOutput?: ToolOutput,
+  ): Promise<void> {
+    const answered = new Set(toolOutput?.output.map((output) => output.toolCall.callId));
+    const calls = toolCalls.filter((call) => !answered.has(call.callId));
+    if (calls.length === 0) return;
+    try {
+      await realtimeSession._answerAbandonedCalls(calls.map(abandonedCallOutput));
+    } catch (error) {
+      this.logger.warn({ error }, 'failed to answer interrupted tool calls');
+    }
+  }
+
+  /** Answer the calls of a generation that was interrupted before any of them ran. */
+  private async answerUnstartedCalls(
+    realtimeSession: RealtimeSession,
+    functionStream: ReadableStream<FunctionCall>,
+  ): Promise<void> {
+    try {
+      for await (const call of functionStream) {
+        await this.answerAbandonedCalls(realtimeSession, [call]);
+      }
+    } catch (error) {
+      this.logger.debug({ error }, 'the tool calls of an interrupted generation ended early');
+    }
   }
 
   /** @internal */
@@ -6143,6 +6196,7 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (userInput) {
+      const unlock = await this.realtimeChatCtxLock.lock();
       const chatCtx = this.realtimeSession.chatCtx.copy();
       const message = chatCtx.addMessage({
         role: 'user',
@@ -6164,6 +6218,8 @@ export class AgentActivity implements RecognitionHooks {
           speechHandle._markDone(error);
           return;
         }
+      } finally {
+        unlock();
       }
       this.agent._chatCtx.insert(message);
       this.agentSession._conversationItemAdded(message);
@@ -6197,6 +6253,7 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       const generateReplyAbortController = new AbortController();
+      const unheardReply = this.unheardResults.beginReply();
       const generationPromise = this.realtimeSession.generateReply(
         instructions !== undefined
           ? renderInstructions(instructions, speechHandle.inputDetails.modality)
@@ -6211,6 +6268,7 @@ export class AgentActivity implements RecognitionHooks {
       await speechHandle.waitIfNotInterrupted([generationPromise]);
       if (speechHandle.interrupted) {
         generateReplyAbortController.abort();
+        await this.onRealtimeReplyEnded(unheardReply, '', true, this.realtimeSession);
         return;
       }
 
