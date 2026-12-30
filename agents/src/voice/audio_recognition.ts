@@ -132,8 +132,7 @@ export function _computeEndOfTurnMetrics({
   if (
     lastFinalTranscriptTime === 0 ||
     lastSpeakingTime === undefined ||
-    speechStartTime === undefined ||
-    lastSpeakingTime < speechStartTime
+    (speechStartTime !== undefined && lastSpeakingTime < speechStartTime)
   ) {
     return {
       startedSpeakingAt: undefined,
@@ -495,6 +494,8 @@ export class AudioRecognition {
   private lastSpeakingTime: number | undefined;
   private speechStartTime: number | undefined;
   private userTurnStart: number | undefined;
+  /** Whether `userTurnStart` stands in for an onset that was not observed. */
+  private userTurnStartEstimated = false;
   private userTurnCommitted = false;
   private speaking = false;
   private activeUserSpeakingSpan?: Span;
@@ -1240,7 +1241,13 @@ export class AudioRecognition {
     return sent;
   }
 
-  private ensureUserTurnSpan(startTime?: number): Span {
+  /**
+   * @param startOfSpeech - Whether `startTime` is the onset of user speech. Callers that only need
+   * a span for a late or trailing event (e.g. VAD end of speech) pass `false` so the span start
+   * is not mistaken for the turn's speech onset. A turn opened that way has an estimated
+   * `userTurnStart`, which the next start of speech replaces through `startUserTurn`.
+   */
+  private ensureUserTurnSpan(startTime?: number, startOfSpeech = true): Span {
     if (this.userTurnSpan && this.userTurnSpan.isRecording()) {
       return this.userTurnSpan;
     }
@@ -1250,7 +1257,10 @@ export class AudioRecognition {
     } else {
       startTime = Date.now();
       // With no known speech start, keep the detector count from its last flush.
-      this.userTurnStart ??= startTime;
+      if (this.userTurnStart === undefined) {
+        this.userTurnStart = startTime;
+        this.userTurnStartEstimated = !startOfSpeech;
+      }
     }
 
     this.userTurnSpan = tracer.startSpan({
@@ -1269,9 +1279,11 @@ export class AudioRecognition {
     return this.userTurnSpan;
   }
 
-  private startUserTurn(startTime: number): void {
-    if (this.userTurnStart !== undefined) return;
+  /** Only an observed start of speech replaces an estimated turn start. */
+  private startUserTurn(startTime: number, observed = false): void {
+    if (this.userTurnStart !== undefined && !(observed && this.userTurnStartEstimated)) return;
     this.userTurnStart = startTime;
+    this.userTurnStartEstimated = false;
     this.turnDetectorStream?.onStartOfUserSpeech(startTime, { newTurn: true });
   }
 
@@ -1532,6 +1544,7 @@ export class AudioRecognition {
         {
           const speechStartTime = Date.now();
           this.endEouWaitSpan('user_resumed', speechStartTime);
+          this.startUserTurn(speechStartTime, true);
           const span = this.ensureUserTurnSpan(speechStartTime);
           const ctx = this.userTurnContext(span);
           this.endpointing.onStartOfSpeech(speechStartTime, this.isAgentSpeaking);
@@ -1560,7 +1573,7 @@ export class AudioRecognition {
       case SpeechEventType.END_OF_SPEECH:
         if (this.turnDetectionMode !== 'stt') break;
         {
-          const span = this.ensureUserTurnSpan();
+          const span = this.ensureUserTurnSpan(undefined, false);
           const ctx = this.userTurnContext(span);
           if (this.speaking) {
             this.endpointing.onEndOfSpeech(Date.now(), this.interruptionDetected);
@@ -2100,7 +2113,7 @@ export class AudioRecognition {
     // copy the values before awaiting (the values can change)
     const lastSpeakingTime = this.lastSpeakingTime;
     const lastFinalTranscriptTime = this.lastFinalTranscriptTime;
-    const speechStartTime = this.userTurnStart;
+    const speechStartTime = this.userTurnStartEstimated ? undefined : this.userTurnStart;
 
     this.bounceEOUTask = Task.from(
       bounceEOUTask(lastSpeakingTime, lastFinalTranscriptTime, speechStartTime),
@@ -2263,7 +2276,8 @@ export class AudioRecognition {
                 this.vadSpeechStarted = true;
               }
               this.endEouWaitSpan('user_resumed', startTime);
-              const resumesTurn = this.userTurnStart !== undefined;
+              const resumesTurn = this.userTurnStart !== undefined && !this.userTurnStartEstimated;
+              this.startUserTurn(startTime, true);
               const span = this.ensureUserTurnSpan(startTime);
               const ctx = this.userTurnContext(span);
               this.endpointing.onStartOfSpeech(startTime, this.isAgentSpeaking);
@@ -2333,7 +2347,7 @@ export class AudioRecognition {
             // when VAD fires END_OF_SPEECH, it already waited for the silence_duration
             const speechEndTime = Date.now() - ev.silenceDuration - ev.inferenceDuration;
             {
-              const span = this.ensureUserTurnSpan();
+              const span = this.ensureUserTurnSpan(undefined, false);
               const ctx = this.userTurnContext(span);
               if (this.speaking) {
                 this.endpointing.onEndOfSpeech(speechEndTime, this.interruptionDetected);
@@ -2519,6 +2533,7 @@ export class AudioRecognition {
     this.lastFinalTranscriptTime = 0;
     this.speechStartTime = undefined;
     this.userTurnStart = undefined;
+    this.userTurnStartEstimated = false;
     this.lastSpeakingTime = undefined;
     this.vadSpeechStarted = false;
     this.speaking = false;
@@ -2802,6 +2817,7 @@ export class AudioRecognition {
     }
     this.userTurnSpan = undefined;
     this.userTurnStart = undefined;
+    this.userTurnStartEstimated = false;
     this.sttRequestIds = [];
   }
 
