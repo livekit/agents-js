@@ -5,7 +5,7 @@ import { decode, encode } from '@msgpack/msgpack';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { getEventListeners, once } from 'node:events';
 import { ClientRequest, type ServerResponse, createServer, globalAgent } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, type Socket, createServer as createTcpServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS } from './tts.js';
@@ -250,6 +250,47 @@ describe('FishAudio interruption', () => {
     } finally {
       await fishAudio.close();
       server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('tears down a request that is answered before its upload is finished', async () => {
+    // Answers at once and stops reading; an HTTP server would read the rest of the upload.
+    const sockets: Socket[] = [];
+    const server = createTcpServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => {});
+      socket.once('data', () => {
+        socket.pause();
+        socket.write('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 6\r\n\r\nfailed');
+      });
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', ({ error }) => errors.push(error));
+    const created: ClientRequest[] = [];
+    const onCreated = (message: unknown) => {
+      const { request } = message as { request: ClientRequest };
+      if (request.getHeader('host') === `127.0.0.1:${port}`) created.push(request);
+    };
+    subscribe('http.client.request.created', onCreated);
+
+    try {
+      const connOptions = { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 1000 };
+      // More than the socket buffers hold.
+      const failed = fishAudio.synthesize('a'.repeat(32 * 1024 * 1024), connOptions);
+      expect((await failed.next()).done).toBe(true);
+      expect(errors).toEqual([expect.objectContaining({ statusCode: 500 })]);
+      expect(created.map((request) => request.destroyed)).toEqual([true, true]);
+      // A finished upload would leave the socket open for the next request.
+      expect(created.map((request) => request.socket?.destroyed)).toEqual([true, true]);
+      expect(getEventListeners(failed.abortSignal, 'abort')).toEqual([]);
+    } finally {
+      unsubscribe('http.client.request.created', onCreated);
+      await fishAudio.close();
+      for (const socket of sockets) socket.destroy();
       server.close();
     }
   });

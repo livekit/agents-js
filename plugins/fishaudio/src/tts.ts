@@ -550,8 +550,6 @@ export class ChunkedStream extends tts.ChunkedStream {
       req.end();
       await doneFut.await;
     } catch (e) {
-      // Sending threw, so nothing else ends the request.
-      if (!doneFut.done) req.destroy();
       if (this.abortSignal.aborted) return;
       if (!this.queue.closed) this.queue.close();
       if (e instanceof APIStatusError || e instanceof APIConnectionError) {
@@ -561,6 +559,9 @@ export class ChunkedStream extends tts.ChunkedStream {
         message: `Fish Audio connection failed: ${(e as Error).message ?? 'unknown error'}`,
       });
     } finally {
+      // Sending threw, or the answer was complete before the upload: nothing else ends the request.
+      // Once the upload is finished too, the socket may already serve another request.
+      if (!req.writableFinished) req.destroy();
       abortListener[Symbol.dispose]();
     }
   }
