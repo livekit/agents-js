@@ -34,7 +34,8 @@ export type OpenAIRealtimeModels =
 export type GoogleRealtimeModels =
   | 'google/gemini-3.8-live'
   | 'google/gemini-3.8-live-extended-thinking'
-  | 'google/gemini-live';
+  | 'google/gemini-live'
+  | 'google/gemini-live-1';
 
 export type XAIRealtimeModels = 'xai/grok-voice' | 'xai/grok-voice-latest' | 'xai/grok-voice-3.0';
 
@@ -56,6 +57,7 @@ const REALTIME_MODEL_IDS: ReadonlySet<string> = new Set<string>([
     'google/gemini-3.8-live',
     'google/gemini-3.8-live-extended-thinking',
     'google/gemini-live',
+    'google/gemini-live-1',
     'xai/grok-voice',
     'xai/grok-voice-latest',
     'xai/grok-voice-3.0',
@@ -131,7 +133,13 @@ export class RealtimeModel extends OpenAIRealtimeModel {
       throw new Error("model must be provider-prefixed, for example 'openai/gpt-realtime'");
     }
     if (isDuplexModel(options.model)) {
-      throw new Error(`${options.model} is a duplex model; use inference.DuplexModel`);
+      throw new Error(
+        `${options.model} is a duplex model; use ${
+          options.model.startsWith('google/')
+            ? 'inference.GeminiLiveDuplexModel'
+            : 'inference.DuplexModel'
+        }`,
+      );
     }
     const replacement = DEPRECATED_REALTIME_MODELS.get(options.model);
     if (replacement) {
