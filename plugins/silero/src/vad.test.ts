@@ -367,6 +367,76 @@ describe('Silero VADStream remainder frames', () => {
   });
 });
 
+describe('Silero VADStream buffer reuse', () => {
+  it('reuses the pre-allocated inferenceData buffer across ticks without stale values', async () => {
+    const seenBuffers: Float32Array[] = [];
+    const seenSnapshots: Float32Array[] = [];
+    const runSpy = vi
+      .spyOn(OnnxModel.prototype, 'run')
+      .mockImplementation(async (samples: Float32Array) => {
+        seenBuffers.push(samples);
+        seenSnapshots.push(samples.slice());
+        return 0;
+      });
+    const vad = new VAD({} as InferenceSession, {
+      minSpeechDuration: 32,
+      minSilenceDuration: 31,
+      prefixPaddingDuration: 64,
+      maxBufferedSpeech: 256,
+      activationThreshold: 0.5,
+      sampleRate: TARGET_SAMPLE_RATE,
+      forceCPU: true,
+    });
+    const stream = vad.stream();
+
+    try {
+      await pushWindow(stream, 1000);
+      await pushWindow(stream, -1000);
+
+      expect(seenBuffers).toHaveLength(2);
+      expect(seenBuffers[0]).toBe(seenBuffers[1]);
+      expect(seenSnapshots[0]!.every((v) => v === Math.fround(1000 / 32767))).toBe(true);
+      expect(seenSnapshots[1]!.every((v) => v === Math.fround(-1000 / 32767))).toBe(true);
+    } finally {
+      stream.close();
+      runSpy.mockRestore();
+    }
+  });
+
+  it('preserves trailing context samples across OnnxModel.run calls', async () => {
+    const capturedInputs: Float32Array[] = [];
+    const mockSession = {
+      run: vi.fn(async (feeds: Record<string, { data: Float32Array }>) => {
+        capturedInputs.push(feeds.input!.data.slice());
+        return {
+          output: { data: new Float32Array([0.5]) },
+          stateN: { data: new Float32Array(2 * 1 * 128) },
+        };
+      }),
+    } as unknown as InferenceSession;
+
+    const model = new OnnxModel(mockSession, TARGET_SAMPLE_RATE);
+    const first = Float32Array.from({ length: model.windowSizeSamples }, (_, i) => (i + 1) / 1024);
+    const second = Float32Array.from(
+      { length: model.windowSizeSamples },
+      (_, i) => -(i + 1) / 1024,
+    );
+
+    await model.run(first);
+    await model.run(second);
+
+    expect(capturedInputs).toHaveLength(2);
+    // First call starts with zeroed context followed by `first`
+    expect(capturedInputs[0]!.subarray(0, model.contextSize).every((v) => v === 0)).toBe(true);
+    expect(capturedInputs[0]!.subarray(model.contextSize)).toEqual(first);
+    // Second call prepends the exact trailing contextSize samples of `first` before `second`
+    expect(capturedInputs[1]!.subarray(0, model.contextSize)).toEqual(
+      first.subarray(-model.contextSize),
+    );
+    expect(capturedInputs[1]!.subarray(model.contextSize)).toEqual(second);
+  });
+});
+
 // The plugin and inference.VAD ship the model separately, so this prevents them from drifting.
 describe('Silero VAD checkpoint', () => {
   it('matches inference.VAD window by window', { timeout: 30000 }, async () => {
