@@ -617,6 +617,8 @@ export class SpeechStream extends stt.SpeechStream {
       }
     }
     if (signal.aborted) return;
+    for (const frame of audio.flush()) await this.#sendAudio(connection, audioBytes(frame));
+    if (signal.aborted) return;
     vadStream?.close();
     await connection.endAudio();
     this.#audioEnded = true;

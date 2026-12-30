@@ -10,7 +10,11 @@ import {
 } from '@livekit/agents';
 import { stt } from '@livekit/agents-plugins-test';
 import { AudioFrame } from '@livekit/rtc-node';
-import { describe, expect, it } from 'vitest';
+import {
+  type RealtimeConnection,
+  RealtimeTranscription,
+} from '@mistralai/mistralai/extra/realtime';
+import { describe, expect, it, vi } from 'vitest';
 import { STT, _isProviderProgressEvent } from './stt.js';
 
 const hasMistralApiKey = Boolean(process.env.MISTRAL_API_KEY);
@@ -75,6 +79,57 @@ describe('Mistral STT recognize options', () => {
     expect(requests[0]?.timestampGranularities).toEqual(['segment']);
     expect(requests[1]?.language).toBeUndefined();
     expect(requests[1]?.timestampGranularities).toEqual(['segment']);
+  });
+});
+
+describe('Mistral realtime STT input end', () => {
+  it.each([480, 2080])('sends all %d PCM samples before ending input', async (sampleCount) => {
+    const writes: Array<Buffer | 'end'> = [];
+    let finishAudio!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      finishAudio = resolve;
+    });
+    const connection = {
+      async sendAudio(data: Uint8Array) {
+        writes.push(Buffer.from(data));
+      },
+      async endAudio() {
+        writes.push('end');
+        finishAudio();
+      },
+      async *events() {
+        await ended;
+        await delay(0);
+        yield { type: 'transcription.done', text: '' };
+      },
+      async close() {
+        finishAudio();
+      },
+    } as unknown as RealtimeConnection;
+    const connect = vi
+      .spyOn(RealtimeTranscription.prototype, 'connect')
+      .mockResolvedValue(connection);
+    const provider = new STT({ apiKey: 'test-key', turnDetection: null });
+    const stream = provider.stream();
+    const samples = Int16Array.from({ length: sampleCount }, (_, index) => index + 1);
+
+    try {
+      stream.pushFrame(new AudioFrame(samples, 16000, 1, sampleCount));
+      stream.endInput();
+      for await (const _event of stream) {
+        // Allow the provider to finish delivering the response.
+      }
+
+      expect(stream.terminalError).toBeUndefined();
+      expect(writes.at(-1)).toBe('end');
+      const pcm = Buffer.concat(writes.slice(0, -1) as Buffer[]);
+      expect(pcm.byteLength).toBe(samples.byteLength);
+      expect(pcm).toEqual(Buffer.from(samples.buffer));
+    } finally {
+      connect.mockRestore();
+      stream.close();
+      await provider.close();
+    }
   });
 });
 
