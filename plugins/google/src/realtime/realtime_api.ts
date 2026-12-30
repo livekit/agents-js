@@ -621,6 +621,8 @@ export class RealtimeSession extends llm.RealtimeSession {
   private contextUpdated = false;
   private freshSessionNeeded = false;
   private inUserActivity = false;
+  // Reply requests the send task skips when the activityEnd ahead of them already asked for one.
+  private repliesAfterActivityEnd = new WeakSet<api_proto.ClientEvents>();
   private sessionLock = new Mutex();
   private numRetries = 0;
   private hasReceivedAudioInput = false;
@@ -1117,7 +1119,8 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    if (this.inUserActivity) {
+    const endsUserActivity = this.inUserActivity;
+    if (endsUserActivity) {
       this.sendClientEvent({
         type: 'realtime_input',
         value: {
@@ -1129,13 +1132,17 @@ export class RealtimeSession extends llm.RealtimeSession {
 
     const turns = replyTurns(this.options.model, instructions);
 
-    this.sendClientEvent({
+    const replyRequest: api_proto.ClientEvents = {
       type: 'content',
       value: {
         turns,
         turnComplete: true,
       },
-    });
+    };
+    if (endsUserActivity && instructions === undefined) {
+      this.repliesAfterActivityEnd.add(replyRequest);
+    }
+    this.sendClientEvent(replyRequest);
 
     const timeoutHandle = setTimeout(() => {
       if (!fut.done) {
@@ -1478,6 +1485,11 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   private async sendTask(session: types.Session, controller: AbortController): Promise<void> {
+    // Ending an activity that began on this connection asks Gemini to reply; a turnComplete on
+    // top starts a second generation that cuts the first one off. Only this task knows whether
+    // the activityEnd went out: a pending blocking tool call drops it.
+    let activityOpen = false;
+    let activityEndRequestedReply = false;
     try {
       while (!this.#closed && !this.sessionShouldClose.isSet && !controller.signal.aborted) {
         const msg = await this.messageChannel.get({ signal: controller.signal });
@@ -1494,6 +1506,11 @@ export class RealtimeSession extends llm.RealtimeSession {
 
         switch (msg.type) {
           case 'content':
+            const replyRequested = activityEndRequestedReply;
+            activityEndRequestedReply = false;
+            if (replyRequested && this.repliesAfterActivityEnd.has(msg)) {
+              break;
+            }
             if (LK_GOOGLE_DEBUG) {
               this.#logger.debug(
                 {
@@ -1561,8 +1578,15 @@ export class RealtimeSession extends llm.RealtimeSession {
             if (text) {
               await session.sendRealtimeInput({ text });
             }
-            if (activityStart) await session.sendRealtimeInput({ activityStart });
-            if (activityEnd) await session.sendRealtimeInput({ activityEnd });
+            if (activityStart) {
+              await session.sendRealtimeInput({ activityStart });
+              activityOpen = true;
+            }
+            if (activityEnd) {
+              await session.sendRealtimeInput({ activityEnd });
+              activityEndRequestedReply = activityOpen;
+              activityOpen = false;
+            }
             break;
           default:
             this.#logger.warn({ messageType: msg.type }, 'received unhandled Gemini message type');
