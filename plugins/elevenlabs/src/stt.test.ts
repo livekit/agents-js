@@ -836,7 +836,7 @@ describe('ElevenLabs STT', () => {
 
   it('does not let an open local VAD output hold clean stream termination open', async () => {
     const { wss, baseURL } = await startWebSocketServer();
-    // Like Silero, the base VADStream.endInput() leaves the VAD output iterator open.
+    // The base VADStream leaves its output open when input ends.
     const vad = new TestVAD();
     wss.on('connection', (ws) => {
       ws.once('message', () => setTimeout(() => ws.close(), 20));
@@ -868,6 +868,78 @@ describe('ElevenLabs STT', () => {
       await closeWebSocketServer(wss);
     }
   });
+
+  it.each(['socket close', 'fallback timeout'])(
+    'ends an uncommitted partial on %s after local VAD output reaches EOF',
+    async (completion) => {
+      const { wss, baseURL } = await startWebSocketServer();
+      const connected = once(wss, 'connection');
+      const vad = new (class extends TestVAD {
+        override stream(): TestVADStream {
+          const stream = new (class extends TestVADStream {
+            override endInput(): void {
+              super.endInput();
+              void this.readInput().then(() => this.outputWriter.close());
+            }
+
+            override close(): void {
+              if (!this.inputClosed) {
+                super.close();
+                return;
+              }
+              this.closeCalls += 1;
+              void this.outputReader.cancel();
+            }
+          })(this);
+          this.streams.push(stream);
+          return stream;
+        }
+      })();
+      const instance = new STT({
+        apiKey: 'test-key',
+        baseURL,
+        model: 'scribe_v3_live',
+        commitStrategy: 'turn_prediction',
+        vad,
+        serverVad: { vadSilenceThresholdSecs: 0.5 },
+      });
+      const stream = instance.stream();
+      const events: sttLib.SpeechEvent[] = [];
+      const finished = (async () => {
+        for await (const event of stream) events.push(event);
+      })();
+      try {
+        const [socket] = (await connected) as [WebSocket];
+        const audioReceived = once(socket, 'message');
+        stream.pushFrame(makeFrame());
+        await audioReceived;
+        socket.send(JSON.stringify(partialTranscript('Yeah.')));
+        await waitUntil(() => interimTexts(events).length === 1);
+
+        stream.endInput();
+        await waitUntil(() => vad.streams[0]?.closeCalls === 1);
+        if (completion === 'fallback timeout') {
+          await waitUntil(
+            () => events.some((event) => event.type === sttLib.SpeechEventType.END_OF_SPEECH),
+            2000,
+          );
+        }
+        socket.close();
+        await finished;
+
+        expect(events.map((event) => event.type)).toEqual([
+          sttLib.SpeechEventType.START_OF_SPEECH,
+          sttLib.SpeechEventType.INTERIM_TRANSCRIPT,
+          sttLib.SpeechEventType.END_OF_SPEECH,
+        ]);
+        expect(finalTexts(events)).toEqual([]);
+      } finally {
+        stream.close();
+        for (const socket of wss.clients) socket.terminate();
+        await closeWebSocketServer(wss);
+      }
+    },
+  );
 
   it('detaches the old socket before delayed VAD cleanup on reconnect', async () => {
     const { wss, baseURL } = await startWebSocketServer();
