@@ -186,6 +186,8 @@ interface ReplyRequest {
 }
 
 interface DelegationState {
+  /** Answers every further call: the reply that started this delegation had tools turned off. */
+  refusal?: string;
   calls: string[];
   outputs: Map<string, string>;
   stepDone: boolean;
@@ -1039,6 +1041,11 @@ export class RealtimeSession extends llm.RealtimeSession {
         };
         delegation.calls.push(event.callId);
         this.delegations.set(event.delegationId, delegation);
+        if (delegation.refusal !== undefined) {
+          this.callDelegation.delete(event.callId);
+          delegation.outputs.set(event.callId, delegation.refusal);
+          break;
+        }
         this.surfaceCall(
           new llm.FunctionCall({ callId: event.callId, name: event.name, args: event.arguments }),
         );
@@ -1382,8 +1389,16 @@ export class RealtimeSession extends llm.RealtimeSession {
   }
 
   /** @internal Let a delegation go on after the user interrupted one of its calls. */
-  override async _answerAbandonedCalls(outputs: llm.FunctionCallOutput[]): Promise<void> {
-    for (const output of outputs) this.onToolOutput(output, this._chatCtx);
+  override async _answerAbandonedCalls(
+    outputs: llm.FunctionCallOutput[],
+    toolsDisabled = false,
+  ): Promise<void> {
+    for (const output of outputs) {
+      const delegation = this.delegations.get(this.callDelegation.get(output.callId) ?? '');
+      // its next step can call again once the reply that turned tools off is over
+      if (delegation && toolsDisabled) delegation.refusal = output.output;
+      this.onToolOutput(output, this._chatCtx);
+    }
   }
 
   private onToolOutput(item: llm.FunctionCallOutput, chatCtx: llm.ChatContext): void {

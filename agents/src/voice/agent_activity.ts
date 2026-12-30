@@ -5299,6 +5299,8 @@ export class AgentActivity implements RecognitionHooks {
       : null;
     const toolCtx = tools !== undefined ? new ToolContext(tools) : realtimeSession.tools;
 
+    const toolsDisabled = modelSettings.toolChoice === 'none';
+
     const authorizationTasks: Promise<unknown>[] = [speechHandle._waitForAuthorization()];
     if (speechHandle.allowInterruptions && !this.rtOverlappingSpeechEnabled) {
       authorizationTasks.push(this.userSilenceEvent.wait());
@@ -5309,7 +5311,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
-      void this.answerUnstartedCalls(realtimeSession, ev.functionStream);
+      void this.answerUnstartedCalls(realtimeSession, ev.functionStream, toolsDisabled);
       await this.onRealtimeReplyEnded(unheardReply, '', true, realtimeSession);
       return;
     }
@@ -5739,7 +5741,7 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
-      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput, toolsDisabled);
 
       await this.onRealtimeReplyEnded(unheardReply, replyText(), replyWasCut(), realtimeSession);
 
@@ -5779,7 +5781,7 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
-    await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
+    await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput, toolsDisabled);
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -6021,12 +6023,16 @@ export class AgentActivity implements RecognitionHooks {
     realtimeSession: RealtimeSession,
     toolCalls: FunctionCall[],
     toolOutput?: ToolOutput,
+    toolsDisabled = false,
   ): Promise<void> {
     const answered = new Set(toolOutput?.output.map((output) => output.toolCall.callId));
     const calls = toolCalls.filter((call) => !answered.has(call.callId));
     if (calls.length === 0) return;
     try {
-      await realtimeSession._answerAbandonedCalls(calls.map(abandonedCallOutput));
+      await realtimeSession._answerAbandonedCalls(
+        calls.map((call) => abandonedCallOutput(call, toolsDisabled)),
+        toolsDisabled,
+      );
     } catch (error) {
       this.logger.warn({ error }, 'failed to answer interrupted tool calls');
     }
@@ -6036,10 +6042,11 @@ export class AgentActivity implements RecognitionHooks {
   private async answerUnstartedCalls(
     realtimeSession: RealtimeSession,
     functionStream: ReadableStream<FunctionCall>,
+    toolsDisabled = false,
   ): Promise<void> {
     try {
       for await (const call of functionStream) {
-        await this.answerAbandonedCalls(realtimeSession, [call]);
+        await this.answerAbandonedCalls(realtimeSession, [call], undefined, toolsDisabled);
       }
     } catch (error) {
       this.logger.debug({ error }, 'the tool calls of an unplayed generation ended early');

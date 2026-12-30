@@ -161,11 +161,13 @@ export abstract class RealtimeModel {
 }
 
 /** @internal The answer for a tool call that will never have a result. */
-export function abandonedCallOutput(call: FunctionCall): FunctionCallOutput {
+export function abandonedCallOutput(call: FunctionCall, toolsDisabled = false): FunctionCallOutput {
   return FunctionCallOutput.create({
     callId: call.callId,
     name: call.name,
-    output: 'the tool call was interrupted',
+    output: toolsDisabled
+      ? 'tools are turned off for this reply, answer without them'
+      : 'the tool call was interrupted',
     isError: true,
     replyRequired: false,
   });
@@ -194,11 +196,15 @@ export abstract class RealtimeSession extends EventEmitter {
 
   /**
    * Answer tool calls the framework stopped waiting for, so the model doesn't wait for their
-   * results. These answers aren't part of the conversation history.
+   * results. These answers aren't part of the conversation history. `toolsDisabled` says the
+   * reply that made the calls wasn't allowed any.
    *
    * @internal
    */
-  async _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void> {}
+  async _answerAbandonedCalls(
+    _outputs: FunctionCallOutput[],
+    _toolsDisabled = false,
+  ): Promise<void> {}
 
   abstract updateInstructions(instructions: string): Promise<void>;
 

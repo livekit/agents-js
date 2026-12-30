@@ -400,6 +400,7 @@ describe('Realtime tool output commit', () => {
     try {
       await session.generateReply({ toolChoice: 'none' }).waitForPlayout();
       await vi.waitFor(() => expect(realtime.abandoned).toHaveLength(1));
+      expect(realtime.abandoned[0]!.output).toContain('tools are turned off');
       expect(execute).not.toHaveBeenCalled();
     } finally {
       await session.close();

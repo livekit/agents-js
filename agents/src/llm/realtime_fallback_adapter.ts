@@ -606,8 +606,11 @@ export class RealtimeFallbackSession extends RealtimeSession {
     await this.active.updateTools(tools);
   }
 
-  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
-    await this.active._answerAbandonedCalls(outputs);
+  override async _answerAbandonedCalls(
+    outputs: FunctionCallOutput[],
+    toolsDisabled = false,
+  ): Promise<void> {
+    await this.active._answerAbandonedCalls(outputs, toolsDisabled);
   }
 
   override async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {

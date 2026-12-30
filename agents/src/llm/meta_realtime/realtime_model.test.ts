@@ -829,6 +829,50 @@ describe('Meta Muse Realtime Voice model', () => {
     expect(JSON.stringify(session.sockets[0]!.events)).toContain('the tool call was interrupted');
   });
 
+  it('refuses the later calls of a delegation whose reply had tools turned off', async () => {
+    const lookup = tool({ name: 'lookup', description: 'x', execute: async () => 'done' });
+    const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }));
+    sessions.push(session);
+    const generations: GenerationCreatedEvent[] = [];
+    session.on('generation_created', (event) => generations.push(event));
+    await session._updateSession('help', ChatContext.empty(), new ToolContext([lookup]));
+    await settle();
+    const step = (callId: string) => {
+      session['handle']({
+        kind: 'delegationToolCall',
+        callId,
+        delegationId: 'dlg-1',
+        name: 'lookup',
+        arguments: '{}',
+      } as proto.ServerEvent);
+      session['handle']({
+        kind: 'delegationDone',
+        delegationId: 'dlg-1',
+        status: 'completed',
+      } as proto.ServerEvent);
+    };
+    step('call-1');
+    expect(generations).toHaveLength(1);
+    await session._answerAbandonedCalls(
+      [
+        FunctionCallOutput.create({
+          callId: 'call-1',
+          name: 'lookup',
+          output: 'tools are turned off',
+          isError: true,
+          replyRequired: false,
+        }),
+      ],
+      true,
+    );
+    step('call-2');
+    await settle();
+    expect(generations).toHaveLength(1);
+    const sent = session.sockets[0]!.events.map((event) => JSON.stringify(event));
+    expect(sent.filter((event) => event.includes('tools are turned off'))).toHaveLength(2);
+    expect(sent.filter((event) => event.includes('delegation.response.create'))).toHaveLength(2);
+  });
+
   it('replies to a turn that follows a silent one cleared before its reply', async () => {
     const session = new TestSession(new RealtimeModel({ apiKey: 'test-key' }), {
       turnDetectionDisabled: true,
