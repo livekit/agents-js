@@ -1126,3 +1126,24 @@ it('answers a tool call made after its burst was interrupted', async () => {
   await vi.waitFor(() => expect(fake.appended).toHaveLength(1));
   expect(fake.appended[0]).toMatchObject({ callId: 'late', isError: true, replyRequired: false });
 });
+
+it('gives a call made after an interrupt a generation of its own', async () => {
+  const { fake, session, generations } = setup();
+  await session._updateSession('');
+  fake.push(0.001, 20);
+  fake.push(0.3, 3);
+  await setImmediate();
+  await session.interrupt();
+  const call = FunctionCall.create({ callId: 'late', name: 'lookup', args: '{}' });
+  fake.emit('function_call', call);
+  expect(generations).toHaveLength(2);
+  expect((await readGeneration(generations[1]!)).functions).toEqual([call]);
+  // the speech in flight goes on
+  fake.say('Still talking.');
+  fake.push(0.001, 8);
+  await setImmediate();
+  expect(generations).toHaveLength(2);
+  const spoken = await readGeneration(generations[0]!);
+  expect(spoken.text).toBe('Still talking.');
+  expect(spoken.functions).toEqual([]);
+});

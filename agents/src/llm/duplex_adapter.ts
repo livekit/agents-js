@@ -187,6 +187,8 @@ class Burst {
   readonly openedAt = Date.now();
   anchorMs?: number;
   transcript = '';
+  /** The framework stopped reading this burst, so a later call must not join it. */
+  abandoned = false;
   private lastAnnotationInS = 0;
 
   constructor(readonly audioStartMs: number) {}
@@ -398,7 +400,9 @@ export class DuplexRealtimeSession extends RealtimeSession {
   }
 
   private openBurst(message = true): Burst {
-    const burst = (this.burst = new Burst(this.audioMs));
+    const burst = new Burst(this.audioMs);
+    // a tool call on its own doesn't end the speech in flight
+    if (message || !this.burst) this.burst = burst;
     const ev: GenerationCreatedEvent = {
       messageStream: toStream(burst.messages),
       functionStream: burst.functions.stream(),
@@ -469,12 +473,14 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   private onFunctionCall(call: FunctionCall): void {
     this._chatCtx.insert(call);
-    if (this.burst) {
+    if (this.burst && !this.burst.abandoned) {
       this.deliverCall(this.burst, call);
       return;
     }
-    this.deliverCall(this.openBurst(false), call);
-    this.closeBurst();
+    const burst = this.openBurst(false);
+    this.deliverCall(burst, call);
+    if (this.burst === burst) this.closeBurst();
+    else burst.close();
   }
 
   get chatCtx(): ChatContext {
@@ -584,7 +590,10 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   async commitAudio(): Promise<void> {}
   async clearAudio(): Promise<void> {}
-  async interrupt(): Promise<void> {}
+  async interrupt(): Promise<void> {
+    // the model can't be cancelled, but the framework stops reading the burst in flight
+    if (this.burst) this.burst.abandoned = true;
+  }
   async truncate(): Promise<void> {}
 
   private failPendingReply(reason: string): void {

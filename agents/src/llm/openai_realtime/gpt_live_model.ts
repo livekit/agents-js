@@ -1067,6 +1067,15 @@ export class GPTLiveSession extends llm.DuplexSession<{
     this.sendDelegationUpdate({ tools: this.buildTools() });
   }
   /** Retain framework chat items for reconnects and send their context or tool results. */
+  override get backgroundWorkRunning(): boolean {
+    // client work is the application's, so nothing here knows whether it still runs
+    return (
+      this.backendRunningResponses.size > 0 ||
+      this.backendOpenCalls.size > 0 ||
+      this.backendResponsePending
+    );
+  }
+
   async _appendItems(items: llm.ChatItem[]): Promise<void> {
     this.history.insert(items);
     if (!this.sessionStartSent) return;

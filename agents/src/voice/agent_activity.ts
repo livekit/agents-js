@@ -2198,6 +2198,9 @@ export class AgentActivity implements RecognitionHooks {
     if (this.schedulingPaused || this.newTurnsBlocked) {
       // TODO(shubhra): should we "forward" this new turn to the next agent?
       this.logger.warn('skipping new realtime generation, the speech scheduling is not running');
+      if (this.realtimeSession) {
+        void this.answerUnstartedCalls(this.realtimeSession, ev.functionStream);
+      }
       return;
     }
 
@@ -5610,9 +5613,7 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
-    if (speechHandle.interrupted) {
-      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
-    }
+    await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -5862,7 +5863,7 @@ export class AgentActivity implements RecognitionHooks {
     }
   }
 
-  /** Answer the calls of a generation that was interrupted before any of them ran. */
+  /** Answer the calls of a generation that ended before any of them ran. */
   private async answerUnstartedCalls(
     realtimeSession: RealtimeSession,
     functionStream: ReadableStream<FunctionCall>,
@@ -5872,7 +5873,7 @@ export class AgentActivity implements RecognitionHooks {
         await this.answerAbandonedCalls(realtimeSession, [call]);
       }
     } catch (error) {
-      this.logger.debug({ error }, 'the tool calls of an interrupted generation ended early');
+      this.logger.debug({ error }, 'the tool calls of an unplayed generation ended early');
     }
   }
 
