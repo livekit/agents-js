@@ -36,6 +36,29 @@ const { ATTR_LK_ERROR } = telemetry.traceTypes;
 const API_BASE_URL_V1 = 'https://api.elevenlabs.io/v1';
 const AUTHORIZATION_HEADER = 'xi-api-key';
 
+/**
+ * How often the realtime socket must answer a ping. Nothing else notices a socket that dies without
+ * closing, and the stream would stay deaf for the rest of the call.
+ */
+const LIVENESS_PING_INTERVAL_MS = 2000;
+
+/**
+ * Most audio held for replay. Audio stays until a committed transcript acknowledges it, since a
+ * dead socket loses everything it had not committed however long ago it was sent and frames can
+ * arrive faster than realtime. Past this the oldest audio is dropped to bound memory, and a
+ * redial can no longer recover it.
+ */
+const REPLAY_MAX_SECONDS = 60;
+
+/** Mono audio sent since the last committed transcript, or the commit that followed it. */
+interface ReplayChunk {
+  data: Int16Array;
+  commit: boolean;
+  seconds: number;
+  /** Stream position where the chunk ends, in seconds. */
+  at: number;
+}
+
 export interface VADOptions {
   vadSilenceThresholdSecs?: number | null;
   vadThreshold?: number | null;
@@ -119,6 +142,8 @@ export interface STTOptions {
   includeLanguageDetection?: boolean;
   noVerbatim?: boolean;
   enableLogging?: boolean;
+  /** How often the realtime socket must answer a ping before it is terminated and redialed, in ms. */
+  livenessPingIntervalMs?: number;
 }
 
 interface ResolvedSTTOptions {
@@ -137,6 +162,7 @@ interface ResolvedSTTOptions {
   includeLanguageDetection?: boolean;
   noVerbatim: boolean;
   enableLogging: boolean;
+  livenessPingIntervalMs: number;
 }
 
 export interface STTRecognizeOptions {
@@ -361,6 +387,7 @@ export class STT extends stt.STT {
       includeLanguageDetection,
       noVerbatim: opts.noVerbatim ?? false,
       enableLogging: opts.enableLogging ?? true,
+      livenessPingIntervalMs: opts.livenessPingIntervalMs ?? LIVENESS_PING_INTERVAL_MS,
     };
     super({
       streaming: useRealtime,
@@ -679,6 +706,19 @@ export class SpeechStream extends stt.SpeechStream {
   #finalAlternatives: stt.SpeechData[] = [];
   #turnDetection: TurnDetection;
   #audioDurationCollector: PeriodicCollector<number>;
+  /** What a socket that died silently swallowed, for the next one. */
+  #replay: ReplayChunk[] = [];
+  #replaySeconds = 0;
+  /** Audio sent on the current connection, replay included: its provider timeline. */
+  #connectionSeconds = 0;
+  /**
+   * Stream position where the audio sent so far ends. The base class advances `startTimeOffset` by
+   * wall time on every retry, which runs behind this when audio arrives faster than realtime.
+   */
+  #audioEndInS = 0;
+  /** Carries a partial chunk over to the next connection, so a redial drops none of the audio. */
+  #audioByteStream: AudioByteStream;
+  #droppedCommits = 0;
   #logger = log();
 
   label = 'elevenlabs.SpeechStream';
@@ -706,6 +746,11 @@ export class SpeechStream extends stt.SpeechStream {
     this.#audioDurationCollector = new PeriodicCollector(
       (duration) => this.#onAudioDurationReport(duration),
       { duration: 5.0 },
+    );
+    this.#audioByteStream = new AudioByteStream(
+      opts.sampleRate,
+      1,
+      Math.floor((opts.sampleRate * opts.audioChunkDuration) / 1000),
     );
   }
 
@@ -746,6 +791,121 @@ export class SpeechStream extends stt.SpeechStream {
     }
   }
 
+  #remember(data: Int16Array, commit: boolean): void {
+    const seconds = data.length / this.#opts.sampleRate;
+    this.#connectionSeconds += seconds;
+    this.#audioEndInS = this.startTimeOffset + this.#connectionSeconds;
+    this.#replay.push({ data, commit, seconds, at: this.#audioEndInS });
+    this.#replaySeconds += seconds;
+    while (this.#replay.length > 1 && this.#replaySeconds > REPLAY_MAX_SECONDS) {
+      const dropped = this.#replay.shift()!;
+      this.#replaySeconds -= dropped.seconds;
+      if (dropped.commit) this.#droppedCommits++;
+    }
+  }
+
+  /**
+   * A committed transcript answers the oldest commit still pending, so only the chunks up to it are
+   * done; later ones were sent after it and are still owed. Server VAD and turn prediction commit at
+   * a point the client cannot see, so without a pending commit the chunks that end at or before the
+   * transcript's last word are done, and the chunk that straddles it keeps only the audio after that
+   * word, or everything sent so far is done when the transcript carries no word timestamps.
+   */
+  #forgetCommitted(answeredUntilInS?: number): void {
+    if (this.#droppedCommits > 0) {
+      this.#droppedCommits--;
+      return;
+    }
+    const commitIndex = this.#replay.findIndex((chunk) => chunk.commit);
+    if (commitIndex !== -1) {
+      this.#replay.splice(0, commitIndex + 1);
+    } else if (answeredUntilInS === undefined) {
+      this.#replay.length = 0;
+    } else {
+      while (this.#replay[0] && this.#replay[0].at <= answeredUntilInS) this.#replay.shift();
+      this.#trimAnswered(answeredUntilInS);
+    }
+    this.#replaySeconds = this.#replay.reduce((total, chunk) => total + chunk.seconds, 0);
+  }
+
+  /** Removes the audio before the last answered word from the first replay chunk. */
+  #trimAnswered(answeredUntilInS: number): void {
+    const chunk = this.#replay[0];
+    if (!chunk) return;
+    const answeredSamples = Math.round(
+      (answeredUntilInS - (chunk.at - chunk.seconds)) * this.#opts.sampleRate,
+    );
+    if (answeredSamples <= 0) return;
+    if (answeredSamples >= chunk.data.length) {
+      this.#replay.shift();
+      return;
+    }
+    chunk.data = chunk.data.slice(answeredSamples);
+    chunk.seconds = chunk.data.length / this.#opts.sampleRate;
+  }
+
+  /**
+   * Provider timestamps count from the first sample a connection receives, which is the oldest
+   * replayed chunk. Without a replay, the first connection of a `run` continues from the later of
+   * the audio already sent and the wall time the base class advanced the offset by, and a later one
+   * from the audio already sent.
+   */
+  #startTimeline(firstConnection: boolean): void {
+    const oldest = this.#replay[0];
+    if (oldest) {
+      this.startTimeOffset = Math.max(0, oldest.at - oldest.seconds);
+    } else {
+      this.startTimeOffset = firstConnection
+        ? Math.max(this.startTimeOffset, this.#audioEndInS)
+        : this.#audioEndInS;
+    }
+    this.#audioEndInS = Math.max(this.#audioEndInS, this.startTimeOffset);
+    this.#connectionSeconds = 0;
+    this.#droppedCommits = 0;
+  }
+
+  /** Sends what no committed transcript answered, before any new audio. */
+  async #sendReplay(ws: WebSocket, minCommitSamples: number): Promise<void> {
+    let samplesSinceCommit = 0;
+    // Turn detection starts over on each connection and measures the audio this one receives.
+    for (const chunk of this.#replay) {
+      samplesSinceCommit += chunk.data.length;
+      if (chunk.data.length > 0) {
+        await this.#turnDetection.pushFrame(
+          new AudioFrame(chunk.data, this.#opts.sampleRate, 1, chunk.data.length),
+        );
+      }
+      if (!chunk.commit) continue;
+      // Trimming can leave a commit with too little audio before it, and Scribe closes the session
+      // on that, again on every redial: leave the commit out.
+      if (samplesSinceCommit < minCommitSamples) {
+        chunk.commit = false;
+      } else {
+        samplesSinceCommit = 0;
+        this.#turnDetection.onCommitRequested();
+      }
+    }
+
+    // No await from here on: an answer to one chunk edits the list this loop reads.
+    for (const chunk of this.#replay) {
+      this.#connectionSeconds += chunk.seconds;
+      if (chunk.commit || chunk.data.length > 0) this.#sendAudio(ws, chunk.data, chunk.commit);
+    }
+  }
+
+  #sendAudio(ws: WebSocket, data: Int16Array, commit: boolean): void {
+    ws.send(
+      JSON.stringify({
+        message_type: 'input_audio_chunk',
+        audio_base_64: Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString(
+          'base64',
+        ),
+        commit,
+        sample_rate: this.#opts.sampleRate,
+      }),
+    );
+  }
+
   #onAudioDurationReport(duration: number): void {
     this.queue.put({
       type: stt.SpeechEventType.RECOGNITION_USAGE,
@@ -764,9 +924,23 @@ export class SpeechStream extends stt.SpeechStream {
   }
 
   protected async run(): Promise<void> {
+    // The base class adds the wall time of this whole call to the offset when it retries, so the
+    // offset must leave `run` as it came in however many sockets it dialed: reconnects inside it
+    // move the offset for their own transcripts only.
+    const entryOffset = this.startTimeOffset;
+    try {
+      await this.#runConnections();
+    } finally {
+      this.startTimeOffset = entryOffset;
+    }
+  }
+
+  async #runConnections(): Promise<void> {
+    let firstConnection = true;
     while (!this.closed && !this.input.closed) {
       let ws: WebSocket | null = null;
       let closingWs = false;
+      let liveness: ReturnType<typeof setInterval> | undefined;
       let detachRecvListeners = () => {};
       const sessionController = new AbortController();
       const tasks: Task<void>[] = [];
@@ -776,6 +950,26 @@ export class SpeechStream extends stt.SpeechStream {
         this.#emitEndOfSpeech();
         ws = await this.#connectWs();
         await this.#turnDetection.start();
+        this.#startTimeline(firstConnection);
+        firstConnection = false;
+
+        const socket = ws;
+        let awaitingPong = false;
+        socket.on('pong', () => {
+          awaitingPong = false;
+        });
+        liveness = setInterval(() => {
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (awaitingPong) {
+            this.#logger.warn(
+              'ElevenLabs STT WebSocket stopped answering pings; terminating and redialing',
+            );
+            socket.terminate();
+            return;
+          }
+          awaitingPong = true;
+          socket.ping();
+        }, this.#opts.livenessPingIntervalMs);
 
         const keepaliveTask = Task.from(async (controller) => {
           while (!controller.signal.aborted) {
@@ -793,10 +987,6 @@ export class SpeechStream extends stt.SpeechStream {
         }, sessionController);
 
         const sendTask = Task.from(async (controller) => {
-          const samplesPerChunk = Math.floor(
-            (this.#opts.sampleRate * this.#opts.audioChunkDuration) / 1000,
-          );
-          const audioByteStream = new AudioByteStream(this.#opts.sampleRate, 1, samplesPerChunk);
           // Scribe closes the session on a commit with less than 300ms of audio since the
           // previous commit or the connect
           const minCommitSamples = (this.#opts.sampleRate * 3) / 10;
@@ -804,6 +994,7 @@ export class SpeechStream extends stt.SpeechStream {
           let hasEnded = false;
 
           try {
+            await this.#sendReplay(socket, minCommitSamples);
             while (!this.closed) {
               let result: IteratorResult<AudioFrame | typeof SpeechStream.FLUSH_SENTINEL>;
               try {
@@ -811,14 +1002,17 @@ export class SpeechStream extends stt.SpeechStream {
                 result = await this.input.next({ signal: controller.signal });
               } catch (error) {
                 if (controller.signal.aborted) return;
-                throw error;
+                if (error instanceof APIError) throw error;
+                throw new APIConnectionError({
+                  message: `ElevenLabs STT input failed (${error instanceof Error ? error.name : typeof error})`,
+                });
               }
               if (result.done) break;
 
               const data = result.value;
               let frames: AudioFrame[];
               if (data === SpeechStream.FLUSH_SENTINEL) {
-                frames = audioByteStream.flush();
+                frames = this.#audioByteStream.flush();
                 const missing = minCommitSamples - uncommittedSamples;
                 if (missing > 0) {
                   frames.push(AudioFrame.create(this.#opts.sampleRate, 1, missing));
@@ -826,38 +1020,21 @@ export class SpeechStream extends stt.SpeechStream {
                 hasEnded = true;
               } else {
                 uncommittedSamples += data.samplesPerChannel;
-                frames = audioByteStream.write(data.data);
+                frames = this.#audioByteStream.write(data.data);
               }
 
               for (const frame of frames) {
                 await this.#turnDetection.pushFrame(frame);
                 this.#audioDurationCollector.push(frame.samplesPerChannel / frame.sampleRate);
-                const audioBase64 = Buffer.from(
-                  frame.data.buffer,
-                  frame.data.byteOffset,
-                  frame.data.byteLength,
-                ).toString('base64');
-                ws?.send(
-                  JSON.stringify({
-                    message_type: 'input_audio_chunk',
-                    audio_base_64: audioBase64,
-                    commit: false,
-                    sample_rate: this.#opts.sampleRate,
-                  }),
-                );
+                this.#remember(frame.data, false);
+                this.#sendAudio(socket, frame.data, false);
               }
 
               if (hasEnded) {
                 this.#audioDurationCollector.flush();
                 this.#turnDetection.onCommitRequested();
-                ws?.send(
-                  JSON.stringify({
-                    message_type: 'input_audio_chunk',
-                    audio_base_64: '',
-                    commit: true,
-                    sample_rate: this.#opts.sampleRate,
-                  }),
-                );
+                this.#remember(new Int16Array(0), true);
+                this.#sendAudio(socket, new Int16Array(0), true);
                 uncommittedSamples = 0;
                 hasEnded = false;
               }
@@ -953,6 +1130,7 @@ export class SpeechStream extends stt.SpeechStream {
         closingWs = true;
         detachRecvListeners();
         detachRecvListeners = () => {};
+        clearInterval(liveness);
         sessionController.abort();
         try {
           // The old sender must stop reading input before a reconnect starts a new one.
@@ -1082,7 +1260,8 @@ export class SpeechStream extends stt.SpeechStream {
     const text = data.text ?? '';
     const words = data.words ?? [];
     const startTime = words.length > 0 ? words[0]?.start ?? 0 : 0;
-    const endTime = words.length > 0 ? words[words.length - 1]?.end ?? 0 : 0;
+    const lastWordEnd = words[words.length - 1]?.end;
+    const endTime = lastWordEnd ?? 0;
     const languageCode = data.language_code || this.#language;
     const normalizedLanguage = languageCode
       ? normalizeLanguage(languageCode)
@@ -1130,6 +1309,9 @@ export class SpeechStream extends stt.SpeechStream {
         });
       }
     } else if (messageType === this.#finalMessageType) {
+      this.#forgetCommitted(
+        lastWordEnd === undefined ? undefined : lastWordEnd + this.startTimeOffset,
+      );
       if (text) {
         if (!this.#speaking) {
           this.queue.put({ type: stt.SpeechEventType.START_OF_SPEECH });
