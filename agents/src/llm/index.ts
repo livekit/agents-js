@@ -136,6 +136,8 @@ export {
   type RealtimeModelFallbackAdapterOptions,
 } from './realtime_fallback_adapter.js';
 
+export * as metaRealtime from './meta_realtime/index.js';
+
 export { RemoteChatContext } from './remote_chat_context.js';
 
 export {

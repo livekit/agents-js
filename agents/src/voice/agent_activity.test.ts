@@ -14,6 +14,7 @@
  *
  * Related: #1124, #1089, #836
  */
+import { Mutex } from '@livekit/mutex';
 import { Heap } from 'heap-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -29,7 +30,7 @@ import {
   type RealtimeCapabilities,
   RealtimeError,
   RealtimeModel,
-  type RealtimeSession,
+  RealtimeSession,
 } from '../llm/realtime.js';
 import {
   type Tool,
@@ -43,7 +44,12 @@ import { log } from '../log.js';
 import { type SpeechEvent, SpeechEventType } from '../stt/stt.js';
 import { Event, Future, Task } from '../utils.js';
 import { AgentTask, _getActivityTaskInfo } from './agent.js';
-import { AgentActivity, onEnterStorage, transcriptsEquivalent } from './agent_activity.js';
+import {
+  AgentActivity,
+  _UnheardResults,
+  onEnterStorage,
+  transcriptsEquivalent,
+} from './agent_activity.js';
 import type { EndOfTurnInfo, PreemptiveGenerationInfo } from './audio_recognition.js';
 import {
   AgentSessionEventTypes,
@@ -1649,6 +1655,8 @@ describe('AgentActivity - realtime reply chat context push', () => {
       },
       userSilenceEvent,
       realtimeGenerationTask: vi.fn(async () => {}),
+      realtimeChatCtxLock: new Mutex(),
+      unheardResults: new _UnheardResults(),
       logger: { info() {}, debug() {}, warn: vi.fn(), error: vi.fn() },
     };
     Object.setPrototypeOf(activity, AgentActivity.prototype);
@@ -1679,6 +1687,74 @@ describe('AgentActivity - realtime reply chat context push', () => {
       userInput: 'hello',
     });
   }
+
+  it('keeps a context update made while a typed message is syncing', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    realtimeSession.updateChatCtx.mockImplementation(async (chatCtx: ChatContext) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      realtimeSession.chatCtx = chatCtx.copy();
+    });
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+    const updated = ChatContext.empty();
+    updated.addMessage({ role: 'assistant', content: 'earlier' });
+
+    await Promise.all([
+      (activity as unknown as AgentActivity).updateChatCtx(updated),
+      runRealtimeReplyTask(activity, handle),
+    ]);
+
+    expect(
+      realtimeSession.chatCtx.items.map((item) => item.type === 'message' && item.role),
+    ).toEqual(expect.arrayContaining(['assistant', 'user']));
+  });
+
+  it('releases the context lock when the session goes away while a typed message waits', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+    const unlock = await activity.realtimeChatCtxLock.lock();
+    const reply = runRealtimeReplyTask(activity, handle);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    (activity as { realtimeSession?: unknown }).realtimeSession = undefined;
+    unlock();
+    await reply;
+
+    expect(activity.realtimeChatCtxLock.isLocked()).toBe(false);
+    expect(activity.agent._chatCtx.items).toHaveLength(1);
+    expect(realtimeSession.generateReply).not.toHaveBeenCalled();
+  });
+
+  it('keeps a typed message and an unheard-results note that sync at the same time', async () => {
+    const { activity, realtimeSession } = buildRealtimeReplyActivity();
+    // like OpenAI's session: the update applies later and drops the items it leaves out
+    realtimeSession.updateChatCtx.mockImplementation(async (chatCtx: ChatContext) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      realtimeSession.chatCtx = chatCtx.copy();
+    });
+    const session = Object.assign(realtimeSession, {
+      capabilities: { midSessionChatCtxUpdate: true },
+      _sendUnheardResultsNote: RealtimeSession.prototype._sendUnheardResultsNote,
+    }) as unknown as RealtimeSession;
+    const results = activity.unheardResults;
+    results.add([
+      FunctionCallOutput.create({ callId: 'c', name: 'refund', output: 'NO', isError: false }),
+    ]);
+    const { onRealtimeReplyEnded } = activity as unknown as {
+      onRealtimeReplyEnded(...args: unknown[]): Promise<void>;
+    };
+    const handle = SpeechHandle.create();
+    handle._authorizeGeneration();
+
+    await Promise.all([
+      onRealtimeReplyEnded.call(activity, results.beginReply(), '', true, session),
+      runRealtimeReplyTask(activity, handle),
+    ]);
+
+    expect(
+      realtimeSession.chatCtx.items.map((item) => item.type === 'message' && item.role),
+    ).toEqual(expect.arrayContaining(['system', 'user']));
+  });
 
   it('generates a reply when updateChatCtx succeeds', async () => {
     const { activity, realtimeSession } = buildRealtimeReplyActivity();
@@ -1719,6 +1795,101 @@ describe('AgentActivity - realtime reply chat context push', () => {
     expect(activity.realtimeGenerationTask).not.toHaveBeenCalled();
     expect(handle.done()).toBe(true);
     expect(handle.exception()).toBe(error);
+  });
+});
+
+describe('realtime unheard tool results', () => {
+  it('forgets stale results after three later user turns', () => {
+    const results = new _UnheardResults();
+    results.add([output({ id: 'call', value: 'private result' })]);
+    const reply = results.beginReply();
+    expect(results.onReplyEnded(reply, 'partial', true)).toContain('private result');
+
+    results.onUserTurnStarted();
+    results.onUserTurnStarted();
+    results.onUserTurnStarted();
+    results.onUserTurnStarted();
+
+    expect(results.note()).toBeUndefined();
+  });
+
+  const output = (params: { id: string; value: string; replyRequired?: boolean }) =>
+    FunctionCallOutput.create({
+      id: params.id,
+      callId: params.id,
+      name: 'cancel_order',
+      output: params.value,
+      isError: false,
+      replyRequired: params.replyRequired,
+    });
+
+  it('keeps interrupted results until a later reply plays in full', () => {
+    const results = new _UnheardResults();
+    results.add([
+      output({ id: 'silent', value: 'ignored', replyRequired: false }),
+      output({ id: 'failed', value: 'FAILED' }),
+    ]);
+
+    const interrupted = results.beginReply();
+    const note = results.onReplyEnded(interrupted, 'Unfortunately,', true);
+    expect(note).toContain('1. "FAILED"');
+    expect(note).toContain('They heard up to: "Unfortunately,"');
+    expect(note).not.toContain('ignored');
+
+    const completed = results.beginReply();
+    expect(results.onReplyEnded(completed, 'The cancellation failed.', false)).toBeUndefined();
+    expect(results.note()).toBeUndefined();
+  });
+
+  it('does not attribute a result that arrived after generation began to that reply', () => {
+    const results = new _UnheardResults();
+    const reply = results.beginReply();
+    results.add([output({ id: 'late', value: 'FAILED' })]);
+
+    expect(results.onReplyEnded(reply, '', true)).toBeUndefined();
+    expect(results.note()).toBeUndefined();
+
+    const nextReply = results.beginReply();
+    expect(results.onReplyEnded(nextReply, '', true)).toContain('They heard none of that reply.');
+  });
+
+  it('quotes only the tail of a long partially heard reply', () => {
+    const results = new _UnheardResults();
+    results.add([output({ id: 'failed', value: 'FAILED' })]);
+    const heard = `${'a'.repeat(100)}${'b'.repeat(200)}`;
+
+    const note = results.onReplyEnded(results.beginReply(), heard, true);
+    expect(note).toContain(`They heard up to: "...${'b'.repeat(200)}"`);
+  });
+
+  it('sends an interrupted reply note through the active realtime session hook', async () => {
+    const results = new _UnheardResults();
+    results.add([output({ id: 'failed', value: 'FAILED' })]);
+    const sendNote = vi.fn(async () => {});
+    const realtimeSession = { _sendUnheardResultsNote: sendNote } as unknown as RealtimeSession;
+    const agentCtx = ChatContext.empty();
+    const activity = Object.create(AgentActivity.prototype) as AgentActivity;
+    Object.assign(activity, {
+      unheardResults: results,
+      realtimeSession,
+      realtimeChatCtxLock: { lock: async () => () => {} },
+      agent: { _chatCtx: agentCtx },
+      logger: { warn: vi.fn() },
+    });
+    const onReplyEnded = (
+      activity as unknown as {
+        onRealtimeReplyEnded(
+          reply: ReturnType<_UnheardResults['beginReply']>,
+          text: string,
+          interrupted: boolean,
+          session: RealtimeSession,
+        ): Promise<void>;
+      }
+    ).onRealtimeReplyEnded.bind(activity);
+
+    await onReplyEnded(results.beginReply(), 'Unfortunately,', true, realtimeSession);
+
+    expect(sendNote).toHaveBeenCalledWith(agentCtx, expect.stringContaining('1. "FAILED"'));
   });
 });
 

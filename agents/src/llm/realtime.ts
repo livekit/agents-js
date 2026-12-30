@@ -8,7 +8,7 @@ import { log } from '../log.js';
 import { MultiInputStream } from '../stream/multi_input_stream.js';
 import { Task } from '../utils.js';
 import type { TimedString } from '../voice/io.js';
-import type { ChatContext, FunctionCall } from './chat_context.js';
+import { type ChatContext, type FunctionCall, FunctionCallOutput } from './chat_context.js';
 import type { ToolChoice, ToolContext } from './tool_context.js';
 
 export type InputSpeechStartedEvent = object;
@@ -80,9 +80,12 @@ export interface RealtimeCapabilities {
  * (for example a chat-context update or reply generation).
  */
 export class RealtimeError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly code?: string;
+
+  constructor(message: string, options?: ErrorOptions & { code?: string }) {
     super(message, options);
     this.name = 'RealtimeError';
+    this.code = options?.code;
     Error.captureStackTrace(this, RealtimeError);
   }
 }
@@ -157,6 +160,19 @@ export abstract class RealtimeModel {
   abstract close(): Promise<void>;
 }
 
+/** @internal The answer for a tool call that will never have a result. */
+export function abandonedCallOutput(call: FunctionCall, toolsDisabled = false): FunctionCallOutput {
+  return FunctionCallOutput.create({
+    callId: call.callId,
+    name: call.name,
+    output: toolsDisabled
+      ? 'tools are turned off for this reply, answer without them'
+      : 'the tool call was interrupted',
+    isError: true,
+    replyRequired: false,
+  });
+}
+
 export abstract class RealtimeSession extends EventEmitter {
   protected _realtimeModel: RealtimeModel;
   protected logger = log();
@@ -178,6 +194,14 @@ export abstract class RealtimeSession extends EventEmitter {
 
   abstract get tools(): ToolContext;
 
+  /**
+   * Answer tool calls the framework stopped waiting for, so the model doesn't wait for their
+   * results. These answers aren't part of the conversation history.
+   *
+   * @internal
+   */
+  async _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void> {}
+
   abstract updateInstructions(instructions: string): Promise<void>;
 
   /**
@@ -186,6 +210,17 @@ export abstract class RealtimeSession extends EventEmitter {
   abstract updateChatCtx(chatCtx: ChatContext): Promise<void>;
 
   abstract updateTools(tools: ToolContext): Promise<void>;
+
+  /** @internal Tell the model to repeat tool results that the user did not hear in full. */
+  async _sendUnheardResultsNote(chatCtx: ChatContext, note: string): Promise<void> {
+    if (!this.capabilities.midSessionChatCtxUpdate) return;
+
+    const message = chatCtx.addMessage({ role: 'system', content: note });
+    // Preserve provider-owned items that may not be present in the agent's context.
+    const modelCtx = this.chatCtx.copy();
+    if (modelCtx.getById(message.id) === undefined) modelCtx.insert(message);
+    await this.updateChatCtx(modelCtx);
+  }
 
   abstract updateOptions(options: { toolChoice?: ToolChoice | null }): void;
 

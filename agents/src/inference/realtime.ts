@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { type WebSocket } from 'ws';
 import * as llm from '../llm/index.js';
+import type { TurnDetection as MetaTurnDetection } from '../llm/meta_realtime/api_proto.js';
+import type { Delegation } from '../llm/meta_realtime/realtime_model.js';
 import type * as apiProto from '../llm/openai_realtime/api_proto.js';
 import {
   DiscardedGeneration,
@@ -16,6 +18,7 @@ import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { Queue, delay, waitUntilAborted, waitUntilTimeout } from '../utils.js';
 import { isDuplexModel } from './duplex.js';
+import { MetaRealtimeModel, type MetaRealtimeModelOptions } from './meta_realtime.js';
 import {
   type AnyString,
   INFERENCE_PROVIDER_HEADER,
@@ -38,7 +41,13 @@ export type GoogleRealtimeModels =
 
 export type XAIRealtimeModels = 'xai/grok-voice' | 'xai/grok-voice-latest' | 'xai/grok-voice-3.0';
 
-export type RealtimeModels = OpenAIRealtimeModels | GoogleRealtimeModels | XAIRealtimeModels;
+export type MetaRealtimeModels = 'meta/muse-realtime-voice-1.0';
+
+export type RealtimeModels =
+  | OpenAIRealtimeModels
+  | GoogleRealtimeModels
+  | XAIRealtimeModels
+  | MetaRealtimeModels;
 
 // retired ids the gateway still accepts; they stay realtime so `llm: '...'` keeps working
 const DEPRECATED_REALTIME_MODELS: ReadonlyMap<string, RealtimeModels> = new Map([
@@ -59,9 +68,15 @@ const REALTIME_MODEL_IDS: ReadonlySet<string> = new Set<string>([
     'xai/grok-voice',
     'xai/grok-voice-latest',
     'xai/grok-voice-3.0',
+    'meta/muse-realtime-voice-1.0',
   ] satisfies RealtimeModels[]),
   ...DEPRECATED_REALTIME_MODELS.keys(),
 ]);
+
+/** Whether a realtime model string uses Meta's native protocol instead of OpenAI's. */
+export function isMetaRealtimeModel(model: string): model is MetaRealtimeModels {
+  return model.startsWith('meta/');
+}
 
 /** Whether a LiveKit Inference model string names a realtime (speech-to-speech) model. */
 export function isRealtimeModel(model: string): boolean {
@@ -97,13 +112,23 @@ export interface RealtimeModelOptions {
   modalities?: apiProto.Modality[];
   inputAudioTranscription?: apiProto.InputAudioTranscription | null;
   inputAudioNoiseReduction?: apiProto.NoiseReduction | null;
-  turnDetection?: apiProto.TurnDetectionType | null;
+  turnDetection?: apiProto.TurnDetectionType | MetaTurnDetection | null;
   toolChoice?: ToolChoice;
   speed?: number;
   tracing?: apiProto.TracingConfig | null;
   reasoning?: apiProto.Reasoning;
   maxSessionDuration?: number | null;
   connOptions?: APIConnectOptions;
+  language?: string;
+  endpointingDelayMs?: number;
+  delegation?: Delegation;
+  responsesModel?: string;
+  responsesInstructions?: string;
+  reasoningEffort?: string;
+  maxOutputTokens?: number;
+  backendDescription?: string;
+  delegationInstructions?: string;
+  webSearch?: boolean;
 }
 
 interface InferenceOptions {
@@ -116,7 +141,7 @@ interface InferenceOptions {
 /** OpenAI-compatible realtime model authenticated through LiveKit Inference. */
 export class RealtimeModel extends OpenAIRealtimeModel {
   /** @internal */
-  readonly _inferenceOptions: InferenceOptions;
+  readonly _inferenceOptions!: InferenceOptions;
 
   override get provider(): string {
     return 'livekit';
@@ -127,11 +152,38 @@ export class RealtimeModel extends OpenAIRealtimeModel {
   }
 
   constructor(options: RealtimeModelOptions) {
+    if (new.target === RealtimeModel && isMetaRealtimeModel(options.model)) {
+      const metaOptions: MetaRealtimeModelOptions = {
+        model: options.model,
+        provider: options.provider,
+        baseURL: options.baseURL,
+        apiKey: options.apiKey,
+        apiSecret: options.apiSecret,
+        voice: options.voice,
+        language: options.language,
+        turnDetection:
+          typeof options.turnDetection === 'string' ? options.turnDetection : undefined,
+        endpointingDelayMs: options.endpointingDelayMs,
+        delegation: options.delegation,
+        responsesModel: options.responsesModel,
+        responsesInstructions: options.responsesInstructions,
+        reasoningEffort: options.reasoningEffort,
+        maxOutputTokens: options.maxOutputTokens,
+        backendDescription: options.backendDescription,
+        delegationInstructions: options.delegationInstructions,
+        webSearch: options.webSearch,
+        connOptions: options.connOptions,
+      };
+      return new MetaRealtimeModel(metaOptions) as unknown as RealtimeModel;
+    }
     if (!options.model.includes('/')) {
       throw new Error("model must be provider-prefixed, for example 'openai/gpt-realtime'");
     }
     if (isDuplexModel(options.model)) {
       throw new Error(`${options.model} is a duplex model; use inference.DuplexModel`);
+    }
+    if (typeof options.turnDetection === 'string') {
+      throw new Error('native Muse turn detection requires a meta/ model');
     }
     const replacement = DEPRECATED_REALTIME_MODELS.get(options.model);
     if (replacement) {

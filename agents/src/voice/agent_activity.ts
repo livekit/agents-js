@@ -61,6 +61,7 @@ import {
   toToolContext,
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
+import { abandonedCallOutput } from '../llm/realtime.js';
 import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
 import { type JSONObject, isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
@@ -199,6 +200,98 @@ export const agentActivityStorage = new AsyncLocalStorage<AgentActivity>();
 export const onEnterStorage = new AsyncLocalStorage<OnEnterData>();
 
 type DirectToolCallsReply = 'optional' | 'expected' | 'required';
+
+const UNHEARD_RESULTS_HEARD_MAX_CHARS = 200;
+
+type UnheardReply = {
+  sequence: number;
+  resultIds: Set<string>;
+};
+
+/** @internal Results that remain pending until a reply generated with them plays in full. */
+export class _UnheardResults {
+  private results: FunctionCallOutput[] = [];
+  private heard?: string[];
+  private notedAt?: number;
+  private sequence = 0;
+  private turns = 0;
+
+  add(items: Iterable<FunctionCallOutput>): void {
+    for (const item of items) {
+      if (!item.replyRequired || this.results.some((result) => result.id === item.id)) {
+        continue;
+      }
+      this.results.push(item);
+      this.sequence++;
+      this.turns = 0;
+    }
+  }
+
+  onUserTurnStarted(): void {
+    if (this.results.length === 0) return;
+    this.turns++;
+    if (this.turns <= 3) return;
+    this.results = [];
+    this.heard = undefined;
+    this.notedAt = undefined;
+    this.turns = 0;
+  }
+
+  beginReply(): UnheardReply {
+    return {
+      sequence: this.sequence,
+      resultIds: new Set(this.results.map((result) => result.id)),
+    };
+  }
+
+  onReplyEnded(reply: UnheardReply, text: string, interrupted: boolean): string | undefined {
+    const resultsInContext = this.results.filter((result) => reply.resultIds.has(result.id));
+    if (resultsInContext.length === 0) return undefined;
+
+    const previousHeard = this.heard;
+    if (interrupted) {
+      if (text || this.heard === undefined) this.heard = text.trim() ? [text.trim()] : [];
+    } else if (!text) {
+      return undefined;
+    } else {
+      this.results = this.results.filter((result) => !reply.resultIds.has(result.id));
+      this.heard = undefined;
+      this.notedAt = undefined;
+      return undefined;
+    }
+
+    const heardChanged =
+      previousHeard === undefined ||
+      previousHeard.length !== this.heard!.length ||
+      previousHeard.some((part, index) => part !== this.heard![index]);
+    const hadNote = this.notedAt !== undefined && reply.sequence >= this.notedAt;
+    if (!heardChanged && !hadNote) return undefined;
+
+    this.notedAt = ++this.sequence;
+    return this.note();
+  }
+
+  note(): string | undefined {
+    if (this.heard === undefined) return undefined;
+    const heard = this.heard
+      .filter(Boolean)
+      .map((text) =>
+        text.length <= UNHEARD_RESULTS_HEARD_MAX_CHARS
+          ? text
+          : `...${text.slice(-UNHEARD_RESULTS_HEARD_MAX_CHARS)}`,
+      )
+      .join(' ... ');
+    const results = this.results
+      .map((result, index) => `${index + 1}. "${result.output}"`)
+      .join('\n');
+    return (
+      `Your last reply may not have told the user these results:\n${results}\n` +
+      `${heard ? `They heard up to: "${heard}"` : 'They heard none of that reply.'}\n` +
+      "If that already told them a result, don't repeat it. In your next reply, tell them the " +
+      "rest in your own words. The calls behind these results are done, so don't make them again."
+    );
+  }
+}
 
 /**
  * Whether two transcripts of the same utterance differ only in formatting (casing,
@@ -652,14 +745,21 @@ export class AgentActivity implements RecognitionHooks {
   // model to auto-generate a tool reply (autoToolReplyGeneration=true).
   private pendingAutoToolReplyFut?: Future<void, never>;
   private autoToolReplyTurn = new AutoToolReplyTurnHold();
+  private realtimeUserTurnCount = 0;
   private lock = new Mutex();
   private inlineTaskLock = new Mutex();
+  // held from reading the realtime session's context to updating it: a session deletes the
+  // items an update leaves out, so an update built from a stale copy would undo another
+  private realtimeChatCtxLock = new Mutex();
+  private unheardResults = new _UnheardResults();
   private audioStream = new MultiInputStream<AudioFrame>();
   private audioStreamId?: string;
   private readonly inputDeltaTracker = new inputDelta.InputDeltaTracker();
 
   // default to null as None, which maps to the default provider tool choice value
   private toolChoice: ToolChoice | null = null;
+  /** The reply whose own tool choice the realtime session has now. */
+  private realtimeToolChoiceOverride?: { toolChoice: ToolChoice | null };
   private _preemptiveGeneration?: PreemptiveGeneration;
   private _preemptiveGenerationCount = 0;
   private _toolsetsSetup = false;
@@ -734,6 +834,31 @@ export class AgentActivity implements RecognitionHooks {
   _onExitTask?: Task<void>;
   _userTurnCompletedTask?: Task<void>;
   _toolExecutor: ToolExecutor;
+
+  /** @internal */
+  _addUnheardResults(items: FunctionCallOutput[]): void {
+    this.unheardResults.add(items);
+  }
+
+  private async onRealtimeReplyEnded(
+    reply: UnheardReply,
+    text: string,
+    interrupted: boolean,
+    realtimeSession: RealtimeSession,
+  ): Promise<void> {
+    const note = this.unheardResults.onReplyEnded(reply, text, interrupted);
+    if (note === undefined) return;
+
+    const unlock = await this.realtimeChatCtxLock.lock();
+    try {
+      if (this.realtimeSession !== realtimeSession) return;
+      await realtimeSession._sendUnheardResultsNote(this.agent._chatCtx, note);
+    } catch (error) {
+      this.logger.warn({ error }, 'failed to note unheard results');
+    } finally {
+      unlock();
+    }
+  }
 
   constructor(agent: Agent, agentSession: AgentSession) {
     this.agent = agent;
@@ -1425,7 +1550,12 @@ export class AgentActivity implements RecognitionHooks {
 
     if (this.realtimeSession) {
       removeInstructions(chatCtx);
-      await this.realtimeSession.updateChatCtx(chatCtx);
+      const unlock = await this.realtimeChatCtxLock.lock();
+      try {
+        await this.realtimeSession?.updateChatCtx(chatCtx);
+      } finally {
+        unlock();
+      }
     } else {
       updateInstructions({
         chatCtx,
@@ -2102,6 +2232,8 @@ export class AgentActivity implements RecognitionHooks {
   // -- Realtime Session events --
 
   onInputSpeechStarted(_ev: InputSpeechStartedEvent): void {
+    this.realtimeUserTurnCount++;
+    this.unheardResults.onUserTurnStarted();
     this.logger.info('onInputSpeechStarted');
 
     // Bundled-default VAD is treated as absent here so the realtime
@@ -2197,6 +2329,9 @@ export class AgentActivity implements RecognitionHooks {
     if (this.schedulingPaused || this.newTurnsBlocked) {
       // TODO(shubhra): should we "forward" this new turn to the next agent?
       this.logger.warn('skipping new realtime generation, the speech scheduling is not running');
+      if (this.realtimeSession) {
+        void this.answerUnstartedCalls(this.realtimeSession, ev.functionStream);
+      }
       return;
     }
 
@@ -5061,6 +5196,8 @@ export class AgentActivity implements RecognitionHooks {
     instructions?: string | Instructions,
     tools?: ToolContextEntry[],
   ): Promise<void> {
+    const unheardReply = this.unheardResults.beginReply();
+    const realtimeUserTurnCount = this.realtimeUserTurnCount;
     return withAgentTurn(
       stateLease.speechHandle,
       { rootContext: this.agentSession.rootSpanContext, agentLabel: this.agent.id },
@@ -5075,6 +5212,8 @@ export class AgentActivity implements RecognitionHooks {
             addToChatCtx,
             instructions,
             tools,
+            unheardReply,
+            realtimeUserTurnCount,
             span,
             inferenceSpan,
           });
@@ -5093,6 +5232,8 @@ export class AgentActivity implements RecognitionHooks {
     addToChatCtx,
     instructions,
     tools,
+    unheardReply,
+    realtimeUserTurnCount,
     span,
     inferenceSpan,
   }: {
@@ -5105,6 +5246,8 @@ export class AgentActivity implements RecognitionHooks {
     instructions?: string | Instructions;
     /** The reply's own tools: they run its tool calls and stay on its tool follow-up. */
     tools?: ToolContextEntry[];
+    unheardReply: UnheardReply;
+    realtimeUserTurnCount: number;
     span: Span;
     inferenceSpan: Span;
   }): Promise<void> {
@@ -5158,6 +5301,8 @@ export class AgentActivity implements RecognitionHooks {
       : null;
     const toolCtx = tools !== undefined ? new ToolContext(tools) : realtimeSession.tools;
 
+    const toolsDisabled = modelSettings.toolChoice === 'none';
+
     const authorizationTasks: Promise<unknown>[] = [speechHandle._waitForAuthorization()];
     if (speechHandle.allowInterruptions && !this.rtOverlappingSpeechEnabled) {
       authorizationTasks.push(this.userSilenceEvent.wait());
@@ -5168,6 +5313,8 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      void this.answerUnstartedCalls(realtimeSession, ev.functionStream, toolsDisabled);
+      await this.onRealtimeReplyEnded(unheardReply, '', true, realtimeSession);
       return;
     }
 
@@ -5410,12 +5557,17 @@ export class AgentActivity implements RecognitionHooks {
       ),
     );
 
+    const overlappingCutOff = () =>
+      this.rtOverlappingSpeechEnabled &&
+      (this.realtimeUserTurnCount > realtimeUserTurnCount ||
+        this.agentSession.userState === 'speaking');
+
     const addRealtimeMessageOutputs = (outputs: MessageOutput[]) => {
       const traceTextParts: string[] = [];
       for (const output of outputs) {
         if (output.played === 'skipped') continue;
 
-        const interrupted = output.played === 'partial';
+        const interrupted = output.played === 'partial' || overlappingCutOff();
         const forwardedText = forwardedTextFor(output);
 
         if (interrupted && realtimeModel.capabilities.messageTruncation) {
@@ -5463,6 +5615,20 @@ export class AgentActivity implements RecognitionHooks {
       if (traceTextParts.length > 0) {
         span.setAttribute(traceTypes.ATTR_RESPONSE_TEXT, traceTextParts.join('\n'));
       }
+    };
+
+    const replyText = () =>
+      messageOutputs
+        .filter((output) => output.played !== 'skipped')
+        .map((output) => forwardedTextFor(output))
+        .join('');
+    const replyWasCut = () => {
+      const text = replyText();
+      return (
+        overlappingCutOff() ||
+        messageOutputs.some((output) => output.played !== 'full') ||
+        (speechHandle.interrupted && !text)
+      );
     };
 
     const toolCallInput = createActivityInput(ev.functionStream, replyAbortController.signal);
@@ -5541,6 +5707,7 @@ export class AgentActivity implements RecognitionHooks {
 
       const anySkipped = messageOutputs.some((output) => output.played === 'skipped');
       if (anySkipped && realtimeModel.capabilities.midSessionChatCtxUpdate) {
+        const unlock = await this.realtimeChatCtxLock.lock();
         try {
           await realtimeSession.updateChatCtx(this.agent._chatCtx);
         } catch (error) {
@@ -5548,6 +5715,8 @@ export class AgentActivity implements RecognitionHooks {
             { error },
             'failed to sync chat context to remove never-played messages',
           );
+        } finally {
+          unlock();
         }
       }
 
@@ -5559,23 +5728,31 @@ export class AgentActivity implements RecognitionHooks {
 
       const interruptedOutputs = this._commitInterruptedToolOutputs(toolOutput, speechHandle);
       if (interruptedOutputs.length > 0) {
-        const chatCtx = realtimeSession.chatCtx.copy();
-        chatCtx.items.push(...interruptedOutputs);
+        const unlock = await this.realtimeChatCtxLock.lock();
         try {
+          const chatCtx = realtimeSession.chatCtx.copy();
+          chatCtx.items.push(...interruptedOutputs);
           await realtimeSession.updateChatCtx(chatCtx);
         } catch (error) {
           this.logger.warn(
             { error },
             'failed to sync the tool results of an interrupted generation',
           );
+        } finally {
+          unlock();
         }
       }
+
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput, toolsDisabled);
+
+      await this.onRealtimeReplyEnded(unheardReply, replyText(), replyWasCut(), realtimeSession);
 
       // TODO(brian): close tees
       return;
     }
 
     addRealtimeMessageOutputs(messageOutputs);
+    await this.onRealtimeReplyEnded(unheardReply, replyText(), replyWasCut(), realtimeSession);
 
     let endedAgentSpeechBeforeTool = false;
     const toolBusy = !executeToolsTask.done || toolOutput.output.length > 0;
@@ -5606,6 +5783,7 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
+    await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput, toolsDisabled);
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -5661,15 +5839,13 @@ export class AgentActivity implements RecognitionHooks {
           await new ThrowsPromise<void, never>((resolve) => setImmediate(resolve));
         }
       }
-      const chatCtx = realtimeSession.chatCtx.copy();
-      chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
-
       // Also commit the outputs to the agent's own chat context. The FunctionCall items were
       // added by onToolExecutionStarted, so without this the agent ctx keeps dangling calls with
       // no results — breaking history summarization (which distills tool results) and agent
       // handoff merges. `agentSession.history` is updated separately by `_toolItemsAdded`.
       const toolCallOutputs =
         functionToolsExecutedEvent.functionCallOutputs as FunctionCallOutput[];
+      this._addUnheardResults(toolCallOutputs);
       this.agent._chatCtx.insert(toolCallOutputs);
       this.agentSession._toolItemsAdded(toolCallOutputs);
 
@@ -5712,7 +5888,10 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
+      const unlock = await this.realtimeChatCtxLock.lock();
       try {
+        const chatCtx = realtimeSession.chatCtx.copy();
+        chatCtx.items.push(...functionToolsExecutedEvent.functionCallOutputs);
         await realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         this.logger.warn(
@@ -5725,6 +5904,8 @@ export class AgentActivity implements RecognitionHooks {
           }
           fut.resolve();
         }
+      } finally {
+        unlock();
       }
     }
 
@@ -5837,6 +6018,40 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
     return true;
+  }
+
+  /** Answer tool calls that will never have a result, so the model doesn't wait for them. */
+  private async answerAbandonedCalls(
+    realtimeSession: RealtimeSession,
+    toolCalls: FunctionCall[],
+    toolOutput?: ToolOutput,
+    toolsDisabled = false,
+  ): Promise<void> {
+    const answered = new Set(toolOutput?.output.map((output) => output.toolCall.callId));
+    const calls = toolCalls.filter((call) => !answered.has(call.callId));
+    if (calls.length === 0) return;
+    try {
+      await realtimeSession._answerAbandonedCalls(
+        calls.map((call) => abandonedCallOutput(call, toolsDisabled)),
+      );
+    } catch (error) {
+      this.logger.warn({ error }, 'failed to answer interrupted tool calls');
+    }
+  }
+
+  /** Answer the calls of a generation that ended before any of them ran. */
+  private async answerUnstartedCalls(
+    realtimeSession: RealtimeSession,
+    functionStream: ReadableStream<FunctionCall>,
+    toolsDisabled = false,
+  ): Promise<void> {
+    try {
+      for await (const call of functionStream) {
+        await this.answerAbandonedCalls(realtimeSession, [call], undefined, toolsDisabled);
+      }
+    } catch (error) {
+      this.logger.debug({ error }, 'the tool calls of an unplayed generation ended early');
+    }
   }
 
   /** @internal */
@@ -5990,12 +6205,17 @@ export class AgentActivity implements RecognitionHooks {
     }
 
     if (userInput) {
-      const chatCtx = this.realtimeSession.chatCtx.copy();
-      const message = chatCtx.addMessage({
-        role: 'user',
-        content: userInput,
-      });
+      const message = ChatMessage.create({ role: 'user', content: userInput });
+      const unlock = await this.realtimeChatCtxLock.lock();
       try {
+        // the activity can have paused or closed while this waited
+        if (!this.realtimeSession) {
+          this.agent._chatCtx.insert(message);
+          this.agentSession._conversationItemAdded(message);
+          return;
+        }
+        const chatCtx = this.realtimeSession.chatCtx.copy();
+        chatCtx.items.push(message);
         await this.realtimeSession.updateChatCtx(chatCtx);
       } catch (error) {
         if (error instanceof RealtimeError) {
@@ -6011,6 +6231,8 @@ export class AgentActivity implements RecognitionHooks {
           speechHandle._markDone(error);
           return;
         }
+      } finally {
+        unlock();
       }
       this.agent._chatCtx.insert(message);
       this.agentSession._conversationItemAdded(message);
@@ -6019,7 +6241,11 @@ export class AgentActivity implements RecognitionHooks {
     const perResponseToolChoice =
       !!this.realtimeSession.realtimeModel.capabilities.perResponseToolChoice;
     const originalToolChoice = this.toolChoice;
-    let resetToolChoice = false;
+    const replyToolChoice = toolChoice ?? originalToolChoice;
+    const toolChoiceOverride =
+      perResponseToolChoice || isSameToolChoice(replyToolChoice, originalToolChoice)
+        ? undefined
+        : { toolChoice: replyToolChoice };
     let resetTools = false;
     const onEnterData = onEnterStorage.getStore();
     const onEnterScope =
@@ -6032,9 +6258,10 @@ export class AgentActivity implements RecognitionHooks {
     try {
       if (!perResponseToolChoice) {
         // update the tools and tool choice at the session level if they are specified
-        if (toolChoice !== undefined && !isSameToolChoice(toolChoice, originalToolChoice)) {
-          resetToolChoice = true;
-          this.realtimeSession.updateOptions({ toolChoice });
+        // an interrupted reply resets its own only after the next one starts, so replace it here
+        if (toolChoiceOverride || this.realtimeToolChoiceOverride) {
+          this.realtimeToolChoiceOverride = toolChoiceOverride;
+          this.realtimeSession.updateOptions({ toolChoice: replyToolChoice });
         }
 
         if (turnTools !== undefined) {
@@ -6044,6 +6271,7 @@ export class AgentActivity implements RecognitionHooks {
       }
 
       const generateReplyAbortController = new AbortController();
+      const unheardReply = this.unheardResults.beginReply();
       const generationPromise = this.realtimeSession.generateReply(
         instructions !== undefined
           ? renderInstructions(instructions, speechHandle.inputDetails.modality)
@@ -6058,6 +6286,7 @@ export class AgentActivity implements RecognitionHooks {
       await speechHandle.waitIfNotInterrupted([generationPromise]);
       if (speechHandle.interrupted) {
         generateReplyAbortController.abort();
+        await this.onRealtimeReplyEnded(unheardReply, '', true, this.realtimeSession);
         return;
       }
 
@@ -6074,7 +6303,8 @@ export class AgentActivity implements RecognitionHooks {
     } finally {
       if (onEnterScope) this.realtimeOnEnterScopes.delete(onEnterScope);
       // reset toolChoice and tools
-      if (resetToolChoice) {
+      if (toolChoiceOverride && this.realtimeToolChoiceOverride === toolChoiceOverride) {
+        this.realtimeToolChoiceOverride = undefined;
         try {
           this.realtimeSession.updateOptions({ toolChoice: originalToolChoice });
         } catch (error) {

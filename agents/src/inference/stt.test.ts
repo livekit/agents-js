@@ -425,6 +425,14 @@ describe('STT diarization capabilities', () => {
     expect(stt.capabilities.diarization).toBe(true);
   });
 
+  it.each([
+    [{ diarize: true }, true],
+    [{ language_bias: ['English'] }, false],
+  ] as const)('derives Meta diarization from model options %#', (modelOptions, expected) => {
+    const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0', modelOptions });
+    expect(stt.capabilities.diarization).toBe(expected);
+  });
+
   it('updateOptions preserves unrelated flags when merging', () => {
     const stt = makeStt({ modelOptions: { diarize: true } });
     expect(stt.capabilities.diarization).toBe(true);

@@ -14,7 +14,8 @@ import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
 import { DuplexModel, isDuplexModel } from './duplex.js';
-import { RealtimeModel, isRealtimeModel } from './realtime.js';
+import { MetaRealtimeModel } from './meta_realtime.js';
+import { RealtimeModel, isMetaRealtimeModel, isRealtimeModel } from './realtime.js';
 import {
   type AnyString,
   INFERENCE_PRIORITY_HEADER,
@@ -78,7 +79,7 @@ export type XAIModels =
   | 'xai/grok-4.3'
   | 'xai/grok-4.5';
 
-export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
+export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0' | 'meta/muse-ember-1.1';
 
 type ChatCompletionPredictionContentParam =
   Expand<OpenAI.Chat.Completions.ChatCompletionPredictionContent>;
@@ -792,8 +793,14 @@ export class LLMStream extends llm.LLMStream {
  * Create the inference model an `llm` string names: a {@link DuplexModel} for duplex
  * models, a {@link RealtimeModel} for realtime models, or an {@link LLM} for everything else.
  */
-export function llmFromModelString(model: string): LLM | RealtimeModel | DuplexModel {
+export function llmFromModelString(
+  model: string,
+): LLM | RealtimeModel | MetaRealtimeModel | DuplexModel {
   if (isDuplexModel(model)) return DuplexModel.fromModelString(model);
-  if (isRealtimeModel(model)) return RealtimeModel.fromModelString(model);
+  if (isRealtimeModel(model)) {
+    return isMetaRealtimeModel(model)
+      ? MetaRealtimeModel.fromModelString(model)
+      : RealtimeModel.fromModelString(model);
+  }
   return LLM.fromModelString(model);
 }
