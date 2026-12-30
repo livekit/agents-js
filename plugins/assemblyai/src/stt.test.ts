@@ -4,6 +4,7 @@
 import { log } from '@livekit/agents';
 import { VAD } from '@livekit/agents-plugin-silero';
 import { stt } from '@livekit/agents-plugins-test';
+import { AudioFrame } from '@livekit/rtc-node';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
@@ -30,6 +31,44 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<vo
   }
   throw new Error('timed out waiting for condition');
 }
+
+it('preserves the first audio frame after a WebSocket reconnect', async () => {
+  const { wss, baseUrl } = await startWebSocketServer();
+  const received: number[][] = [];
+  wss.on('connection', (ws) => {
+    const frames: number[] = [];
+    const firstConnection = received.length === 0;
+    received.push(frames);
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        const audio = Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.isBuffer(data)
+            ? data
+            : Buffer.from(data);
+        frames.push(audio.readInt16LE());
+        if (firstConnection) ws.terminate();
+      }
+    });
+  });
+
+  const stream = new STT({ apiKey: 'test-key', baseUrl }).stream();
+  const audioFrame = (value: number) =>
+    new AudioFrame(new Int16Array(800).fill(value), 16000, 1, 800);
+  try {
+    stream.pushFrame(audioFrame(100));
+    await waitUntil(() => received.length === 2);
+    stream.pushFrame(audioFrame(200));
+    stream.pushFrame(audioFrame(300));
+    await waitUntil(() => received[1]!.length > 0);
+    expect(received[1]![0]).toBe(200);
+    await waitUntil(() => received[1]!.length === 2);
+    expect(received).toEqual([[100], [200, 300]]);
+  } finally {
+    stream.close();
+    await closeWebSocketServer(wss);
+  }
+});
 
 describe('AssemblyAI options', () => {
   it('accepts u3-rt-pro-beta-1', () => {
