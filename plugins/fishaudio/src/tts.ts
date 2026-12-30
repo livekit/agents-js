@@ -610,7 +610,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // exceed connOptions.timeoutMs when the LLM is slow.
       const onMessage = (raw: RawData) => {
         // Audio still arrives after the stream is closed, until the socket has closed too.
-        if (this.queue.closed) return;
+        // Nothing after the finish event belongs to this reply.
+        if (this.queue.closed || finished.done) return;
 
         let frame: Buffer;
         if (Buffer.isBuffer(raw)) {

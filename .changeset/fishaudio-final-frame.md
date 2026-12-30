@@ -2,4 +2,4 @@
 '@livekit/agents-plugin-fishaudio': patch
 ---
 
-Mark the last Fish Audio TTS frame as final when the audio ends exactly on a frame boundary.
+Emit a final marker at the end of a Fish Audio `stream()` reply when all of its audio has already been sent, and ignore messages that arrive after the reply is finished.
