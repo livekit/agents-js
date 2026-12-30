@@ -148,9 +148,19 @@ export function toPhonicToolDefinitions(
   return toolContext.flatten().filter(llm.isFunctionTool).map(toPhonicToolDefinition);
 }
 
+// Old names of Phonic models. Phonic still accepts them, but documents only the new names.
+const RENAMED_MODELS: ReadonlyMap<string, string> = new Map([
+  ['phonic_v0_5', 'phonic-0.5'],
+  ['phonic_v1', 'phonic-1'],
+  ['phonic_v1_1', 'phonic-1.1'],
+]);
+
 let warnedPhonicModel = false;
 
-/** Fold the deprecated `phonicModel` into `model`. Phonic takes the same names in both. */
+/**
+ * Fold the deprecated `phonicModel` into `model` and map old model names to the new ones. Any other
+ * name is passed through, so new Phonic models work without a plugin release.
+ */
 function resolveModel(model?: string, phonicModel?: string): string {
   if (phonicModel !== undefined && !warnedPhonicModel) {
     warnedPhonicModel = true;
@@ -160,7 +170,8 @@ function resolveModel(model?: string, phonicModel?: string): string {
     );
   }
   // An explicit 'merritt' selects nothing, so it must not hide a phonicModel set next to it.
-  return (model === DEFAULT_MODEL ? undefined : model) ?? phonicModel ?? DEFAULT_MODEL;
+  const requested = (model === DEFAULT_MODEL ? undefined : model) ?? phonicModel ?? DEFAULT_MODEL;
+  return RENAMED_MODELS.get(requested) ?? requested;
 }
 
 export class RealtimeModel extends llm.RealtimeModel {
@@ -839,9 +850,11 @@ export class RealtimeSession extends llm.RealtimeSession {
   updateOptions(options: PhonicConfig & { toolChoice?: llm.ToolChoice | null }): void {
     // toolChoice is the base updateOptions param (the framework sends it every turn); Phonic does
     // not support it and ignores it. Every other field is an optional config change.
-    const { toolChoice: _toolChoice, phonicModel, ...config } = options;
-    if ('model' in options || 'phonicModel' in options) {
-      config.model = resolveModel(config.model, phonicModel);
+    const { toolChoice: _toolChoice, model, phonicModel, ...rest } = options;
+    const config: PhonicConfig = rest;
+    // An undefined model, e.g. from a spread options object, keeps the current one.
+    if (model !== undefined || phonicModel !== undefined) {
+      config.model = resolveModel(model, phonicModel);
     }
     if (this.closed || Object.keys(config).length === 0) {
       return;

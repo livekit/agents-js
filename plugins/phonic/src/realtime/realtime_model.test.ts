@@ -118,9 +118,14 @@ describe('Phonic model option', () => {
   it.each([
     [{}, undefined],
     [{ model: 'phonic-1' }, 'phonic-1'],
-    [{ phonicModel: 'phonic_v1' as const }, 'phonic_v1'],
+    [{ phonicModel: 'phonic_v0_5' as const }, 'phonic-0.5'],
+    [{ phonicModel: 'phonic_v1' as const }, 'phonic-1'],
+    [{ phonicModel: 'phonic_v1_1' as const }, 'phonic-1.1'],
+    [{ model: 'phonic_v1' }, 'phonic-1'],
+    [{ model: 'phonic-latest' }, 'phonic-latest'],
+    [{ model: 'some-future-model' }, 'some-future-model'],
     [{ model: 'phonic-1.1', phonicModel: 'phonic_v1' as const }, 'phonic-1.1'],
-    [{ model: 'merritt', phonicModel: 'phonic_v1' as const }, 'phonic_v1'],
+    [{ model: 'merritt', phonicModel: 'phonic_v1' as const }, 'phonic-1'],
   ])('sends %j as model %s', async (options, expected) => {
     const model = new RealtimeModel({ apiKey: 'test-key', ...options });
     session = model.session({ instructions: 'be brief' });
@@ -141,19 +146,23 @@ describe('Phonic model option', () => {
 
       model.updateOptions(update);
       await vi.waitFor(() => expect(sentResets).toHaveLength(1));
-      expect((sentResets[0] as SentConfig).model).toBe(Object.values(update)[0]);
+      expect((sentResets[0] as SentConfig).model).toBe('phonic-1.1');
       expect(sentResets[0]).not.toHaveProperty('phonic_model');
     },
   );
 
-  it('keeps the model in a reset for another option', async () => {
-    const model = new RealtimeModel({ apiKey: 'test-key', phonicModel: 'phonic_v1' });
-    session = model.session({ instructions: 'be brief' });
-    await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
-    (session as unknown as { readyToStart: { resolve: () => void } }).readyToStart.resolve();
+  it.each([{}, { model: undefined }, { phonicModel: undefined }])(
+    'keeps the model in a reset for another option with %j',
+    async (unset) => {
+      const model = new RealtimeModel({ apiKey: 'test-key', model: 'phonic-1' });
+      session = model.session({ instructions: 'be brief' });
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+      (session as unknown as { readyToStart: { resolve: () => void } }).readyToStart.resolve();
 
-    model.updateOptions({ voice: 'grant' });
-    await vi.waitFor(() => expect(sentResets).toHaveLength(1));
-    expect((sentResets[0] as SentConfig).model).toBe('phonic_v1');
-  });
+      model.updateOptions({ voice: 'grant', ...unset });
+      await vi.waitFor(() => expect(sentResets).toHaveLength(1));
+      expect((sentResets[0] as SentConfig).model).toBe('phonic-1');
+      expect(model.model).toBe('phonic-1');
+    },
+  );
 });
