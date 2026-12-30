@@ -127,7 +127,7 @@ function serveCartesia(
 }
 
 async function synthesizeTurn(
-  cartesia: TTS,
+  cartesia: tts.TTS,
   text: string,
   connOptions?: APIConnectOptions,
 ): Promise<tts.SynthesizedAudio[]> {
@@ -190,6 +190,32 @@ describe('Cartesia streaming pool', () => {
       expect(requests[1]).toMatchObject({ use_normalized_timestamps: true });
     } finally {
       await cartesia.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('lets a fallback adapter resample after the Cartesia sample rate changes', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const requests: Record<string, unknown>[] = [];
+    serveCartesia(wss, (_ws, _contextId, _connectionNumber, message) => {
+      requests.push(message);
+      return true;
+    });
+
+    const cartesia = new TTS({ apiKey: 'test-key', baseUrl: baseURL, sampleRate: 24000 });
+    const fallback = new tts.FallbackAdapter({ ttsInstances: [cartesia] });
+    try {
+      cartesia.updateOptions({ sampleRate: 16000 });
+      const events = await synthesizeTurn(fallback, 'Test the updated sample rate.');
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ output_format: { sample_rate: 16000 } });
+      expect(new Set(events.map(({ frame }) => frame.sampleRate))).toEqual(new Set([24000]));
+      expect(events.reduce((samples, { frame }) => samples + frame.samplesPerChannel, 0)).toBe(
+        3600,
+      );
+    } finally {
+      await fallback.close();
       await closeWebSocketServer(wss);
     }
   });
