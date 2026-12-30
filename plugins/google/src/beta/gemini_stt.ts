@@ -131,7 +131,7 @@ function isUnaryModel(model: string): boolean {
 }
 
 function defaultVertexLocation(model: string): string {
-  const envLocation = process.env.GOOGLE_CLOUD_LOCATION;
+  const envLocation = process.env.GOOGLE_CLOUD_LOCATION?.trim();
   const normalizedModel = model.startsWith('models/') ? model.slice(7) : model;
   const locations = VERTEX_LOCATIONS.get(normalizedModel);
   if (!locations) return envLocation || 'global';
@@ -141,7 +141,7 @@ function defaultVertexLocation(model: string): string {
 /** Whether the environment alone selects Vertex AI with a project, as the SDK reads it. */
 function envSelectsVertexProject(): boolean {
   const flag = process.env.GOOGLE_GENAI_USE_ENTERPRISE ?? process.env.GOOGLE_GENAI_USE_VERTEXAI;
-  return flag?.trim().toLowerCase() === 'true' && !!process.env.GOOGLE_CLOUD_PROJECT;
+  return flag?.trim().toLowerCase() === 'true' && !!process.env.GOOGLE_CLOUD_PROJECT?.trim();
 }
 
 function isSessionDurationClose(error: unknown): boolean {

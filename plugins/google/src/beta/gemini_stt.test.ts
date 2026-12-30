@@ -707,6 +707,7 @@ describe('Gemini STT', () => {
     ['gemini-transcribe-live-1', undefined, undefined, 'us'],
     ['gemini-3.5-transcribe-live', undefined, undefined, 'global'],
     ['gemini-transcribe-live-1', undefined, 'eu', 'eu'],
+    ['gemini-transcribe-live-1', undefined, ' eu ', 'eu'],
     ['gemini-transcribe-live-1', 'us', 'eu', 'us'],
     ['gemini-transcribe-1', undefined, 'global', 'us'],
     ['gemini-transcribe-live-1', undefined, 'global', 'us'],
@@ -734,10 +735,10 @@ describe('Gemini STT', () => {
     expect(mocks.clientOptions.at(-1)).toMatchObject({ enterprise: true, location: 'us' });
   });
 
-  it('leaves the backend to the SDK in Vertex express mode', () => {
+  it.each([undefined, ' '])('leaves the backend to the SDK without a project (%s)', (project) => {
     vi.stubEnv('GOOGLE_GENAI_USE_ENTERPRISE', undefined);
     vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
-    vi.stubEnv('GOOGLE_CLOUD_PROJECT', undefined);
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', project);
     new STT({ model: 'gemini-transcribe-live-1' });
     expect(mocks.clientOptions.at(-1)!.enterprise).toBeUndefined();
     expect(mocks.clientOptions.at(-1)!.location).toBeUndefined();
