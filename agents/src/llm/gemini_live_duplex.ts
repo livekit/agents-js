@@ -335,12 +335,14 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
           if (this._closing) return;
           if (!(error instanceof APIError)) {
             this.logger.error({ [ATTR_LK_ERROR]: error }, 'Gemini Live Duplex session failed');
-            const wrapped = new APIConnectionError({
-              message: 'Gemini Live Duplex session failed',
-              options: { retryable: false },
-            });
-            this.emitError(wrapped, false);
-            throw wrapped;
+            this.emitError(
+              new APIConnectionError({
+                message: 'Gemini Live Duplex session failed',
+                options: { retryable: false },
+              }),
+              false,
+            );
+            return;
           }
           const retriesLeft = maxRetries > 0 && this.numRetries < maxRetries;
           if (!(error.retryable && retriesLeft)) {
