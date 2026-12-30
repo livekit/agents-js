@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
+import { ReadableStream } from 'node:stream/web';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { initializeLogger } from './log.js';
 import { VAD, VADStream } from './vad.js';
@@ -70,5 +71,32 @@ describe('VADStream.endInput', () => {
     expect(() => stream.pushFrame(first)).toThrow('Input is closed');
     expect(() => stream.endInput()).toThrow('Input is closed');
     stream.close();
+  });
+});
+
+class IdleVADStream extends VADStream {}
+
+class IdleVAD extends VAD {
+  label = 'idle-vad';
+
+  constructor() {
+    super({ updateInterval: 32 });
+  }
+
+  stream(): VADStream {
+    return new IdleVADStream(this);
+  }
+}
+
+describe('VADStream.close', () => {
+  it('releases an input stream that is still attached', () => {
+    const stream = new IdleVAD().stream();
+    const input = new ReadableStream<AudioFrame>();
+    stream.updateInputStream(input);
+    expect(input.locked).toBe(true);
+
+    stream.close();
+
+    expect(input.locked).toBe(false);
   });
 });
