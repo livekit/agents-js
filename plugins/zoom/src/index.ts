@@ -5,6 +5,7 @@ import { Plugin } from '@livekit/agents';
 
 export { DecisionModel, type DecisionModelOptions } from './decision_model.js';
 export type { DecisionModels } from './models.js';
+export * as realtime from './realtime/index.js';
 
 class ZoomPlugin extends Plugin {
   constructor() {
