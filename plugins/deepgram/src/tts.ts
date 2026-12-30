@@ -15,7 +15,8 @@ import {
   tts,
 } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
-import { request } from 'node:https';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { TTSEncoding, TTSModels } from './models.js';
 
@@ -137,7 +138,8 @@ export class ChunkedStream extends tts.ChunkedStream {
     const requestId = shortuuid();
     const bstream = new AudioByteStream(this.opts.sampleRate, NUM_CHANNELS);
     const json = { text: this.text };
-    const url = new URL(`${this.opts.baseUrl!}/v1/speak`);
+    const url = new URL(this.opts.baseUrl!);
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/speak`;
     url.searchParams.append('sample_rate', this.opts.sampleRate.toString());
     url.searchParams.append('model', this.opts.model);
     url.searchParams.append('encoding', this.opts.encoding);
@@ -159,11 +161,10 @@ export class ChunkedStream extends tts.ChunkedStream {
         }
       };
 
+      const request = url.protocol === 'http:' ? httpRequest : httpsRequest;
       const req = request(
+        url,
         {
-          hostname: url.hostname,
-          port: 443,
-          path: url.pathname + url.search,
           method: 'POST',
           headers: {
             [AUTHORIZATION_HEADER]: `Token ${this.opts.apiKey!}`,
