@@ -84,6 +84,10 @@ export interface STTOptions {
    * Key terms/phrases (max 100, 50 chars each) to bias transcription accuracy toward.
    */
   keyterm?: string[];
+  /**
+   * Model to use for speech recognition.
+   */
+  model?: string;
 }
 
 // Ref: python livekit-plugins/livekit-plugins-xai/livekit/plugins/xai/stt.py - 57-79 lines
@@ -127,9 +131,14 @@ export class STT extends stt.STT {
     const file = new File([new Uint8Array(wavBuffer)], 'audio.wav', { type: 'audio/wav' });
 
     const formData = new FormData();
-    formData.append('file', file);
     formData.append('language', this.#opts.language);
     formData.append('format', 'true');
+
+    if (this.#opts.model !== undefined) {
+      formData.append('model', this.#opts.model);
+    }
+
+    formData.append('file', file);
 
     const resp = await fetch(XAI_REST_URL, {
       method: 'POST',
@@ -218,6 +227,9 @@ export class SpeechStream extends stt.SpeechStream {
       streamURL.searchParams.set('language', this.#opts.language);
       // Ref: python livekit-plugins/livekit-plugins-xai/livekit/plugins/xai/stt.py - 372-375 lines
       streamURL.searchParams.set('endpointing', String(this.#opts.endpointing));
+      if (this.#opts.model !== undefined) {
+        streamURL.searchParams.set('model', this.#opts.model);
+      }
       if (this.#opts.vadThreshold !== undefined) {
         streamURL.searchParams.set('vad_threshold', String(this.#opts.vadThreshold));
       }
