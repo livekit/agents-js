@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 
 const WEBSOCKET_URL = 'wss://tts-rt.soniox.com/tts-websocket';
 const NUM_CHANNELS = 1;
-const DEFAULT_MODEL = 'tts-rt-v1-preview';
+const DEFAULT_MODEL = 'tts-rt-v2';
 const DEFAULT_LANGUAGE = 'en';
 const DEFAULT_VOICE = 'Maya';
 const DEFAULT_AUDIO_FORMAT = 'pcm_s16le';

@@ -9,6 +9,7 @@ import {
   DecisionModel as BaseDecisionModel,
   type Decision,
   DecisionResponse,
+  version as livekitVersion,
   mergeFrames,
 } from '@livekit/agents';
 import { decodeAnswers } from '@livekit/agents/llm/systemone';
@@ -17,6 +18,9 @@ import { AudioFrame, AudioResampler } from '@livekit/rtc-node';
 const DEFAULT_DECISIONS_URL = 'https://api.cloud.hume.ai';
 const DECISIONS_PATH = '/v0/decisions/file';
 const API_AUTH_HEADER = 'X-Hume-Api-Key';
+const DEFAULT_HEADERS = {
+  'user-agent': `livekit-agents-plugin-hume/${__PACKAGE_VERSION__} livekit-agents/${livekitVersion}`,
+};
 const MODEL_SAMPLE_RATE = 16_000;
 const MIN_AUDIO_DURATION_IN_S = 1;
 const MAX_AUDIO_DURATION_IN_S = 300;
@@ -111,9 +115,7 @@ export class DecisionModel extends BaseDecisionModel {
     let response: Response;
     let text: string;
     try {
-      const headers = new Headers(extraHeaders);
-      headers.set('X-Hume-Client-Name', 'livekit');
-      headers.set('X-Hume-Client-Version', __PACKAGE_VERSION__);
+      const headers = new Headers({ ...DEFAULT_HEADERS, ...extraHeaders });
       headers.set(API_AUTH_HEADER, this.apiKey);
       // Fetch sets the multipart boundary for the FormData body.
       headers.delete('Content-Type');
