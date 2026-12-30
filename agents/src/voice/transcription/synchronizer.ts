@@ -181,6 +181,8 @@ class SegmentSynchronizerImpl {
   private pausedDuration: number = 0;
   /** Gate held closed while paused; the main task awaits it between words. */
   private outputEnabledFuture: Future<void> = new Future();
+  /** Set while the next word waits for audio past the last buffered frame. */
+  private waitingForAudio?: Future<void>;
 
   private logger = log();
 
@@ -282,7 +284,15 @@ class SegmentSynchronizerImpl {
       this.startFuture.resolve();
     }
 
+    // Playback stalls while no audio is buffered. Count the stall as paused time, so the
+    // caption clock picks up where the audio does.
+    if (this.startWallTime !== undefined && this.pausedWallTime === undefined) {
+      const underrunMs = Date.now() - this.startWallTime - this.audioData.pushedDuration * 1000;
+      this.pausedDuration = Math.max(this.pausedDuration, underrunMs);
+    }
+
     this.audioData.pushedDuration += frameDuration;
+    this.waitingForAudio?.resolve();
   }
 
   endAudioInput() {
@@ -312,7 +322,19 @@ class SegmentSynchronizerImpl {
         this.audioData.annotatedRate = new SpeakingRateData();
       }
 
-      this.audioData.annotatedRate.addByAnnotation(textStr, startTime, endTime);
+      const annotated = this.audioData.annotatedRate;
+      annotated.addByAnnotation(textStr, startTime, endTime);
+      if (startTime !== undefined && startTime > 0 && endTime === undefined && textStr.trim()) {
+        // Until this span's end arrives, pace it by the slower of the voice's rate so far and the
+        // estimate for its own text: a slow voice stays slow, and a brisk opener doesn't rush the
+        // span after it. Captions that lag are safer than ones that show unspoken words.
+        const hyphens = this.calcHyphens(textStr).length;
+        if (hyphens > 0) {
+          const estimated = (textStr.length * this.speed) / hyphens;
+          const measured = annotated.accumulateTo(startTime) / startTime;
+          annotated.addByRate(startTime, measured > 0 ? Math.min(measured, estimated) : estimated);
+        }
+      }
     }
 
     this.textData.wordStream.pushText(textStr);
@@ -350,7 +372,7 @@ class SegmentSynchronizerImpl {
     }
   }
 
-  resume(): void {
+  resume(discardedMs: number): void {
     if (this.closed) {
       this.logger.warn('ignored resume after transcription sync closed');
       return;
@@ -360,6 +382,11 @@ class SegmentSynchronizerImpl {
         // max() guards the case where pause() ran before startWallTime was set
         // (e.g. a new impl is created while the synchronizer is already paused).
         this.pausedDuration += Date.now() - Math.max(this.startWallTime, this.pausedWallTime);
+        // Queued audio can keep playing if no frame reaches the paused output.
+        this.audioData.pushedDuration = Math.max(
+          0,
+          this.audioData.pushedDuration - discardedMs / 1000,
+        );
       }
       this.pausedWallTime = undefined;
     }
@@ -497,7 +524,7 @@ class SegmentSynchronizerImpl {
       let dHyphens = 0;
       const annotated = this.audioData.annotatedRate;
 
-      if (annotated && annotated.pushedDuration >= elapsedSeconds) {
+      if (annotated && annotated.pushedDuration > 0) {
         // Use actual TTS timing annotations for accurate sync
         const targetLen = Math.floor(annotated.accumulateTo(elapsedSeconds));
         const forwardedLen = this.textData.forwardedText.length;
@@ -522,6 +549,23 @@ class SegmentSynchronizerImpl {
       }
 
       await this.sleepIfNotClosed(delayTime / 2);
+      if (!this.outputEnabledFuture.done) {
+        await this.outputEnabledFuture.await;
+      }
+      // While more audio is still coming, a word due past the last buffered frame waits for
+      // it, or for the playback verdict: the audio may have stopped for good.
+      if (
+        !this.closed &&
+        !this.audioData.done &&
+        this.synchronizedElapsedSeconds()! >= this.audioData.pushedDuration
+      ) {
+        this.waitingForAudio = new Future();
+        await this.waitingForAudio.await;
+        this.waitingForAudio = undefined;
+      }
+      if (this.closed && !this.playbackCompleted) {
+        return;
+      }
       this.outputStreamWriter.write(
         createTimedString({
           text: forwardedWord,
@@ -576,6 +620,7 @@ class SegmentSynchronizerImpl {
     }
 
     this.closedFuture.resolve();
+    this.waitingForAudio?.resolve();
     if (this.startWallTime === undefined) {
       // avoid error in mainTask if playback completed before any audio frame arrived
       this.startWallTime = Date.now();
@@ -794,7 +839,7 @@ class SyncedAudioOutput extends AudioOutput {
     super.resume();
     this.synchronizer._paused = false;
     if (!this.synchronizer._impl.closed) {
-      this.synchronizer._impl.resume();
+      this.synchronizer._impl.resume(this._pauseDiscardedMs);
     }
   }
 

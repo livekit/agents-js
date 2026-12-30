@@ -104,6 +104,7 @@ it('sends questions before a 16 kHz mono WAV and decodes the response', async ()
   const [url, init] = request.mock.calls[0]!;
   expect(url).toBe('https://hume.test/v0/decisions/file');
   expect(new Headers(init?.headers).get('X-Hume-Api-Key')).toBe('test-key');
+  expect(new Headers(init?.headers).get('User-Agent')).toMatch(/^livekit-agents-plugin-hume\//);
   expect(new Headers(init?.headers).get('x-trace-id')).toBe('call-123');
   expect(new Request(url, init).headers.get('Content-Type')).toMatch(
     /^multipart\/form-data; boundary=/,
