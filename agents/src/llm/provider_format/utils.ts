@@ -156,7 +156,10 @@ export function convertMidConversationInstructions(
 export function groupToolCalls(chatCtx: ChatContext) {
   const itemGroups: Record<string, ChatItemGroup> = {};
   const insertionOrder: Record<string, number> = {};
-  const toolOutputs: FunctionCallOutput[] = [];
+  type OutputEntry = { output: FunctionCallOutput; group?: ChatItemGroup };
+  const toolOutputs: OutputEntry[] = [];
+  const pendingCalls = new Map<string, ChatItemGroup[]>();
+  const earlyOutputs = new Map<string, OutputEntry[]>();
   const logger = log();
 
   let insertionIndex = 0;
@@ -180,9 +183,28 @@ export function groupToolCalls(chatCtx: ChatContext) {
         insertionOrder[groupId] = insertionIndex;
         insertionIndex++;
       }
-      itemGroups[groupId]!.add(item);
+      const group = itemGroups[groupId]!.add(item);
+      if (isFunctionCall) {
+        // A restored context may list outputs before their calls. Pair those in arrival order.
+        const early = earlyOutputs.get(item.callId)?.shift();
+        if (early) {
+          early.group = group;
+        } else {
+          const calls = pendingCalls.get(item.callId) ?? [];
+          calls.push(group);
+          pendingCalls.set(item.callId, calls);
+        }
+      }
     } else if (isFunctionCallOutput) {
-      toolOutputs.push(item);
+      // A later turn can reuse an ID even if an earlier call never got an output.
+      const group = pendingCalls.get(item.callId)?.pop();
+      const entry = { output: item, group };
+      toolOutputs.push(entry);
+      if (!group) {
+        const outputs = earlyOutputs.get(item.callId) ?? [];
+        outputs.push(entry);
+        earlyOutputs.set(item.callId, outputs);
+      }
     } else {
       itemGroups[item.id] = ChatItemGroup.create().add(item);
       // User/system messages and agent_handoff items also need stable insertion indices.
@@ -190,16 +212,8 @@ export function groupToolCalls(chatCtx: ChatContext) {
     }
   }
 
-  // add tool outputs to their corresponding groups
-  const callIdToGroup: Record<string, ChatItemGroup> = {};
-  for (const group of Object.values(itemGroups)) {
-    for (const toolCall of group.toolCalls) {
-      callIdToGroup[toolCall.callId] = group;
-    }
-  }
-
-  for (const toolOutput of toolOutputs) {
-    const group = callIdToGroup[toolOutput.callId];
+  // Append in context order, even when parallel calls matched their outputs out of order.
+  for (const { output: toolOutput, group } of toolOutputs) {
     if (group === undefined) {
       logger.warn(
         { callId: toolOutput.callId, toolName: toolOutput.name },
