@@ -46,6 +46,15 @@ export type TranscriptionMode = 'verbatim' | 'smart';
 
 const UNARY_MODELS = new Set(['gemini-transcribe-1']);
 
+// The locations Vertex serves each model in, default first.
+// https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1#regional-availability
+// https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-transcribe#regional-availability
+const VERTEX_LOCATIONS = new Map<string, [string, ...string[]]>([
+  ['gemini-transcribe-1', ['us', 'eu']],
+  ['gemini-transcribe-live-1', ['us', 'eu']],
+  ['gemini-3.5-transcribe-live', ['global', 'us', 'eu']],
+]);
+
 export interface STTOptions {
   model: GeminiSTTModels | string;
   language: string | null;
@@ -60,6 +69,12 @@ export interface STTOptions {
   credentials?: object | string;
   credentialsPath?: string;
   project?: string;
+  /**
+   * Google Cloud region. Defaults to `GOOGLE_CLOUD_LOCATION` when Vertex AI serves the model
+   * there. Otherwise `gemini-transcribe-1` and `gemini-transcribe-live-1` default to `us`, and
+   * `gemini-3.5-transcribe-live` to `global`. Other models use `GOOGLE_CLOUD_LOCATION` as is,
+   * then `global`.
+   */
   location?: string;
   httpOptions?: types.HttpOptions;
 }
@@ -113,6 +128,20 @@ interface InteractionResult {
 
 function isUnaryModel(model: string): boolean {
   return UNARY_MODELS.has(model.startsWith('models/') ? model.slice(7) : model);
+}
+
+function defaultVertexLocation(model: string): string {
+  const envLocation = process.env.GOOGLE_CLOUD_LOCATION?.trim();
+  const normalizedModel = model.startsWith('models/') ? model.slice(7) : model;
+  const locations = VERTEX_LOCATIONS.get(normalizedModel);
+  if (!locations) return envLocation || 'global';
+  return envLocation && locations.includes(envLocation) ? envLocation : locations[0];
+}
+
+/** Whether the environment alone selects Vertex AI with a project, as the SDK reads it. */
+function envSelectsVertexProject(): boolean {
+  const flag = process.env.GOOGLE_GENAI_USE_ENTERPRISE ?? process.env.GOOGLE_GENAI_USE_VERTEXAI;
+  return flag?.trim().toLowerCase() === 'true' && !!process.env.GOOGLE_CLOUD_PROJECT?.trim();
 }
 
 function isSessionDurationClose(error: unknown): boolean {
@@ -343,7 +372,7 @@ export class STT extends stt.STT {
     };
     this.#client = createClient(
       { apiKey, vertexai, credentials, credentialsPath, project, location, httpOptions },
-      unary ? 'us' : 'global',
+      defaultVertexLocation(model),
     );
     // bad credentials reject this before any stream or recognize() awaits it; those still
     // see the rejection, but it mustn't go unhandled in the meantime
@@ -483,6 +512,8 @@ async function createClient(options: ClientOptions, defaultLocation: string): Pr
   if (enterprise === undefined) {
     if (options.apiKey !== undefined) enterprise = false;
     else if (creds || projectId || options.location) enterprise = true;
+    // otherwise the SDK would pick the location itself, without regard to the model
+    else if (envSelectsVertexProject()) enterprise = true;
   }
   const clientOptions: types.GoogleGenAIOptions = {
     apiKey: options.apiKey,
