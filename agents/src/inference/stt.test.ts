@@ -682,6 +682,16 @@ describe('STT session keyterms', () => {
     stream.close();
   });
 
+  it('drops empty Meta session keyterms, which the gateway refuses', () => {
+    const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0' });
+    const stream = stt.stream();
+
+    stt._updateSessionKeyterms(['', 'LiveKit']);
+
+    expect(stream['opts'].modelOptions).toEqual({ keywords: ['LiveKit'] });
+    stream.close();
+  });
+
   it('maps Meta keyterms to keywords', () => {
     const modelOptions: MetaSTTOptions = { keywords: ['LiveKit'] };
     const stt = makeStt({ model: 'meta/muse-voice-transcribe-1.0', modelOptions });

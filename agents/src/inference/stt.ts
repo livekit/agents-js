@@ -364,8 +364,6 @@ function keytermsExtraForModel(
     key = 'keyterm';
   } else if (model.startsWith('assemblyai/')) {
     key = 'keyterms_prompt';
-  } else if (model.startsWith('google/')) {
-    key = 'custom_vocabulary';
   } else if (model.startsWith('meta/')) {
     key = 'keywords';
   } else if (model.startsWith('fishaudio/')) {
@@ -410,8 +408,7 @@ const BOUNDED_KEYTERM_LIMITS: Record<
   string,
   { maxTerms: number; minChars: number; maxChars: number }
 > = {
-  google: { maxTerms: 1000, minChars: 1, maxChars: 200 },
-  meta: { maxTerms: 1000, minChars: 0, maxChars: 200 },
+  meta: { maxTerms: 1000, minChars: 1, maxChars: 200 },
   fishaudio: { maxTerms: 100, minChars: 1, maxChars: 32 },
 };
 
