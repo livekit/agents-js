@@ -156,6 +156,51 @@ describe('FishAudio interruption', () => {
     }
   });
 
+  it('sends nothing when aborted while the request is being created', async () => {
+    // Never answers.
+    const server = createServer().listen(0, '127.0.0.1');
+    let received = '';
+    server.on('connection', (socket) => socket.on('data', (chunk) => (received += chunk)));
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    const controller = new AbortController();
+    const created: ClientRequest[] = [];
+    // Runs inside request(), before it returns.
+    const abort = (message: unknown) => {
+      const { request } = message as { request: ClientRequest };
+      if (request.getHeader('host') !== `127.0.0.1:${port}`) return;
+      created.push(request);
+      controller.abort();
+    };
+    subscribe('http.client.request.created', abort);
+
+    try {
+      const aborted = fishAudio.synthesize('Never sent.', undefined, controller.signal);
+      let result: IteratorResult<unknown> | undefined;
+      void aborted.next().then((next) => (result = next));
+      await vi.waitFor(() => expect(result?.done).toBe(true));
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({ destroyed: true, writableEnded: false });
+      expect(getEventListeners(aborted.abortSignal, 'abort')).toEqual([]);
+
+      // Bytes of the aborted request would arrive before this one.
+      const next = fishAudio.synthesize('Sent.');
+      await vi.waitFor(() => expect(received).toContain('Sent.'));
+      expect(received.match(/POST /g)).toHaveLength(1);
+      expect(received).not.toContain('Never sent.');
+      expect(errors).toEqual([]);
+      next.close();
+    } finally {
+      unsubscribe('http.client.request.created', abort);
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it('cleans up when the request cannot be set up', async () => {
     const connOptions = { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 };
     const errors: unknown[] = [];

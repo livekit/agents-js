@@ -14,6 +14,7 @@ import {
   tts,
 } from '@livekit/agents';
 import { decode, encode } from '@msgpack/msgpack';
+import { addAbortListener } from 'node:events';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { LatencyMode, MP3Bitrate, OpusBitrate, TTSModels } from './models.js';
@@ -536,9 +537,15 @@ export class ChunkedStream extends tts.ChunkedStream {
       req.destroy();
       if (!doneFut.done) doneFut.resolve();
     };
-    this.abortSignal.addEventListener('abort', onAbort, { once: true });
+    // Unlike addEventListener(), this still runs when another listener stops the event.
+    const abortListener = addAbortListener(this.abortSignal, onAbort);
 
     try {
+      // request() runs diagnostics channel subscribers, and one of them may have aborted.
+      if (this.abortSignal.aborted) {
+        req.destroy();
+        return;
+      }
       req.write(payload);
       req.end();
       await doneFut.await;
@@ -554,7 +561,7 @@ export class ChunkedStream extends tts.ChunkedStream {
         message: `Fish Audio connection failed: ${(e as Error).message ?? 'unknown error'}`,
       });
     } finally {
-      this.abortSignal.removeEventListener('abort', onAbort);
+      abortListener[Symbol.dispose]();
     }
   }
 }
