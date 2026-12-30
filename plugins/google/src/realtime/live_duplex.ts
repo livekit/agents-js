@@ -380,6 +380,9 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
             this.numRetries = 0;
           }
           if (this._closing) break;
+          if (!(error instanceof APIError)) {
+            this.logger.error({ error }, 'Gemini Live Duplex session failed');
+          }
           const apiError =
             error instanceof APIError
               ? error
@@ -412,6 +415,9 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
     } finally {
       this.ended = true;
       this.dropInteraction(false);
+      this.inputResampler?.close();
+      this.inputResampler = undefined;
+      this.inputRate = undefined;
       if (!this.audioClosed) {
         this.audioClosed = true;
         this.audioController.close();
@@ -542,7 +548,7 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
     });
     ws.on('message', (data, isBinary) => {
       lastReceived = performance.now();
-      if (isBinary || this._closing) return;
+      if (isBinary || this._closing || done.done) return;
       let event: unknown;
       try {
         event = JSON.parse(data.toString());
@@ -564,7 +570,11 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
       }
     });
 
-    const sendTask = this.sendTask(ws, done).catch((error: Error) => done.resolve(error));
+    const connection = new AbortController();
+    void done.await.then(() => connection.abort());
+    const sendTask = this.sendTask(ws, done, connection.signal).catch((error: Error) =>
+      done.resolve(error),
+    );
     const keepaliveTask = this.keepaliveTask(done).catch((error: Error) => done.resolve(error));
     const monitor = setInterval(() => {
       if (performance.now() - lastReceived >= LIVENESS_TIMEOUT) {
@@ -593,7 +603,11 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
     }
   }
 
-  private async sendTask(ws: WebSocket, done: Future<Error | undefined>): Promise<void> {
+  private async sendTask(
+    ws: WebSocket,
+    done: Future<Error | undefined>,
+    signal: AbortSignal,
+  ): Promise<void> {
     await Promise.race([this._configured.wait(), done.await]);
     if (this._closing || done.done) return;
     this.createSent = true;
@@ -603,11 +617,12 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
     ]);
     if (!createSent) return;
     const created = this.created;
+    const createTimer = new AbortController();
     const createdInTime = await Promise.race([
       created.await.then(() => true),
       done.await.then(() => false),
-      delay(CREATE_TIMEOUT).then(() => false),
-    ]);
+      delay(CREATE_TIMEOUT, false, { signal: createTimer.signal }),
+    ]).finally(() => createTimer.abort());
     if (done.done || this._closing) return;
     if (!createdInTime)
       throw new APIConnectionError({
@@ -616,15 +631,15 @@ export class GeminiLiveDuplexSession extends llm.DuplexSession<{
     while (!this._closing && !done.done) {
       const event = this.takeEvent();
       if (!event) {
-        await Promise.race([this.queueWake.await, done.await]);
+        await untilAborted(this.queueWake.await, signal);
         continue;
       }
       const result = isFunctionResultEvent(event) ? event : undefined;
       if (result) this.unsentResult = result;
-      const sent = await Promise.race([
+      const sent = await untilAborted(
         this.wsSend(ws, event).then(() => true),
-        done.await.then(() => false),
-      ]);
+        signal,
+      );
       if (!sent) return;
       if (result) {
         this.unsentResult = undefined;
@@ -1099,6 +1114,8 @@ function portableParameters(
   warn: boolean,
   logger: ReturnType<typeof log>,
 ): Record<string, unknown> {
+  // the dialect marker isn't part of the parameters, and some endpoints refuse it
+  schema = Object.fromEntries(Object.entries(schema).filter(([key]) => key !== '$schema'));
   let portable: unknown;
   try {
     portable = portableSchema(schema, logger);
@@ -1296,10 +1313,30 @@ function pcmRate(mimeType: unknown): number {
   return OUTPUT_SAMPLE_RATE;
 }
 
+/**
+ * Wait for `promise`, or for `signal` to abort, which gives undefined. Unlike a race against
+ * a promise that lasts as long as the connection, it leaves nothing behind on the signal.
+ */
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  let onAbort!: () => void;
+  const aborted = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function toResult(output: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(output);
-    return isRecord(parsed) ? parsed : { result: output };
+    if (isRecord(parsed)) return parsed;
+    // tool results are serialized: decode strings and lists, but keep a scalar's exact text
+    return { result: typeof parsed === 'string' || Array.isArray(parsed) ? parsed : output };
   } catch {
     return { result: output };
   }

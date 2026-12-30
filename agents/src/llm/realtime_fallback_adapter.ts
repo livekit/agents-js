@@ -6,7 +6,7 @@ import type { AudioFrame } from '@livekit/rtc-node';
 import { EventEmitter } from 'events';
 import { Task } from '../utils.js';
 import type { AgentSession } from '../voice/agent_session.js';
-import type { ChatContext } from './chat_context.js';
+import type { ChatContext, FunctionCallOutput } from './chat_context.js';
 import {
   type GenerationCreatedEvent,
   type RealtimeCapabilities,
@@ -325,6 +325,10 @@ export class RealtimeFallbackSession extends RealtimeSession {
 
   override get backgroundWorkRunning(): boolean {
     return this.active.backgroundWorkRunning;
+  }
+
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    await this.active._answerAbandonedCalls(outputs);
   }
 
   private ensureExtraForwarder(event: string | symbol): void {

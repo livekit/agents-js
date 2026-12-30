@@ -1,5 +1,5 @@
 ---
-'@livekit/agents-plugin-google': minor
+'@livekit/agents-plugin-google': patch
 '@livekit/agents': patch
 ---
 

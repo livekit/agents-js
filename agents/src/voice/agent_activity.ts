@@ -61,6 +61,7 @@ import {
   toToolContext,
 } from '../llm/index.js';
 import type { LLMError } from '../llm/llm.js';
+import { abandonedCallOutput } from '../llm/realtime.js';
 import { RealtimeFallbackSession } from '../llm/realtime_fallback_adapter.js';
 import { type JSONObject, isSameToolChoice } from '../llm/tool_context.js';
 import { log } from '../log.js';
@@ -5168,6 +5169,7 @@ export class AgentActivity implements RecognitionHooks {
 
     if (speechHandle.interrupted) {
       recordInterruption(speechHandle);
+      void this.answerUnstartedCalls(realtimeSession, ev.functionStream);
       return;
     }
 
@@ -5571,6 +5573,8 @@ export class AgentActivity implements RecognitionHooks {
         }
       }
 
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
+
       // TODO(brian): close tees
       return;
     }
@@ -5606,6 +5610,9 @@ export class AgentActivity implements RecognitionHooks {
     }
     // the tools may have run past a barge-in: the turn names what cut it short
     recordInterruption(speechHandle);
+    if (speechHandle.interrupted) {
+      await this.answerAbandonedCalls(realtimeSession, toolCalls, toolOutput);
+    }
 
     if (toolOutput.output.length > 0) {
       if (this.updateAgentState(stateLease, 'thinking') && !endedAgentSpeechBeforeTool) {
@@ -5837,6 +5844,36 @@ export class AgentActivity implements RecognitionHooks {
       return false;
     }
     return true;
+  }
+
+  /** Answer tool calls that will never have a result, so the model doesn't wait for them. */
+  private async answerAbandonedCalls(
+    realtimeSession: RealtimeSession,
+    toolCalls: FunctionCall[],
+    toolOutput?: ToolOutput,
+  ): Promise<void> {
+    const answered = new Set(toolOutput?.output.map((output) => output.toolCall.callId));
+    const calls = toolCalls.filter((call) => !answered.has(call.callId));
+    if (calls.length === 0) return;
+    try {
+      await realtimeSession._answerAbandonedCalls(calls.map(abandonedCallOutput));
+    } catch (error) {
+      this.logger.warn({ error }, 'failed to answer interrupted tool calls');
+    }
+  }
+
+  /** Answer the calls of a generation that was interrupted before any of them ran. */
+  private async answerUnstartedCalls(
+    realtimeSession: RealtimeSession,
+    functionStream: ReadableStream<FunctionCall>,
+  ): Promise<void> {
+    try {
+      for await (const call of functionStream) {
+        await this.answerAbandonedCalls(realtimeSession, [call]);
+      }
+    } catch (error) {
+      this.logger.debug({ error }, 'the tool calls of an interrupted generation ended early');
+    }
   }
 
   /** @internal */

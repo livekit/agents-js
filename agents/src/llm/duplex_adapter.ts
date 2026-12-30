@@ -4,9 +4,15 @@
 import type { AudioFrame, VideoFrame } from '@livekit/rtc-node';
 import type { ReadableStreamDefaultReader } from 'node:stream/web';
 import { calculateAudioDurationSeconds } from '../audio.js';
+import { createStreamChannel } from '../stream/stream_channel.js';
 import { AsyncIterableQueue, Future, shortuuid, toStream } from '../utils.js';
 import { type TimedString, createTimedString } from '../voice/io.js';
-import { ChatContext, ChatMessage, type FunctionCall } from './chat_context.js';
+import {
+  ChatContext,
+  ChatMessage,
+  type FunctionCall,
+  type FunctionCallOutput,
+} from './chat_context.js';
 import type {
   DuplexAudioFrame,
   DuplexModel,
@@ -22,6 +28,7 @@ import {
   RealtimeModel,
   type RealtimeModelError,
   RealtimeSession,
+  abandonedCallOutput,
 } from './realtime.js';
 import type { ToolChoice, ToolContext } from './tool_context.js';
 import { computeChatCtxDiff } from './utils.js';
@@ -174,7 +181,7 @@ export class AdaptiveNoiseGate implements AudioGate {
 class Burst {
   readonly id = shortuuid('item_');
   readonly messages = new AsyncIterableQueue<MessageGeneration>();
-  readonly functions = new AsyncIterableQueue<FunctionCall>();
+  readonly functions = createStreamChannel<FunctionCall>();
   readonly text = new AsyncIterableQueue<string | TimedString>();
   readonly audio = new AsyncIterableQueue<AudioFrame>();
   readonly openedAt = Date.now();
@@ -204,7 +211,7 @@ class Burst {
   close(): void {
     this.text.close();
     this.audio.close();
-    this.functions.close();
+    void this.functions.close();
     this.messages.close();
   }
 }
@@ -394,7 +401,7 @@ export class DuplexRealtimeSession extends RealtimeSession {
     const burst = (this.burst = new Burst(this.audioMs));
     const ev: GenerationCreatedEvent = {
       messageStream: toStream(burst.messages),
-      functionStream: toStream(burst.functions),
+      functionStream: burst.functions.stream(),
       userInitiated: false,
       responseId: burst.id,
     };
@@ -449,13 +456,24 @@ export class DuplexRealtimeSession extends RealtimeSession {
     this.emit('input_audio_transcription_completed', ev);
   }
 
+  private deliverCall(burst: Burst, call: FunctionCall): void {
+    // an interrupted burst stopped reading its calls, so nothing would answer this one
+    burst.functions.write(call).catch(async () => {
+      try {
+        await this._answerAbandonedCalls([abandonedCallOutput(call)]);
+      } catch (error) {
+        this.logger.warn({ error }, 'failed to answer an interrupted tool call');
+      }
+    });
+  }
+
   private onFunctionCall(call: FunctionCall): void {
     this._chatCtx.insert(call);
     if (this.burst) {
-      this.burst.functions.put(call);
+      this.deliverCall(this.burst, call);
       return;
     }
-    this.openBurst(false).functions.put(call);
+    this.deliverCall(this.openBurst(false), call);
     this.closeBurst();
   }
 
@@ -469,6 +487,10 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   get backgroundWorkRunning(): boolean {
     return this.duplexSession.backgroundWorkRunning;
+  }
+
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    if (this.duplexSession.backgroundWorkRunning) await this.duplexSession._appendItems(outputs);
   }
 
   async _updateSession(

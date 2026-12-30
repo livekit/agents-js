@@ -1109,3 +1109,20 @@ describe('duplex model integration', () => {
     }
   });
 });
+
+it('answers a tool call made after its burst was interrupted', async () => {
+  const { fake, session, generations } = setup();
+  await session._updateSession('');
+  vi.spyOn(fake, 'backgroundWorkRunning', 'get').mockReturnValue(true);
+  const call = (callId: string) => FunctionCall.create({ callId, name: 'lookup', args: '{}' });
+  fake.push(0.001, 20);
+  fake.push(0.3, 3);
+  await setImmediate();
+  const reader = generations[0]!.functionStream.getReader();
+  fake.emit('function_call', call('delivered'));
+  expect((await reader.read()).value).toMatchObject({ callId: 'delivered' });
+  await reader.cancel();
+  fake.emit('function_call', call('late'));
+  await vi.waitFor(() => expect(fake.appended).toHaveLength(1));
+  expect(fake.appended[0]).toMatchObject({ callId: 'late', isError: true, replyRequired: false });
+});

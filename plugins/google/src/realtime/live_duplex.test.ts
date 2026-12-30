@@ -388,6 +388,29 @@ describe('audio, video, and transcripts', () => {
     expect(server.events().at(-1)?.event_type).toBe('interaction.disconnect');
   });
 
+  it('closes an active input resampler with the session', async () => {
+    const session = await start();
+    const state = session as unknown as { inputResampler?: { close(): void } };
+    session.pushAudio(pcm(100, 1, 48_000));
+    const close = vi.spyOn(state.inputResampler!, 'close');
+    await session.close();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(state.inputResampler).toBeUndefined();
+  });
+
+  it('leaves nothing on the connection for each event it sends', async () => {
+    const session = await start();
+    const { activeDone } = session as unknown as { activeDone: { await: Promise<unknown> } };
+    const then = vi.spyOn(activeDone.await, 'then');
+    const before = server.ofType('custom').length;
+    for (let i = 0; i < 50; i++) {
+      session.sendEvent({ event_type: 'custom' } as unknown as GeminiLiveDuplexClientEvent);
+      await delay(1);
+    }
+    await vi.waitFor(() => expect(server.ofType('custom')).toHaveLength(before + 50));
+    expect(then).not.toHaveBeenCalled();
+  });
+
   it('resamples 48 kHz input to 16 kHz and flushes buffered speech before silence', async () => {
     const session = await start();
     const first = server.ofType('input.audio.append').length;
@@ -676,6 +699,31 @@ describe('function calls and interaction state', () => {
     );
     internal(session).dropInteraction(true);
     expect(internal(session).queue.map((event) => event.event_type)).toEqual(['custom.event']);
+  });
+
+  it.each([
+    [JSON.stringify(['Monday', 'Tuesday']), { result: ['Monday', 'Tuesday'] }],
+    [JSON.stringify('sunny'), { result: 'sunny' }],
+    [JSON.stringify(21), { result: '21' }],
+    [JSON.stringify({ temp: 21 }), { temp: 21 }],
+  ])('sends the serialized tool output %s decoded', async (output, result) => {
+    const session = await start({}, '', weatherTools);
+    await session._appendItems([functionOutput(receiveCall(session), output)]);
+    await vi.waitFor(() => expect(server.ofType('function_result')).toHaveLength(1));
+    expect(server.ofType('function_result')[0]).toMatchObject({ result });
+  });
+
+  it('ignores calls that arrive after a fatal error ended the interaction', async () => {
+    const session = await start({}, '', weatherTools);
+    const calls: llm.FunctionCall[] = [];
+    session.on('function_call', (call) => calls.push(call));
+    server.send({
+      event_type: 'error',
+      error: { code: 401, status: 'UNAUTHENTICATED', message: 'expired' },
+    } as unknown as GeminiLiveDuplexServerEvent);
+    server.send({ event_type: 'function_call', call_id: 'late', name: 'get_weather' });
+    await internal(session).mainTask;
+    expect(calls).toEqual([]);
   });
 
   it('settles turns and calls immediately when an interaction is lost', async () => {
@@ -1151,6 +1199,15 @@ describe('portable tool schemas', () => {
     properties.root = { $ref: '#/$defs/D0' };
     return { type: 'object', properties, $defs: definitions };
   };
+
+  it('leaves out the schema dialect', async () => {
+    const parameters = await parametersFor({
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: { $schema: { type: 'string' } },
+    });
+    expect(parameters).toEqual({ type: 'object', properties: { $schema: { type: 'string' } } });
+  });
 
   it('inlines refs, removes schema titles, and keeps property names and literals', async () => {
     const schema = {
