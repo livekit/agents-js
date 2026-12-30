@@ -421,6 +421,8 @@ export class ChunkedStream extends tts.ChunkedStream {
     super(text, tts, connOptions, abortSignal);
     this.#text = text;
     this.#opts = opts;
+    // The base class only listens for a later abort, so honor one that already happened.
+    if (abortSignal?.aborted) this.close();
   }
 
   protected async run() {

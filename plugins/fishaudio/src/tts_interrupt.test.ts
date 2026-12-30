@@ -124,6 +124,36 @@ describe('FishAudio interruption', () => {
     }
   });
 
+  it('sends nothing when the signal is already aborted', async () => {
+    // Never answers.
+    let requests = 0;
+    const server = createServer(() => requests++).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+
+    try {
+      const aborted = fishAudio.synthesize('Never sent.', undefined, AbortSignal.abort());
+      let result: IteratorResult<unknown> | undefined;
+      void aborted.next().then((next) => (result = next));
+      await vi.waitFor(() => expect(result?.done).toBe(true));
+
+      // A request of the aborted stream would arrive before this one.
+      const requested = once(server, 'request');
+      const next = fishAudio.synthesize('Sent.');
+      await requested;
+      expect(requests).toBe(1);
+      expect(errors).toEqual([]);
+      next.close();
+    } finally {
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it('reports an error response that is cut off mid-body', async () => {
     const server = createServer((_request, res) => {
       res.statusCode = 500;
