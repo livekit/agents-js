@@ -330,6 +330,7 @@ class Connection {
   #ws: WebSocket | null = null;
   #isCurrent = true;
   #activeContexts = new Set<string>();
+  #finishedStreams = new Set<string>();
   #inputQueue: ConnectionMessage[] = [];
   #contextData = new Map<string, StreamData>();
   #sendTask: Promise<void> | null = null;
@@ -356,8 +357,39 @@ class Connection {
     return this.#closed;
   }
 
-  markNonCurrent(): void {
+  /**
+   * Stops handing this connection to new streams and closes it as soon as no stream is registered
+   * on it and no context is active. Streams that registered before the call are still served.
+   */
+  retire(): void {
     this.#isCurrent = false;
+    for (const contextId of this.#finishedStreams) this.#cleanupContext(contextId);
+    this.#closeIfUnused();
+  }
+
+  /**
+   * Called when a stream is done with its context. While the connection is current the context is
+   * only remembered if it is still active, so a later `retire()` can clean it up. Once the
+   * connection is retired the context is cleaned up immediately and the connection closes if
+   * nothing else uses it.
+   */
+  streamFinished(contextId: string): void {
+    if (this.#isCurrent) {
+      if (this.#activeContexts.has(contextId)) this.#finishedStreams.add(contextId);
+      return;
+    }
+    this.#cleanupContext(contextId);
+    this.#closeIfUnused();
+  }
+
+  /** Whether no stream is registered on this connection and no context is active. */
+  #isUnused(): boolean {
+    return this.#activeContexts.size === 0 && this.#contextData.size === 0;
+  }
+
+  /** Closes the connection if no stream is registered on it and no context is active. */
+  #closeIfUnused(): void {
+    if (this.#isUnused()) this.close().catch(() => {});
   }
 
   async connect(): Promise<void> {
@@ -699,7 +731,7 @@ class Connection {
             );
             if (data[dialogue ? 'is_final' : 'isFinal']) {
               this.#cleanupContext(contextId);
-              if (!this.#isCurrent && this.#activeContexts.size === 0) break;
+              if (!this.#isCurrent && this.#isUnused()) break;
             }
           } else {
             this.#logger.debug(
@@ -813,7 +845,7 @@ class Connection {
           ctx.waiter.resolve();
           this.#cleanupContext(contextId!);
 
-          if (!this.#isCurrent && this.#activeContexts.size === 0) {
+          if (!this.#isCurrent && this.#isUnused()) {
             this.#logger.debug('no active contexts, shutting down connection');
             break;
           }
@@ -869,6 +901,7 @@ class Connection {
   #cleanupContext(contextId: string): void {
     this.unregisterStream(contextId);
     this.#activeContexts.delete(contextId);
+    this.#finishedStreams.delete(contextId);
     this.#closingContexts.delete(contextId);
     this.#lastContextSend.delete(contextId);
   }
@@ -1067,26 +1100,43 @@ export class TTS extends tts.TTS {
     }
 
     if (changed && this.#currentConnection) {
-      this.#currentConnection.markNonCurrent();
+      this.#currentConnection.retire();
       this.#currentConnection = null;
     }
+  }
+
+  /**
+   * Drops the cached connection so the next stream dials a new one. The old connection closes once
+   * the streams already on it are done.
+   */
+  retireConnection(): void {
+    const connection = this.#currentConnection;
+    this.#currentConnection = null;
+    connection?.retire();
   }
 
   async currentConnection(): Promise<Connection> {
     const unlock = await this.#connectionLock.lock();
     try {
-      if (
-        this.#currentConnection &&
-        this.#currentConnection.isCurrent &&
-        !this.#currentConnection.closed
-      ) {
-        return this.#currentConnection;
-      }
+      for (;;) {
+        if (
+          this.#currentConnection &&
+          this.#currentConnection.isCurrent &&
+          !this.#currentConnection.closed
+        ) {
+          return this.#currentConnection;
+        }
 
-      const conn = new Connection({ ...this.#opts });
-      await conn.connect();
-      this.#currentConnection = conn;
-      return conn;
+        const conn = new Connection({ ...this.#opts });
+        this.#currentConnection = conn;
+        try {
+          await conn.connect();
+        } catch (e) {
+          if (this.#currentConnection === conn) this.#currentConnection = null;
+          await conn.close();
+          if (conn.isCurrent) throw e;
+        }
+      }
     } finally {
       unlock();
     }
@@ -1488,6 +1538,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       connection.unregisterStream(contextId);
       closeContext(true);
       sentTokenizerStream.close();
+      connection.streamFinished(contextId);
       // Clean up abort listener
       this.abortController.signal.removeEventListener('abort', abortHandler);
     }
