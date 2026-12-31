@@ -10,6 +10,7 @@ import {
   FunctionCall,
   FunctionCallOutput,
   Instructions,
+  createImageContent,
 } from '../chat_context.js';
 import { serializeImage } from '../utils.js';
 import { toChatCtx, toResponsesChatCtx } from './openai.js';
@@ -109,6 +110,7 @@ describe('toChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'text', text: 'Check out this image:' },
           {
             type: 'image_url',
             image_url: {
@@ -116,7 +118,6 @@ describe('toChatCtx', () => {
               detail: 'high',
             },
           },
-          { type: 'text', text: 'Check out this image:' },
         ],
       },
     ]);
@@ -438,7 +439,7 @@ describe('toChatCtx', () => {
     expect(result).toContainEqual({ role: 'assistant', content: 'Hi!' });
   });
 
-  it('should handle mixed content with text and multiple images', async () => {
+  it('keeps each caption beside its image and preserves trailing text', async () => {
     serializeImageMock
       .mockResolvedValueOnce({
         inferenceDetail: 'high',
@@ -480,6 +481,7 @@ describe('toChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'text', text: 'Here are two images:' },
           {
             type: 'image_url',
             image_url: {
@@ -487,6 +489,7 @@ describe('toChatCtx', () => {
               detail: 'high',
             },
           },
+          { type: 'text', text: 'And the second one:' },
           {
             type: 'image_url',
             image_url: {
@@ -494,10 +497,7 @@ describe('toChatCtx', () => {
               detail: 'low',
             },
           },
-          {
-            type: 'text',
-            text: 'Here are two images:\nAnd the second one:\nWhat do you think?',
-          },
+          { type: 'text', text: 'What do you think?' },
         ],
       },
     ]);
@@ -692,6 +692,52 @@ describe('toChatCtx', () => {
   });
 });
 
+it('joins adjacent text and instructions and skips empty segments between images in both APIs', async () => {
+  const first = 'https://example.com/first.png';
+  const second = 'https://example.com/second.png';
+  vi.mocked(serializeImage)
+    .mockResolvedValueOnce({ inferenceDetail: 'high', externalUrl: first })
+    .mockResolvedValueOnce({ inferenceDetail: 'high', externalUrl: second });
+
+  const ctx = ChatContext.empty();
+  ctx.addMessage({
+    role: 'user',
+    content: [
+      'Sales',
+      new Instructions({ audio: 'Audio variant', text: 'Last quarter' }).asModality('text'),
+      createImageContent({ image: first, inferenceDetail: 'high' }),
+      '',
+      new Instructions({ audio: 'Spoken only', text: '' }).asModality('text'),
+      createImageContent({ image: second, inferenceDetail: 'high' }),
+      'Describe the trend.',
+      'Use one sentence.',
+    ],
+  });
+
+  expect(await toChatCtx(ctx)).toEqual([
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Sales\nLast quarter' },
+        { type: 'image_url', image_url: { url: first, detail: 'high' } },
+        { type: 'image_url', image_url: { url: second, detail: 'high' } },
+        { type: 'text', text: 'Describe the trend.\nUse one sentence.' },
+      ],
+    },
+  ]);
+  expect(await toResponsesChatCtx(ctx)).toEqual([
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Sales\nLast quarter' },
+        { type: 'input_image', image_url: first, detail: 'high' },
+        { type: 'input_image', image_url: second, detail: 'high' },
+        { type: 'input_text', text: 'Describe the trend.\nUse one sentence.' },
+      ],
+    },
+  ]);
+});
+
 describe('toResponsesChatCtx', () => {
   const serializeImageMock = vi.mocked(serializeImage);
 
@@ -884,12 +930,12 @@ describe('toResponsesChatCtx', () => {
       {
         role: 'user',
         content: [
+          { type: 'input_text', text: 'Check this out:' },
           {
             type: 'input_image',
             image_url: 'https://example.com/image.jpg',
             detail: 'high',
           },
-          { type: 'input_text', text: 'Check this out:' },
         ],
       },
     ]);

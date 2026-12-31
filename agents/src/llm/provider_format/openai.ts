@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { ChatContext, ChatItem, ImageContent } from '../chat_context.js';
+import type { ChatContent, ChatContext, ChatItem, ImageContent } from '../chat_context.js';
 import { isInstructions } from '../chat_context.js';
 import { type SerializedImage, serializeImage } from '../utils.js';
 import { groupToolCalls } from './utils.js';
@@ -61,34 +61,37 @@ export async function toChatCtx(chatCtx: ChatContext, injectDummyUserMessage: bo
   return messages;
 }
 
+/** Keep captions next to their images while joining adjacent text as in text-only messages. */
+async function toMessageContent<T>(
+  content: ChatContent[],
+  textType: 'text' | 'input_text',
+  toImage: (image: ImageContent) => Promise<T>,
+) {
+  const parts: (T | { type: typeof textType; text: string })[] = [];
+  let text = '';
+
+  for (const part of content) {
+    if (typeof part === 'string' || isInstructions(part)) {
+      if (text) text += '\n';
+      text += typeof part === 'string' ? part : part.value;
+    } else if (part.type === 'image_content') {
+      if (text) parts.push({ type: textType, text });
+      text = '';
+      parts.push(await toImage(part));
+    } else {
+      throw new Error(`Unsupported content type: ${part.type}`);
+    }
+  }
+
+  if (parts.length === 0) return text;
+  if (text) parts.push({ type: textType, text });
+  return parts;
+}
+
 async function toChatItem(item: ChatItem) {
   if (item.type === 'message') {
-    const listContent: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
-    let textContent = '';
-
-    for (const content of item.content) {
-      if (typeof content === 'string') {
-        if (textContent) textContent += '\n';
-        textContent += content;
-      } else if (isInstructions(content)) {
-        if (textContent) textContent += '\n';
-        textContent += content.value;
-      } else if (content.type === 'image_content') {
-        listContent.push(await toImageContent(content));
-      } else {
-        throw new Error(`Unsupported content type: ${content.type}`);
-      }
-    }
-
-    const result: Record<string, any> = { role: item.role };
-    if (listContent.length === 0) {
-      result.content = textContent;
-    } else {
-      if (textContent.length > 0) {
-        listContent.push({ type: 'text', text: textContent });
-      }
-      result.content = listContent;
-    }
+    const content = await toMessageContent(item.content, 'text', toImageContent);
+    const result: Record<string, unknown> = { role: item.role, content };
 
     if (item.extra) {
       const extraContent = filterExtra(item.extra);
@@ -226,30 +229,7 @@ export async function toResponsesChatCtx(
 
 async function toResponsesChatItem(item: ChatItem) {
   if (item.type === 'message') {
-    const listContent: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
-    let textContent = '';
-
-    for (const content of item.content) {
-      if (typeof content === 'string') {
-        if (textContent) textContent += '\n';
-        textContent += content;
-      } else if (isInstructions(content)) {
-        if (textContent) textContent += '\n';
-        textContent += content.value;
-      } else if (content.type === 'image_content') {
-        listContent.push(await toResponsesImageContent(content));
-      } else {
-        throw new Error(`Unsupported content type: ${content.type}`);
-      }
-    }
-
-    const content =
-      listContent.length == 0
-        ? textContent
-        : textContent.length == 0
-          ? listContent
-          : [...listContent, { type: 'input_text', text: textContent }];
-
+    const content = await toMessageContent(item.content, 'input_text', toResponsesImageContent);
     const result: Record<string, unknown> = { role: item.role, content };
     if (item.role === 'assistant') {
       const phase = (item.extra?.openai as Record<string, unknown> | undefined)?.phase;
