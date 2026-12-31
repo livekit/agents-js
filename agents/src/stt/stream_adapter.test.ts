@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelUsageCollector } from '../metrics/model_usage.js';
 import type { AudioBuffer } from '../utils.js';
 import { VAD, type VADEvent, VADEventType, type VADStream } from '../vad.js';
 import { StreamAdapter } from './stream_adapter.js';
@@ -10,6 +11,14 @@ import { STT, type SpeechEvent, SpeechEventType, type SpeechStream } from './stt
 
 class BatchSTT extends STT {
   label = 'batch-stt';
+
+  override get model(): string {
+    return 'whisper-1';
+  }
+
+  override get provider(): string {
+    return 'openai';
+  }
 
   constructor(private readonly speechEndTime?: number) {
     super({ streaming: false, interimResults: false });
@@ -27,6 +36,39 @@ class BatchSTT extends STT {
     throw new Error('not used');
   }
 }
+
+describe('StreamAdapter recognize', () => {
+  it('reports metrics once', async () => {
+    const batchSTT = new BatchSTT();
+    const adapter = new StreamAdapter(batchSTT, new ScriptedVAD({} as VADEvent));
+    const receivedMetrics: unknown[] = [];
+    const collector = new ModelUsageCollector();
+    adapter.on('metrics_collected', (metrics) => {
+      receivedMetrics.push(metrics);
+      collector.collect(metrics);
+    });
+    const frame = new AudioFrame(new Int16Array(16_000), 16_000, 1, 16_000);
+
+    try {
+      const event = await adapter.recognize(frame);
+
+      expect(event.alternatives?.[0]?.text).toBe('hello');
+      expect(receivedMetrics).toHaveLength(1);
+      expect(receivedMetrics[0]).toMatchObject({ label: batchSTT.label });
+      expect(collector.flatten()).toEqual([
+        expect.objectContaining({
+          type: 'stt_usage',
+          provider: 'openai',
+          model: 'whisper-1',
+          audioDurationMs: 1_000,
+        }),
+      ]);
+    } finally {
+      await adapter.close();
+      await batchSTT.close();
+    }
+  });
+});
 
 class ScriptedVAD extends VAD {
   label = 'scripted-vad';
