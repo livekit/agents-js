@@ -6301,6 +6301,11 @@ export class AgentActivity implements RecognitionHooks {
 
     const unlock = await this.lock.lock();
     try {
+      if (this.closed) {
+        // A queued drain can acquire the lock after close() finishes.
+        return undefined;
+      }
+
       if (this._schedulingPaused) return undefined;
 
       this._onExitTask = this.createSpeechTask({
