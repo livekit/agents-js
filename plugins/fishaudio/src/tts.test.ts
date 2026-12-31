@@ -188,7 +188,7 @@ describe('FishAudio options', () => {
   });
 
   it('accepts all supported model variants', () => {
-    for (const model of ['s2-pro', 's2.1-pro', 's3-pro', 'drama-3'] as const) {
+    for (const model of ['s1', 's2-pro', 's2.1-pro', 's3-pro', 'drama-3'] as const) {
       expect(new TTS({ apiKey: 'test-key', model }).model).toBe(model);
     }
   });

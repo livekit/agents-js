@@ -2,8 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-/** @public */
-export type TTSModels = 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
+/**
+ * Fish Audio text-to-speech models. `s1` is deprecated, use `s3-pro` instead.
+ * @public
+ */
+export type TTSModels = 's1' | 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
 
 /** @public */
 export type LatencyMode = 'normal' | 'balanced' | 'low';

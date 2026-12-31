@@ -34,6 +34,7 @@ export interface TTSOptions {
   apiKey?: string;
   /**
    * TTS model to use: `s2-pro`, `s2.1-pro`, `s3-pro`, or `drama-3`. Defaults to `s3-pro`.
+   * `s1` is deprecated.
    */
   model?: TTSModels | string;
   voiceId?: string;

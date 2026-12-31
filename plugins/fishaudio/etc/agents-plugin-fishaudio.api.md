@@ -217,8 +217,8 @@ export class TTS extends tts.TTS {
     }): void;
 }
 
-// @public (undocumented)
-export type TTSModels = 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
+// @public
+export type TTSModels = 's1' | 's2-pro' | 's2.1-pro' | 's3-pro' | 'drama-3';
 
 // @public (undocumented)
 export interface TTSOptions {
