@@ -51,6 +51,8 @@ describe('inference RealtimeModel', () => {
   });
 
   it('is publicly exported with its canonical label', async () => {
+    vi.stubEnv('LIVEKIT_API_KEY', 'key');
+    vi.stubEnv('LIVEKIT_API_SECRET', 'secret');
     const inference = await import('./index.js');
     expect(inference.RealtimeModel).toBe(RealtimeModel);
     expect(inference.RealtimeSession).toBe(RealtimeSession);
@@ -61,6 +63,8 @@ describe('inference RealtimeModel', () => {
         apiSecret: 'secret',
       }).label(),
     ).toBe('inference.RealtimeModel');
+    expect(isRealtimeModel('fishaudio/realtime-1-mini')).toBe(true);
+    expect(llmFromModelString('fishaudio/realtime-1-mini')).toBeInstanceOf(RealtimeModel);
   });
 
   it('requires a provider-prefixed model', () => {
@@ -273,6 +277,136 @@ describe('inference RealtimeModel', () => {
 
     expect(model.capabilities.turnDetection).toBe(true);
     expect(model.capabilities.canDisableTurnDetection).toBe(false);
+  });
+
+  it('uses Fish Audio capabilities and defaults', () => {
+    const model = new RealtimeModel({
+      model: 'fishaudio/realtime-1-mini',
+      apiKey: 'key',
+      apiSecret: 'secret',
+    });
+
+    expect(model.capabilities.autoToolReplyGeneration).toBe(true);
+    expect(model.capabilities.perResponseToolChoice).toBe(false);
+    expect(model.capabilities.canDisableTurnDetection).toBe(true);
+    expect(model._options.maxSessionDuration).toBeNull();
+  });
+
+  it('sends text-only Fish Audio output to the wire', () => {
+    stubTaskRuntime();
+    const session = new RealtimeModel({
+      model: 'fishaudio/realtime-1-mini',
+      apiKey: 'key',
+      apiSecret: 'secret',
+      modalities: ['text'],
+    }).session();
+    const events = (session as unknown as { messageChannel: { items: apiProto.ClientEvent[] } })
+      .messageChannel.items;
+
+    expect((events[0] as apiProto.SessionUpdateEvent).session.output_modalities).toEqual(['text']);
+  });
+
+  it('uses the Fish Audio protocol through the inference gateway', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (typeof address === 'string' || address === null) throw new Error('expected TCP address');
+    const requests: Array<{
+      url?: string;
+      authorization?: string;
+      event: Record<string, unknown>;
+    }> = [];
+    server.on('connection', (socket, request) => {
+      socket.on('message', (raw) => {
+        requests.push({
+          url: request.url,
+          authorization: request.headers.authorization,
+          event: JSON.parse(raw.toString()) as Record<string, unknown>,
+        });
+      });
+    });
+    vi.spyOn(inferenceUtils, 'createAccessToken').mockResolvedValue('token:key:secret');
+    const session = new RealtimeModel({
+      model: 'fishaudio/realtime-1-mini',
+      baseURL: `http://127.0.0.1:${address.port}/v1`,
+      apiKey: 'key',
+      apiSecret: 'secret',
+    }).session();
+
+    try {
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]).toEqual({
+        url: '/v1/realtime?model=fishaudio%2Frealtime-1-mini',
+        authorization: 'Bearer token:key:secret',
+        event: {
+          type: 'session.update',
+          event_id: expect.any(String),
+          session: {
+            type: 'realtime',
+            output_modalities: ['audio'],
+            audio: {
+              input: {
+                format: { type: 'audio/pcm', rate: 24000 },
+                turn_detection: { type: 'semantic_vad' },
+                transcription: {},
+              },
+              output: { format: { type: 'audio/pcm', rate: 24000 } },
+            },
+            fish: { clock: 'wall' },
+          },
+        },
+      });
+    } finally {
+      await session.close();
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not drain a Fish Audio session while a tool continuation is pending', async () => {
+    stubTaskRuntime();
+    const session = new RealtimeModel({
+      model: 'fishaudio/realtime-1-mini',
+      apiKey: 'key',
+      apiSecret: 'secret',
+    }).session() as unknown as {
+      awaitingToolContinuation: boolean;
+      createChatCtxUpdateEvents: (
+        chatCtx: llm.ChatContext,
+      ) => Promise<(apiProto.ConversationItemCreateEvent | apiProto.ConversationItemDeleteEvent)[]>;
+      handleResponseCreated: (event: apiProto.ResponseCreatedEvent) => void;
+      handoffQuiet: () => boolean;
+      pendingCallIds: Set<string>;
+    };
+
+    expect(session.handoffQuiet()).toBe(true);
+    session.pendingCallIds.add('call_1');
+    expect(session.handoffQuiet()).toBe(false);
+
+    await session.createChatCtxUpdateEvents(
+      new llm.ChatContext([
+        new llm.FunctionCall({
+          id: 'item_call',
+          callId: 'call_1',
+          name: 'get_weather',
+          args: '{}',
+        }),
+        new llm.FunctionCallOutput({
+          id: 'item_out',
+          callId: 'call_1',
+          output: 'sunny',
+          isError: false,
+        }),
+      ]),
+    );
+    expect(session.handoffQuiet()).toBe(false);
+
+    session.handleResponseCreated({
+      type: 'response.created',
+      event_id: 'evt',
+      response: { id: 'resp_continuation', object: 'realtime.response', output: [] },
+    } as apiProto.ResponseCreatedEvent);
+    expect(session.awaitingToolContinuation).toBe(false);
   });
 
   it('allows OpenAI models to hand turn detection to the client', () => {
