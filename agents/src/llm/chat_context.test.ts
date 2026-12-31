@@ -39,6 +39,22 @@ class TrackingFakeLLM extends FakeLLM {
   }
 }
 
+describe('ChatItem.toJSON', () => {
+  it.each([
+    new ChatMessage({ role: 'user', content: 'Hello' }),
+    new FunctionCall({ callId: 'call', name: 'lookup', args: '{}' }),
+    new FunctionCallOutput({ callId: 'call', output: 'ok', isError: false }),
+    new AgentHandoffItem({ newAgentId: 'support' }),
+    new AgentConfigUpdate({ instructions: 'Help the user' }),
+  ])('preserves createdAt for nested $type items in JSON.stringify', (item) => {
+    expect(JSON.parse(JSON.stringify([item]))).toMatchObject([{ createdAt: item.createdAt }]);
+    expect(JSON.parse(JSON.stringify({ item }))).toMatchObject({
+      item: { createdAt: item.createdAt },
+    });
+    expect(item.toJSON(true)).not.toHaveProperty('createdAt');
+  });
+});
+
 describe('ChatContext.toJSON', () => {
   it('should match snapshot for empty context', () => {
     const context = new ChatContext();
