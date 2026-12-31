@@ -8,7 +8,7 @@ import { log } from '../log.js';
 import { createStreamChannel } from '../stream/stream_channel.js';
 import { Future, Task } from '../utils.js';
 import type { AgentSession } from './agent_session.js';
-import { AudioInput, AudioOutput } from './io.js';
+import { AudioInput, AudioOutput, isAudioInputAttached } from './io.js';
 import type { SessionTransport } from './remote_session.js';
 
 // The Go CLI / browser broker speaks 48 kHz on the wire; the agent pipeline
@@ -59,7 +59,7 @@ export class TcpAudioInput extends AudioInput {
   }
 
   pushFrame(frame: pb.AgentSessionMessage_ConsoleIO_AudioFrame): void {
-    if (this.closed) return;
+    if (this.closed || !isAudioInputAttached(this)) return;
     for (const resampled of this.resampler.push(consoleFrameToRtc(frame))) {
       void this.channel.write(resampled);
     }

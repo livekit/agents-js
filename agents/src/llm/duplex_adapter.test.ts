@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream, type ReadableStreamDefaultController } from 'node:stream/web';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../log.js';
 import type { RealtimeModelMetrics } from '../metrics/base.js';
@@ -15,7 +15,7 @@ import {
   CloseReason,
   createUserInputTranscribedEvent,
 } from '../voice/events.js';
-import { type TimedString, isTimedString } from '../voice/io.js';
+import { AudioInput, type TimedString, isTimedString } from '../voice/io.js';
 import { ChatContext, type ChatItem, FunctionCall, FunctionCallOutput } from './chat_context.js';
 import { type DuplexAudioFrame, DuplexModel, DuplexSession } from './duplex.js';
 import {
@@ -67,6 +67,7 @@ class FakeDuplexSession extends DuplexSession {
   appended: ChatItem[] = [];
   configBatches: unknown[][] = [];
   repliesRequested: Array<string | undefined> = [];
+  pushed: AudioFrame[] = [];
   connected = false;
   closed = false;
   constructor(readonly fakeModel: FakeDuplexModel) {
@@ -83,7 +84,9 @@ class FakeDuplexSession extends DuplexSession {
     this.tools = tools;
   }
   _updateOptions(_options: { toolChoice?: ToolChoice | null }): void {}
-  pushAudio(_frame: AudioFrame): void {}
+  pushAudio(frame: AudioFrame): void {
+    this.pushed.push(frame);
+  }
   protected async closeConnection(): Promise<void> {
     await this.connectionTask;
     if (!this.closed) this.controller.close();
@@ -119,6 +122,26 @@ class FakeDuplexSession extends DuplexSession {
     this.emit('input_speech_started', {});
     this.emit('input_audio_transcription_completed', { itemId, transcript, isFinal: true });
     this.emit('input_speech_stopped', { userTranscriptionEnabled: false });
+  }
+}
+
+class FakeAudioInput extends AudioInput {
+  private controller!: ReadableStreamDefaultController<AudioFrame>;
+
+  constructor() {
+    super();
+    this.multiStream.addInputStream(
+      new ReadableStream<AudioFrame>({
+        start: (controller) => {
+          this.controller = controller;
+        },
+      }),
+    );
+  }
+
+  push(duration = 100): void {
+    const samples = new Int16Array((16_000 * duration) / 1000);
+    this.controller.enqueue(new AudioFrame(samples, 16_000, 1, samples.length));
   }
 }
 
@@ -817,6 +840,47 @@ describe('duplex requested replies', () => {
 });
 
 describe('duplex model integration', () => {
+  it('feeds paced silence when input is disabled from the start', async () => {
+    const model = new FakeDuplexModel();
+    const session = new AgentSession({ llm: model, vad: null, aecWarmupDuration: null });
+    session.input.audio = new FakeAudioInput();
+    session.input.setAudioEnabled(false);
+    await session.start({ agent: new Agent({ instructions: '' }) });
+
+    try {
+      const pushed = model.activeSession.pushed;
+      await sleep(350);
+      expect(pushed.map((audio) => audio.sampleRate)).toEqual([24_000, 24_000, 24_000, 24_000]);
+      expect(pushed.every((audio) => audio.data.every((sample) => sample === 0))).toBe(true);
+
+      session.input.setAudioEnabled(true);
+      await sleep(300);
+      expect(pushed).toHaveLength(4);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("uses the user's audio rate for input silence", async () => {
+    const model = new FakeDuplexModel();
+    const session = new AgentSession({ llm: model, vad: null, aecWarmupDuration: null });
+    const input = new FakeAudioInput();
+    session.input.audio = input;
+    await session.start({ agent: new Agent({ instructions: '' }) });
+
+    try {
+      input.push();
+      await sleep(50);
+      session.input.setAudioEnabled(false);
+      await sleep(150);
+      expect(new Set(model.activeSession.pushed.map((audio) => audio.sampleRate))).toEqual(
+        new Set([16_000]),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   // a duplex model has no text modality: it hears and speaks only audio, and the adapter resolves
   // a reply from the sound the model produces. under a text simulation there is no audio, so the
   // session refuses to start rather than time out on the first turn

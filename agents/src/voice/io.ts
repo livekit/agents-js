@@ -99,6 +99,13 @@ export interface AudioOutputCapabilities {
   pause: boolean;
 }
 
+const audioInputAttachStates = new WeakMap<AudioInput, boolean>();
+
+/** @internal */
+export function isAudioInputAttached(input: AudioInput): boolean {
+  return audioInputAttachStates.get(input) ?? true;
+}
+
 export abstract class AudioInput {
   protected multiStream: MultiInputStream<AudioFrame> = new MultiInputStream<AudioFrame>();
 
@@ -117,7 +124,9 @@ export abstract class AudioInput {
    * lifecycle hooks omit `super`.
    * @internal
    */
-  setAttached(_attached: boolean): void {}
+  setAttached(_attached: boolean): void {
+    audioInputAttachStates.set(this, _attached);
+  }
 
   /** Lifecycle hook invoked after {@link setAttached}(true). */
   onAttached(): void {}
