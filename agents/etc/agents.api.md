@@ -3427,6 +3427,7 @@ declare namespace duplex {
         isDuplexModel,
         isGoogleDuplexModel,
         DecisionEventEnvelope,
+        SpeechEagerness,
         DecisionsOptions,
         DecisionsTrigger,
         OpenAIDuplexModels,
@@ -6457,6 +6458,7 @@ interface OpenAIDuplexOptions {
     decisionsOptions?: DecisionsOptions;
     delegation?: 'responses' | 'client' | 'decisions';
     responsesOptions?: OpenAIResponsesOptions;
+    speechEagerness?: SpeechEagerness;
     triggers?: DecisionsTrigger[];
 }
 
@@ -8112,6 +8114,9 @@ interface SpeechData {
     text: string;
     words?: TimedString[];
 }
+
+// @public
+type SpeechEagerness = 'low' | 'medium' | 'high';
 
 // @public
 interface SpeechEvent {

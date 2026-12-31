@@ -6,6 +6,8 @@ import type { Reasoning } from 'openai/resources/shared.js';
 
 /** GPT-Live wire types. Field names follow the service protocol. @public */
 export type DelegationTarget = 'responses' | 'client' | 'decisions';
+/** How readily the model starts to reply when the caller pauses. @public */
+export type SpeechEagerness = 'low' | 'medium' | 'high';
 /** Roles accepted in initial session history. @public */
 export type InputRole = 'developer' | 'user' | 'assistant';
 /** A text message used to seed session history. @public */
@@ -62,6 +64,7 @@ export interface SessionConfig {
     format?: { type: 'audio/pcm' | 'audio/pcmu' | 'audio/pcma'; rate: number };
     output?: { voice?: string | Record<string, unknown> };
   };
+  speech_eagerness?: SpeechEagerness;
   delegation?: Delegation;
   triggers?: DecisionsTrigger[];
 }

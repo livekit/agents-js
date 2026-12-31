@@ -227,6 +227,36 @@ describe('GPTLiveModel', () => {
     expect(server.requests[0]?.headers).not.toHaveProperty('openai-alpha');
   });
 
+  it.each([
+    ['unset', () => create(), undefined],
+    ['openai', () => create({ speechEagerness: 'low' }), 'low'],
+    [
+      'azure',
+      () => {
+        const session = GPTLiveModel.withAzure({
+          azureDeployment: 'my-live',
+          azureEndpoint: new URL(server.url).origin,
+          apiKey: 'azure-key',
+          delegation: 'client',
+          speechEagerness: 'low',
+        }).session();
+        session.on('error', () => {});
+        sessions.push(session);
+        return session;
+      },
+      'low',
+    ],
+  ] as const)(
+    'sends speech eagerness at startup only when set for %s',
+    async (_, make, expected) => {
+      const session = make();
+      await ready(session);
+
+      if (expected === undefined) expect(startConfig()).not.toHaveProperty('speech_eagerness');
+      else expect(startConfig().speech_eagerness).toBe(expected);
+    },
+  );
+
   it.each(['config', 'ack', 'immediate'] as const)(
     'closes promptly while waiting for %s',
     async (stage) => {
