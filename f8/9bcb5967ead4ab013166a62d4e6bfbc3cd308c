@@ -1,0 +1,23 @@
+.changeset/openai-default-gpt-5-4.md
+  s_450232a8042895::t_b9380a2d859166 2,6
+agents/src/inference/llm.ts
+  s_450232a8042895::t_357d161164624e 168-172,176-181
+plugins/openai/src/llm.test.ts
+  s_450232a8042895::t_ee175684b94263 47-61,63-69,71-80,83-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f89bcb5967ead4ab013166a62d4e6bfbc3cd308c",
+  "prompts": {},
+  "sessions": {
+    "s_450232a8042895": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c3fc-88d0-7be2-93eb-1b89433252c9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
