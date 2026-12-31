@@ -46,6 +46,8 @@ describe('OpenAI LLM prewarm', () => {
 
 it.each([
   { withTools: true, keepSampling: true },
+  { withTools: true, reasoningEffort: 'low' as const, keepSampling: true },
+  { withTools: true, extraBody: { reasoning_effort: 'low' }, keepSampling: false },
   { withTools: false, keepSampling: true },
   { withTools: false, reasoningEffort: 'low' as const, keepSampling: false },
   { withTools: false, extraBody: { reasoning_effort: 'low' }, keepSampling: false },
@@ -84,7 +86,7 @@ it.each([
     expect(body.temperature).toBe(keepSampling ? 0.2 : undefined);
     expect(body.top_p).toBe(keepSampling ? 0.9 : undefined);
     if (withTools) {
-      expect(body.reasoning_effort).toBeUndefined();
+      expect(body.reasoning_effort).toBe(extraBody?.reasoning_effort);
       expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
     } else {
       expect(body.reasoning_effort).toBe(extraBody?.reasoning_effort ?? reasoningEffort ?? 'none');

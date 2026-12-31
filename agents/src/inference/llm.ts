@@ -165,8 +165,16 @@ function dropUnsupportedParams(
 ): Record<string, unknown> {
   const modelName = model.includes('/') ? model.split('/').pop()! : model;
   let result = { ...params };
+  if (
+    tools &&
+    tools.length > 0 &&
+    Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
+  ) {
+    delete result.reasoning_effort;
+  }
+
   const extraBody = params.extra_body as Record<string, unknown> | undefined;
-  const effort = extraBody?.reasoning_effort ?? params.reasoning_effort ?? 'none';
+  const effort = extraBody?.reasoning_effort ?? result.reasoning_effort ?? 'none';
   const effectiveModel = extraBody?.model ?? params.model ?? model;
   const keepSampling =
     (effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4') && effort === 'none';
@@ -181,15 +189,6 @@ function dropUnsupportedParams(
       );
       break;
     }
-  }
-
-  if (
-    tools &&
-    tools.length > 0 &&
-    Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
-  ) {
-    const { reasoning_effort: _, ...rest } = result;
-    result = rest;
   }
 
   return result;
