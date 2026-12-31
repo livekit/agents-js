@@ -75,6 +75,7 @@ const FORWARDED_EVENTS = [
   'input_speech_stopped',
   'input_audio_transcription_completed',
   'generation_created',
+  'session_ready',
   'session_reconnected',
   'metrics_collected',
   'remote_item_added',
