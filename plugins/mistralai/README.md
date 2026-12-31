@@ -122,9 +122,9 @@ kind.
 
 ### TTS
 
-The Voxtral 3 model (`voxtral-mini-tts-3`) is the default. By default, text is
-synthesized over HTTP sentence by sentence, so speech starts when the first
-sentence of an LLM reply is complete.
+The Voxtral 3 model (`voxtral-mini-tts-3`) is the default. By default, speech is
+streamed over the realtime WebSocket API (`useRealtime: true`) as text is generated,
+using a pool of reused connections.
 
 ```ts
 const tts = new mistral.TTS({
@@ -133,7 +133,6 @@ const tts = new mistral.TTS({
 });
 
 // Voxtral 3 adds multilingual `voice_<n>` presets and accepts older voices.
-// Older models only accept Voxtral 2 voices.
 const multilingualTts = new mistral.TTS({
   model: 'voxtral-mini-tts-3',
   voice: 'voice_447', // Margaret, en-US
@@ -144,18 +143,14 @@ const expressiveTts = new mistral.TTS({
   expressiveness: 3,
   phonemeHints: { tomato: ['t', 'ə', 'm', 'ɑ', 't', 'oʊ'] },
 });
+
+// Localize a custom professional voice to a language or accent.
+const localizedTts = new mistral.TTS({ voice: 'my-custom-voice', voiceLocale: 'en_gb' });
 ```
 
-#### Realtime WebSocket
+#### Realtime WebSocket vs. HTTP
 
-With `useRealtime: true`, speech is streamed over the realtime WebSocket API
-while the LLM generates text, using a pool of connections reused between
-requests. `phonemeHints` is not supported in this mode.
-
-```ts
-const tts = new mistral.TTS({ useRealtime: true });
-```
-
+Pass `useRealtime: false` to synthesize sentence by sentence over HTTP instead.
 Realtime speech is always PCM. Replies longer than the realtime engine's request
 limit are split automatically.
 

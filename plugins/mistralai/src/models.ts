@@ -27,10 +27,11 @@ export type MistralSTTModels =
 
 export type MistralTTSModels =
   | 'voxtral-mini-tts-3'
+  | 'voxtral-mini-tts-3-1'
   | 'voxtral-mini-tts-latest'
   | 'voxtral-mini-tts-2603';
 
-export type MistralTTSVoxtral2Voices =
+export type MistralTTSVoices =
   | 'gb_jane_confident'
   | 'gb_jane_confused'
   | 'gb_jane_curious'
@@ -60,10 +61,7 @@ export type MistralTTSVoxtral2Voices =
   | 'en_paul_frustrated'
   | 'en_paul_happy'
   | 'en_paul_neutral'
-  | 'en_paul_sad';
-
-/** Voices introduced with Voxtral 3. Voxtral 3 also accepts the Voxtral 2 voices. */
-export type MistralTTSVoxtral3Voices =
+  | 'en_paul_sad'
   | 'voice_479'
   | 'voice_3143'
   | 'voice_481'
@@ -101,4 +99,8 @@ export type MistralTTSVoxtral3Voices =
   | 'voice_3144'
   | 'voice_3142';
 
-export type MistralTTSVoices = MistralTTSVoxtral2Voices | MistralTTSVoxtral3Voices;
+/** @deprecated Use {@link MistralTTSVoices}. */
+export type MistralTTSVoxtral2Voices = MistralTTSVoices;
+
+/** @deprecated Use {@link MistralTTSVoices}. */
+export type MistralTTSVoxtral3Voices = MistralTTSVoices;
