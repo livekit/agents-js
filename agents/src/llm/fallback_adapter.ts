@@ -102,6 +102,9 @@ export class FallbackAdapter extends LLM {
       llm.on('metrics_collected', (metrics) => {
         this.emit('metrics_collected', metrics);
       });
+      // Each attempt reads its own stream's error. A child's `error` event still needs a listener,
+      // or emitting it throws and cuts the child's retries short.
+      llm.on('error', this.absorbChildError);
     }
   }
 
@@ -111,6 +114,8 @@ export class FallbackAdapter extends LLM {
    * task flips it back to available, so a recovered primary is reported again before it has
    * served.
    */
+  private readonly absorbChildError = () => {};
+
   private nextInstance(): LLM {
     const index = this._status.findIndex((status) => status.available);
     return this.llms[index === -1 ? 0 : index]!;
@@ -286,12 +291,15 @@ class FallbackLLMStream extends LLMStream {
       extraKwargs: this.extraKwargs,
     });
 
-    // Listen for error events - child LLMs emit errors via their LLM instance, not the stream
-    let streamError: Error | undefined;
-    const errorHandler = (ev: { error: Error }) => {
-      streamError = ev.error;
-    };
-    llm.on('error', errorHandler);
+    // a reply that is closed no longer needs its request; a recovery probe outlives the reply
+    const closeOnAbort = () => stream.close();
+    if (!checkRecovery) {
+      if (this.abortController.signal.aborted) {
+        stream.close();
+      } else {
+        this.abortController.signal.addEventListener('abort', closeOnAbort, { once: true });
+      }
+    }
 
     try {
       let shouldSetCurrent = !checkRecovery;
@@ -303,9 +311,10 @@ class FallbackLLMStream extends LLMStream {
         yield chunk;
       }
 
-      // If an error was emitted but not thrown through iteration, throw it now
-      if (streamError) {
-        throw streamError;
+      // A failed child stream just ends, so ask it whether it failed. Listening for `error` on
+      // the LLM instead would also catch another request's failure on the same instance.
+      if (stream.error) {
+        throw stream.error;
       }
     } catch (error) {
       if (error instanceof APIError) {
@@ -335,7 +344,7 @@ class FallbackLLMStream extends LLMStream {
       }
       throw error;
     } finally {
-      llm.off('error', errorHandler);
+      this.abortController.signal.removeEventListener('abort', closeOnAbort);
     }
   }
 
@@ -383,10 +392,11 @@ class FallbackLLMStream extends LLMStream {
     // Check if all LLMs are unavailable
     const allFailed = this.adapter._status.every((s) => !s.available);
     if (allFailed) {
-      this._log.error('all LLMs are unavailable, retrying...');
+      this._log.error('all LLMs are unavailable, retrying');
     }
 
     for (let i = 0; i < this.adapter.llms.length; i++) {
+      if (this.abortController.signal.aborted) return;
       const llm = this.adapter.llms[i]!;
       const status = this.adapter._status[i]!;
 
@@ -432,6 +442,9 @@ class FallbackLLMStream extends LLMStream {
           this.recordServed(llm, i);
           return;
         } catch (error) {
+          // a closed reply's request failing is not the provider's failure
+          if (this.abortController.signal.aborted) return;
+
           // Mark as unavailable if it was available before
           if (status.available) {
             status.available = false;
@@ -450,17 +463,14 @@ class FallbackLLMStream extends LLMStream {
             if (!this.adapter.retryOnChunkSent) {
               this._log.error(
                 { llm: llm.label(), ...extra },
-                'failed after sending chunk, skip retrying. Set `retryOnChunkSent` to `true` to enable.',
+                'failed after sending chunk, skip retrying. Set `retryOnChunkSent` to `true` to enable',
               );
               // the caller received this instance's chunks: it served, partially
               this.recordServed(llm, i);
               throw error;
             }
 
-            this._log.warn(
-              { llm: llm.label(), ...extra },
-              'failed after sending chunk, retrying...',
-            );
+            this._log.warn({ llm: llm.label(), ...extra }, 'failed after sending chunk, retrying');
           }
         }
       }

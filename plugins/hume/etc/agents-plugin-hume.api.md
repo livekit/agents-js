@@ -4,117 +4,71 @@
 
 ```ts
 
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AgentSession as AgentSession_2 } from '@livekit/protocol';
+import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
-import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
-import type { Span } from '@opentelemetry/api';
+import { Context } from '@opentelemetry/api';
+import { EventEmitter } from 'events';
+import { EventEmitter as EventEmitter_2 } from 'node:events';
+import type { EventMap } from '@livekit/typed-emitter';
+import { FrameProcessor } from '@livekit/rtc-node';
+import { JsonObject } from '@bufbuild/protobuf';
+import type { JSONSchema7 } from 'json-schema';
+import { Logger } from 'pino';
+import { NoiseCancellationOptions } from '@livekit/rtc-node';
+import { Participant } from '@livekit/rtc-node';
+import { ParticipantKind } from '@livekit/rtc-node';
+import { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
+import { RemoteParticipant } from '@livekit/rtc-node';
+import { Room } from '@livekit/rtc-node';
+import { Span } from '@opentelemetry/api';
+import type { TextStreamInfo } from '@livekit/rtc-node';
+import { Throws } from '@livekit/throws-transformer/throws';
+import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { TrackPublishOptions } from '@livekit/rtc-node';
+import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
+import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
+import { z } from 'zod';
 
-// Warning: (ae-forgotten-export) The symbol "tts" needs to be exported by the entry point index.d.ts
-// Warning: (ae-missing-release-tag) "ChunkedStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
-export class ChunkedStream extends tts.ChunkedStream {
-    // Warning: (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
-    constructor(ttsInstance: TTS, text: string, opts: Required<Pick<TTSOptions, 'apiKey' | 'baseUrl' | 'modelVersion'>> & TTSOptions, connOptions?: APIConnectOptions, abortSignal?: AbortSignal);
-    // (undocumented)
-    label: string;
-    // (undocumented)
-    protected run(): Promise<void>;
-}
-
-// Warning: (ae-missing-release-tag) "HumeVoiceProvider" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+// Warning: (ae-forgotten-export) The symbol "DecisionModel_2" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "DecisionModel" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-export enum HumeVoiceProvider {
+export class DecisionModel extends DecisionModel_2 {
+    constructor(input?: DecisionModelOptions);
+    // Warning: (ae-forgotten-export) The symbol "DecisionResponse" needs to be exported by the entry point index.d.ts
+    //
     // (undocumented)
-    Custom = "CUSTOM_VOICE",
-    // (undocumented)
-    Hume = "HUME_AI"
-}
-
-// Warning: (ae-missing-release-tag) "ModelVersion" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public
-export type ModelVersion = '1' | '2';
-
-// Warning: (ae-missing-release-tag) "TTS" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public (undocumented)
-export class TTS extends tts.TTS {
-    constructor(opts?: Partial<TTSOptions>);
-    // (undocumented)
-    label: string;
+    protected _evaluateImpl(input: {
+        input: string;
+        decisions: Readonly<Record<string, Decision>>;
+        connOptions: APIConnectOptions;
+        abortSignal: AbortSignal;
+        extraHeaders: Readonly<Record<string, string>>;
+        audio?: AudioFrame;
+    }): Promise<DecisionResponse>;
     // (undocumented)
     get model(): string;
     // (undocumented)
     get provider(): string;
-    // (undocumented)
-    stream(): tts.SynthesizeStream;
-    // (undocumented)
-    synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
-    updateOptions(opts: Partial<Omit<TTSOptions, 'apiKey' | 'baseUrl'>>): void;
 }
 
-// Warning: (ae-missing-release-tag) "TTSOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+// Warning: (ae-missing-release-tag) "DecisionModelOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
-// @public
-export interface TTSOptions {
-    // (undocumented)
+// @public (undocumented)
+export interface DecisionModelOptions {
     apiKey?: string;
-    // (undocumented)
-    baseUrl?: string;
-    // (undocumented)
-    context?: string | Utterance[];
-    // (undocumented)
-    description?: string;
-    // (undocumented)
-    instantMode?: boolean;
-    // (undocumented)
-    modelVersion?: ModelVersion;
-    // (undocumented)
-    speed?: number;
-    // (undocumented)
-    trailingSilence?: number;
-    // (undocumented)
-    voice?: VoiceById | VoiceByName;
+    baseURL?: string;
+    fetch?: typeof globalThis.fetch;
 }
 
-// Warning: (ae-missing-release-tag) "Utterance" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+// Warnings were encountered during analysis:
 //
-// @public
-export interface Utterance {
-    // (undocumented)
-    description?: string;
-    // (undocumented)
-    speed?: number;
-    // (undocumented)
-    text: string;
-    // (undocumented)
-    trailing_silence?: number;
-    // (undocumented)
-    voice?: VoiceById | VoiceByName;
-}
-
-// Warning: (ae-missing-release-tag) "VoiceById" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public
-export interface VoiceById {
-    // (undocumented)
-    id: string;
-    // (undocumented)
-    provider?: HumeVoiceProvider;
-}
-
-// Warning: (ae-missing-release-tag) "VoiceByName" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public
-export interface VoiceByName {
-    // (undocumented)
-    name: string;
-    // (undocumented)
-    provider?: HumeVoiceProvider;
-}
+// src/decision_model.ts:75:5 - (ae-forgotten-export) The symbol "Decision" needs to be exported by the entry point index.d.ts
+// src/decision_model.ts:76:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

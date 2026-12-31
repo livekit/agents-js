@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
+import { tryLog } from './log_core.js';
 
 /** @internal */
 export interface CpuMonitor {
@@ -10,12 +11,23 @@ export interface CpuMonitor {
   cpuPercent(intervalMs: number): Promise<number>;
 }
 
+let warnedAboutInvalidCpuCount = false;
+
 function cpuCountFromEnv(): number | undefined {
   const raw = process.env.NUM_CPUS;
   if (raw === undefined) return undefined;
   const parsed = parseFloat(raw);
   if (Number.isNaN(parsed)) {
-    console.warn('Failed to parse NUM_CPUS from environment');
+    if (!warnedAboutInvalidCpuCount) {
+      warnedAboutInvalidCpuCount = true;
+      const logger = tryLog();
+      const message = 'invalid NUM_CPUS value; using the detected CPU count';
+      if (logger) {
+        logger.warn({ actualValue: raw, hint: 'set NUM_CPUS to a number' }, message);
+      } else {
+        console.warn(message);
+      }
+    }
     return undefined;
   }
   return parsed;

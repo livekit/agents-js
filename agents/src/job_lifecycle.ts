@@ -70,9 +70,9 @@ async function waitOrContinue(
       logger.debug({ error: lateError }, messages.lateReject);
     });
     if (messages.timeoutLevel === 'warn') {
-      logger.warn({ timeout }, messages.timeout);
+      logger.warn({ timeoutMs: timeout }, messages.timeout);
     } else {
-      logger.error({ timeout }, messages.timeout);
+      logger.error({ timeoutMs: timeout }, messages.timeout);
     }
     return false;
   }
@@ -84,7 +84,7 @@ export async function waitForEntrypointShutdown(
 ): Promise<void> {
   await waitOrContinue(() => entrypointPromise, ENTRYPOINT_SHUTDOWN_TIMEOUT, logger, {
     timeout: 'entrypoint did not exit in time; proceeding with session cleanup',
-    error: 'error in entry function',
+    error: 'agent entry function failed',
     lateReject: 'entrypoint rejected after shutdown timeout',
     timeoutLevel: 'warn',
   });
@@ -104,11 +104,9 @@ export async function finalizeSession(
       SESSION_CLOSE_TIMEOUT,
       logger,
       {
-        timeout:
-          'AgentSession.close() timed out; proceeding with shutdown without running onSessionEnd.',
-        error:
-          'AgentSession.close() failed; proceeding with shutdown without running onSessionEnd.',
-        lateReject: 'AgentSession.close() rejected after shutdown timeout',
+        timeout: 'AgentSession shutdown timed out; proceeding without onSessionEnd',
+        error: 'AgentSession shutdown failed; proceeding without onSessionEnd',
+        lateReject: 'AgentSession close rejected after the shutdown timeout',
       },
     ));
 
@@ -118,7 +116,7 @@ export async function finalizeSession(
         (span) =>
           waitOrContinue(() => onSessionEnd(ctx), sessionEndTimeout, logger, {
             timeout: 'onSessionEnd timed out; proceeding with internal session cleanup',
-            error: 'error while executing the onSessionEnd callback',
+            error: 'onSessionEnd callback failed',
             lateReject: 'onSessionEnd rejected after shutdown timeout',
             span,
           }),
@@ -148,9 +146,9 @@ export async function finalizeSession(
       await waitForSimulationFinalize(ctx.room, sessionHost, sessionEndTimeout, logger);
     }
     await waitOrContinue(() => sessionHost.close(), SESSION_CLOSE_TIMEOUT, logger, {
-      timeout: 'SessionHost.close() timed out; proceeding with shutdown',
-      error: 'SessionHost.close() failed; proceeding with shutdown',
-      lateReject: 'SessionHost.close() rejected after shutdown timeout',
+      timeout: 'session host close timed out; proceeding with shutdown',
+      error: 'session host close failed; proceeding with shutdown',
+      lateReject: 'session host close rejected after the shutdown timeout',
     });
   }
 }
@@ -227,7 +225,7 @@ export async function runShutdownCallbacks(
 export async function flushJobLogs(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushOtelLogs(), OTEL_LOG_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL log flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL logs',
+    error: 'failed to flush OTEL logs',
     lateReject: 'OTEL log flush rejected after shutdown timeout',
   });
 }
@@ -236,7 +234,7 @@ export async function flushJobLogs(logger: Logger): Promise<void> {
 export async function flushJobTraces(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushCloudTraces(), OTEL_TRACE_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL trace flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL traces',
+    error: 'failed to flush OTEL traces',
     lateReject: 'OTEL trace flush rejected after shutdown timeout',
   });
 }
@@ -245,7 +243,7 @@ export async function flushJobTraces(logger: Logger): Promise<void> {
 export async function flushJobMetrics(logger: Logger): Promise<void> {
   await waitOrContinue(() => flushCloudMetrics(), OTEL_METRIC_FLUSH_TIMEOUT, logger, {
     timeout: 'OTEL metric flush timed out; proceeding with job shutdown',
-    error: 'Failed to flush OTEL metrics',
+    error: 'failed to flush OTEL metrics',
     lateReject: 'OTEL metric flush rejected after shutdown timeout',
   });
 }

@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 
 const WEBSOCKET_URL = 'wss://tts-rt.soniox.com/tts-websocket';
 const NUM_CHANNELS = 1;
-const DEFAULT_MODEL = 'tts-rt-v1-preview';
+const DEFAULT_MODEL = 'tts-rt-v2';
 const DEFAULT_LANGUAGE = 'en';
 const DEFAULT_VOICE = 'Maya';
 const DEFAULT_AUDIO_FORMAT = 'pcm_s16le';
@@ -662,12 +662,9 @@ export class _Connection {
     try {
       response = JSON.parse(raw) as Record<string, unknown>;
     } catch (error) {
-      this.#logger.warn(
-        {
-          error,
-          'lk.pii.raw_response': raw,
-        },
-        'Failed to parse Soniox TTS response',
+      this.#logger.debug(
+        { error, 'lk.pii.raw_response': raw },
+        'failed to parse Soniox TTS response; skipping it',
       );
       return;
     }
@@ -675,10 +672,6 @@ export class _Connection {
     const streamId = response.stream_id;
     if (typeof streamId !== 'string' || !streamId) {
       if (response.error_code !== undefined) {
-        this.#logger.error(
-          { response },
-          `Soniox TTS connection-level error: ${response.error_code} - ${response.error_message}`,
-        );
         this.#failAll(
           toAPIStatusError(
             String(response.error_message ?? 'Unknown Soniox TTS error'),
@@ -694,7 +687,7 @@ export class _Connection {
 
     const stream = this.#streams.get(streamId);
     if (stream === undefined) {
-      this.#logger.debug(`Ignoring message for unknown Soniox TTS stream ${streamId}`);
+      this.#logger.debug({ streamId }, 'ignoring message for unknown Soniox TTS stream');
       return;
     }
 

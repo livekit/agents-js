@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
-import { APIConnectionError, APIStatusError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError } from '../_exceptions.js';
 import * as agents from '../index.js';
 import { normalizeLanguage } from '../language.js';
-import { initializeLogger } from '../log.js';
+import { initializeLogger, log } from '../log.js';
+import type { TTSError } from '../tts/tts.js';
 import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { STT } from './stt.js';
 import { describeLiveKitInference } from './test_utils.js';
@@ -347,6 +348,21 @@ describe('Inference Gemini TTS', () => {
     expect(makeTts({ model }).markup.providerKey).toBe(key);
   });
 
+  it.each([
+    ['cartesia/sonic-3', 'cartesia'],
+    ['cartesia/sonic-3.6', 'cartesia'],
+    ['cartesia/sonic-latest', 'cartesia'],
+    ['cartesia/sonic-2', ''],
+    ['cartesia/sonic-turbo', ''],
+    ['cartesia/sonic', ''],
+    ['inworld/inworld-tts-2', 'inworld'],
+    ['inworld/inworld-tts-2-flash', ''],
+    ['inworld/inworld-tts-1.5-max', ''],
+    ['fishaudio/s3-pro', 'fishaudio'],
+  ] as const)('applies markup to %s only if it supports expressive mode', (model, key) => {
+    expect(makeTts({ model }).markup.providerKey).toBe(key);
+  });
+
   it('carries expression markers in each transcript style', async () => {
     const packets = await captureInputTranscriptPackets(
       'google/gemini-3.8-flash-tts',
@@ -506,6 +522,151 @@ describe('Inference TTS gateway notices', () => {
         cause: 'unknown',
       },
     ]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+});
+
+describe('Inference TTS fallback activation logs', () => {
+  const docsUrl = 'https://docs.livekit.io/agents/logic/fallback-strategies/#inference';
+  const audioEvent = {
+    type: 'output_audio',
+    session_id: 'session-1',
+    audio: Buffer.alloc(3200).toString('base64'),
+  };
+  const doneEvent = { type: 'done', session_id: 'session-1' };
+
+  function spyOnFallbackLogs() {
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => undefined);
+    const info = vi.spyOn(log(), 'info').mockImplementation(() => undefined);
+    const fallbackCalls = (spy: typeof warn) =>
+      spy.mock.calls.filter(
+        (args) => typeof args[1] === 'string' && args[1].startsWith('LiveKit Inference TTS'),
+      );
+    return {
+      warnCalls: () => fallbackCalls(warn),
+      infoCalls: () => fallbackCalls(info),
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('warns once with a docs link when a system default voice serves the turn', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'system_default',
+        provider: 'cartesia',
+        model: 'cartesia/sonic-3',
+        voice: 'default-voice',
+        cause: 'provider_error',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    const expectedEvent = {
+      sessionId: 'session-1',
+      fallbackType: 'system_default',
+      provider: 'cartesia',
+      model: 'cartesia/sonic-3',
+      voice: 'default-voice',
+      cause: 'provider_error',
+    };
+    expect(logs.warnCalls()).toEqual([
+      [
+        expectedEvent,
+        'LiveKit Inference TTS: the primary model failed, so a system default voice is serving ' +
+          'this turn (cartesia/sonic-3, cause: provider_error). To choose your own ' +
+          `fallback models, see ${docsUrl}`,
+      ],
+    ]);
+    expect(logs.infoCalls()).toEqual([]);
+    expect(result.fallbackEvents).toEqual([expectedEvent]);
+    expect(result.audioEvents).toHaveLength(1);
+  });
+
+  it('logs one info line without a docs link when a configured fallback serves the turn', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'fallback',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'timeout',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    const infoCalls = logs.infoCalls();
+    expect(infoCalls).toHaveLength(1);
+    expect(infoCalls[0]![1]).toBe(
+      'LiveKit Inference TTS: fallback model deepgram/aura-2 is serving this turn ' +
+        '(cause: timeout).',
+    );
+    expect(infoCalls[0]![1]).not.toContain('https://');
+    expect(infoCalls[0]![0]).toMatchObject({
+      sessionId: 'session-1',
+      provider: 'deepgram',
+      model: 'deepgram/aura-2',
+      voice: 'asteria',
+      cause: 'timeout',
+    });
+    expect(logs.warnCalls()).toEqual([]);
+    expect(result.fallbackEvents).toHaveLength(1);
+  });
+
+  it('logs unknown fallback types as info without a docs link', async () => {
+    const logs = spyOnFallbackLogs();
+    await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'future_type',
+        provider: 'deepgram',
+        model: 'deepgram/aura-2',
+        voice: 'asteria',
+        cause: 'future_cause',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(logs.warnCalls()).toEqual([]);
+    expect(logs.infoCalls().map((args) => args[1])).toEqual([
+      'LiveKit Inference TTS: fallback model deepgram/aura-2 is serving this turn ' +
+        '(cause: unknown).',
+    ]);
+  });
+
+  it('does not log or emit for malformed fallback notices', async () => {
+    const logs = spyOnFallbackLogs();
+    const result = await runGatewayEvents([
+      { type: 'session.created', session_id: 'session-1' },
+      {
+        type: 'fallback_activated',
+        session_id: 'session-1',
+        fallback_type: 'system_default',
+        model: 42,
+        cause: 'timeout',
+      },
+      audioEvent,
+      doneEvent,
+    ]);
+
+    expect(logs.warnCalls()).toEqual([]);
+    expect(logs.infoCalls()).toEqual([]);
+    expect(result.fallbackEvents).toEqual([]);
     expect(result.audioEvents).toHaveLength(1);
   });
 });
@@ -1188,4 +1349,174 @@ describe('Inference TTS gateway drain', () => {
       }
     },
   );
+});
+
+describe('Inference TTS gateway error frames', () => {
+  async function runWithErrorFrame(frame: Record<string, unknown>, connOptions: APIConnectOptions) {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    let connections = 0;
+    server.on('connection', (socket) => {
+      connections++;
+      socket.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (event.type === 'session.flush') {
+          socket.send(JSON.stringify({ session_id: `s${connections}`, ...frame }));
+        }
+      });
+    });
+
+    const tts = makeTts({ baseURL: `http://127.0.0.1:${port}` });
+    const errors: TTSError[] = [];
+    tts.on('error', (e: TTSError) => errors.push(e));
+    const stream = tts.stream({ connOptions });
+    try {
+      stream.pushText('Hello there.');
+      stream.endInput();
+      for await (const _ of stream) {
+        // drain
+      }
+      return { connections, errors };
+    } finally {
+      stream.close();
+      for (const client of server.clients) client.terminate();
+      await tts.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it('does not retry a frame marked retryable:false and reports its code and data', async () => {
+    const { connections, errors } = await runWithErrorFrame(
+      { type: 'error', code: 'BAD_REQUEST', data: 'x', retryable: false },
+      { maxRetry: 3, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    expect(connections).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.recoverable).toBe(false);
+    const error = errors[0]!.error as APIError;
+    expect(error).toBeInstanceOf(APIError);
+    expect(error.retryable).toBe(false);
+    expect(error.message).toContain('x');
+    expect(error.message).toContain('BAD_REQUEST');
+  });
+
+  it('keeps retrying a frame without a retryable field', async () => {
+    const maxRetry = 2;
+    const { connections, errors } = await runWithErrorFrame(
+      { type: 'error', code: 'SERVER_ERROR', data: 'boom' },
+      { maxRetry, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    expect(connections).toBe(maxRetry + 1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.recoverable).toBe(false);
+  });
+
+  it('puts code and data in the message of a retryable frame', async () => {
+    const maxRetry = 2;
+    const { connections, errors } = await runWithErrorFrame(
+      { type: 'error', code: 'SERVER_ERROR', data: 'boom', retryable: true },
+      { maxRetry, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    expect(connections).toBe(maxRetry + 1);
+    expect(errors).toHaveLength(1);
+    const error = errors[0]!.error as APIError;
+    expect(error.retryable).toBe(true);
+    expect(error.message).toContain('boom');
+    expect(error.message).toContain('SERVER_ERROR');
+  });
+
+  it('accepts a numeric code and surfaces it as a string', async () => {
+    const { errors } = await runWithErrorFrame(
+      { type: 'error', code: 4001, data: 'boom', retryable: false },
+      { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    expect(errors).toHaveLength(1);
+    const error = errors[0]!.error as APIError;
+    expect(error.message).toContain('4001: boom');
+    expect((error.body as { code?: unknown }).code).toBe('4001');
+  });
+
+  it('treats retryable:null as retryable', async () => {
+    const maxRetry = 2;
+    const { connections, errors } = await runWithErrorFrame(
+      { type: 'error', code: 'SERVER_ERROR', data: 'boom', retryable: null },
+      { maxRetry, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    expect(connections).toBe(maxRetry + 1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('falls back to message when data is an empty string', async () => {
+    const { errors } = await runWithErrorFrame(
+      { type: 'error', code: 'SERVER_ERROR', data: '', message: 'x', retryable: false },
+      { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 2_000 },
+    );
+
+    const error = errors[0]!.error as APIError;
+    expect(error.message).toBe('LiveKit TTS returned error: SERVER_ERROR: x');
+  });
+
+  it('logs an error frame on an idle pooled socket and keeps the socket usable', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const sockets: WebSocket[] = [];
+    server.on('connection', (socket) => {
+      sockets.push(socket);
+      socket.on('message', (raw) => {
+        const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (event.type !== 'session.flush') return;
+        socket.send(
+          JSON.stringify({
+            type: 'output_audio',
+            session_id: 's1',
+            audio: Buffer.alloc(3200).toString('base64'),
+          }),
+        );
+        socket.send(JSON.stringify({ type: 'done', session_id: 's1' }));
+      });
+    });
+
+    const warn = vi.spyOn(log(), 'warn');
+    const tts = makeTts({ baseURL: `http://127.0.0.1:${port}` });
+    try {
+      tts.prewarm();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0]!.send(
+        JSON.stringify({ type: 'error', session_id: 's1', code: 'SERVER_ERROR', data: 'boom' }),
+      );
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SERVER_ERROR', data: 'boom' }),
+          expect.stringContaining('idle'),
+        ),
+      );
+
+      const stream = tts.stream({
+        connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 2_000 },
+      });
+      const errors: TTSError[] = [];
+      tts.on('error', (e: TTSError) => errors.push(e));
+      stream.pushText('Hello there.');
+      stream.endInput();
+      const audio = [];
+      for await (const event of stream) if (typeof event !== 'symbol') audio.push(event);
+      stream.close();
+
+      expect(errors).toHaveLength(0);
+      expect(audio.length).toBeGreaterThan(0);
+      expect(sockets).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+      for (const client of server.clients) client.terminate();
+      await tts.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

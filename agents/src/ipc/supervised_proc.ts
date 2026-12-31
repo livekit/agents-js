@@ -117,7 +117,7 @@ export abstract class SupervisedProc {
       if (this.#opts.memoryLimitMB > 0 && memoryMB > this.#opts.memoryLimitMB) {
         this.logger.error(
           this.memoryLoggingFields(memoryMB),
-          `${this.processKind} process exceeded memory limit, killing it`,
+          'process exceeded memory limit; terminating it',
         );
         this.#closing = true;
         this.clearTimers();
@@ -126,10 +126,8 @@ export abstract class SupervisedProc {
         if (this.shouldEmitMemoryWarning(memoryMB)) {
           const advisory = this.#opts.memoryLimitMB <= 0;
           this.logger.warn(
-            this.memoryLoggingFields(memoryMB),
-            `${this.processKind} process memory usage is above the warning threshold${
-              advisory ? ' (advisory only, the process will not be terminated)' : ''
-            }`,
+            { ...this.memoryLoggingFields(memoryMB), advisoryOnly: advisory },
+            'process memory exceeded its warning threshold',
           );
         }
       }
@@ -298,7 +296,7 @@ export abstract class SupervisedProc {
       clearTimeout(timer);
 
       if (result === 'timeout') {
-        this.logger.error({ timeout: timeout.ms }, timeout.message);
+        this.logger.error({ timeoutMs: timeout.ms }, timeout.message);
         this.proc?.kill('SIGKILL');
         await this.#join.await;
       }
@@ -380,6 +378,7 @@ export abstract class SupervisedProc {
   private memoryLoggingFields(memoryMB: number): Record<string, unknown> {
     const fields: Record<string, unknown> = {
       pid: this.proc?.pid,
+      processKind: this.processKind,
       memoryUsageMB: Math.round(memoryMB * 10) / 10,
       memoryWarnMB: this.#opts.memoryWarnMB,
       memoryLimitMB: this.#opts.memoryLimitMB,

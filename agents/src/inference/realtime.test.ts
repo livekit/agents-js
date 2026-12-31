@@ -86,7 +86,10 @@ describe('inference RealtimeModel', () => {
 
     expect(isRealtimeModel(model)).toBe(true);
     expect(llmFromModelString(model)).toBeInstanceOf(RealtimeModel);
-    expect(warn).toHaveBeenCalledWith(`${model} is deprecated, use ${replacement} instead`);
+    expect(warn).toHaveBeenCalledWith(
+      { model, replacementModel: replacement, hint: 'use the replacement model' },
+      'realtime model is deprecated',
+    );
   });
 
   it.each([

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { AudioFrame } from '@livekit/rtc-node';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as logModule from '../../log.js';
 import { Future } from '../../utils.js';
 import {
@@ -323,13 +323,9 @@ describe('TranscriptionSynchronizer enabled behavior', () => {
 
 describe('TranscriptionSynchronizer attachment warnings', () => {
   const textDetachedWarning =
-    'TranscriptSynchronizer text output was detached while audio output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.transcription was ' +
-    'replaced after AgentSession.start().';
+    'transcription output detached while audio was active; transcript synchronization is disabled';
   const audioDetachedWarning =
-    'TranscriptSynchronizer audio output was detached while text output is still active; ' +
-    'transcription sync is disabled. This usually means session.output.audio was replaced after ' +
-    'AgentSession.start().';
+    'audio output detached while transcription was active; transcript synchronization is disabled';
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -350,13 +346,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.audioOutput.captureFrame(frame);
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(1);
 
     synchronizer.textOutput.onAttached();
     synchronizer.textOutput.onDetached();
     await synchronizer.audioOutput.captureFrame(frame);
 
-    expect(warn.mock.calls.filter((c) => c[0] === textDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === textDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 
@@ -374,13 +370,13 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
     await synchronizer.textOutput.captureText('hello');
     await synchronizer.textOutput.captureText('again');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(1);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(1);
 
     synchronizer.audioOutput.onAttached();
     synchronizer.audioOutput.onDetached();
     await synchronizer.textOutput.captureText('third');
 
-    expect(warn.mock.calls.filter((c) => c[0] === audioDetachedWarning)).toHaveLength(2);
+    expect(warn.mock.calls.filter((c) => c[1] === audioDetachedWarning)).toHaveLength(2);
     await synchronizer.close();
   });
 });
@@ -484,5 +480,221 @@ describe('TranscriptionSynchronizer playback-counter drift on a dropped frame', 
     expect((synchronizer as unknown as { _impl: unknown })._impl).not.toBe(implBefore);
 
     await synchronizer.close();
+  });
+});
+
+describe('TranscriptionSynchronizer captions follow the audio', () => {
+  const SAMPLE_RATE = 8000;
+
+  async function play(ms: number) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+      await vi.advanceTimersByTimeAsync(10);
+    }
+  }
+
+  /** A synchronizer fed the way StreamAdapter feeds it: each piece's audio, then its timed text. */
+  function captioning(speaker = new MockAudioOutput()) {
+    let shown = '';
+    const captions = new (class extends MockTextOutput {
+      override async captureText(text: string | TimedString) {
+        shown += isTimedString(text) ? text.text : text;
+      }
+    })();
+    const sync = new TranscriptionSynchronizer(speaker, captions);
+    let duration = 0;
+    async function audio(seconds: number) {
+      const samples = Math.round(seconds * SAMPLE_RATE);
+      await sync.audioOutput.captureFrame(
+        new AudioFrame(new Int16Array(samples), SAMPLE_RATE, 1, samples),
+      );
+      duration += seconds;
+    }
+    /** One piece of speech. `complete: false` leaves out its end mark, as while it still plays. */
+    async function say({
+      text,
+      seconds,
+      complete = true,
+    }: {
+      text: string;
+      seconds: number;
+      complete?: boolean;
+    }) {
+      const startTime = duration;
+      await audio(seconds);
+      await sync.textOutput.captureText(createTimedString({ text, startTime }));
+      if (complete) {
+        await sync.textOutput.captureText(createTimedString({ text: '', endTime: duration }));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    async function finish(event: { playbackPosition: number; interrupted: boolean }) {
+      sync.audioOutput.flush();
+      await sync.textOutput.flush();
+      await vi.advanceTimersByTimeAsync(0);
+      speaker.onPlaybackFinished(event);
+      const { synchronizedTranscript } = await sync.audioOutput.waitForPlayout();
+      const closing = sync.close();
+      await vi.runAllTimersAsync();
+      await closing;
+      return synchronizedTranscript;
+    }
+    return { say, audio, finish, shown: () => shown, output: sync.audioOutput };
+  }
+
+  const stalled = {
+    text: 'The quick brown fox jumps over the lazy dog and runs away. ',
+    seconds: 0.4,
+    complete: false,
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('holds queued words while the audio runs dry', async () => {
+    const { say, shown, finish } = captioning();
+    await say(stalled);
+    await play(750);
+    const before = shown();
+    await play(3_000);
+
+    expect(before).toMatch(/^The/);
+    expect(shown()).toBe(before);
+    expect(await finish({ playbackPosition: 0.4, interrupted: true })).toBe(before);
+  });
+
+  it('continues queued words when more audio arrives', async () => {
+    const { say, audio, shown, finish } = captioning();
+    await say(stalled);
+    await play(3_000);
+    await audio(3);
+    await play(800);
+    await finish({ playbackPosition: 1.2, interrupted: true });
+
+    expect(shown()).toMatch(/^The quick brown fox/);
+    expect(shown()).not.toContain('dog');
+  });
+
+  it('resumes at the spoken word after a gap between pieces', async () => {
+    const { say, shown, finish } = captioning();
+    const first = 'Hello there. ';
+    await say({ text: first, seconds: 0.4 });
+    await play(1_400);
+    await say({
+      text: 'This sentence is only spoken once the silence has ended, word by word. ',
+      seconds: 2,
+    });
+    await play(500);
+    const transcript = await finish({ playbackPosition: 0.9, interrupted: true });
+
+    expect(shown()).toMatch(new RegExp(`^${first}This sentence`));
+    expect(shown()).not.toContain('spoken');
+    expect(transcript).toBe(shown());
+  });
+
+  it('does not race through a slower piece after a brisk opener', async () => {
+    const { say, audio, shown, finish } = captioning();
+    const first = 'Okay, quick recap now. ';
+    await say({ text: first, seconds: 0.8 });
+    await play(800);
+    await say({
+      text: 'The little horse is walking slowly down the road to the farm beside the red barn and into the field. ',
+      seconds: 0.1,
+      complete: false,
+    });
+    for (let frame = 1; frame < 25; frame++) {
+      await play(100);
+      await audio(0.1);
+    }
+    await play(90);
+    const transcript = await finish({ playbackPosition: 3.29, interrupted: true });
+
+    expect(shown()).toMatch(new RegExp(`^${first}The little horse is walking`));
+    expect(shown()).not.toContain('road');
+    expect(transcript).toBe(shown());
+  });
+
+  it('keeps to a slow voice before the next end mark arrives', async () => {
+    const { say, shown, finish } = captioning();
+    const first = 'The little horse is walking slowly down the road. ';
+    await say({ text: first, seconds: 6 });
+    await play(6_000);
+    await say({
+      text: 'The old farmer is waiting beside the red barn. ',
+      seconds: 6,
+      complete: false,
+    });
+    await play(3_000);
+    const transcript = await finish({ playbackPosition: 9, interrupted: true });
+
+    // Halfway through the piece, the voice is between "waiting" and "beside".
+    expect(shown()).toMatch(new RegExp(`^${first}The old farmer is waiting`));
+    expect(shown()).not.toContain('red');
+    expect(transcript).toBe(shown());
+  });
+
+  it('keeps the word shown just before an interruption', async () => {
+    const { say, audio, shown, finish } = captioning();
+    await say({ text: 'Yes, I can help.', seconds: 0.1, complete: false });
+    await play(100);
+    await audio(0.1);
+    await play(80);
+
+    expect(shown()).toBe('Yes,');
+    expect(await finish({ playbackPosition: 0.18, interrupted: true })).toBe('Yes,');
+  });
+
+  it('keeps pacing buffered words when a pause clears no audio', async () => {
+    const { say, shown, finish, output } = captioning();
+    await say({ ...stalled, seconds: 2 });
+    await play(300);
+    output.pause();
+    const before = shown();
+    await play(100);
+    output.resume();
+    await play(1000);
+    const after = shown();
+    await finish({ playbackPosition: 1.4, interrupted: true });
+
+    expect(after.length).toBeGreaterThan(before.length);
+  });
+
+  it('drops audio cleared by a pause from the clock', async () => {
+    const speaker = new MockAudioOutput();
+    vi.spyOn(speaker, '_pauseDiscardedMs', 'get').mockReturnValue(150);
+    const { say, audio, shown, finish, output } = captioning(speaker);
+    await say({
+      text: 'Yes, I can help you with your homework today.',
+      seconds: 0.45,
+      complete: false,
+    });
+    await play(300);
+    output.pause();
+    const beforePause = shown();
+    await play(2_000);
+    expect(shown()).toBe(beforePause);
+    output.resume();
+    await audio(0.1);
+    await play(250);
+    await audio(0.5);
+    await play(10);
+    const transcript = await finish({ playbackPosition: 0.41, interrupted: true });
+
+    expect(shown()).toBe('Yes, I can');
+    expect(transcript).toBe(shown());
+  });
+
+  it('delivers the remaining words when playback completes', async () => {
+    const { say, shown, finish } = captioning();
+    const text = 'The quick brown fox.';
+    await say({ text, seconds: 0.4 });
+    await play(400);
+
+    expect(await finish({ playbackPosition: 0.4, interrupted: false })).toBe(text);
+    expect(shown()).toBe(text);
   });
 });

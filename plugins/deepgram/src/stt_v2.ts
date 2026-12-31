@@ -223,7 +223,7 @@ export class STTv2 extends stt.STT {
       }
     }
 
-    this.#logger.debug('Updated STTv2 options');
+    this.#logger.debug('updated STTv2 options');
   }
 
   override _updateSessionKeyterms(keyterms: string[]): void {
@@ -264,7 +264,7 @@ export class STTv2 extends stt.STT {
     this.#languageHintWarned = true;
     this.#logger.warn(
       { model: this.#opts.model },
-      'Ignoring `languageHint`: it is only supported by `flux-general-multi`',
+      'ignoring `languageHint`: it is only supported by `flux-general-multi`',
     );
   }
 }
@@ -314,7 +314,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
   }
 
   updateOptions(opts: Partial<STTv2Options>) {
-    this.#logger.debug('Stream received option update', opts);
+    this.#logger.debug('stream received option update', opts);
     this.#opts = {
       ...this.#opts,
       ...opts,
@@ -408,7 +408,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
         ]);
 
         if (result === 'RECONNECT') {
-          this.#logger.debug('Reconnecting stream due to option update...');
+          this.#logger.debug('reconnecting stream due to option update');
           // Close current socket; loop will restart and open a new one
           this.#ws.close();
         } else {
@@ -452,7 +452,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
 
     // Only send CloseStream if we are exiting normally (not reconnecting)
     if (!this.#reconnectEvent.isSet && this.#ws!.readyState === WebSocket.OPEN) {
-      this.#logger.debug('Sending CloseStream message to Deepgram');
+      this.#logger.debug('sending CloseStream message to Deepgram');
       this.#closingWs = true;
       this.#ws!.send(_CLOSE_MSG);
     }
@@ -525,7 +525,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
 
       this.#ws.on('message', (data: Buffer, isBinary: boolean) => {
         if (isBinary) {
-          this.#logger.warn('Received unexpected binary message from Deepgram');
+          this.#logger.warn('received unexpected binary message from Deepgram');
           return;
         }
         try {
@@ -536,12 +536,15 @@ class SpeechStreamv2 extends stt.SpeechStream {
             reject(error);
             return;
           }
-          this.#logger.error('Failed to parse Deepgram message', { error });
+          this.#logger.error({ error }, 'failed to parse Deepgram STT message');
         }
       });
 
       this.#ws.on('close', (code, reason) => {
-        this.#logger.debug(`Deepgram WebSocket closed: ${code} ${reason}`);
+        this.#logger.debug(
+          { code, 'lk.pii.reason': reason.toString() },
+          'Deepgram WebSocket closed',
+        );
         resolve();
       });
 

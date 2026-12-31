@@ -301,7 +301,7 @@ export class FallbackAdapter extends STT {
     const startTime = Date.now();
     const allFailed = this._status.every((s) => !s.available);
     if (allFailed) {
-      this._logger.error('all STTs are unavailable, retrying..');
+      this._logger.error('all STTs are unavailable, retrying');
     }
 
     for (let i = 0; i < this.sttInstances.length; i++) {
@@ -519,7 +519,7 @@ class FallbackSpeechStream extends SpeechStream {
     const startTime = Date.now();
     const allFailed = this.fallbackAdapter.status.every((s) => !s.available);
     if (allFailed) {
-      this._logger.error('all STTs are unavailable, retrying..');
+      this._logger.error('all STTs are unavailable, retrying');
     }
 
     // A single forwarder drains this.input and replicates each frame to the

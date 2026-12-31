@@ -11,11 +11,11 @@ minimumReleaseAgeExclude:
   - '@mistralai/mistralai@3.4.0'
   - encodeurl@2.0.1
   - qs@6.17.1
-  # Gemini 4 continuation support.
-  - '@google/genai@2.29.1'
   - '@livekit/*'
   # Token mode (tokenProvider).
   - livekit-server-sdk@2.20.0
+  # Sensitive input (canReceiveSensitiveData).
+  - livekit-server-sdk@2.21.0
   # phonic_model realtime config option
   - phonic@0.32.28
   # Renovate security update: vite@7.3.2 || 7.3.5 || 7.3.7

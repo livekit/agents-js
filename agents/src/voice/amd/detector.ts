@@ -604,8 +604,8 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         }
         if (capabilities.userTranscription) {
           this.logger.warn(
-            "amd classifies the realtime model's own transcript, which arrives late; " +
-              'set an AMD STT to detect faster',
+            { hint: 'configure a dedicated STT for faster answering machine detection' },
+            'AMD waits for the realtime model transcript, which arrives late',
           );
         }
       }
@@ -618,8 +618,13 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
     if (this.llmModel === undefined && !(model instanceof LLM || model instanceof DecisionModel)) {
       throw new Error('amd requires an LLM or a decision model for classification');
     }
-    if (model instanceof DecisionModel && !model.capabilities.decisionKinds.includes('choice')) {
-      throw new Error('amd requires a decision model that supports choice decisions');
+    if (model instanceof DecisionModel) {
+      if (!model.capabilities.decisionKinds.includes('choice')) {
+        throw new Error('amd requires a decision model that supports choice decisions');
+      }
+      if (!(model.capabilities.inputModalities ?? ['text']).includes('text')) {
+        throw new Error('amd requires a decision model that takes text input');
+      }
     }
     // unlike Python, JS realtime models cannot say() without a TTS model
     if (this.openingText !== null && activity.tts === undefined) {
@@ -1929,7 +1934,7 @@ export class AMD extends (EventEmitter as new () => TypedEmitter<AMDCallbacks>) 
         if (error instanceof TypeError) {
           throw error;
         }
-        this.logger.error({ error }, `failed to emit event ${event}`);
+        this.logger.error({ error, eventType: event }, 'failed to emit AMD event');
       }
     }
   }

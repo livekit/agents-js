@@ -4,8 +4,13 @@
 import { Plugin } from '@livekit/agents';
 import * as responses from './responses/index.js';
 
+export { DecisionModel, type DecisionModelOptions } from './decision_model.js';
 export { LLM, PERPLEXITY_BASE_URL, type LLMOptions } from './llm.js';
-export type { PerplexityChatModels, PerplexityResponsesModels } from './models.js';
+export type {
+  PerplexityChatModels,
+  PerplexityDecisionModels,
+  PerplexityResponsesModels,
+} from './models.js';
 export { responses };
 
 class PerplexityPlugin extends Plugin {

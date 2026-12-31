@@ -35,12 +35,15 @@ export const configureFfmpeg = (): void => {
   // No prebuilt binary for this platform (e.g. musl libc) or optional deps were skipped;
   // leave fluent-ffmpeg's default (`ffmpeg` on PATH). This runs at module-import time,
   // possibly before initializeLogger() — fall back to console in that case.
-  const message =
-    `no bundled ffmpeg binary for ${process.platform}-${process.arch}; ` +
-    `using \`ffmpeg\` from PATH; set ${FFMPEG_PATH_ENV} to use a specific binary`;
+  const message = 'bundled FFmpeg binary is unavailable; using ffmpeg from PATH';
+  const fields = {
+    platform: process.platform,
+    architecture: process.arch,
+    hint: 'set ' + FFMPEG_PATH_ENV + ' to use a specific binary',
+  };
   if (loggerOptions()) {
-    log().warn(message);
+    log().warn(fields, message);
   } else {
-    console.warn(`[livekit-agents] ${message}`);
+    console.warn(message, fields);
   }
 };

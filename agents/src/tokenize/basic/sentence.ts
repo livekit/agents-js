@@ -20,18 +20,12 @@ export const splitSentences = (
   const digits = /([0-9])/g;
   const dots = /\.{2,}/g;
 
-  if (retainFormat) {
-    text = text.replaceAll('\n', '<nel><stop>');
-  } else {
-    text = text.replaceAll('\n', ' ');
-  }
-
   text = text.replaceAll(prefixes, '$1<prd>');
   text = text.replace(websites, (match) => match.replaceAll('.', '<prd>'));
   text = text.replaceAll(new RegExp(`${digits.source}[.]${digits.source}`, 'g'), '$1<prd>$2');
   text = text.replaceAll(dots, (match) => '<prd>'.repeat(match.length));
   text = text.replaceAll('Ph.D.', 'Ph<prd>D<prd>');
-  text = text.replaceAll(new RegExp(`\\s${alphabets.source}[.] `, 'g'), ' $1<prd> ');
+  text = text.replaceAll(new RegExp(`(^|\\s)${alphabets.source}[.] `, 'g'), '$1$2<prd> ');
   text = text.replaceAll(new RegExp(`${acronyms.source} ${starters.source}`, 'g'), '$1<stop> $2');
   text = text.replaceAll(
     new RegExp(`${alphabets.source}[.]${alphabets.source}[.]${alphabets.source}[.]`, 'g'),
@@ -46,7 +40,7 @@ export const splitSentences = (
     '$1<stop> $2',
   );
   text = text.replaceAll(new RegExp(` ${suffixes.source}[.]`, 'g'), '$1<prd>');
-  text = text.replaceAll(new RegExp(` ${alphabets.source}[.]`, 'g'), '$1<prd>');
+  text = text.replaceAll(new RegExp(`(^|\\s)${alphabets.source}[.]`, 'g'), '$1$2<prd>');
   text = text.replaceAll('.”', '”.');
   text = text.replaceAll('."', '".');
   text = text.replaceAll('!"', '"!');
@@ -54,11 +48,8 @@ export const splitSentences = (
   text = text.replace(/\.(?=\s|$)/g, '.<stop>');
   text = text.replaceAll('?', '?<stop>');
   text = text.replaceAll('!', '!<stop>');
+  text = text.replaceAll('\n', '\n<stop>');
   text = text.replaceAll('<prd>', '.');
-
-  if (retainFormat) {
-    text = text.replaceAll('<nel>', '\n');
-  }
 
   const split = text.split('<stop>');
   text = text.replaceAll('<stop>', '');
@@ -70,7 +61,10 @@ export const splitSentences = (
   const prePad = retainFormat ? '' : ' ';
   for (const match of split) {
     const sentence = retainFormat ? match : match.trim();
-    if (!sentence) continue;
+    if (!sentence) {
+      end += match.length;
+      continue;
+    }
 
     buf += prePad + sentence;
     end += match.length;

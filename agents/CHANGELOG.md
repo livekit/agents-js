@@ -1,5 +1,41 @@
 # @livekit/agents
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Cancel a turn's preemptive reply when `onUserTurnCompleted` throws `StopResponse`. - [#3213](https://github.com/livekit/agents-js/pull/3213) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add decision-model guardrails for blocking, steering, sentence checks, and direct tool routing in voice sessions. - [#3175](https://github.com/livekit/agents-js/pull/3175) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Fish Audio's speech-to-speech Realtime API model. - [#3210](https://github.com/livekit/agents-js/pull/3210) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Support audio input in decision models and add Hume Audio Decisions. Remove the Hume `TTS` export because Hume sunset its TTS API. - [#3114](https://github.com/livekit/agents-js/pull/3114) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Skip expressive markup on Inference TTS models that don't support it: Cartesia models before sonic-3 and Inworld tts-2-flash. - [#3219](https://github.com/livekit/agents-js/pull/3219) ([@davidzhao](https://github.com/davidzhao))
+- Add `RealtimeModelFallbackAdapter` to fall back between realtime models (or restart one) while preserving chat context, instructions, tools, and session event handlers, including provider-specific events. - [#3208](https://github.com/livekit/agents-js/pull/3208) ([@live-realtimekit-ai](https://github.com/live-realtimekit-ai))
+- Treat line breaks as sentence boundaries in the basic and BlingFire sentence tokenizers. - [#3218](https://github.com/livekit/agents-js/pull/3218) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Microsoft MAI-Transcribe-2-Streaming to LiveKit Inference with client-side endpointing. - [#3190](https://github.com/livekit/agents-js/pull/3190) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add beta speech-to-speech translation sessions and Gemini Live translation support, including `gemini-4-live-translate`. - [#3142](https://github.com/livekit/agents-js/pull/3142) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Add session tagging and outcome reporting through `JobContext.tagger`. - [#3158](https://github.com/livekit/agents-js/pull/3158) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Use the report duration in the session summary so it matches the recording header.
+- Deprecate inference provider pinning. Support ends on March 1, 2027. Omit `provider` to let LiveKit route requests and use fallback providers. - [#2954](https://github.com/livekit/agents-js/pull/2954) ([@shawnfeldman](https://github.com/shawnfeldman))
+- Add Gemini Transcribe Live and unary STT models, smart transcription mode, word timestamps, diarization, and streaming usage metrics. - [#3195](https://github.com/livekit/agents-js/pull/3195) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add `assemblyai/assemblyai-tts-1-1` to the inference TTS models. - [#3172](https://github.com/livekit/agents-js/pull/3172) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Log when a LiveKit Inference TTS fallback model serves a turn, with a warning and a docs link when a system default voice is used. - [#3153](https://github.com/livekit/agents-js/pull/3153) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+- Add Meta Muse STT and LLM models to LiveKit Inference. - [#3126](https://github.com/livekit/agents-js/pull/3126) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add a Microsoft-Decision-1 `DecisionModel` to the Azure plugin for Microsoft Foundry System One endpoints, and leave `Instructions` out of decision transcripts. - [#2796](https://github.com/livekit/agents-js/pull/2796) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Use stable log messages and structured diagnostic fields. Keep provider text and conversation data redactable. - [#3163](https://github.com/livekit/agents-js/pull/3163) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add the TypeSafe Jev decision model plugin with direct TypeSafe and OpenRouter support. Jev honors provider retry hints, including on direct TypeSafe 499 responses. The decision fallback adapter skips a model until its retry hint expires. - [#2857](https://github.com/livekit/agents-js/pull/2857) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Zoom and Perplexity decision models. All built-in decision models forward per-call headers through retries and fallback. - [#3177](https://github.com/livekit/agents-js/pull/3177) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
 ## 1.11.1
 
 ### Patch Changes

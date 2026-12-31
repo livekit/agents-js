@@ -313,9 +313,9 @@ export class RoomIO {
         {
           participantIdentity: participant.identity,
           reason: DisconnectReason[participant.disconnectReason],
+          hint: 'set closeOnDisconnect to false to keep the session open',
         },
-        'closing agent session due to participant disconnect ' +
-          '(disable via `RoomInputOptions.closeOnDisconnect=False`)',
+        'closing AgentSession because the participant disconnected',
       );
       this.agentSession._closeSoon({
         reason: CloseReason.PARTICIPANT_DISCONNECTED,
@@ -325,7 +325,7 @@ export class RoomIO {
 
   private onUserInputTranscribed = (ev: UserInputTranscribedEvent) => {
     this.userTranscriptWriter.write(ev).catch((error) => {
-      this.logger.error({ error }, 'Failed to write transcript event to stream');
+      this.logger.error({ error }, 'failed to write transcript event to stream');
     });
   };
 
@@ -363,9 +363,8 @@ export class RoomIO {
       return;
     }
     this.logger.info(
-      { roomName: this.room.name },
-      'deleting room on agent session close ' +
-        '(disable via `RoomInputOptions.deleteRoomOnClose=false`)',
+      { roomName: this.room.name, hint: 'set deleteRoomOnClose to false to keep the room' },
+      'deleting room as AgentSession closes',
     );
 
     const deleteRoomTask = Task.from(async () => {
@@ -387,7 +386,7 @@ export class RoomIO {
           [`lk.agent.state`]: ev.newState,
         })
         .catch((error) => {
-          this.logger.error(error, 'Failed to update agent state attributes');
+          this.logger.error({ error }, 'failed to update agent state attributes');
         });
     }
   };
@@ -419,7 +418,7 @@ export class RoomIO {
     };
 
     readText().catch((error) => {
-      this.logger.error({ error }, 'Error reading text input');
+      this.logger.error({ error }, 'error reading text input');
     });
   };
 
@@ -438,7 +437,7 @@ export class RoomIO {
         }
       }
     } catch (error) {
-      this.logger.error({ error }, 'Error processing transcript stream');
+      this.logger.error({ error }, 'error processing transcript stream');
     }
   }
 
@@ -579,7 +578,10 @@ export class RoomIO {
         this.textStreamHandlerRegistered = true;
       } catch (error) {
         if (this.inputOptions.textEnabled) {
-          this.logger.warn(`text stream handler for topic "${TOPIC_CHAT}" already set, ignoring`);
+          this.logger.warn(
+            { topic: TOPIC_CHAT },
+            'text stream handler already exists; skipping registration',
+          );
         }
       }
     }
