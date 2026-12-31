@@ -1,0 +1,37 @@
+.changeset/openai-reasoning-tools.md
+  s_5d619ca3c483de::t_34d1dbb96a2d10 2,6
+agents/src/inference/llm.ts
+  s_5d619ca3c483de::t_9b3f4a47eba0e7 5,442-446,537,587-590
+plugins/openai/src/llm.test.ts
+  s_5d619ca3c483de::t_f97e1cf231da93 23-117
+plugins/openai/src/llm.ts
+  s_714d6830f65517::t_7bc3a1f87b138a 625-634,636,640-650
+plugins/openai/src/model_policy.ts
+  s_5d619ca3c483de::t_a8f4248a22be6b 27,49
+plugins/openai/src/models.ts
+  s_5d619ca3c483de::t_73b58e797dc9a6 9,231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bae6331c877a4f30c32dc39ec3c04ce9e2b029db",
+  "prompts": {},
+  "sessions": {
+    "s_5d619ca3c483de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c775-be9e-7391-b17b-e6f5b1550f9b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    },
+    "s_714d6830f65517": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27531-a5e7-7230-98a6-d52d6648f949",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
