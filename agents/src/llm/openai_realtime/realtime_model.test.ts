@@ -1217,6 +1217,7 @@ describe('RealtimeSession chat context update events', () => {
 describe('RealtimeSession initial session options', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function queuedEvents(session: llm.RealtimeSession): api_proto.ClientEvent[] {
@@ -1231,6 +1232,26 @@ describe('RealtimeSession initial session options', () => {
     return update.session.model;
   }
 
+  async function sessionUpdateAudioInput(
+    model: RealtimeModel,
+  ): Promise<api_proto.RealtimeAudioConfig['input']> {
+    const session = model.session();
+    const update = queuedEvents(session)[0] as api_proto.SessionUpdateEvent;
+    await session.close();
+    return update.session.audio?.input;
+  }
+
+  async function sessionUpdateTranscription(
+    model: RealtimeModel,
+  ): Promise<api_proto.InputAudioTranscription | null | undefined> {
+    const session = model.session();
+    const update = queuedEvents(session)[0] as api_proto.SessionUpdateEvent;
+    await session.close();
+    return update.session.audio
+      ? update.session.audio.input?.transcription
+      : update.session.input_audio_transcription;
+  }
+
   it('uses the current realtime model by default', async () => {
     stubTaskRuntime();
     const model = new RealtimeModel({ apiKey: 'test-key' });
@@ -1238,6 +1259,41 @@ describe('RealtimeSession initial session options', () => {
     expect(model.model).toBe('gpt-realtime-2.1');
     await expect(sessionUpdateModel(model)).resolves.toBe('gpt-realtime-2.1');
   });
+
+  it('uses gpt-transcribe for input transcription by default', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', '');
+    stubTaskRuntime();
+    const model = new RealtimeModel({ apiKey: 'test-key' });
+
+    const audioInput = await sessionUpdateAudioInput(model);
+    expect(audioInput?.transcription?.model).toBe('gpt-transcribe');
+    expect(audioInput?.turn_detection?.type).toBe('semantic_vad');
+  });
+
+  it('keeps the previous input transcription default for compatible endpoints', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', 'https://gateway.example.com/v1');
+    stubTaskRuntime();
+    const model = new RealtimeModel({ apiKey: 'test-key' });
+
+    await expect(sessionUpdateTranscription(model)).resolves.toEqual({
+      model: 'gpt-4o-mini-transcribe',
+    });
+  });
+
+  const explicitTranscriptions: (api_proto.InputAudioTranscription | null)[] = [
+    null,
+    { model: 'whisper-1' },
+  ];
+
+  it.each(explicitTranscriptions)(
+    'preserves explicit input transcription %j',
+    async (inputAudioTranscription) => {
+      stubTaskRuntime();
+      const model = new RealtimeModel({ apiKey: 'test-key', inputAudioTranscription });
+
+      await expect(sessionUpdateTranscription(model)).resolves.toEqual(inputAudioTranscription);
+    },
+  );
 
   it('preserves the existing Azure session label by default', async () => {
     stubTaskRuntime();
@@ -1247,14 +1303,20 @@ describe('RealtimeSession initial session options', () => {
       baseURL: 'https://example.openai.azure.com/openai',
     };
     const models = [
-      RealtimeModel.withAzure(azureOptions),
-      new RealtimeModel(azureOptions),
-      RealtimeModel.withAzure({ ...azureOptions, apiVersion: '2024-10-01-preview' }),
+      { model: RealtimeModel.withAzure(azureOptions), transcriptionModel: 'whisper-1' },
+      { model: new RealtimeModel(azureOptions), transcriptionModel: 'gpt-4o-mini-transcribe' },
+      {
+        model: RealtimeModel.withAzure({ ...azureOptions, apiVersion: '2024-10-01-preview' }),
+        transcriptionModel: 'whisper-1',
+      },
     ];
 
-    for (const model of models) {
+    for (const { model, transcriptionModel } of models) {
       expect(model.model).toBe('gpt-realtime');
       await expect(sessionUpdateModel(model)).resolves.toBe('gpt-realtime');
+      await expect(sessionUpdateTranscription(model)).resolves.toEqual({
+        model: transcriptionModel,
+      });
     }
   });
 
