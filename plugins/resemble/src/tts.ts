@@ -164,7 +164,7 @@ export class ChunkedStream extends tts.ChunkedStream {
             this.queue.close();
             doneFut.resolve();
           } catch (error) {
-            this.#logger.error('Error processing Resemble API response:', error);
+            this.#logger.error({ error: error }, 'failed to process Resemble API response');
             this.queue.close();
             doneFut.resolve();
           }
@@ -277,7 +277,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                       lastFrame = frame;
                     }
                   } catch (audioError) {
-                    this.#logger.error(`Error processing audio content: ${audioError}`);
+                    this.#logger.debug(
+                      { error: audioError },
+                      'failed to process Resemble audio chunk',
+                    );
                   }
                 } else if ('type' in json && json.type === 'audio_end') {
                   for (const frame of bstream.flush()) {
@@ -299,9 +302,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 } else if ('success' in json && json.success === false) {
                   const errorName = json.error_name || 'Unknown';
                   const explanation = json.error_params?.explanation || 'No details provided';
-                  this.#logger
-                    .child({ error: errorName })
-                    .error(`Resemble API error: ${explanation}`);
+                  this.#logger.error(
+                    { errorName, 'lk.pii.explanation': explanation },
+                    'Resemble API returned an error',
+                  );
 
                   closing = true;
                   ws.close();
@@ -313,12 +317,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
                 }
                 resolve();
               } catch (error) {
-                this.#logger.error(`Error parsing WebSocket message: ${error}`);
                 reject(error);
               }
             });
 
             ws.on('error', (error) => {
+              this.#logger.error({ error: error }, 'WebSocket error');
               if (!closing) {
                 closing = true;
                 ws.close();
@@ -327,6 +331,12 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             });
 
             ws.on('close', (code, reason) => {
+              if (!closing) {
+                this.#logger.error(
+                  { code, 'lk.pii.reason': reason.toString() },
+                  'WebSocket closed',
+                );
+              }
               // Only reject if we haven't received all expected frames
               if (activeRequests.size > 0 || !tokenizer.closed) {
                 reject(

@@ -278,7 +278,7 @@ describe('AgentSession STT recovery', () => {
         if (listener === 'throwing') {
           expect(errorLog).toHaveBeenCalledWith(
             { err: listenerError },
-            'Error in session error listener',
+            'error in session error listener',
           );
         } else {
           expect(errorLog).not.toHaveBeenCalled();

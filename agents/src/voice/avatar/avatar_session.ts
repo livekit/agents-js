@@ -69,18 +69,19 @@ export class AvatarSession extends (EventEmitter as new () => TypedEmitter<Avata
       }
     } else {
       this.#logger.debug(
-        'AvatarSession started outside a job context; call aclose() manually to ' +
-          'release resources when the job shuts down',
+        { hint: 'call aclose() manually to release its resources' },
+        'AvatarSession started outside a job context',
       );
     }
 
     const audioOutput = agentSession.output.audio;
     if (agentSession._started && audioOutput !== null) {
       this.#logger.warn(
-        { audioOutput: audioOutput.constructor.name },
-        'AvatarSession.start() was called after AgentSession.start(); ' +
-          'the existing audio output may be replaced by the avatar. ' +
-          'Please start the avatar session before AgentSession.start() to avoid this.',
+        {
+          audioOutput: audioOutput.constructor.name,
+          hint: 'start AvatarSession before AgentSession',
+        },
+        'avatar started after AgentSession and may replace the existing audio output',
       );
     }
 
@@ -201,7 +202,7 @@ export class AvatarSession extends (EventEmitter as new () => TypedEmitter<Avata
     this.#waitAvatarJoinAbort = abortController;
     this.#waitAvatarJoinPromise = this.#waitAvatarJoin(abortController.signal).catch((error) => {
       if (!abortController.signal.aborted) {
-        this.#logger.warn({ error: String(error) }, 'failed while waiting for avatar participant');
+        this.#logger.warn({ error }, 'failed to find the avatar participant');
       }
     });
   }

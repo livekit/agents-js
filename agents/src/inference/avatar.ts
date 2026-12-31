@@ -446,7 +446,7 @@ export class AvatarSession extends BaseAvatarSession {
   ): Promise<Response> {
     let lastError: Error | undefined;
     for (let i = 0; i <= this.connOptions.maxRetry; i++) {
-      let retryAfterMs: number | undefined;
+      let retryIntervalMs: number | undefined;
       try {
         return await this.postJson(url, payload, await getHeaders());
       } catch (error) {
@@ -455,18 +455,27 @@ export class AvatarSession extends BaseAvatarSession {
         if (apiError instanceof APIError && !apiError.retryable) {
           throw apiError;
         }
-        retryAfterMs = (apiError as { retryAfterMs?: number }).retryAfterMs;
-        this.logger.warn(
-          { provider: this.providerName, error: String(apiError) },
-          apiError instanceof APITimeoutError
-            ? 'avatar gateway request timed out'
-            : 'failed to call avatar gateway',
-        );
+        const fields = {
+          provider: this.providerName,
+          operation: label,
+          error: apiError,
+          attempt: i + 1,
+        };
+        if (i < this.connOptions.maxRetry) {
+          const retryAfterMs =
+            apiError instanceof APIStatusError ? apiError.retryAfterMs : undefined;
+          retryIntervalMs = retryAfterMs ?? intervalForRetry(this.connOptions, i);
+          this.logger.warn(
+            { ...fields, retryIntervalMs },
+            'avatar gateway request failed; retrying',
+          );
+        } else {
+          this.logger.warn(fields, 'avatar gateway request failed');
+        }
       }
 
-      if (i < this.connOptions.maxRetry) {
-        const backoffMs = retryAfterMs ?? intervalForRetry(this.connOptions, i);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      if (retryIntervalMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, retryIntervalMs));
       }
     }
 
@@ -486,17 +495,14 @@ export class AvatarSession extends BaseAvatarSession {
     });
     if (!response.ok) {
       const text = await response.text();
-      const error = new APIStatusError({
+      throw new APIStatusError({
         message: `avatar gateway returned an error: ${text}`,
-        options: { statusCode: response.status, body: { error: text } },
+        options: {
+          statusCode: response.status,
+          body: { error: text },
+          retryAfter: response.headers.get('Retry-After'),
+        },
       });
-      // Surface the gateway's backoff hint (e.g. 60s on 429) so the retry loop can
-      // honor it instead of hammering with the default ~2s interval.
-      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
-      if (retryAfterMs !== undefined) {
-        (error as APIStatusError & { retryAfterMs?: number }).retryAfterMs = retryAfterMs;
-      }
-      throw error;
     }
     return response;
   }
@@ -512,27 +518,6 @@ function isTimeoutError(error: unknown): boolean {
   return (
     error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')
   );
-}
-
-/**
- * Parse an HTTP `Retry-After` header (RFC 7231: delta-seconds or an HTTP-date) into
- * milliseconds. Returns undefined when absent or unparseable.
- */
-function parseRetryAfterMs(headerValue: string | null): number | undefined {
-  if (!headerValue) return undefined;
-  const trimmed = headerValue.trim();
-  if (!trimmed) return undefined;
-
-  const seconds = Number(trimmed);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, Math.round(seconds * 1000));
-  }
-
-  const dateMs = Date.parse(trimmed);
-  if (!Number.isNaN(dateMs)) {
-    return Math.max(0, dateMs - Date.now());
-  }
-  return undefined;
 }
 
 async function resolveRoomSid(

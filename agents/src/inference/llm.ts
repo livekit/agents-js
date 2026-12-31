@@ -13,7 +13,8 @@ import {
 import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
-import { DuplexModel, isDuplexModel } from './duplex.js';
+import { DuplexModel, isDuplexModel, isGoogleDuplexModel } from './duplex.js';
+import { GeminiLiveDuplexModel } from './gemini_live_duplex.js';
 import { RealtimeModel, isRealtimeModel } from './realtime.js';
 import {
   type AnyString,
@@ -55,6 +56,7 @@ export type GoogleModels =
   | 'google/gemini-4-argon'
   | 'google/gemini-4-hydrogen'
   | 'google/gemini-4-neon'
+  | 'google/gemini-helium'
   | 'google/gemini-3.1-pro'
   | 'google/gemini-3-flash'
   | 'google/gemini-3.1-flash-lite'
@@ -77,6 +79,8 @@ export type XAIModels =
   | 'xai/grok-4.20-multi-agent-0309'
   | 'xai/grok-4.3'
   | 'xai/grok-4.5';
+
+export type MetaModels = 'meta/muse-spark-1.3' | 'meta/muse-wonder-1.0';
 
 type ChatCompletionPredictionContentParam =
   Expand<OpenAI.Chat.Completions.ChatCompletionPredictionContent>;
@@ -124,6 +128,7 @@ export type LLMModels =
   | DeepSeekModels
   | ZAIModels
   | XAIModels
+  | MetaModels
   | AnyString;
 
 const REASONING_UNSUPPORTED_PARAMS = new Set([
@@ -188,6 +193,10 @@ function dropUnsupportedParams(
  */
 export interface InferenceLLMOptions {
   model: LLMModels;
+  /**
+   * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+   * Omit this option to let LiveKit route requests and use fallback providers.
+   */
   provider?: string;
   baseURL: string;
   apiKey: string;
@@ -211,6 +220,10 @@ export class LLM extends llm.LLM {
 
   constructor(opts: {
     model: LLMModels;
+    /**
+     * @deprecated Provider pinning will no longer be supported on March 1, 2027.
+     * Omit this option to let LiveKit route requests and use fallback providers.
+     */
     provider?: string;
     baseURL?: string;
     apiKey?: string;
@@ -384,6 +397,7 @@ export class LLMStream extends llm.LLMStream {
   private modelOptions: Record<string, unknown>;
   private strictToolSchema: boolean;
   private inferenceClass?: InferenceClass;
+  private streamReadTimeoutMs?: number;
 
   private gatewayOptions?: GatewayOptions;
   private toolCallId?: string;
@@ -406,6 +420,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt,
       strictToolSchema,
       inferenceClass,
+      streamReadTimeoutMs,
     }: {
       model: LLMModels;
       provider?: string;
@@ -418,6 +433,7 @@ export class LLMStream extends llm.LLMStream {
       providerFmt?: llm.ProviderFormat;
       strictToolSchema: boolean;
       inferenceClass?: InferenceClass;
+      streamReadTimeoutMs?: number;
     },
   ) {
     super(llm, { chatCtx, toolCtx, connOptions });
@@ -429,12 +445,15 @@ export class LLMStream extends llm.LLMStream {
     this.model = model;
     this.strictToolSchema = strictToolSchema;
     this.inferenceClass = inferenceClass;
+    this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
     let retryable = true;
+    let readTimer: NodeJS.Timeout | undefined;
+    let readError: APITimeoutError | undefined;
     this.toolCallId = this.fncName = this.fncRawArguments = this.toolIndex = undefined;
     this.toolExtra = undefined;
 
@@ -479,11 +498,7 @@ export class LLMStream extends llm.LLMStream {
         { ...this.modelOptions },
         tools,
       );
-      if (!tools) {
-        delete requestOptions.tool_choice;
-      }
-
-      // Dynamically set the access token for the LiveKit Agent Gateway API
+      // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
           this.gatewayOptions.apiKey,
@@ -504,28 +519,53 @@ export class LLMStream extends llm.LLMStream {
       }
       // Job metadata is merged last so a job's own assertions (e.g. a text
       // simulation forcing low priority) outrank the model's configured class.
-      Object.assign(extraHeaders, buildMetadataHeaders());
+      Object.assign(
+        extraHeaders,
+        buildMetadataHeaders(undefined, { includeWorkerToken: Boolean(this.gatewayOptions) }),
+      );
       delete requestOptions.extra_headers;
       delete requestOptions.extra_body;
       delete requestOptions.extra_query;
 
-      const stream = await this.client.chat.completions.create(
-        {
-          model: this.model,
-          messages,
-          tools,
-          stream: true,
-          stream_options: { include_usage: true },
-          ...requestOptions,
-          ...extraBody,
-        },
-        {
-          headers: extraHeaders,
-          query: extraQuery,
-          timeout: this.connOptions.timeoutMs,
-          signal: this.abortController.signal,
-        },
-      );
+      const requestBody: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
+        model: this.model,
+        messages,
+        tools,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...requestOptions,
+        ...extraBody,
+      };
+      if (!requestBody.tools?.length) {
+        delete requestBody.tools;
+        delete requestBody.tool_choice;
+      }
+      let client = this.client;
+      const readTimeoutMs = this.streamReadTimeoutMs;
+      if (readTimeoutMs !== undefined) {
+        // The SDK clone uses the current key string unless we pass the original callback.
+        const apiKey = client['_options']?.apiKey;
+        client = client.withOptions(typeof apiKey === 'function' ? { apiKey } : {});
+        // The SDK owns the timeout until headers arrive. Use its per-attempt
+        // controller for the body, which the SDK may read before create() returns.
+        client.fetchWithTimeout = async (url, init, timeout, controller) => {
+          clearTimeout(readTimer);
+          readError = undefined;
+          const response = await this.client.fetchWithTimeout(url, init, timeout, controller);
+          readTimer = setTimeout(() => {
+            readError = new APITimeoutError({ options: { retryable } });
+            controller.abort();
+          }, readTimeoutMs);
+          return response;
+        };
+      }
+
+      const stream = await client.chat.completions.create(requestBody, {
+        headers: extraHeaders,
+        query: extraQuery,
+        timeout: this.connOptions.timeoutMs,
+        signal: this.abortController.signal,
+      });
 
       if (this.abortController.signal.aborted) {
         return;
@@ -535,10 +575,12 @@ export class LLMStream extends llm.LLMStream {
         ...(MODEL_THINK_TAGS.get(this.model) ?? [THINK_TAG_START, THINK_TAG_END]),
       );
 
+      readTimer?.refresh();
       for await (const chunk of stream) {
-        if (this.abortController.signal.aborted) {
+        if (this.abortController.signal.aborted || readError) {
           break;
         }
+        readTimer?.refresh();
 
         for (const choice of chunk.choices) {
           const chatChunk = this.parseChoice(chunk.id, choice, thinkingFilter);
@@ -564,29 +606,41 @@ export class LLMStream extends llm.LLMStream {
           });
         }
       }
+      if (readError) throw readError;
     } catch (error) {
       if (this.abortController.signal.aborted) {
         return;
       }
+      if (readError) throw readError;
 
-      if (error instanceof OpenAI.APIConnectionTimeoutError) {
+      // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
+      const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
+      if (sdkError.constructor.name === 'APIConnectionTimeoutError') {
         throw new APITimeoutError({ options: { retryable } });
-      } else if (error instanceof OpenAI.APIError) {
+      } else if (
+        sdkError instanceof OpenAI.APIError ||
+        typeof sdkError.status === 'number' ||
+        sdkError.error !== undefined ||
+        sdkError.requestID !== undefined
+      ) {
         throw new APIStatusError({
-          message: error.message,
+          message: sdkError.message,
           options: {
-            statusCode: error.status,
-            body: error.error,
-            requestId: error.requestID,
+            statusCode: sdkError.status,
+            body: sdkError.error,
+            requestId: sdkError.requestID,
+            retryAfter: sdkError.headers?.get('retry-after'),
             retryable,
           },
         });
       } else {
         throw new APIConnectionError({
-          message: toError(error).message,
+          message: sdkError.message,
           options: { retryable },
         });
       }
+    } finally {
+      clearTimeout(readTimer);
     }
   }
 
@@ -737,10 +791,14 @@ export class LLMStream extends llm.LLMStream {
 }
 
 /**
- * Create the inference model an `llm` string names: a {@link DuplexModel} for duplex
- * models, a {@link RealtimeModel} for realtime models, or an {@link LLM} for everything else.
+ * Create the inference model an `llm` string names: a {@link GeminiLiveDuplexModel} for Gemini
+ * duplex models, a {@link DuplexModel} for other duplex models, a {@link RealtimeModel} for
+ * realtime models, or an {@link LLM} for everything else.
  */
-export function llmFromModelString(model: string): LLM | RealtimeModel | DuplexModel {
+export function llmFromModelString(
+  model: string,
+): LLM | RealtimeModel | DuplexModel | GeminiLiveDuplexModel {
+  if (isGoogleDuplexModel(model)) return GeminiLiveDuplexModel.fromModelString(model);
   if (isDuplexModel(model)) return DuplexModel.fromModelString(model);
   if (isRealtimeModel(model)) return RealtimeModel.fromModelString(model);
   return LLM.fromModelString(model);

@@ -29,6 +29,7 @@ import type { InferenceExecutor } from './ipc/inference_executor.js';
 import { monotonicUs } from './ipc/job_trace.js';
 import type { JobTokenClient } from './job_token.js';
 import { log } from './log.js';
+import { Tagger } from './observability.js';
 import { SimulationContext, SimulationMode, parseSimulationDispatch } from './simulation.js';
 import {
   discardPreparedCloudTracer,
@@ -66,9 +67,9 @@ function observabilityUrl(livekitUrl: string): string | undefined {
     try {
       new URL(override);
       return override.replace(/\/+$/, '');
-    } catch (error) {
+    } catch {
       log().warn(
-        { error, url: override },
+        { hint: 'set LIVEKIT_OBSERVABILITY_URL to a valid URL' },
         'invalid LIVEKIT_OBSERVABILITY_URL, falling back to the job URL',
       );
     }
@@ -234,6 +235,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
   } = {};
   #logger: Logger;
   #inferenceExecutor: InferenceExecutor;
+  #tagger = new Tagger();
 
   /**
    * @internal Token mode: the job holds no API key or secret, and its server API calls get their
@@ -714,6 +716,24 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
     });
   }
 
+  /**
+   * The tagger used to add tags and outcomes to this session.
+   *
+   * Enable at least one recording option (audio, transcript, traces, or logs)
+   * to upload tags and outcomes to LiveKit Cloud at session end.
+   */
+  get tagger(): Tagger {
+    return this.#tagger;
+  }
+
+  /** The primary agent session for this job. */
+  get primarySession(): AgentSession {
+    if (!this._primaryAgentSession) {
+      throw new Error('No AgentSession was started for this job');
+    }
+    return this._primaryAgentSession;
+  }
+
   async _onSessionEnd(): Promise<void> {
     const session = this._primaryAgentSession;
     if (!session) {
@@ -756,6 +776,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
             agentName: this.job.agentName,
             observabilityUrl: observabilityBaseUrl,
             report,
+            tagger: this.#tagger,
             metadata: this._otelMetadata(report.options.recordingOptions),
           });
           this.#logger.info(
@@ -763,10 +784,10 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
               jobId: report.jobId,
               roomId: report.roomId,
             },
-            'Session report uploaded to LiveKit Cloud',
+            'session report uploaded to LiveKit Cloud',
           );
         } catch (error) {
-          this.#logger.error({ error }, 'Failed to upload session report');
+          this.#logger.error({ error }, 'failed to upload session report');
         }
       }
     }
@@ -777,7 +798,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
         roomId: report.roomId,
         eventsCount: report.events.length,
       },
-      'Session ended, report generated',
+      'session ended, report generated',
     );
 
     // Explicitly clear the recorded events to avoid leaking memory
@@ -877,7 +898,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
 
     this.#logger.debug(
       { url: observabilityBaseUrl },
-      'Configuring session recording (cloud tracer)',
+      'configuring session recording (cloud tracer)',
     );
     this._recordingInitialized = true;
     await setupCloudTracer({

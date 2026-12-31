@@ -1,5 +1,35 @@
 # @livekit/agents-plugin-openai
 
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Add Fish Audio's speech-to-speech Realtime API model. - [#3210](https://github.com/livekit/agents-js/pull/3210) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add an OpenAI DecisionModel for batched probability, choice, and score decisions. - [#3198](https://github.com/livekit/agents-js/pull/3198) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.1
+
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Use stable log messages and structured diagnostic fields. Keep provider text and conversation data redactable. - [#3163](https://github.com/livekit/agents-js/pull/3163) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.0
+
+## 1.11.1
+
+### Patch Changes
+
+- Add a `withModal()` convenience method for creating Modal-hosted OpenAI-compatible LLMs. - [#3115](https://github.com/livekit/agents-js/pull/3115) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Omit tool fields when no function tools are available and preserve an explicit zero temperature in OpenAI chat completions.
+  Keep the LiveKit worker token on gateway requests when using the shared chat stream.
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

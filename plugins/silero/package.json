@@ -1,6 +1,9 @@
 {
   "name": "@livekit/agents-plugin-silero",
-  "version": "1.11.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "version": "1.12.1",
   "description": "Silero voice activity detection LiveKit Node Agents",
   "main": "dist/index.js",
   "require": "dist/index.cjs",
@@ -39,12 +42,12 @@
     "@livekit/rtc-node": "catalog:",
     "@microsoft/api-extractor": "^7.58.12",
     "@types/ws": "catalog:",
-    "onnxruntime-common": "1.24.3",
+    "onnxruntime-common": "1.30.0",
     "tsup": "^8.3.5",
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "onnxruntime-node": "1.24.3",
+    "onnxruntime-node": "1.30.0",
     "ws": "catalog:"
   },
   "peerDependencies": {

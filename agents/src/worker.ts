@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import type { JobAssignment, JobTermination, TrackSource } from '@livekit/protocol';
+import type {
+  JobAssignment,
+  JobTermination,
+  SensitivityClass,
+  TrackSource,
+} from '@livekit/protocol';
 import {
   type AvailabilityRequest,
   type JobJoinTiming,
@@ -32,7 +37,7 @@ import { InferenceRunner } from './inference_runner.js';
 import { InferenceProcExecutor } from './ipc/inference_proc_executor.js';
 import { type JobExecutor, JobStatus } from './ipc/job_executor.js';
 import { monotonicUs } from './ipc/job_trace.js';
-import { ProcPool } from './ipc/proc_pool.js';
+import { type JobLaunchHandle, ProcPool } from './ipc/proc_pool.js';
 import type { JobAcceptArguments, JobProcess, RunningJobInfo } from './job.js';
 import { JobRequest } from './job.js';
 import { DEFAULT_SESSION_END_TIMEOUT, validateSessionEndTimeout } from './job_lifecycle.js';
@@ -81,9 +86,7 @@ export function _maybeRegisterLocalEotRunner(): void {
   if (InferenceRunner.registeredRunners[EOT_INFERENCE_METHOD]) return;
   if (_getLocalInferenceModule() === undefined) {
     log().warn(
-      '@livekit/local-inference native binding unavailable; local audio EOT disabled ' +
-        '(predictions will degrade to a positive default). cloud EOT and other turn ' +
-        'detection modes are unaffected.',
+      'local inference binding is unavailable; local audio EOT will use a positive prediction',
     );
     return;
   }
@@ -202,6 +205,8 @@ export class WorkerPermissions {
   canUpdateMetadata: boolean;
   canPublishSources: TrackSource[];
   hidden: boolean;
+  /** Sensitivity classes of data packets the agent may receive. LiveKit Cloud only. */
+  canReceiveSensitiveData: SensitivityClass[];
 
   constructor(
     canPublish = true,
@@ -210,6 +215,7 @@ export class WorkerPermissions {
     canUpdateMetadata = true,
     canPublishSources: TrackSource[] = [],
     hidden = false,
+    canReceiveSensitiveData: SensitivityClass[] = [],
   ) {
     this.canPublish = canPublish;
     this.canSubscribe = canSubscribe;
@@ -217,6 +223,7 @@ export class WorkerPermissions {
     this.canUpdateMetadata = canUpdateMetadata;
     this.canPublishSources = canPublishSources;
     this.hidden = hidden;
+    this.canReceiveSensitiveData = canReceiveSensitiveData;
   }
 }
 
@@ -393,15 +400,6 @@ export class ServerOptions {
   }
 }
 
-class PendingAssignment {
-  promise = new ThrowsPromise<JobAssignment, never>((resolve) => {
-    this.resolve = resolve; // this is how JavaScript lets you resolve promises externally
-  });
-  resolve(arg: JobAssignment) {
-    arg; // useless call to counteract TypeScript E6133
-  }
-}
-
 /**
  * Central orchestrator for all processes and job requests.
  *
@@ -421,7 +419,8 @@ export class AgentServer {
   #draining = false;
   #connecting = false;
   #tasks: Promise<void>[] = [];
-  #pending: { [id: string]: PendingAssignment } = {};
+  #pending: { [id: string]: Future<JobAssignment, never> } = {};
+  #jobLaunchHandles = new Map<string, JobLaunchHandle>();
   #close = new Future();
 
   event = new EventEmitter();
@@ -617,8 +616,13 @@ export class AgentServer {
           const delay = Math.min(retries * 2, 10);
 
           this.#logger.warn(
-            { error: e, retry_count: retries, max_retry: this.#opts.maxRetry },
-            `failed to connect to LiveKit server (${this.#opts.wsURL}), retrying in ${delay} seconds: (${retries}/${this.#opts.maxRetry})`,
+            {
+              error: e,
+              retryCount: retries,
+              maxRetries: this.#opts.maxRetry,
+              retryDelayMs: delay * 1000,
+            },
+            'failed to connect to LiveKit; retrying',
           );
 
           await new ThrowsPromise<void, never>((resolve) => setTimeout(resolve, delay * 1000));
@@ -738,18 +742,23 @@ export class AgentServer {
       }),
     );
 
-    const joinJobs = async (): Promise<Throws<void[], Error>> => {
-      return ThrowsPromise.all(
-        this.#procPool.processes.map((proc): Promise<Throws<void, Error>> => {
-          if (!proc.runningJob) {
-            proc.close();
-          }
-          return proc.join();
-        }),
-      );
+    const joinJobs = async (): Promise<Throws<void, Error>> => {
+      // Let in-flight job requests finish launching their jobs: they accepted before draining.
+      await ThrowsPromise.allSettled(this.#tasks);
+      // Then wait for the launched jobs to complete, including jobs that launched meanwhile.
+      // Track joined executors: an on-demand executor stays listed after its job ends.
+      const joined = new Set<JobExecutor>();
+      for (;;) {
+        const running = this.#procPool.processes.filter(
+          (proc) => proc.runningJob && !joined.has(proc),
+        );
+        if (running.length === 0) return;
+        running.forEach((proc) => joined.add(proc));
+        await ThrowsPromise.all(running.map((proc) => proc.join()));
+      }
     };
 
-    const promises = [joinJobs()];
+    const promises: Promise<Throws<void, Error>>[] = [joinJobs()];
 
     const timeoutMs = timeout ?? this.#opts.drainTimeout;
 
@@ -777,7 +786,8 @@ export class AgentServer {
         )) as unknown as ParticipantInfo;
       } catch (e) {
         this.#logger.fatal(
-          `participant with identity ${participantIdentity} not found in room ${roomName}`,
+          { participantIdentity, roomName },
+          'participant was not found in the room',
         );
         throw e;
       }
@@ -864,7 +874,10 @@ export class AgentServer {
     });
 
     ws.addEventListener('error', (event) => {
-      this.#logger.error('worker error:', event.message);
+      this.#logger.error(
+        { error: event.error, 'lk.pii.message': event.message },
+        'worker WebSocket reported a transport error',
+      );
     });
 
     ws.addEventListener('message', (event) => {
@@ -908,7 +921,14 @@ export class AgentServer {
                 `protocol ${agentProtocol}, and token mode needs ${TOKEN_MODE_AGENT_PROTOCOL}. ` +
                 'Upgrade the server, or run the agent with LIVEKIT_API_KEY and LIVEKIT_API_SECRET',
             );
-            this.#logger.error(this.#fatalError.message);
+            this.#logger.error(
+              {
+                expectedProtocol: TOKEN_MODE_AGENT_PROTOCOL,
+                actualProtocol: agentProtocol,
+                hint: 'upgrade LiveKit Server or authenticate with an API key and secret',
+              },
+              'token-mode worker could not register with the server',
+            );
             ws.close();
             return;
           }
@@ -941,27 +961,17 @@ export class AgentServer {
         case 'availability': {
           if (!msg.message.value.job) return;
           // receipt is now, not when the handler gets to run: that delay is dispatch latency
-          const task = this.#availability(msg.message.value, Date.now(), monotonicUs());
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          this.#trackTask(this.#availability(msg.message.value, Date.now(), monotonicUs()));
           break;
         }
         case 'assignment': {
           if (!msg.message.value.job) return;
           const job = msg.message.value.job;
-          if (job.id in this.#pending) {
-            const task = this.#pending[job.id];
-            delete this.#pending[job.id];
-            task?.resolve(msg.message.value);
+          const pending = this.#pending[job.id];
+          if (pending && !pending.done) {
+            pending.resolve(msg.message.value);
           } else {
-            this.#logger.child({ job }).warn('received assignment for unknown job ' + job.id);
+            this.#logger.warn({ jobId: job.id }, 'discarding assignment for an unknown job');
           }
           break;
         }
@@ -981,16 +991,7 @@ export class AgentServer {
           break;
         }
         case 'termination': {
-          const task = this.#termination(msg.message.value);
-          this.#tasks.push(task);
-          task.finally(() => {
-            const taskIndex = this.#tasks.indexOf(task);
-            if (taskIndex !== -1) {
-              this.#tasks.splice(taskIndex, 1);
-            } else {
-              throw new Error(`task ${task} not found in tasks`);
-            }
-          });
+          this.#termination(msg.message.value);
           break;
         }
       }
@@ -1010,6 +1011,7 @@ export class AgentServer {
               canSubscribe: this.#opts.permissions.canSubscribe,
               canPublishData: this.#opts.permissions.canPublishData,
               canUpdateMetadata: this.#opts.permissions.canUpdateMetadata,
+              canReceiveSensitiveData: this.#opts.permissions.canReceiveSensitiveData,
               hidden: this.#opts.permissions.hidden,
               agent: true,
             }),
@@ -1117,6 +1119,8 @@ export class AgentServer {
       answered = true;
       const acceptedAt = Date.now();
       const acceptedMonoUs = monotonicUs();
+      const pending = new Future<JobAssignment, never>();
+      this.#pending[req.id] = pending;
 
       this.event.emit(
         'worker_msg',
@@ -1141,43 +1145,69 @@ export class AgentServer {
         }),
       );
 
-      this.#pending[req.id] = new PendingAssignment();
-
-      const timer = setTimeout(() => {
-        this.#logger.child({ req }).warn(`assignment for job ${req.id} timed out`);
+      let timer: NodeJS.Timeout | undefined;
+      let asgn: JobAssignment;
+      let assignmentStillPending = false;
+      try {
+        const timeout = new ThrowsPromise<never, Error>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('assignment timed out')), ASSIGNMENT_TIMEOUT);
+        });
+        asgn = await Promise.race([pending.await, timeout]);
+      } catch {
+        this.#logger.warn(
+          { jobId: req.id, timeoutMs: ASSIGNMENT_TIMEOUT },
+          'job assignment timed out; skipping the job',
+        );
         return;
-      }, ASSIGNMENT_TIMEOUT);
-      const asgn = await this.#pending[req.id]?.promise.then(async (asgn) => {
-        clearTimeout(timer);
-        return asgn;
-      });
+      } finally {
+        if (timer) clearTimeout(timer);
+        assignmentStillPending = this.#pending[req.id] === pending;
+        if (assignmentStillPending) delete this.#pending[req.id];
+      }
 
-      if (asgn) {
-        try {
-          await this.#procPool.launchJob({
-            acceptArguments: args,
-            job: msg.job!,
-            url: asgn.url || this.#opts.wsURL,
-            token: asgn.token,
-            workerId: this.id,
-            apiKey: this.#opts.apiKey,
-            apiSecret: this.#opts.apiSecret,
-            receivedAt,
-            acceptedAt,
-            assignedAt: Date.now(),
-            receivedMonoUs,
-            acceptedMonoUs,
-            assignedMonoUs: monotonicUs(),
-          });
-        } catch (e) {
-          this.#logger.child({ requestId: req.id }).error(e, 'error launching job');
-        }
-      } else {
-        this.#logger.child({ requestId: req.id }).warn('pending assignment not found');
+      if (!assignmentStillPending) {
+        // A termination can remove an assignment after it resolves but before launch.
+        return;
+      }
+
+      const info: RunningJobInfo = {
+        acceptArguments: args,
+        job: msg.job!,
+        url: asgn.url || this.#opts.wsURL,
+        token: asgn.token,
+        workerId: this.id,
+        apiKey: this.#opts.apiKey,
+        apiSecret: this.#opts.apiSecret,
+        receivedAt,
+        acceptedAt,
+        assignedAt: Date.now(),
+        receivedMonoUs,
+        acceptedMonoUs,
+        assignedMonoUs: monotonicUs(),
+      };
+      try {
+        await this.#launchJob(info);
+      } catch (e) {
+        this.event.emit(
+          'worker_msg',
+          new WorkerMessage({
+            message: {
+              case: 'updateJob',
+              value: new UpdateJobStatus({ jobId: req.id, status: ProtoJobStatus.JS_FAILED }),
+            },
+          }),
+        );
+        this.#logger.child({ requestId: req.id }).error({ error: e }, 'error launching job');
       }
     };
 
-    const req = new JobRequest(msg.job!, onReject, onAccept);
+    // JobRequest.accept() does not await the launch. The request task waits for it instead, as
+    // Python's does, so close() and drain() cover a launch that a slow requestFunc accepts late.
+    let acceptTask: Promise<void> | undefined;
+    const req = new JobRequest(msg.job!, onReject, (args) => {
+      acceptTask = this.#trackTask(onAccept(args));
+      return acceptTask;
+    });
     this.#logger
       .child({
         jobId: msg.job?.id,
@@ -1187,7 +1217,7 @@ export class AgentServer {
       })
       .info('received job request');
 
-    if (this.#draining) {
+    if (this.#draining || this.#closed) {
       this.#logger
         .child({
           jobId: msg.job?.id,
@@ -1195,7 +1225,7 @@ export class AgentServer {
           resuming: msg.resuming,
           agentName: this.#opts.agentName,
         })
-        .info('Worker is draining and no longer available, rejecting job');
+        .info('worker is draining or closing and no longer available, rejecting job');
       await req.reject();
       return;
     }
@@ -1209,6 +1239,8 @@ export class AgentServer {
           .info('jobRequestFunc failed');
         await onReject();
       }
+      // #trackTask observes a rejection; this only waits for the launch.
+      await acceptTask?.catch(() => undefined);
 
       if (!answered) {
         this.#logger
@@ -1217,25 +1249,51 @@ export class AgentServer {
       }
     };
 
-    const task = jobRequestTask();
-    this.#tasks.push(task);
-    task.finally(() => {
-      const taskIndex = this.#tasks.indexOf(task);
-      if (taskIndex !== -1) {
-        this.#tasks.splice(taskIndex, 1);
-      } else {
-        throw new Error(`task ${task} not found in tasks`);
-      }
-    });
+    this.#trackTask(jobRequestTask());
   }
 
-  async #termination(msg: JobTermination) {
-    const proc = this.#procPool.getByJobId(msg.jobId);
-    if (proc === null) {
-      // safe to ignore
+  async #launchJob(info: RunningJobInfo): Promise<Throws<void, Error>> {
+    const handle = this.#procPool.launchJob(info);
+    this.#jobLaunchHandles.set(info.job.id, handle);
+    try {
+      await handle.waitForLaunch();
+    } finally {
+      if (this.#jobLaunchHandles.get(info.job.id) === handle) {
+        this.#jobLaunchHandles.delete(info.job.id);
+      }
+    }
+  }
+
+  #termination(msg: JobTermination) {
+    const pending = this.#pending[msg.jobId];
+    if (pending?.done) {
+      delete this.#pending[msg.jobId];
       return;
     }
-    await proc.close().catch((e) => this.#logger.error(e, 'Error terminating job'));
+
+    const handle = this.#jobLaunchHandles.get(msg.jobId);
+    if (handle?.cancel()) return;
+
+    const proc = this.#procPool.getByJobId(msg.jobId);
+    if (proc === null) return;
+
+    this.#trackTask(
+      proc.close().catch((e) => this.#logger.error({ error: e }, 'error terminating job')),
+    );
+  }
+
+  #trackTask(task: Promise<void>): Promise<void> {
+    this.#tasks.push(task);
+    const remove = () => {
+      const index = this.#tasks.indexOf(task);
+      if (index !== -1) this.#tasks.splice(index, 1);
+    };
+    void task.then(remove, (error) => {
+      remove();
+      // No caller reports these rejections: log them here.
+      this.#logger.error({ error }, 'worker task failed');
+    });
+    return task;
   }
 
   async close() {
@@ -1250,10 +1308,12 @@ export class AgentServer {
     if (this.#loopMonitor) stopMonitoring(this.#loopMonitor);
     this.#loopMonitor = undefined;
 
+    // Let in-flight job requests finish launching their jobs before closing the pool: they
+    // accepted before shutdown. The pool then shuts those jobs down.
+    await ThrowsPromise.allSettled(this.#tasks);
     await this.#inferenceExecutor?.close();
     await this.#procPool.close();
     await this.#httpServer?.close();
-    await ThrowsPromise.allSettled(this.#tasks);
 
     this.#session?.close();
     await this.#close.await.catch(() => undefined);

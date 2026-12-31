@@ -21,7 +21,7 @@ export const DEFAULT_INFERENCE_URL = 'https://agent-gateway.livekit.cloud/v1';
 /** Staging inference URL */
 export const STAGING_INFERENCE_URL = 'https://agent-gateway.staging.livekit.cloud/v1';
 
-/** LiveKit Agent Gateway routing header names. */
+/** LiveKit Inference Gateway routing header names. */
 export const INFERENCE_PROVIDER_HEADER = 'X-LiveKit-Inference-Provider';
 export const INFERENCE_PRIORITY_HEADER = 'X-LiveKit-Inference-Priority';
 /**
@@ -117,10 +117,13 @@ export async function createAccessToken(
 /**
  * Build metadata headers for inference requests.
  * Includes SDK version/platform, and optionally room/job/agent IDs from the current job context.
- * Includes X-LiveKit-Worker-Token when LIVEKIT_WORKER_TOKEN is set (hosted agents).
+ * Includes X-LiveKit-Worker-Token for hosted agents unless disabled for an external client.
  * The job context's {@link JobContext.inferenceHeaders} are merged last and win.
  */
-export function buildMetadataHeaders(inferenceClass?: InferenceClass): Record<string, string> {
+export function buildMetadataHeaders(
+  inferenceClass?: InferenceClass,
+  { includeWorkerToken = true }: { includeWorkerToken?: boolean } = {},
+): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': `livekit-agents-js/${version} (node ${process.version})`,
   };
@@ -137,8 +140,7 @@ export function buildMetadataHeaders(inferenceClass?: InferenceClass): Record<st
     if (ctx.job.id) {
       headers['X-LiveKit-Job-Id'] = ctx.job.id;
     }
-    // for hosted agents where job context is always present
-    const workerToken = process.env.LIVEKIT_WORKER_TOKEN;
+    const workerToken = includeWorkerToken ? process.env.LIVEKIT_WORKER_TOKEN : undefined;
     if (workerToken) {
       headers['X-LiveKit-Worker-Token'] = workerToken;
     }

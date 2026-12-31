@@ -21,6 +21,16 @@ export interface TurnHooks {
   readonly replyInstructions: string | undefined;
 
   /**
+   * Whether these hooks can hold, deny, or direct a reply. Hooks that return `false` only
+   * observe turns, so the session follows the same reply paths as it does without hooks.
+   *
+   * The session still calls every hook. Observing hooks must return `true` from
+   * {@link TurnHooks.shouldReply} immediately, leave {@link TurnHooks.replyInstructions}
+   * undefined, and return tools unchanged from {@link TurnHooks.onReplyGeneration}.
+   */
+  readonly gatesReplies: boolean;
+
+  /**
    * Bind hooks to the accepted user turn before the customer hook runs.
    * Useful for per-turn classification task.
    */

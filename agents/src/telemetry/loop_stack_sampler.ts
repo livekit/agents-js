@@ -49,8 +49,8 @@ export function stackSamplingModeFromEnv(env: NodeJS.ProcessEnv = process.env): 
   if (raw === '0' || raw === 'never' || raw === 'false') return 'never';
   if (raw === 'adaptive') return 'adaptive';
   log().warn(
-    { value: raw },
-    `invalid ${ENV_STACKS}, expected adaptive, always or never; using never`,
+    { value: raw, option: ENV_STACKS, hint: 'use adaptive, always, or never' },
+    'invalid event loop stack sampling mode; disabling stack sampling',
   );
   return 'never';
 }

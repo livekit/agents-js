@@ -346,6 +346,8 @@ export const ATTR_GEN_AI_PROMPT_VARIABLE = 'gen_ai.prompt.variable';
 export const ATTR_GEN_AI_WORKFLOW_NAME = 'gen_ai.workflow.name';
 
 export const ATTR_ERROR_TYPE = 'error.type';
+export const ATTR_LK_ERROR = 'lk.pii.error';
+export const ATTR_LK_ERRORS = 'lk.pii.errors';
 
 /** Well-known `gen_ai.operation.name` values. */
 export const GenAIOperationName = {

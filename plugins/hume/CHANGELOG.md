@@ -1,5 +1,28 @@
 # @livekit/agents-plugin-hume
 
+## 1.12.1
+
+### Patch Changes
+
+- Support audio input in decision models and add Hume Audio Decisions. Remove the Hume `TTS` export because Hume sunset its TTS API. - [#3114](https://github.com/livekit/agents-js/pull/3114) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.1
+
+## 1.12.0
+
+### Minor Changes
+
+- LiveKit Agents for Node.js and all of its plugins now require Node.js 22 or later. The Google plugin adds Gemini Decisions and upgrades `@google/genai` to 3.2.0. Existing Gemini Developer API and Vertex AI clients keep their default API versions. - [#2975](https://github.com/livekit/agents-js/pull/2975) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.12.0
+
+## 1.11.1
+
+### Patch Changes
+
+- Updated dependencies: @livekit/agents@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

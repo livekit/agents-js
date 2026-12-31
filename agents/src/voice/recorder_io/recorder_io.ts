@@ -288,7 +288,7 @@ export class RecorderIO {
         await this.chan.write({ kind: 'flush', until: Date.now() });
       } catch (err) {
         if (!isWritableStreamClosedError(err)) {
-          this.logger.error({ err }, 'Error writing the final RecorderIO flush');
+          this.logger.error({ err }, 'error writing the final RecorderIO flush');
         }
       }
 
@@ -329,7 +329,7 @@ export class RecorderIO {
 
     this.chan.write(item).catch((err) => {
       if (!isWritableStreamClosedError(err)) {
-        this.logger.error({ err }, 'Error writing to the RecorderIO queue');
+        this.logger.error({ err }, 'error writing to the RecorderIO queue');
       }
     });
   }
@@ -456,7 +456,7 @@ export class RecorderIO {
         await this.ffmpegPromise;
       }
     } catch (err) {
-      this.logger.error({ err }, 'Error in encode task');
+      this.logger.error({ err }, 'error in encode task');
     } finally {
       try {
         reader.releaseLock();
