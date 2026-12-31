@@ -124,6 +124,12 @@ async function synthesizeTurn(
   }
 }
 
+async function collectEvents(stream: tts.SynthesizeStream) {
+  const events: (tts.SynthesizedAudio | typeof tts.SynthesizeStream.END_OF_STREAM)[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
+}
+
 async function captureStartRequest(
   opts: ConstructorParameters<typeof TTS>[0] = {},
   update?: (fishAudio: TTS) => void,
@@ -764,21 +770,65 @@ describe('FishAudio streaming', () => {
     }
   });
 
-  it('marks the terminal frame final before ending the stream', async () => {
+  it.each([4800, 5000])(
+    'marks the terminal frame final before ending the stream (%i bytes)',
+    async (bytes) => {
+      const { wss } = await startWebSocketServer();
+      const { fishAudio, stream, ws } = await startSynthesis(wss);
+
+      try {
+        ws.send(encode({ event: 'audio', audio: Buffer.alloc(bytes) }));
+        ws.send(encode({ event: 'finish', reason: 'stop' }));
+
+        const events = await collectEvents(stream);
+        const audio = events.filter((event) => event !== tts.SynthesizeStream.END_OF_STREAM);
+        const samples = audio.reduce((sum, { frame }) => sum + frame.samplesPerChannel, 0);
+        expect(samples).toBe(bytes / 2);
+        expect(audio.map(({ final }) => final)).toEqual([false, true]);
+        expect(events).toEqual([...audio, tts.SynthesizeStream.END_OF_STREAM]);
+      } finally {
+        stream.close();
+        await fishAudio.close();
+        await closeWebSocketServer(wss);
+      }
+    },
+  );
+
+  it.each([0, 1])('emits no audio event for a reply of %i bytes', async (bytes) => {
     const { wss } = await startWebSocketServer();
     const { fishAudio, stream, ws } = await startSynthesis(wss);
 
     try {
-      ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+      ws.send(encode({ event: 'audio', audio: Buffer.alloc(bytes) }));
       ws.send(encode({ event: 'finish', reason: 'stop' }));
 
-      const events: tts.SynthesizedAudio[] = [];
-      for await (const event of stream) {
-        if (event !== tts.SynthesizeStream.END_OF_STREAM) events.push(event);
-      }
+      expect(await collectEvents(stream)).toEqual([tts.SynthesizeStream.END_OF_STREAM]);
+    } finally {
+      stream.close();
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
 
-      expect(events.length).toBeGreaterThan(0);
-      expect(events.at(-1)?.final).toBe(true);
+  it('ignores messages that arrive after the finish event', async () => {
+    const { wss } = await startWebSocketServer();
+    const connected = once(wss, 'connection');
+    const { fishAudio, stream, ws } = await startSynthesis(wss);
+    const [, { socket }] = await connected;
+
+    try {
+      // In one write, so that the plugin still listens when the second finish arrives.
+      socket.cork();
+      ws.send(encode({ event: 'audio', audio: Buffer.alloc(4800) }));
+      ws.send(encode({ event: 'finish', reason: 'stop' }));
+      ws.send(encode({ event: 'finish', reason: 'stop' }));
+      socket.uncork();
+
+      expect(await collectEvents(stream)).toEqual([
+        expect.objectContaining({ final: false }),
+        expect.objectContaining({ final: true }),
+        tts.SynthesizeStream.END_OF_STREAM,
+      ]);
     } finally {
       stream.close();
       await fishAudio.close();
