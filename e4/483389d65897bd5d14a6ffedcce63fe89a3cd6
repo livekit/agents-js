@@ -1,0 +1,21 @@
+plugins/openai/src/llm.test.ts
+  s_5d619ca3c483de::t_72bba876dd7c33 23,33,43,85-89,92-94,97,110,117-118
+plugins/openai/src/llm.ts
+  s_5d619ca3c483de::t_270269917e32c3 589-595
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e4483389d65897bd5d14a6ffedcce63fe89a3cd6",
+  "prompts": {},
+  "sessions": {
+    "s_5d619ca3c483de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c775-be9e-7391-b17b-e6f5b1550f9b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
