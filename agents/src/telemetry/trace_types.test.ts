@@ -121,11 +121,8 @@ const SAFE_KEYS = new Set([
   'lk.interrupted',
   // LLM node metadata
   'lk.function_tools',
-  'lk.provider_tools',
-  'lk.tool_sets',
   'lk.response.ttft',
   // Function tool metadata
-  'lk.function_tool.id',
   'lk.function_tool.name',
   'lk.function_tool.is_error',
   // TTS metadata
@@ -172,7 +169,6 @@ const SAFE_KEYS = new Set([
   'lk.track_sid',
   'lk.track_source',
   'lk.first_frame_delay',
-  'lk.pre_connect_audio.duration',
   'lk.connection_state',
   'lk.disconnect_reason',
   'lk.old_state',
@@ -235,13 +231,6 @@ const SAFE_KEYS = new Set([
   'exception.message',
   // Vendor metadata
   'langfuse.observation.completion_start_time',
-  // Answering machine detection
-  'lk.amd.category',
-  'lk.amd.reason',
-  'lk.amd.is_machine',
-  'lk.amd.interrupt_on_machine',
-  'lk.amd.speech_duration',
-  'lk.amd.delay',
   // Adaptive interruption
   'lk.is_interruption',
   // interruptions, handoff, fallback (enums, labels, sizes)
