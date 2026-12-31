@@ -14,6 +14,7 @@ import {
   tts,
 } from '@livekit/agents';
 import { decode, encode } from '@msgpack/msgpack';
+import { addAbortListener } from 'node:events';
 import { request } from 'node:https';
 import { type RawData, WebSocket } from 'ws';
 import type { LatencyMode, MP3Bitrate, OpusBitrate, TTSModels } from './models.js';
@@ -423,9 +424,13 @@ export class ChunkedStream extends tts.ChunkedStream {
     super(text, tts, connOptions, abortSignal);
     this.#text = text;
     this.#opts = opts;
+    // The base class only listens for a later abort, so honor one that already happened.
+    if (abortSignal?.aborted) this.close();
   }
 
   protected async run() {
+    if (this.abortSignal.aborted) return;
+
     const requestId = shortuuid();
     const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
     const payload = encode(buildTtsRequest(this.#opts, this.#text));
@@ -441,6 +446,7 @@ export class ChunkedStream extends tts.ChunkedStream {
     }
 
     const doneFut = new Future<void>();
+    let hasErrorStatus = false;
 
     const req = request(
       {
@@ -455,11 +461,11 @@ export class ChunkedStream extends tts.ChunkedStream {
           model: this.#opts.model,
           'Content-Length': payload.byteLength,
         },
-        signal: this.abortSignal,
       },
       (res) => {
         const status = res.statusCode ?? -1;
         if (status < 200 || status >= 300) {
+          hasErrorStatus = true;
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
           res.on('end', () => {
@@ -474,16 +480,15 @@ export class ChunkedStream extends tts.ChunkedStream {
             }
           });
           res.on('error', (err) => {
-            if (err.message === 'aborted') return;
+            // Our own abort has already ended the run; a cut connection has not.
+            if (doneFut.done) return;
             this.#logger.error({ err }, 'Fish Audio TTS error response stream error');
-            if (!doneFut.done) {
-              doneFut.reject(
-                new APIStatusError({
-                  message: `Fish Audio TTS request failed (status ${status})`,
-                  options: { statusCode: status },
-                }),
-              );
-            }
+            doneFut.reject(
+              new APIStatusError({
+                message: `Fish Audio TTS request failed (status ${status})`,
+                options: { statusCode: status },
+              }),
+            );
           });
           return;
         }
@@ -522,14 +527,30 @@ export class ChunkedStream extends tts.ChunkedStream {
     );
 
     req.on('error', (err) => {
-      if (err.name === 'AbortError') return;
+      if (this.abortSignal.aborted) return;
+      // The error response fails too, and reports its status.
+      if (hasErrorStatus) return;
       this.#logger.error({ err }, 'Fish Audio TTS request error');
       if (!doneFut.done) doneFut.reject(err);
     });
-    req.write(payload);
-    req.end();
+
+    // Not the request's own `signal` option: Node leaves a listener behind when request() throws,
+    // and reports an abort only once the request has a socket, which it may still be waiting for.
+    const onAbort = () => {
+      req.destroy();
+      if (!doneFut.done) doneFut.resolve();
+    };
+    // Unlike addEventListener(), this still runs when another listener stops the event.
+    const abortListener = addAbortListener(this.abortSignal, onAbort);
 
     try {
+      // request() runs diagnostics channel subscribers, and one of them may have aborted.
+      if (this.abortSignal.aborted) {
+        req.destroy();
+        return;
+      }
+      req.write(payload);
+      req.end();
       await doneFut.await;
     } catch (e) {
       if (this.abortSignal.aborted) return;
@@ -540,6 +561,11 @@ export class ChunkedStream extends tts.ChunkedStream {
       throw new APIConnectionError({
         message: `Fish Audio connection failed: ${(e as Error).message ?? 'unknown error'}`,
       });
+    } finally {
+      // Sending threw, or the answer was complete before the upload: nothing else ends the request.
+      // Once the upload is finished too, the socket may already serve another request.
+      if (!req.writableFinished) req.destroy();
+      abortListener[Symbol.dispose]();
     }
   }
 }
