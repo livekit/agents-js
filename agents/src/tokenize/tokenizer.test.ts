@@ -201,6 +201,31 @@ describe('tokenizer', () => {
       expect(tokenizer.tokenize(TEXT).every((x, i) => EXPECTED_MIN_20[i] === x)).toBeTruthy();
     });
 
+    it('keeps dotted numbers in one sentence', () => {
+      // Only the first dot used to be protected because replaceAll does not return to
+      // overlapping positions, splitting version numbers and IP addresses across tokens.
+      for (const text of [
+        'Version 1.2.3 is out today.',
+        'The server is at 192.168.1.1 right now.',
+      ]) {
+        expect(splitSentences(text, 20)).toStrictEqual([[text, 0, text.length]]);
+      }
+    });
+
+    it('still splits after a number', () => {
+      const text = 'One 1. Two 2. Three 3.';
+      const sentences = splitSentences(text, 0);
+
+      expect(sentences.map(([sentence]) => sentence)).toStrictEqual([
+        'One 1.',
+        'Two 2.',
+        'Three 3.',
+      ]);
+      for (const [sentence, start, end] of sentences) {
+        expect(text.slice(start, end).trim()).toBe(sentence);
+      }
+    });
+
     it('should stream tokenize sentences correctly', async () => {
       const pattern = [1, 2, 4];
       let text = TEXT;
