@@ -65,7 +65,7 @@ export interface APIConnectOptions {
   /**
    * Maximum time without inbound transport activity before a streaming connection fails.
    * Providers that support liveness monitoring probe an idle connection after one-third of this
-   * interval. Default: 6000.
+   * interval. Must be greater than 0. Default: 6000.
    */
   livenessTimeoutMs?: number;
 }
