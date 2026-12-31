@@ -9,6 +9,7 @@ import {
   ConnectionPool,
   Future,
   log,
+  loggerOptions,
   shortuuid,
   tokenize,
   tts,
@@ -32,7 +33,8 @@ const connectionPools = new WeakMap<TTS, ConnectionPool<WebSocket>>();
 export interface TTSOptions {
   apiKey?: string;
   /**
-   * TTS model to use: `s1`, `s2-pro`, `s2.1-pro`, `s3-pro`, or `drama-3`. Defaults to `s3-pro`.
+   * TTS model to use: `s2-pro`, `s2.1-pro`, `s3-pro`, or `drama-3`. Defaults to `s3-pro`.
+   * `s1` is deprecated.
    */
   model?: TTSModels | string;
   voiceId?: string;
@@ -79,7 +81,7 @@ export interface TTSOptions {
   normalize?: boolean;
   /**
    * Whether Fish normalizes output loudness for more consistent volume. Unset
-   * uses Fish's server default. Not supported by the `s1` model.
+   * uses Fish's server default.
    */
   normalizeLoudness?: boolean;
   /** Maximum audio tokens Fish generates per text chunk. Unset uses Fish's server default. */
@@ -151,6 +153,19 @@ const validateMaxNewTokens = (maxNewTokens: number) => {
 const validateMinChunkLength = (minChunkLength: number) => {
   if (!Number.isFinite(minChunkLength) || minChunkLength < 0 || minChunkLength > 100) {
     throw new Error('minChunkLength must be between 0 and 100');
+  }
+};
+
+const warnIfDeprecatedModel = (model: string) => {
+  if (model !== 's1') return;
+  const message =
+    'Fish Audio s1 is deprecated and retires on December 31, 2026; after that date its requests are served by s3-pro. Use s3-pro instead';
+  const fields = { model, replacementModel: 's3-pro' };
+  // A TTS can be created before initializeLogger() has run.
+  if (loggerOptions()) {
+    log().warn(fields, message);
+  } else {
+    console.warn(message, fields);
   }
 };
 
@@ -230,11 +245,7 @@ export class TTS extends tts.TTS {
 
     const sampleRate = opts.sampleRate ?? DEFAULT_OPTS.sampleRate;
     const model = opts.model ?? DEFAULT_OPTS.model;
-    let normalizeLoudness = opts.normalizeLoudness;
-    if (normalizeLoudness !== undefined && model === 's1') {
-      log().warn('normalizeLoudness is not supported by the s1 model, dropping');
-      normalizeLoudness = undefined;
-    }
+    warnIfDeprecatedModel(model);
 
     super(sampleRate, NUM_CHANNELS, { streaming: true });
 
@@ -259,7 +270,7 @@ export class TTS extends tts.TTS {
       mp3Bitrate: opts.mp3Bitrate ?? DEFAULT_OPTS.mp3Bitrate,
       opusBitrate: opts.opusBitrate ?? DEFAULT_OPTS.opusBitrate,
       normalize: opts.normalize ?? DEFAULT_OPTS.normalize,
-      normalizeLoudness,
+      normalizeLoudness: opts.normalizeLoudness,
       maxNewTokens: opts.maxNewTokens,
       minChunkLength: opts.minChunkLength,
       conditionOnPreviousChunks: opts.conditionOnPreviousChunks,
@@ -302,55 +313,40 @@ export class TTS extends tts.TTS {
     conditionOnPreviousChunks?: boolean;
     earlyStopThreshold?: number;
   }): void {
+    // Checked before anything is assigned, so a rejected update changes nothing.
+    if (opts.chunkLength !== undefined) validateChunkLength(opts.chunkLength);
+    if (opts.temperature !== undefined) validateProbability('temperature', opts.temperature);
+    if (opts.topP !== undefined) validateProbability('topP', opts.topP);
+    if (opts.maxNewTokens !== undefined) validateMaxNewTokens(opts.maxNewTokens);
+    if (opts.minChunkLength !== undefined) validateMinChunkLength(opts.minChunkLength);
+    if (opts.earlyStopThreshold !== undefined) {
+      validateProbability('earlyStopThreshold', opts.earlyStopThreshold);
+    }
+
     if (opts.model !== undefined && opts.model !== this.#opts.model) {
       this.#opts.model = opts.model;
       // The model is sent as a connection header at ws-handshake time, not in the
       // per-request body, so a pooled socket keeps the old model.
       this.#pool.invalidate();
-      if (opts.model === 's1' && this.#opts.normalizeLoudness !== undefined) {
-        log().warn('normalizeLoudness is not supported by the s1 model, dropping');
-        this.#opts.normalizeLoudness = undefined;
-      }
+      warnIfDeprecatedModel(opts.model);
     }
     if (opts.voiceId !== undefined) this.#opts.voiceId = opts.voiceId;
     if (opts.latencyMode !== undefined) this.#opts.latencyMode = opts.latencyMode;
-    if (opts.chunkLength !== undefined) {
-      validateChunkLength(opts.chunkLength);
-      this.#opts.chunkLength = opts.chunkLength;
-    }
+    if (opts.chunkLength !== undefined) this.#opts.chunkLength = opts.chunkLength;
     if (opts.speed !== undefined) this.#opts.speed = opts.speed;
     if (opts.volume !== undefined) this.#opts.volume = opts.volume;
-    if (opts.temperature !== undefined) {
-      validateProbability('temperature', opts.temperature);
-      this.#opts.temperature = opts.temperature;
-    }
-    if (opts.topP !== undefined) {
-      validateProbability('topP', opts.topP);
-      this.#opts.topP = opts.topP;
-    }
+    if (opts.temperature !== undefined) this.#opts.temperature = opts.temperature;
+    if (opts.topP !== undefined) this.#opts.topP = opts.topP;
     if (opts.mp3Bitrate !== undefined) this.#opts.mp3Bitrate = opts.mp3Bitrate;
     if (opts.opusBitrate !== undefined) this.#opts.opusBitrate = opts.opusBitrate;
     if (opts.normalize !== undefined) this.#opts.normalize = opts.normalize;
-    if (opts.normalizeLoudness !== undefined) {
-      if (this.#opts.model === 's1') {
-        log().warn('normalizeLoudness is not supported by the s1 model, dropping');
-      } else {
-        this.#opts.normalizeLoudness = opts.normalizeLoudness;
-      }
-    }
-    if (opts.maxNewTokens !== undefined) {
-      validateMaxNewTokens(opts.maxNewTokens);
-      this.#opts.maxNewTokens = opts.maxNewTokens;
-    }
-    if (opts.minChunkLength !== undefined) {
-      validateMinChunkLength(opts.minChunkLength);
-      this.#opts.minChunkLength = opts.minChunkLength;
-    }
+    if (opts.normalizeLoudness !== undefined) this.#opts.normalizeLoudness = opts.normalizeLoudness;
+    if (opts.maxNewTokens !== undefined) this.#opts.maxNewTokens = opts.maxNewTokens;
+    if (opts.minChunkLength !== undefined) this.#opts.minChunkLength = opts.minChunkLength;
     if (opts.conditionOnPreviousChunks !== undefined) {
       this.#opts.conditionOnPreviousChunks = opts.conditionOnPreviousChunks;
     }
     if (opts.earlyStopThreshold !== undefined) {
-      validateProbability('earlyStopThreshold', opts.earlyStopThreshold);
       this.#opts.earlyStopThreshold = opts.earlyStopThreshold;
     }
   }
