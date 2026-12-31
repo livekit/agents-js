@@ -1,5 +1,15 @@
 # @livekit/agents-plugin-google
 
+## 1.12.2
+
+### Patch Changes
+
+- Use the verified Gemini Decision v2 model identifier and make it the default for the Google plugin. - [#3245](https://github.com/livekit/agents-js/pull/3245) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add Gemini Helium model support to inference and the Google plugin. - [#3263](https://github.com/livekit/agents-js/pull/3263) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Send Vertex AI decision requests to the configured project and location URL. - [#3252](https://github.com/livekit/agents-js/pull/3252) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Default `gemini-transcribe-live-1` to the Vertex AI `us` multi-region, and use `GOOGLE_CLOUD_LOCATION` for Gemini STT only where Vertex AI serves the model. - [#3209](https://github.com/livekit/agents-js/pull/3209) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
