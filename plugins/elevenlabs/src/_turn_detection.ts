@@ -5,11 +5,14 @@ import { type VAD, VADEventType, type VADStream, log } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
 import type { CommitStrategy, VADOptions } from './stt.js';
 
+export const TURN_END_THRESHOLD = 0.9;
+
 /** Options the turn boundary guards read from the owning STT stream. */
 export interface TurnDetectionOptions {
   modelId: string;
   serverVad?: VADOptions | null;
   commitStrategy?: CommitStrategy;
+  preflightThreshold?: number;
 }
 
 interface PendingCommitResult {
@@ -40,6 +43,7 @@ export class TurnDetection {
   #pendingClientCommits = 0;
   #lastTurnProbability?: number;
   #lastPartialText = '';
+  #preflightSent = false;
   #eosPending = false;
   #textUpdates = 0;
   #pendingCommitResults: PendingCommitResult[] = [];
@@ -124,6 +128,7 @@ export class TurnDetection {
     this.#eosPending = false;
     this.#partialPending = false;
     this.#partialStartedTurn = false;
+    this.#preflightSent = false;
     this.cancelEosTimeout();
     this.#cancelPartialTimeout();
     this.#emitEndOfSpeech();
@@ -139,6 +144,7 @@ export class TurnDetection {
     const changed = Boolean(text && text !== this.#lastPartialText);
     if (changed) {
       this.#lastPartialText = text;
+      this.#preflightSent = false;
       this.#textUpdates += 1;
       this.cancelEosTimeout();
       this.#partialPending = true;
@@ -146,6 +152,26 @@ export class TurnDetection {
       this.#startPartialTimeout();
     }
     return changed;
+  }
+
+  shouldEmitPreflight(): boolean {
+    const threshold = this.#opts.preflightThreshold;
+    const probability = this.#lastTurnProbability;
+    if (
+      threshold === undefined ||
+      resolveCommitStrategy(this.#opts) !== 'turn_prediction' ||
+      this.#preflightSent ||
+      // Wait for the previous segment's final so the agent has the full turn text.
+      this.#pendingCommitResults.length > 0 ||
+      probability === undefined ||
+      probability < threshold ||
+      probability > 1
+    ) {
+      return false;
+    }
+
+    this.#preflightSent = true;
+    return true;
   }
 
   /** Classifies a committed transcript. Returns true when end of speech should be deferred. */
@@ -224,6 +250,7 @@ export class TurnDetection {
     this.#pendingClientCommits = 0;
     this.#lastTurnProbability = undefined;
     this.#lastPartialText = '';
+    this.#preflightSent = false;
     this.#eosPending = false;
     this.#partialPending = false;
     this.#partialStartedTurn = false;
@@ -239,7 +266,7 @@ export class TurnDetection {
       this.#audioDurationSinceCommitInS >= 34 &&
       this.#audioDurationSinceCommitInS <= 38 &&
       this.#lastTurnProbability !== undefined &&
-      this.#lastTurnProbability < 0.9 &&
+      this.#lastTurnProbability < TURN_END_THRESHOLD &&
       this.#vadSpeaking;
     if (forced && hasText) {
       this.#logger.debug(
@@ -255,6 +282,7 @@ export class TurnDetection {
     this.#pendingClientCommits = Math.max(0, this.#pendingClientCommits - 1);
     this.#lastTurnProbability = undefined;
     this.#lastPartialText = '';
+    this.#preflightSent = false;
     return { forced, textUpdates: this.#textUpdates };
   }
 
