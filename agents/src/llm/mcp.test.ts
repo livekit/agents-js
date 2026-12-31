@@ -688,11 +688,22 @@ describe('MCPServer', () => {
     expect(listTools).toHaveBeenCalledTimes(2);
   });
 
-  it('matches Python by treating an empty allowed-tools list as no filter', async () => {
-    const server = new MCPServerHTTP({ url: 'https://example.com/mcp', allowedTools: [] });
-    await attachClient(server, { listTools: vi.fn().mockResolvedValue({ tools: [descriptor] }) });
+  it.each([
+    { allowedTools: undefined, expected: ['a', 'b'] },
+    { allowedTools: ['a'], expected: ['a'] },
+    { allowedTools: [], expected: [] },
+  ])('filters HTTP server tools with $allowedTools', async ({ allowedTools, expected }) => {
+    const server = new MCPServerHTTP({ url: 'https://example.com/mcp', allowedTools });
+    await attachClient(server, {
+      listTools: vi.fn().mockResolvedValue({
+        tools: [
+          { ...descriptor, name: 'a' },
+          { ...descriptor, name: 'b' },
+        ],
+      }),
+    });
 
-    expect((await server.listTools()).map((tool) => tool.name)).toEqual(['lookup']);
+    expect((await server.listTools()).map((tool) => tool.name)).toEqual(expected);
   });
 
   it.each([
