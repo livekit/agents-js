@@ -74,6 +74,7 @@ export class LLM extends llm.LLM {
 export interface LLMOptions {
     apiKey?: string;
     baseURL?: string;
+    caching?: 'ephemeral';
     client?: Anthropic;
     maxRetries?: number;
     maxTokens?: number;
@@ -94,7 +95,7 @@ export class LLMStream extends llm.LLMStream {
 
 // Warnings were encountered during analysis:
 //
-// src/llm.ts:220:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+// src/llm.ts:222:5 - (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

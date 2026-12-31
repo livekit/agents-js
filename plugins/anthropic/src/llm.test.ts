@@ -138,6 +138,33 @@ async function collectTextFromEvents(
 }
 
 describe('Anthropic LLM', () => {
+  it('opts into automatic prompt caching and respects per-request cache control', async () => {
+    const create = vi.fn(async function* (_params: Anthropic.MessageCreateParamsStreaming) {
+      yield messageStartEvent();
+    });
+    const client = { messages: { create } } as unknown as Anthropic;
+    const standard = new LLM({ client });
+    const cached = new LLM({ client, caching: 'ephemeral' });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'Hello' });
+    const override = { type: 'ephemeral', ttl: '1h' };
+
+    for (const [model, extraKwargs] of [
+      [standard, undefined],
+      [cached, undefined],
+      [cached, { cache_control: override }],
+    ] as const) {
+      const stream = model.chat({ chatCtx, extraKwargs });
+      for await (const _ of stream) {
+        // Drain the stream.
+      }
+    }
+
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('cache_control');
+    expect(create.mock.calls[1]![0]).toHaveProperty('cache_control', { type: 'ephemeral' });
+    expect(create.mock.calls[2]![0]).toHaveProperty('cache_control', override);
+  });
+
   it('sends forced tool choice as auto only for rejecting models', async () => {
     for (const model of [
       'claude-opus-5-5',
