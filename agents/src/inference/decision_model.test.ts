@@ -98,6 +98,31 @@ describe('inference.DecisionModel', () => {
     expect(decisionModel.capabilities.decisionKinds).toEqual(['probability', 'choice', 'score']);
   });
 
+  it.each([
+    [undefined, 'openai/gpt-6-luna-decisions'],
+    ['us', 'microsoft/decision-1'],
+    ['eu', 'openai-eu/gpt-6-luna-decisions'],
+  ] as const)('chooses the default model for region %s', (regionRestrictions, expected) => {
+    expect(model({ regionRestrictions }).model).toBe(expected);
+  });
+
+  it('keeps an explicitly configured model under a region restriction', () => {
+    expect(model({ model: 'livekit/clef-omni', regionRestrictions: 'eu' }).model).toBe(
+      'livekit/clef-omni',
+    );
+  });
+
+  it('requires an explicit model where no regional default is served', () => {
+    expect(() => model({ regionRestrictions: 'japan' })).toThrow(/no default decision model/);
+  });
+
+  it('sends the region restriction with the request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => probabilityResponse());
+    await model({ fetch, regionRestrictions: 'eu' }).evaluate({ input: '', decisions: CHECK });
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('X-LiveKit-Deployment-Tags')).toBe('eu');
+  });
+
   it('posts the transcript and typed questions with a signed inference token', async () => {
     const body = responseBody();
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>

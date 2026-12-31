@@ -15,6 +15,14 @@ export type AnyString = string & NonNullable<unknown>;
 /** Scheduling class for an inference request. */
 export type InferenceClass = 'priority' | 'standard' | 'low';
 
+/**
+ * Region that a model's provider endpoint must be in. This does not choose the LiveKit Inference
+ * gateway that receives the request, so it is not a data residency setting for the whole request.
+ */
+export type RegionRestriction = 'us' | 'eu' | 'india' | 'japan';
+
+const REGION_RESTRICTIONS: readonly RegionRestriction[] = ['us', 'eu', 'india', 'japan'];
+
 /** Default production inference URL */
 export const DEFAULT_INFERENCE_URL = 'https://agent-gateway.livekit.cloud/v1';
 
@@ -24,6 +32,7 @@ export const STAGING_INFERENCE_URL = 'https://agent-gateway.staging.livekit.clou
 /** LiveKit Inference Gateway routing header names. */
 export const INFERENCE_PROVIDER_HEADER = 'X-LiveKit-Inference-Provider';
 export const INFERENCE_PRIORITY_HEADER = 'X-LiveKit-Inference-Priority';
+export const DEPLOYMENT_TAGS_HEADER = 'X-LiveKit-Deployment-Tags';
 /**
  * Names the SDK feature that made a request (e.g. `AMD`), so the gateway can measure feature
  * traffic apart from the agent's own. Absent on ordinary agent requests.
@@ -114,6 +123,29 @@ export async function createAccessToken(
   return await token.toJwt();
 }
 
+/** @internal */
+export function resolveRegionRestrictions(
+  regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null,
+): RegionRestriction | undefined {
+  if (regionRestrictions === undefined || regionRestrictions === null) return undefined;
+  if (regionRestrictions.length === 0) {
+    throw new Error('regionRestrictions is empty; pass a region, or undefined for no restriction');
+  }
+
+  const regions =
+    typeof regionRestrictions === 'string' ? [regionRestrictions] : regionRestrictions;
+  const unknown = regions.filter((region) => !REGION_RESTRICTIONS.includes(region));
+  if (unknown.length > 0) {
+    throw new Error(
+      `unsupported regionRestrictions ${JSON.stringify(unknown)}; use one of ${JSON.stringify(REGION_RESTRICTIONS)}`,
+    );
+  }
+  if (new Set(regions).size > 1) {
+    throw new Error('regionRestrictions takes one region per model');
+  }
+  return regions[0];
+}
+
 /**
  * Build metadata headers for inference requests.
  * Includes SDK version/platform, and optionally room/job/agent IDs from the current job context.
@@ -122,13 +154,19 @@ export async function createAccessToken(
  */
 export function buildMetadataHeaders(
   inferenceClass?: InferenceClass,
-  { includeWorkerToken = true }: { includeWorkerToken?: boolean } = {},
+  {
+    includeWorkerToken = true,
+    regionRestriction,
+  }: { includeWorkerToken?: boolean; regionRestriction?: RegionRestriction } = {},
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': `livekit-agents-js/${version} (node ${process.version})`,
   };
   if (inferenceClass) {
     headers[INFERENCE_PRIORITY_HEADER] = inferenceClass;
+  }
+  if (regionRestriction) {
+    headers[DEPLOYMENT_TAGS_HEADER] = regionRestriction;
   }
 
   const ctx = getJobContext(false);
@@ -163,10 +201,14 @@ export async function connectWs(
   headers: Record<string, string>,
   timeoutMs: number,
   inferenceClass?: InferenceClass,
+  regionRestriction?: RegionRestriction,
 ): Promise<WebSocket> {
   return new ThrowsPromise<WebSocket, APIConnectionError | APIStatusError>((resolve, reject) => {
     const socket = new WebSocket(url, {
-      headers: { ...buildMetadataHeaders(inferenceClass), ...headers },
+      headers: {
+        ...headers,
+        ...buildMetadataHeaders(inferenceClass, { regionRestriction }),
+      },
     });
 
     let opened = false;

@@ -140,47 +140,54 @@ describe('inference RealtimeModel', () => {
     expect(event.session.model).toBeUndefined();
   });
 
-  it('refreshes LiveKit auth and sends inference routing headers for each connection', async () => {
-    stubTaskRuntime();
-    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-    await once(server, 'listening');
-    const address = server.address();
-    if (typeof address === 'string' || address === null) throw new Error('expected TCP address');
+  it.each(['openai/gpt-realtime', 'google/gemini-3.8-live'] as const)(
+    'refreshes LiveKit auth and sends inference routing headers for each %s connection',
+    async (realtimeModel) => {
+      stubTaskRuntime();
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      const address = server.address();
+      if (typeof address === 'string' || address === null) throw new Error('expected TCP address');
 
-    const authorizations: Array<string | undefined> = [];
-    const priorities: Array<string | undefined> = [];
-    const providers: Array<string | undefined> = [];
-    server.on('connection', (socket, request) => {
-      authorizations.push(request.headers.authorization);
-      priorities.push(request.headers['x-livekit-inference-priority'] as string | undefined);
-      providers.push(request.headers['x-livekit-inference-provider'] as string | undefined);
-      socket.close();
-    });
-    vi.spyOn(inferenceUtils, 'createAccessToken')
-      .mockResolvedValueOnce('token-one')
-      .mockResolvedValueOnce('token-two');
+      const authorizations: Array<string | undefined> = [];
+      const priorities: Array<string | undefined> = [];
+      const providers: Array<string | undefined> = [];
+      const deploymentTags: Array<string | undefined> = [];
+      server.on('connection', (socket, request) => {
+        authorizations.push(request.headers.authorization);
+        priorities.push(request.headers['x-livekit-inference-priority'] as string | undefined);
+        providers.push(request.headers['x-livekit-inference-provider'] as string | undefined);
+        deploymentTags.push(request.headers['x-livekit-deployment-tags'] as string | undefined);
+        socket.close();
+      });
+      vi.spyOn(inferenceUtils, 'createAccessToken')
+        .mockResolvedValueOnce('token-one')
+        .mockResolvedValueOnce('token-two');
 
-    const model = new RealtimeModel({
-      model: 'openai/gpt-realtime',
-      provider: 'openai',
-      baseURL: `http://127.0.0.1:${address.port}/v1`,
-      apiKey: 'key',
-      apiSecret: 'secret',
-    });
-    const session = new TestRealtimeSession(model);
-    const first = await session.connect();
-    const second = await session.connect();
-    first.close();
-    second.close();
-    await vi.waitFor(() => expect(authorizations).toHaveLength(2));
+      const model = new RealtimeModel({
+        model: realtimeModel,
+        provider: 'openai',
+        baseURL: `http://127.0.0.1:${address.port}/v1`,
+        apiKey: 'key',
+        apiSecret: 'secret',
+        regionRestrictions: 'eu',
+      });
+      const session = new TestRealtimeSession(model);
+      const first = await session.connect();
+      const second = await session.connect();
+      first.close();
+      second.close();
+      await vi.waitFor(() => expect(authorizations).toHaveLength(2));
 
-    expect(authorizations).toEqual(['Bearer token-one', 'Bearer token-two']);
-    expect(priorities).toEqual([undefined, undefined]);
-    expect(providers).toEqual(['openai', 'openai']);
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  });
+      expect(authorizations).toEqual(['Bearer token-one', 'Bearer token-two']);
+      expect(priorities).toEqual([undefined, undefined]);
+      expect(providers).toEqual(['openai', 'openai']);
+      expect(deploymentTags).toEqual(['eu', 'eu']);
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    },
+  );
 
   it.each([
     'unsupported_transcription_model',

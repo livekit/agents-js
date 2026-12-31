@@ -12,10 +12,12 @@ import { log } from '../log.js';
 import type { APIConnectOptions } from '../types.js';
 import {
   type AnyString,
+  type RegionRestriction,
   buildMetadataHeaders,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 
 const REQUEST_ID_HEADER = 'X-LiveKit-Request-Id';
@@ -23,6 +25,7 @@ const DECISIONS_MODEL_FALLBACK_HEADER = 'X-LiveKit-Inference-Decisions-Model-Fal
 
 export type DecisionModels =
   | 'openai/gpt-6-luna-decisions'
+  | 'openai-eu/gpt-6-luna-decisions'
   | 'google/gemini-decision-2'
   | 'microsoft/decision-1'
   | 'microsoft-eu/decision-1'
@@ -33,6 +36,8 @@ export interface DecisionModelOptions {
   model?: DecisionModels;
   /** Gateway models tried in order. An empty list disables the gateway default. */
   fallback?: DecisionModels | DecisionModels[];
+  /** Region whose provider endpoints may serve this model and its fallbacks. */
+  regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
   baseURL?: string;
   apiKey?: string;
   apiSecret?: string;
@@ -62,12 +67,14 @@ export class DecisionModel extends BaseDecisionModel {
   private readonly baseURL: string;
   private readonly apiKey: string;
   private readonly apiSecret: string;
+  private readonly regionRestriction?: RegionRestriction;
   private readonly fetch: typeof globalThis.fetch;
   private readonly logger = log();
 
   constructor({
-    model = 'openai/gpt-6-luna-decisions',
+    model,
     fallback,
+    regionRestrictions,
     baseURL = getDefaultInferenceUrl(),
     apiKey,
     apiSecret,
@@ -75,7 +82,20 @@ export class DecisionModel extends BaseDecisionModel {
   }: DecisionModelOptions = {}) {
     super({ capabilities: { decisionKinds: ['probability', 'choice', 'score'] } });
     const credentials = resolveCredentials(apiKey, apiSecret);
-    this.configuredModel = model;
+    this.regionRestriction = resolveRegionRestrictions(regionRestrictions);
+    if (model !== undefined) {
+      this.configuredModel = model;
+    } else if (this.regionRestriction === undefined) {
+      this.configuredModel = 'openai/gpt-6-luna-decisions';
+    } else if (this.regionRestriction === 'us') {
+      this.configuredModel = 'microsoft/decision-1';
+    } else if (this.regionRestriction === 'eu') {
+      this.configuredModel = 'openai-eu/gpt-6-luna-decisions';
+    } else {
+      throw new Error(
+        `no default decision model is served in '${this.regionRestriction}'; pass 'model'`,
+      );
+    }
     this.fallback =
       fallback === undefined ? undefined : Array.isArray(fallback) ? [...fallback] : [fallback];
     this.baseURL = baseURL;
@@ -117,7 +137,9 @@ export class DecisionModel extends BaseDecisionModel {
     let text: string;
     try {
       const headers = new Headers(extraHeaders);
-      for (const [name, value] of Object.entries(buildMetadataHeaders())) {
+      for (const [name, value] of Object.entries(
+        buildMetadataHeaders(undefined, { regionRestriction: this.regionRestriction }),
+      )) {
         headers.set(name, value);
       }
       headers.set(

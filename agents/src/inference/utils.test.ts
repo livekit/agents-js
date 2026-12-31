@@ -5,7 +5,12 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APIConnectionError, APIStatusError, APITimeoutError } from '../_exceptions.js';
-import { buildMetadataHeaders, connectWs, resolveCredentials } from './utils.js';
+import {
+  buildMetadataHeaders,
+  connectWs,
+  resolveCredentials,
+  resolveRegionRestrictions,
+} from './utils.js';
 
 const servers: http.Server[] = [];
 
@@ -108,5 +113,27 @@ describe('inference public utilities', () => {
     expect(buildMetadataHeaders('priority')).toMatchObject({
       'X-LiveKit-Inference-Priority': 'priority',
     });
+  });
+
+  it.each([
+    [undefined, undefined],
+    [null, undefined],
+    ['eu', 'eu'],
+    [['japan'], 'japan'],
+    [['us', 'us'], 'us'],
+  ] as const)('resolves region restrictions %j', (regions, expected) => {
+    expect(resolveRegionRestrictions(regions)).toBe(expected);
+  });
+
+  it.each([
+    ['', /empty/],
+    [[], /empty/],
+    ['US', /unsupported/],
+    ['moon', /unsupported/],
+    [['us', 'eu'], /one region/],
+  ] as const)('rejects invalid region restrictions %j', (regions, message) => {
+    expect(() =>
+      resolveRegionRestrictions(regions as Parameters<typeof resolveRegionRestrictions>[0]),
+    ).toThrow(message);
   });
 });

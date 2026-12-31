@@ -19,10 +19,12 @@ import { isDuplexModel } from './duplex.js';
 import {
   type AnyString,
   INFERENCE_PROVIDER_HEADER,
+  type RegionRestriction,
   connectWs,
   createAccessToken,
   getDefaultInferenceUrl,
   resolveCredentials,
+  resolveRegionRestrictions,
 } from './utils.js';
 
 export type OpenAIRealtimeModels =
@@ -106,6 +108,8 @@ export interface RealtimeModelOptions {
   reasoning?: apiProto.Reasoning;
   maxSessionDuration?: number | null;
   connOptions?: APIConnectOptions;
+  /** Region whose provider endpoints may serve this model and its fallbacks. */
+  regionRestrictions?: RegionRestriction | readonly RegionRestriction[] | null;
 }
 
 interface InferenceOptions {
@@ -113,6 +117,7 @@ interface InferenceOptions {
   apiKey: string;
   apiSecret: string;
   isXAI: boolean;
+  regionRestriction?: RegionRestriction;
 }
 
 /** OpenAI-compatible realtime model authenticated through LiveKit Inference. */
@@ -196,6 +201,7 @@ export class RealtimeModel extends OpenAIRealtimeModel {
       apiKey: credentials.apiKey,
       apiSecret: credentials.apiSecret,
       isXAI,
+      regionRestriction: resolveRegionRestrictions(options.regionRestrictions),
     };
   }
 
@@ -509,6 +515,8 @@ export class RealtimeSession extends OpenAIRealtimeSession {
       }),
       headers,
       model._options.connOptions.timeoutMs,
+      undefined,
+      options.regionRestriction,
     );
   }
 

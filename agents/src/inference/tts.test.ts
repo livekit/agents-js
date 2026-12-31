@@ -119,17 +119,20 @@ describe('Inference TTS connection', () => {
     await once(server, 'listening');
     const address = server.address() as AddressInfo;
     let resolveRequestUrl!: (url: string) => void;
+    let deploymentTags: string | undefined;
     const requestUrl = new Promise<string>((resolve) => {
       resolveRequestUrl = resolve;
     });
 
     server.on('connection', (_socket, request) => {
       resolveRequestUrl(request.url ?? '');
+      deploymentTags = request.headers['x-livekit-deployment-tags'] as string | undefined;
     });
 
     const tts = makeTts({
       model: 'cartesia/sonic-3',
       baseURL: `http://127.0.0.1:${address.port}`,
+      regionRestrictions: 'eu',
     });
     let socket: WebSocket | undefined;
 
@@ -139,6 +142,7 @@ describe('Inference TTS connection', () => {
       expect(new URL(await requestUrl, 'ws://127.0.0.1').searchParams.get('model')).toBe(
         'cartesia/sonic-3',
       );
+      expect(deploymentTags).toBe('eu');
     } finally {
       socket?.terminate();
       for (const client of server.clients) client.terminate();
