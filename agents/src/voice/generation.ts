@@ -1356,6 +1356,16 @@ async function forwardAudio(
   const logger = log();
   const reader = ttsStream.getReader();
   let resampler: AudioResampler | null = null;
+  let previousFrame: AudioFrame | undefined;
+  const drainResampler = async () => {
+    if (!resampler) return;
+    const remaining = resampler.flush();
+    resampler.close();
+    resampler = null;
+    for (const f of remaining) {
+      await audioOutput.captureFrame(f);
+    }
+  };
   const cancelReader = () => {
     // Cancel with a reason so producers still writing into the stream see a
     // real error instead of `undefined`.
@@ -1389,6 +1399,19 @@ async function forwardAudio(
         out.startedForwardingAt = Date.now();
       }
 
+      // A resampler only accepts the format it was created for. The format can change within a
+      // segment, e.g. when a TTS retries on a new connection.
+      if (
+        previousFrame &&
+        (previousFrame.sampleRate !== frame.sampleRate || previousFrame.channels !== frame.channels)
+      ) {
+        await drainResampler();
+        if (signal?.aborted) {
+          break;
+        }
+      }
+      previousFrame = frame;
+
       if (audioOutput.sampleRate && audioOutput.sampleRate !== frame.sampleRate && !resampler) {
         resampler = new AudioResampler(frame.sampleRate, audioOutput.sampleRate, frame.channels);
       }
@@ -1407,11 +1430,7 @@ async function forwardAudio(
       }
     }
 
-    if (resampler) {
-      for (const f of resampler.flush()) {
-        await audioOutput.captureFrame(f);
-      }
-    }
+    await drainResampler();
   } catch (e) {
     if (e instanceof IdleTimeoutError) {
       logger.warn('audio forwarding stalled waiting for TTS frames, forcing close');

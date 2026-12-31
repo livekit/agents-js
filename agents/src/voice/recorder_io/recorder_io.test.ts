@@ -1133,6 +1133,29 @@ describe('RecorderAudioOutput placement', () => {
     await recorder.close();
   });
 
+  it('keeps the timing of a segment whose channel count changes', async () => {
+    const { recorder, output, placed, state } = makePlacingOutput(new FakeAudioOutput());
+    const samples = (RECORDING_RATE * 100) / 1000;
+    const stereo = new Int16Array(samples * 2).map((_, i) => (i % 2 === 0 ? 1000 : 3000));
+    await output.captureFrame(
+      new AudioFrame(new Int16Array(samples).fill(500), RECORDING_RATE, 1, samples),
+    );
+    await output.captureFrame(new AudioFrame(stereo, RECORDING_RATE, 2, samples));
+    output.flush();
+
+    output.onPlaybackProgressed({ startedAt: 100_000, offset: 0, duration: 200 });
+    output.onPlaybackFinished({ playbackPosition: 0.2, interrupted: false });
+
+    expect(placed.length).toBe(1);
+    const { frame } = placed[0]!;
+    expect(frame.channels).toBe(1);
+    expect(frameDurationMs(frame)).toBe(200);
+    expect(frame.data.subarray(0, samples).every((sample) => sample === 500)).toBe(true);
+    expect(frame.data.subarray(samples).every((sample) => sample === 2000)).toBe(true);
+    state.started = false;
+    await recorder.close();
+  });
+
   it('skips the audio a report says never played', async () => {
     // Audio dropped from the sink's queue is a hole in the middle, not a shortened end.
     const { recorder, output, placed, state } = makePlacingOutput(new FakeAudioOutput());
