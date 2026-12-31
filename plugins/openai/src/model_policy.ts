@@ -24,6 +24,7 @@ export const REASONING_EFFORT_NONE_MODELS: ReadonlySet<string> = new Set([
 export const REASONING_EFFORT_LOW_MODELS: ReadonlySet<string> = new Set([
   'gpt-6-astra',
   'gpt-6.1-sol',
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
 ]);
@@ -45,6 +46,7 @@ export const REASONING_EFFORT_TOOL_REQUIRES_NONE_MODELS: ReadonlySet<string> = n
 export const TOOLS_REQUIRE_RESPONSES_API_MODELS: ReadonlySet<string> = new Set([
   'gpt-6-astra',
   'gpt-6.1-sol',
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
 ]);

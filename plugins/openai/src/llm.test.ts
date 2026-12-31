@@ -20,6 +20,101 @@ data: [DONE]
 
 `;
 
+describe('Chat Completions function tools', () => {
+  const tools = [{ type: 'function', function: { name: 'echo' } }];
+  const toolCtx = { echo: llm.tool({ description: 'Echo a message', execute: async () => 'ok' }) };
+  const astra = 'gpt-6.3-astra';
+  const luna = 'gpt-6-luna';
+
+  async function chat(
+    model: string,
+    context?: llm.ToolContextLike,
+    extraKwargs?: Record<string, unknown>,
+  ) {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const client = new OpenAI({ apiKey: 'test-key', fetch });
+    const instance = new LLM({
+      model,
+      client,
+      reasoningEffort: model === luna ? 'high' : undefined,
+    });
+    const onError = vi.fn();
+    instance.on('error', onError);
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+    const stream = instance.chat({ chatCtx, toolCtx: context, extraKwargs });
+    try {
+      for await (const chunk of stream) {
+        void chunk;
+      }
+      return { fetch, onError };
+    } finally {
+      stream.close();
+      await instance.aclose();
+    }
+  }
+
+  it.each([
+    { name: 'tool context', context: toolCtx, extras: {} },
+    { name: 'raw tools', context: undefined, extras: { tools } },
+    {
+      name: 'nested tools',
+      context: undefined,
+      extras: { tools: [], extra_body: { tools, reasoning_effort: 'high' } },
+    },
+  ])('rejects Astra function tools from $name before sending', async ({ context, extras }) => {
+    const { fetch, onError } = await chat(astra, context, extras);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        recoverable: false,
+        error: expect.objectContaining({
+          message: expect.stringContaining('openai.responses.LLM'),
+          retryable: false,
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    { model: astra, context: undefined, extras: {}, effort: 'low' },
+    { model: astra, context: toolCtx, extras: { tools: [] }, effort: 'low' },
+    { model: astra, context: toolCtx, extras: { extra_body: { tools: [] } }, effort: 'low' },
+    { model: luna, context: undefined, extras: {}, effort: 'high' },
+    { model: luna, context: toolCtx, extras: {}, effort: 'none' },
+    { model: luna, context: undefined, extras: { tools }, effort: 'none' },
+    {
+      model: luna,
+      context: toolCtx,
+      extras: { extra_body: { reasoning_effort: 'high' } },
+      effort: 'none',
+    },
+    {
+      model: astra,
+      context: undefined,
+      extras: { extra_body: { model: luna, tools } },
+      effort: 'none',
+    },
+    {
+      model: luna,
+      context: toolCtx,
+      extras: { tools: [{ type: 'custom', name: 'echo' }] },
+      effort: 'high',
+    },
+  ])(
+    'sends $effort for $model with overrides $extras',
+    async ({ model, context, extras, effort }) => {
+      const { fetch, onError } = await chat(model, context, extras);
+      expect(onError).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body)).reasoning_effort).toBe(effort);
+    },
+  );
+});
+
 describe('OpenAI LLM prewarm', () => {
   it('lists models with the prewarm cancellation signal', async () => {
     let prewarmSignal: AbortSignal | undefined;

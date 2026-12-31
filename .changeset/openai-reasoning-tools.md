@@ -1,5 +1,6 @@
 ---
+'@livekit/agents': patch
 '@livekit/agents-plugin-openai': patch
 ---
 
-Handle reasoning effort requirements for GPT-5.5, GPT-5.6, and GPT-6 function tools.
+Check OpenAI function tool restrictions after applying request overrides. Add GPT-6.3 Astra support.

@@ -584,18 +584,6 @@ export class LLM extends llm.LLM {
       extras.reasoning_effort = this.#opts.reasoningEffort;
     }
 
-    // Provider tools are dropped on Chat Completions, so only function tools count.
-    const hasFunctionTools = Boolean(toolCtx && Object.keys(toolCtx.functionTools).length > 0);
-    if (hasFunctionTools && REASONING_EFFORT_TOOL_REQUIRES_NONE_MODELS.has(this.#opts.model)) {
-      if (this.#opts.reasoningEffort !== 'none') {
-        log().warn(
-          { model: this.#opts.model, reasoningEffort: this.#opts.reasoningEffort },
-          "model only supports reasoning_effort='none' with function tools; overriding reasoning_effort",
-        );
-      }
-      extras.reasoning_effort = 'none';
-    }
-
     if (this.#opts.safetyIdentifier !== undefined) {
       extras.safety_identifier = this.#opts.safetyIdentifier;
     }
@@ -634,18 +622,31 @@ export class LLM extends llm.LLM {
 }
 
 export class LLMStream extends inference.LLMStream {
-  protected override async run(): Promise<void> {
-    // Raise inside the stream so AgentSession's error policy counts it as a provider error.
-    if (
-      this.toolCtx &&
-      Object.keys(this.toolCtx.functionTools).length > 0 &&
-      TOOLS_REQUIRE_RESPONSES_API_MODELS.has(this.responseModel)
-    ) {
+  protected override prepareRequest(body: {
+    model: string;
+    tools?: OpenAI.Chat.Completions.ChatCompletionTool[];
+    reasoning_effort?: string | null;
+  }): void {
+    if (!body.tools?.some((tool) => tool.type === 'function')) {
+      return;
+    }
+
+    if (TOOLS_REQUIRE_RESPONSES_API_MODELS.has(body.model)) {
       throw new APIError(
-        `${this.responseModel} does not support function tools on /v1/chat/completions; use openai.responses.LLM instead`,
+        `${body.model} does not support function tools on /v1/chat/completions; use openai.responses.LLM instead`,
         { retryable: false },
       );
     }
-    await super.run();
+
+    if (
+      REASONING_EFFORT_TOOL_REQUIRES_NONE_MODELS.has(body.model) &&
+      body.reasoning_effort !== 'none'
+    ) {
+      log().warn(
+        { model: body.model, reasoningEffort: body.reasoning_effort },
+        "model only supports reasoning_effort='none' with function tools; overriding reasoning_effort",
+      );
+      body.reasoning_effort = 'none';
+    }
   }
 }

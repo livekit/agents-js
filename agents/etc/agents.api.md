@@ -5598,6 +5598,7 @@ class LLMStream_2 extends llm_2.LLMStream {
         strictToolSchema: boolean;
         inferenceClass?: InferenceClass;
     });
+    protected prepareRequest(_body: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming): void;
     // (undocumented)
     protected run(): Promise<void>;
 }

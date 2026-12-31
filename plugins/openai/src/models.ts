@@ -6,6 +6,7 @@ import { REASONING_EFFORT_LOW_MODELS, REASONING_EFFORT_NONE_MODELS } from './mod
 export type { RealtimeModels } from '@livekit/agents/llm/openai_realtime/api_proto';
 
 export type ChatModels =
+  | 'gpt-6.3-astra'
   | 'gpt-6.2-astra'
   | 'gpt-6.2-sol'
   | 'gpt-6.1-sol'
@@ -227,6 +228,7 @@ export type Reasoning = { effort?: ReasoningEffort | null; [key: string]: unknow
 
 export function supportsReasoningEffort(model: ChatModels | string): boolean {
   return [
+    'gpt-6.3-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6.1-sol',

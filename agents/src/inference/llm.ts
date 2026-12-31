@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import OpenAI from 'openai';
-import { APIConnectionError, APIStatusError, APITimeoutError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError, APITimeoutError } from '../_exceptions.js';
 import * as llm from '../llm/index.js';
 import {
   THINK_TAG_END,
@@ -439,6 +439,11 @@ export class LLMStream extends llm.LLMStream {
     this.inferenceClass = inferenceClass;
   }
 
+  /** Apply provider rules after request overrides and before sending each attempt. */
+  protected prepareRequest(
+    _body: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+  ): void {}
+
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
@@ -529,6 +534,7 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
+      this.prepareRequest(requestBody);
       const stream = await this.client.chat.completions.create(requestBody, {
         headers: extraHeaders,
         query: extraQuery,
@@ -576,6 +582,10 @@ export class LLMStream extends llm.LLMStream {
     } catch (error) {
       if (this.abortController.signal.aborted) {
         return;
+      }
+
+      if (error instanceof APIError) {
+        throw error;
       }
 
       if (error instanceof OpenAI.APIConnectionTimeoutError) {
