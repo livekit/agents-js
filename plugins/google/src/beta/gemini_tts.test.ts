@@ -86,6 +86,35 @@ async function synthesize(tts: TTS, text: string): Promise<void> {
   }
 }
 
+describe('Google Gemini TTS client options', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['true', '1'])('uses Vertex AI when GOOGLE_GENAI_USE_VERTEXAI=%s', (value) => {
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', value);
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'test-project');
+    vi.stubEnv('GOOGLE_API_KEY', 'test-api-key');
+    vi.mocked(GoogleGenAI).mockClear();
+
+    new TTS();
+
+    expect(GoogleGenAI).toHaveBeenCalledWith(
+      expect.objectContaining({ vertexai: true, project: 'test-project' }),
+    );
+  });
+
+  it('uses the Gemini API key when GOOGLE_GENAI_USE_VERTEXAI is unset', () => {
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', '');
+    vi.stubEnv('GOOGLE_API_KEY', 'test-api-key');
+    vi.mocked(GoogleGenAI).mockClear();
+
+    new TTS();
+
+    expect(GoogleGenAI).toHaveBeenCalledWith({ apiKey: 'test-api-key' });
+  });
+});
+
 describe('Google Gemini TTS expressive markup', () => {
   beforeEach(() => {
     generateContentStream.mockReset();
