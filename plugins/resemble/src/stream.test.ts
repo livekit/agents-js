@@ -1,15 +1,37 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, APIConnectionError, initializeLogger, tts } from '@livekit/agents';
+import {
+  type APIConnectOptions,
+  APIConnectionError,
+  APIError,
+  APIStatusError,
+  initializeLogger,
+  tts,
+} from '@livekit/agents';
 import { once } from 'node:events';
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
+import type * as https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as ws from 'ws';
 import { type ClientOptions, type WebSocket, WebSocketServer } from 'ws';
 import { TTS } from './tts.js';
 
-const endpoint = vi.hoisted(() => ({ url: '', coalesced: undefined as string | undefined }));
+const endpoint = vi.hoisted(() => ({
+  url: '',
+  coalesced: undefined as string | undefined,
+  restPort: 0,
+}));
+vi.mock('node:https', async (importOriginal) => {
+  const original = await importOriginal<typeof https>();
+  const http = await import('node:http');
+  return {
+    ...original,
+    request: (options: https.RequestOptions, callback?: (res: IncomingMessage) => void) =>
+      http.request({ ...options, hostname: '127.0.0.1', port: endpoint.restPort }, callback),
+  };
+});
 vi.mock('ws', async (importOriginal) => {
   const original = await importOriginal<typeof ws>();
   return {
@@ -39,6 +61,7 @@ const AUDIO = Buffer.alloc(8820).toString('base64');
 type Connection = (ws: WebSocket, request: { request_id: number; data: string }) => void;
 
 let wss: WebSocketServer | undefined;
+let restServer: Server | undefined;
 
 /** Starts a Resemble stand-in that handles connection N with `connections[N]`. */
 async function startServer(
@@ -109,6 +132,11 @@ afterEach(async () => {
   for (const client of wss?.clients ?? []) client.terminate();
   await new Promise<void>((resolve) => (wss ? wss.close(() => resolve()) : resolve()));
   wss = undefined;
+  restServer?.closeAllConnections();
+  await new Promise<void>((resolve) =>
+    restServer ? restServer.close(() => resolve()) : resolve(),
+  );
+  restServer = undefined;
 });
 
 describe('Resemble SynthesizeStream retries', () => {
@@ -256,4 +284,137 @@ describe('Resemble SynthesizeStream retries', () => {
       }
     },
   );
+});
+
+describe('Resemble ChunkedStream errors', () => {
+  const text = 'Please read this whole sentence.';
+  const noRetry = { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 };
+
+  async function startRestServer(
+    handle: (req: IncomingMessage, res: ServerResponse) => void,
+  ): Promise<{ requests: () => number }> {
+    let requests = 0;
+    restServer = createServer((req, res) => {
+      requests++;
+      req.resume();
+      req.on('end', () => handle(req, res));
+    });
+    restServer.listen(0, '127.0.0.1');
+    await once(restServer, 'listening');
+    endpoint.restPort = (restServer.address() as AddressInfo).port;
+    return { requests: () => requests };
+  }
+
+  async function collect(provider: TTS, connOptions: APIConnectOptions) {
+    const stream = provider.synthesize(text, connOptions);
+    const audio: tts.SynthesizedAudio[] = [];
+    for await (const event of stream) audio.push(event);
+    return { audio, error: stream.error };
+  }
+
+  it('returns audio for a successful response', async () => {
+    await startRestServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ success: true, audio_content: AUDIO }));
+    });
+    const provider = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const { audio, error } = await collect(provider, noRetry);
+
+    expect(audio.length).toBeGreaterThan(0);
+    expect(audio.at(-1)!.final).toBe(true);
+    expect(error).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it('reports an HTTP error status instead of ending without audio', async () => {
+    const server = await startRestServer((_req, res) => {
+      res.statusCode = 401;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ success: false, message: 'Invalid API token' }));
+    });
+    const provider = new TTS({ apiKey: 'test-key' });
+    const errors: { error: Error; recoverable: boolean }[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const { audio, error } = await collect(provider, { ...noRetry, maxRetry: 2 });
+
+    expect(audio).toEqual([]);
+    expect(server.requests()).toBe(1);
+    expect(error).toBeInstanceOf(APIStatusError);
+    expect((error as APIStatusError).statusCode).toBe(401);
+    expect(error!.message).toBe('Resemble TTS request failed with status 401: Invalid API token');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.error).toBe(error);
+    expect(errors[0]!.recoverable).toBe(false);
+  });
+
+  it('retries a server error and returns the retry audio', async () => {
+    let attempt = 0;
+    const server = await startRestServer((_req, res) => {
+      attempt++;
+      res.setHeader('content-type', 'application/json');
+      if (attempt === 1) {
+        res.statusCode = 503;
+        res.end('{}');
+        return;
+      }
+      res.end(JSON.stringify({ success: true, audio_content: AUDIO }));
+    });
+    const provider = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const { audio, error } = await collect(provider, { ...noRetry, maxRetry: 1 });
+
+    expect(server.requests()).toBe(2);
+    expect(audio.length).toBeGreaterThan(0);
+    expect(error).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it('reports a failure the API returns in the response body', async () => {
+    await startRestServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ success: false, issues: ['voice not found'] }));
+    });
+    const provider = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const { audio, error } = await collect(provider, noRetry);
+
+    expect(audio).toEqual([]);
+    expect(error).toBeInstanceOf(APIError);
+    expect(error!.message).toBe('Resemble API returned failure: voice not found');
+    expect(errors).toHaveLength(1);
+  });
+
+  it.each(['null', '{"success":false,"issues":"bad voice"}', '<html></html>'])(
+    'reports a malformed response body %s as an API error',
+    async (responseBody) => {
+      await startRestServer((_req, res) => res.end(responseBody));
+      const provider = new TTS({ apiKey: 'test-key' });
+
+      const { audio, error } = await collect(provider, noRetry);
+
+      expect(audio).toEqual([]);
+      expect(error).toBeInstanceOf(APIError);
+    },
+  );
+
+  it('reports a connection failure', async () => {
+    await startRestServer((req) => req.socket.destroy());
+    const provider = new TTS({ apiKey: 'test-key' });
+    const errors: unknown[] = [];
+    provider.on('error', (error) => errors.push(error));
+
+    const { audio, error } = await collect(provider, noRetry);
+
+    expect(audio).toEqual([]);
+    expect(error).toBeInstanceOf(APIConnectionError);
+    expect(errors).toHaveLength(1);
+  });
 });
