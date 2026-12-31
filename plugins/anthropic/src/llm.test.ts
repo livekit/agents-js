@@ -138,6 +138,49 @@ async function collectTextFromEvents(
 }
 
 describe('Anthropic LLM', () => {
+  it('sends effort as output_config', async () => {
+    const request = async (
+      opts: Partial<ConstructorParameters<typeof LLM>[0]> = {},
+      extraKwargs?: Record<string, unknown>,
+    ): Promise<Anthropic.MessageCreateParamsStreaming> => {
+      let capturedParams: Anthropic.MessageCreateParamsStreaming | undefined;
+      const client = {
+        messages: {
+          create: async (params: Anthropic.MessageCreateParamsStreaming) => {
+            capturedParams = params;
+            return (async function* (): AsyncGenerator<Anthropic.MessageStreamEvent> {
+              yield messageStartEvent();
+            })();
+          },
+        },
+      } as unknown as Anthropic;
+      const anthropicLlm = new LLM({
+        apiKey: 'dummy',
+        client,
+        model: 'claude-sonnet-4-6',
+        ...opts,
+      });
+      const stream = anthropicLlm.chat({ chatCtx: new llm.ChatContext(), extraKwargs });
+      for await (const _ of stream) {
+        // drain
+      }
+      return capturedParams!;
+    };
+
+    expect(await request()).not.toHaveProperty('output_config');
+    expect((await request({ effort: 'low' })).output_config).toEqual({ effort: 'low' });
+
+    const outputConfig = { format: { type: 'json_schema', schema: { type: 'object' } } };
+    expect(
+      (await request({ effort: 'low' }, { output_config: outputConfig })).output_config,
+    ).toEqual({ effort: 'low', ...outputConfig });
+    expect(outputConfig).not.toHaveProperty('effort');
+
+    expect(
+      (await request({ effort: 'low' }, { output_config: { effort: 'high' } })).output_config,
+    ).toEqual({ effort: 'high' });
+  });
+
   it('sends forced tool choice as auto only for rejecting models', async () => {
     for (const model of [
       'claude-opus-5-5',

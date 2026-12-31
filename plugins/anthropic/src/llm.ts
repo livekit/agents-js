@@ -11,7 +11,7 @@ import {
   llm,
   log,
 } from '@livekit/agents';
-import type { ChatModels } from './models.js';
+import type { ChatModels, Effort } from './models.js';
 
 const NO_FORCED_TOOL_CHOICE_PATTERNS = [
   'claude-opus-5-5',
@@ -40,6 +40,8 @@ export interface LLMOptions {
   parallelToolCalls?: boolean;
   /** Maximum number of tokens in the response. Defaults to 4096. */
   maxTokens?: number;
+  /** How much the model reasons before answering. Defaults to the model's own setting. */
+  effort?: Effort;
 }
 
 const defaultLLMOptions: LLMOptions = {
@@ -225,6 +227,12 @@ export class LLM extends llm.LLM {
     const extras: Record<string, unknown> = { ...extraKwargs };
 
     if (this.#opts.temperature !== undefined) extras.temperature = this.#opts.temperature;
+    if (this.#opts.effort !== undefined) {
+      extras.output_config = {
+        effort: this.#opts.effort,
+        ...(extras.output_config as Record<string, unknown> | undefined),
+      };
+    }
 
     const { system, messages } = this._buildAnthropicContext(chatCtx);
 
