@@ -4,8 +4,11 @@
 import { AudioFrame } from '@livekit/rtc-node';
 import { ReadableStream } from 'node:stream/web';
 import { describe, expect, it, vi } from 'vitest';
+import type { ChatContext } from '../llm/chat_context.js';
+import { tool } from '../llm/tool_context.js';
 import { initializeLogger } from '../log.js';
 import { Future } from '../utils.js';
+import { VADEventType } from '../vad.js';
 import { Agent } from './agent.js';
 import { AgentSession } from './agent_session.js';
 import { AgentSessionEventTypes, type ConversationItemAddedEvent } from './events.js';
@@ -159,8 +162,11 @@ class BlockingInterruptedOutput extends AudioOutput {
   maxPlaybackStartedListeners = 0;
   private firstSegmentFinished = false;
 
-  constructor() {
-    super(24000);
+  constructor(
+    pausable = false,
+    private readonly interruptedTranscript?: string,
+  ) {
+    super(24000, undefined, { pause: pausable });
   }
 
   async captureFrame(f: AudioFrame): Promise<void> {
@@ -193,7 +199,11 @@ class BlockingInterruptedOutput extends AudioOutput {
       // DataStreamAudioReceiver serializes its RPC queue, so a delayed
       // PLAYBACK_STARTED for this segment is delivered before PLAYBACK_FINISHED.
       this.onPlaybackStarted(Date.now());
-      this.onPlaybackFinished({ playbackPosition: 0, interrupted: true });
+      this.onPlaybackFinished({
+        playbackPosition: this.interruptedTranscript ? 0.02 : 0,
+        interrupted: true,
+        synchronizedTranscript: this.interruptedTranscript,
+      });
     }
   }
 }
@@ -740,6 +750,281 @@ describe('AgentActivity interrupted-speech commit', () => {
       expect(audioOut.maxPlaybackStartedListeners).toBe(1);
     } finally {
       audioOut.finishInterruptedSegment();
+      await session.close();
+    }
+  });
+  it('commits a user turn initiated from a tool on the interrupted speech', async () => {
+    const llm = new FakeLLM([
+      { input: 'first', content: 'First reply.', toolCalls: [{ name: 'commit', args: {} }] },
+      { input: '', content: 'Second reply.' },
+    ]);
+    const firstFrame = new Future<void>();
+    const commitCalled = new Future<void>();
+    const session = new AgentSession({
+      llm,
+      tools: {
+        commit: tool({
+          description: 'Commit a manual turn',
+          execute: async () => {
+            await firstFrame.await;
+            session.commitUserTurn();
+            commitCalled.resolve();
+            return 'completed';
+          },
+        }),
+      },
+      vad: null,
+      aecWarmupDuration: null,
+      turnHandling: {
+        turnDetection: 'manual',
+        endpointing: { minDelay: 0, maxDelay: 0 },
+        interruption: { mode: 'vad' },
+        preemptiveGeneration: { enabled: false },
+      },
+    });
+    const output = new BlockingInterruptedOutput(false, 'First');
+    output.onFirstFrameCaptured = () => firstFrame.resolve();
+    session.output.audio = output;
+    session.output.setTranscriptionEnabled(false);
+    const agent = new FrameAgent();
+    const hook = vi.spyOn(agent, 'onUserTurnCompleted');
+    await session.start({ agent });
+    try {
+      const first = session.generateReply({ userInput: 'first' });
+      await commitCalled.await;
+      await output.clearBufferCalled.await;
+      expect(first.interrupted).toBe(true);
+      const completed = agent.getActivityOrThrow()._userTurnCompletedTask!;
+      expect(hook).not.toHaveBeenCalled();
+      output.finishInterruptedSegment();
+      await completed.result;
+      await first.waitForPlayout();
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(hook.mock.calls[0]![0].items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ role: 'assistant', interrupted: true, content: ['First'] }),
+          expect.objectContaining({
+            type: 'function_call_output',
+            output: '"completed"',
+            replyRequired: false,
+          }),
+        ]),
+      );
+    } finally {
+      output.finishInterruptedSegment();
+      await session.close();
+    }
+  });
+
+  it.each(['handoff', 'pause', 'close'] as const)(
+    'releases the context-commit wait when new turns are blocked (%s)',
+    async (mode) => {
+      const llm = new FakeLLM([{ input: 'first', content: 'First reply.' }]);
+      const session = new AgentSession({ llm, vad: null });
+      const output = new BlockingInterruptedOutput(false, 'First');
+      session.output.audio = output;
+      session.output.setTranscriptionEnabled(false);
+      const firstFrame = new Future<void>();
+      output.onFirstFrameCaptured = () => firstFrame.resolve();
+      const agent = new FrameAgent();
+      const hook = vi.spyOn(agent, 'onUserTurnCompleted');
+      await session.start({ agent });
+      let pause: Promise<unknown> | undefined;
+      try {
+        const handle = session.generateReply({ userInput: 'first' });
+        await firstFrame.await;
+        const activity = agent.getActivityOrThrow();
+        await activity.onEndOfTurn({
+          newTranscript: 'second',
+          transcriptConfidence: 1,
+          transcriptionDelay: undefined,
+          endOfUtteranceDelay: undefined,
+          startedSpeakingAt: undefined,
+          stoppedSpeakingAt: undefined,
+        });
+        await output.clearBufferCalled.await;
+        expect(hook).not.toHaveBeenCalled();
+        if (mode === 'handoff') {
+          activity.blockNewTurns();
+        } else if (mode === 'close') {
+          // Drain instead of force-interrupting, so close does not independently
+          // settle the speech before the user turn has a chance to finish.
+          session.shutdown({ drain: true });
+        } else {
+          pause = activity.pause();
+          await vi.waitFor(() => expect(activity.schedulingPaused).toBe(true));
+        }
+        // The turn callback must no longer hold a retiring activity open while
+        // the paused activity separately drains or shuts down the old speech.
+        await vi.waitFor(() => expect(activity._userTurnCompletedTask?.done).toBe(true));
+        expect(handle.done()).toBe(false);
+        expect(hook).not.toHaveBeenCalled();
+        if (mode === 'close') {
+          expect(session.history.items).toContainEqual(
+            expect.objectContaining({ role: 'user', content: ['second'] }),
+          );
+        }
+      } finally {
+        output.finishInterruptedSegment();
+        await pause;
+        await session.close();
+      }
+    },
+  );
+
+  it.each([
+    'commit',
+    'already-interrupted',
+    'paused',
+    'preemptive',
+    'tool-result',
+    'tool-result-after-slot-release',
+  ] as const)('includes interrupted playout in the committed user turn (%s)', async (mode) => {
+    const withTool = mode.startsWith('tool-result');
+    const llm = new FakeLLM([
+      {
+        input: 'first',
+        content: 'First reply.',
+        ...(withTool ? { toolCalls: [{ name: 'lookup', args: {} }] } : {}),
+      },
+      { input: 'second', content: 'Second reply.' },
+    ]);
+    const llmContexts: ChatContext[] = [];
+    const realChat = llm.chat.bind(llm);
+    const chat = vi.spyOn(llm, 'chat').mockImplementation((options) => {
+      llmContexts.push(options.chatCtx.copy());
+      return realChat(options);
+    });
+    const session = new AgentSession({
+      llm,
+      tools: {
+        lookup: tool({ description: 'Test lookup', execute: async () => 'result' }),
+      },
+      vad: null,
+      aecWarmupDuration: null,
+      turnHandling: {
+        interruption: { mode: 'vad', resumeFalseInterruption: true },
+        preemptiveGeneration: { enabled: mode === 'preemptive' },
+      },
+    });
+    const output = new BlockingInterruptedOutput(mode === 'paused', 'First');
+    const agent = new FrameAgent();
+    const hookContexts: ChatContext[] = [];
+    const onTurn = vi.spyOn(agent, 'onUserTurnCompleted').mockImplementation(async (ctx) => {
+      hookContexts.push(ctx.copy());
+    });
+    const firstFrame = new Future<void>();
+    output.onFirstFrameCaptured = () => firstFrame.resolve();
+    session.output.audio = output;
+    session.output.setTranscriptionEnabled(false);
+    const pause = vi.spyOn(output, 'pause');
+    const cancellationStarted = new Future<void>();
+    const releaseCancellation = new Future<void>();
+
+    await session.start({ agent });
+    try {
+      const first = session.generateReply({ userInput: 'first' });
+      await firstFrame.await;
+      const activity = agent.getActivityOrThrow();
+      if (mode === 'tool-result-after-slot-release') {
+        // Control just the asynchronous cancellation interval; use the real
+        // tool executor and context commit, after the scheduler slot clears.
+        const internals = activity as unknown as {
+          cancelToolExecutions: (...args: unknown[]) => Promise<void>;
+        };
+        const cancel = internals.cancelToolExecutions.bind(internals);
+        vi.spyOn(internals, 'cancelToolExecutions').mockImplementation(async (...args) => {
+          cancellationStarted.resolve();
+          await releaseCancellation.await;
+          await cancel(...args);
+        });
+      }
+      if (withTool) {
+        // The completed tool result is held by the speech until interruption cleanup.
+        await vi.waitFor(() =>
+          expect(first.chatItems.some((item) => item.type === 'function_call_output')).toBe(true),
+        );
+      }
+      if (mode === 'already-interrupted' || mode === 'preemptive' || withTool) {
+        first.interrupt();
+      } else if (mode === 'paused') {
+        activity.onVADInferenceDone({
+          type: VADEventType.INFERENCE_DONE,
+          samplesIndex: 0,
+          timestamp: Date.now(),
+          speechDuration: 600,
+          silenceDuration: 0,
+          frames: [],
+          probability: 1,
+          inferenceDuration: 0,
+          speaking: true,
+          rawAccumulatedSilence: 0,
+          rawAccumulatedSpeech: 600,
+        });
+        expect(pause).toHaveBeenCalled();
+        expect(first.interrupted).toBe(false);
+      }
+      if (mode === 'tool-result-after-slot-release') {
+        await output.clearBufferCalled.await;
+        output.finishInterruptedSegment();
+        await cancellationStarted.await;
+        await vi.waitFor(() => expect(session.currentSpeech).toBeUndefined());
+        expect(first.done()).toBe(false);
+      }
+      if (mode === 'preemptive') {
+        // A speculative call can already have copied stale context. Once the
+        // old speech commits, the preflight must be invalidated rather than
+        // authorizing a reply that doesn't know what the caller heard.
+        activity.onPreemptiveGeneration({ newTranscript: 'second', transcriptConfidence: 1 });
+        await vi.waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
+        expect(
+          llmContexts[1]!.items.some(
+            (item) => item.type === 'message' && item.role === 'assistant',
+          ),
+        ).toBe(false);
+      }
+      expect(
+        await activity.onEndOfTurn({
+          newTranscript: 'second',
+          transcriptConfidence: 1,
+          transcriptionDelay: undefined,
+          endOfUtteranceDelay: undefined,
+          startedSpeakingAt: undefined,
+          stoppedSpeakingAt: undefined,
+        }),
+      ).toBe(true);
+
+      // Holding the playback-finished event prevents the old turn from
+      // committing until the user-turn callback has had a chance to run.
+      await output.clearBufferCalled.await;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(onTurn).not.toHaveBeenCalled();
+
+      output.finishInterruptedSegment();
+      releaseCancellation.resolve();
+      await first.waitForPlayout();
+      await vi.waitFor(() => expect(chat).toHaveBeenCalledTimes(mode === 'preemptive' ? 3 : 2));
+
+      expect(hookContexts).toHaveLength(1);
+      for (const ctx of [hookContexts[0]!, llmContexts.at(-1)!]) {
+        const messages = ctx.items.filter(
+          (item) => item.type === 'message' && item.role === 'assistant',
+        );
+        expect(
+          messages.map((message) => ({
+            text: message.textContent,
+            interrupted: message.interrupted,
+          })),
+        ).toEqual([{ text: 'First', interrupted: true }]);
+        if (withTool) {
+          expect(ctx.items.filter((item) => item.type === 'function_call_output')).toMatchObject([
+            { name: 'lookup', callId: 'fake_call_0', output: '"result"', replyRequired: false },
+          ]);
+        }
+      }
+    } finally {
+      output.finishInterruptedSegment();
+      releaseCancellation.resolve();
       await session.close();
     }
   });

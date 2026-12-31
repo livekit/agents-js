@@ -634,6 +634,8 @@ export class AgentActivity implements RecognitionHooks {
   private logger = log();
   private _schedulingPaused = true;
   private newTurnsBlocked = false;
+  // Retiring an activity releases user-turn waits before draining speech or tool tasks.
+  private turnBlockingController = new AbortController();
   private _authorizationPaused = false;
   private _drainBlockedTasks: Set<Task<any>> = new Set();
   private _currentSpeech?: SpeechHandle;
@@ -1340,6 +1342,7 @@ export class AgentActivity implements RecognitionHooks {
   /** @internal */
   blockNewTurns(): void {
     this.newTurnsBlocked = true;
+    this.turnBlockingController.abort();
   }
 
   pauseReplyAuthorization(): void {
@@ -3626,6 +3629,56 @@ export class AgentActivity implements RecognitionHooks {
 
       activeSpeech.interrupt(false, 'user_turn');
       this.realtimeSession?.interrupt();
+    }
+
+    if (this.llm instanceof LLM) {
+      // Interruption releases the scheduler's first wait before the reply has
+      // committed the played text and its tool results. Even _currentSpeech may
+      // have been cleared: generation completion precedes tool-output commit.
+      // Wait for the interrupted, authorized handles still owned by speech
+      // tasks, not unscheduled preflights or ordinary background tools. Each
+      // interrupted handle is bounded by SpeechHandle's interrupt watchdog.
+      const interruptedSpeeches = new Set<SpeechHandle>();
+      for (const task of this.speechTasks) {
+        const speech = _getActivityTaskInfo(task)?.speechHandle;
+        if (speech?.interrupted && speech._hasGenerations && !speech.done()) {
+          interruptedSpeeches.add(speech);
+        }
+      }
+      if (interruptedSpeeches.size > 0) {
+        const signal = AbortSignal.any([
+          this.turnBlockingController.signal,
+          this.closeAbort.signal,
+          this.agentSession._closingSignal,
+        ]);
+        // Observe lifecycle completion directly: onEndOfTurn schedules this
+        // independent task even when session.commitUserTurn() was called from
+        // a tool. Inherited functionCallStorage would trigger the public
+        // waitForPlayout() guard for that tool's own handle, although the
+        // tool itself is not waiting for the user turn's completion.
+        const committed = new Future<void, never>();
+        const onDone = (speech: SpeechHandle): void => {
+          speech.removeDoneCallback(onDone);
+          interruptedSpeeches.delete(speech);
+          if (interruptedSpeeches.size === 0) committed.resolve();
+        };
+        const onAbort = (): void => committed.resolve();
+        for (const speech of interruptedSpeeches) speech.addDoneCallback(onDone);
+        signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          if (!signal.aborted) await committed.await;
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+          for (const speech of interruptedSpeeches) speech.removeDoneCallback(onDone);
+        }
+        // Closing or transitioning the activity must not wait for an old
+        // speech's tools to settle through the turn callback. This turn no
+        // longer generates a reply, and closing still records its transcript.
+        if (signal.aborted) {
+          if (this.agentSession._closing) this.commitSkippedUserTurn(info);
+          return;
+        }
+      }
     }
 
     let userMessage: ChatMessage | undefined = ChatMessage.create({
@@ -6184,6 +6237,7 @@ export class AgentActivity implements RecognitionHooks {
     if (this._schedulingPaused) return;
 
     this._schedulingPaused = true;
+    this.turnBlockingController.abort();
     // A parked preemptive generation is never scheduled, so the wait below would never end.
     // Cancel it after pausing scheduling, when no new one can be created.
     this.cancelPreemptiveGeneration();
@@ -6231,6 +6285,7 @@ export class AgentActivity implements RecognitionHooks {
 
     this._schedulingPaused = false;
     this.newTurnsBlocked = false;
+    this.turnBlockingController = new AbortController();
     this._drainBlockedTasks.clear();
     this._mainTask = Task.from(({ signal }) => this.mainTask(signal));
   }

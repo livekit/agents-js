@@ -111,6 +111,7 @@ function buildMainTaskRunner() {
     speechTasks: Set<Task<void>>;
     _currentSpeech: SpeechHandle | undefined;
     _schedulingPaused: boolean;
+    turnBlockingController: AbortController;
     _authorizationPaused: boolean;
     _drainBlockedTasks: Set<Task<void>>;
     _mainTask: { result: Promise<void> } | undefined;
@@ -129,6 +130,7 @@ function buildMainTaskRunner() {
     speechTasks,
     _currentSpeech: undefined as SpeechHandle | undefined,
     _schedulingPaused: false,
+    turnBlockingController: new AbortController(),
     _authorizationPaused: false,
     _drainBlockedTasks: new Set<Task<void>>(),
     currentSpeechCleared: new Future<void, never>(),
@@ -1074,6 +1076,7 @@ describe('AgentActivity - reused preemptive generation', () => {
       _currentSpeech: undefined,
       schedulingPaused: false,
       newTurnsBlocked: false,
+      speechTasks: new Set<Task<void>>(),
       llm: new FakePreemptiveLLM(),
       tools,
       toolChoice: null,
@@ -2073,6 +2076,7 @@ describe('AgentActivity - preemptive generation reconciliation', () => {
       _currentSpeech: undefined as SpeechHandle | undefined,
       schedulingPaused: false,
       newTurnsBlocked: false,
+      speechTasks: new Set<Task<void>>(),
       llm: new FakePreemptiveLLM(),
       tools: emptyToolCtx,
       toolChoice: null,
