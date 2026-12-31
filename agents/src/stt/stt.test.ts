@@ -244,6 +244,22 @@ describe('SpeechStream retry budget', () => {
 
     await stream.close();
   });
+
+  it('does not run again when closed while waiting to retry', async () => {
+    const stt = new AlwaysFailingSTT();
+    const errors: Error[] = [];
+    stt.on('error', ({ error }) => errors.push(error));
+    // the first retry comes after 100 ms
+    const stream = stt.stream({ connOptions: { ...connOptions, retryIntervalMs: 1000 } });
+    await delay(30);
+    expect(stream.runCount).toBe(1);
+
+    stream.close();
+    await delay(150);
+
+    expect(stream.runCount).toBe(1);
+    expect(errors).toEqual([]);
+  });
 });
 
 describe('STT event timestamps', () => {
