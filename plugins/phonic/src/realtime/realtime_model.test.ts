@@ -5,9 +5,14 @@ import { llm } from '@livekit/agents';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealtimeModel, type RealtimeSession } from './realtime_model.js';
 
-type SentConfig = { system_prompt?: string; tools?: Array<{ tool_schema?: { name?: string } }> };
+type SentConfig = {
+  model?: string;
+  system_prompt?: string;
+  tools?: Array<{ tool_schema?: { name?: string } }>;
+};
 
 const sentConfigs = vi.hoisted(() => [] as unknown[]);
+const sentResets = vi.hoisted(() => [] as unknown[]);
 
 vi.mock('phonic', () => ({
   PhonicClient: class {
@@ -16,6 +21,7 @@ vi.mock('phonic', () => ({
         on: () => {},
         waitForOpen: async () => {},
         sendConfig: (config: unknown) => sentConfigs.push(config),
+        sendReset: (reset: { config: unknown }) => sentResets.push(reset.config),
         close: () => {},
       }),
     };
@@ -97,4 +103,66 @@ describe('Phonic initial session options', () => {
     await session._updateSession('be brief', llm.ChatContext.empty(), llm.ToolContext.empty());
     await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
   });
+});
+
+describe('Phonic model option', () => {
+  let session: RealtimeSession | undefined;
+
+  afterEach(async () => {
+    await session?.close();
+    session = undefined;
+    sentConfigs.length = 0;
+    sentResets.length = 0;
+  });
+
+  it.each([
+    [{}, undefined],
+    [{ model: 'phonic-1' }, 'phonic-1'],
+    [{ phonicModel: 'phonic_v0_5' as const }, 'phonic-0.5'],
+    [{ phonicModel: 'phonic_v1' as const }, 'phonic-1'],
+    [{ phonicModel: 'phonic_v1_1' as const }, 'phonic-1.1'],
+    [{ model: 'phonic_v1' }, 'phonic-1'],
+    [{ model: 'phonic-latest' }, 'phonic-latest'],
+    [{ model: 'some-future-model' }, 'some-future-model'],
+    [{ model: 'phonic-1.1', phonicModel: 'phonic_v1' as const }, 'phonic-1.1'],
+    [{ model: 'merritt', phonicModel: 'phonic_v1' as const }, 'phonic-1'],
+  ])('sends %j as model %s', async (options, expected) => {
+    const model = new RealtimeModel({ apiKey: 'test-key', ...options });
+    session = model.session({ instructions: 'be brief' });
+
+    await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+    expect((sentConfigs[0] as SentConfig).model).toBe(expected);
+    expect(sentConfigs[0]).not.toHaveProperty('phonic_model');
+    expect(model.model).toBe(expected ?? 'merritt');
+  });
+
+  it.each([{ model: 'phonic-1.1' }, { phonicModel: 'phonic_v1_1' as const }])(
+    'sends an update with %j as model in the reset',
+    async (update) => {
+      const model = new RealtimeModel({ apiKey: 'test-key', model: 'phonic-1' });
+      session = model.session({ instructions: 'be brief' });
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+      (session as unknown as { readyToStart: { resolve: () => void } }).readyToStart.resolve();
+
+      model.updateOptions(update);
+      await vi.waitFor(() => expect(sentResets).toHaveLength(1));
+      expect((sentResets[0] as SentConfig).model).toBe('phonic-1.1');
+      expect(sentResets[0]).not.toHaveProperty('phonic_model');
+    },
+  );
+
+  it.each([{}, { model: undefined }, { phonicModel: undefined }])(
+    'keeps the model in a reset for another option with %j',
+    async (unset) => {
+      const model = new RealtimeModel({ apiKey: 'test-key', model: 'phonic-1' });
+      session = model.session({ instructions: 'be brief' });
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+      (session as unknown as { readyToStart: { resolve: () => void } }).readyToStart.resolve();
+
+      model.updateOptions({ voice: 'grant', ...unset });
+      await vi.waitFor(() => expect(sentResets).toHaveLength(1));
+      expect((sentResets[0] as SentConfig).model).toBe('phonic-1');
+      expect(model.model).toBe('phonic-1');
+    },
+  );
 });
