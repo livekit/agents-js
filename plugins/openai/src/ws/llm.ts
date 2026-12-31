@@ -8,6 +8,7 @@ import {
   APITimeoutError,
   ConnectionPool,
   DEFAULT_API_CONNECT_OPTIONS,
+  inference,
   llm,
   stream,
   toError,
@@ -430,7 +431,9 @@ export class WSLLMStream extends llm.LLMStream {
     this.#llm = llm;
     this.#pool = pool;
     this.#model = model;
-    this.#modelOptions = modelOptions;
+    this.#modelOptions = inference.llm.dropUnsupportedParams(model, modelOptions, {
+      api: 'responses',
+    });
     this.#strictToolSchema = strictToolSchema;
     this.#prevResponseId = prevResponseId;
     this.#fullChatCtx = fullChatCtx;

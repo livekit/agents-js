@@ -3,4 +3,4 @@
 '@livekit/agents-plugin-openai': patch
 ---
 
-Default OpenAI Chat Completions and Responses LLMs to `gpt-5.4`. Preserve temperature and top-p for GPT-5.4 Chat Completions when reasoning is off.
+Default OpenAI Chat Completions and Responses LLMs to `gpt-5.4`. Preserve temperature and top-p when GPT-5.4 reasoning is off. Warn and omit unsupported `prompt_cache_options` on GPT-5.4.

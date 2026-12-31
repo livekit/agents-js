@@ -172,7 +172,10 @@ class StallingConnection {
 
   constructor(private readonly frames: WsServerEvent[]) {}
 
-  sendRequest(): stream.StreamChannel<WsServerEvent> {
+  request?: WsResponseCreateEvent;
+
+  sendRequest(request: WsResponseCreateEvent): stream.StreamChannel<WsServerEvent> {
+    this.request = request;
     this.attempts++;
     const channel = stream.createStreamChannel<WsServerEvent>();
 
@@ -188,6 +191,47 @@ class StallingConnection {
 
   close(): void {}
 }
+
+it.each(['none', 'low'])('filters GPT-5.4 WebSocket options with effort %s', async (effort) => {
+  const model = 'gpt-5.4';
+  const wsLLM = new WSLLM({ model, apiKey: 'test-key' });
+  wsLLM.on('error', () => {});
+  const conn = new StallingConnection([RESPONSE_CREATED, TEXT_DELTA]);
+  const pool = new ConnectionPool<ResponsesWebSocket>({
+    connectCb: async () => conn as unknown as ResponsesWebSocket,
+  });
+  const chatCtx = ChatContext.empty();
+  chatCtx.addMessage({ role: 'user', content: 'hi' });
+  const stream = new WSLLMStream(wsLLM, {
+    pool,
+    model,
+    chatCtx,
+    fullChatCtx: chatCtx,
+    connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 5000 },
+    modelOptions: {
+      reasoning: { effort },
+      temperature: 0.2,
+      top_p: 0.9,
+      prompt_cache_options: { ttl: '30m' },
+    },
+    strictToolSchema: true,
+  });
+  try {
+    await stream.next();
+    expect(conn.request).toMatchObject({ model, reasoning: { effort } });
+    expect(conn.request).not.toHaveProperty('prompt_cache_options');
+    if (effort === 'none') {
+      expect(conn.request).toMatchObject({ temperature: 0.2, top_p: 0.9 });
+    } else {
+      expect(conn.request).not.toHaveProperty('temperature');
+      expect(conn.request).not.toHaveProperty('top_p');
+    }
+  } finally {
+    stream.close();
+    await wsLLM.aclose();
+    await pool.close();
+  }
+});
 
 /** Returns how many times the response was requested before the stream gave up. */
 async function attemptsUntilStall(frames: WsServerEvent[], maxRetry: number): Promise<number> {

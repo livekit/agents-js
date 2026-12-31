@@ -7,6 +7,7 @@ import {
   APIStatusError,
   APITimeoutError,
   DEFAULT_API_CONNECT_OPTIONS,
+  inference,
   llm,
   log,
   toError,
@@ -14,7 +15,6 @@ import {
 import OpenAI from 'openai';
 import type { ChatModels, Reasoning } from '../models.js';
 import { defaultReasoningEffort } from '../models.js';
-import { filterCacheOptions } from '../prompt_cache.js';
 import { toResponsesTools } from '../tool_utils.js';
 import { WSLLM } from '../ws/llm.js';
 
@@ -190,7 +190,9 @@ class ResponsesHttpLLMStream extends llm.LLMStream {
     super(llm, { chatCtx, toolCtx, connOptions });
     this.model = model;
     this.client = client;
-    this.modelOptions = modelOptions;
+    this.modelOptions = inference.llm.dropUnsupportedParams(model, modelOptions, {
+      api: 'responses',
+    });
     this.strictToolSchema = strictToolSchema;
     this.responseId = '';
   }
@@ -462,7 +464,7 @@ export class LLM extends llm.LLM {
       connOptions,
       parallelToolCalls,
       toolChoice,
-      extraKwargs: filterCacheOptions(this.model, extraKwargs),
+      extraKwargs,
     });
   }
 }

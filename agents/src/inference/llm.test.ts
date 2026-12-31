@@ -7,7 +7,7 @@ import { type JobContext, runWithJobContextAsync } from '../job.js';
 import { ChatContext } from '../llm/index.js';
 import { initializeLogger } from '../log.js';
 import type { LLMMetrics } from '../metrics/base.js';
-import { type InferenceClass, LLM } from './llm.js';
+import { type InferenceClass, LLM, dropUnsupportedParams } from './llm.js';
 import { describeLiveKitInference } from './test_utils.js';
 
 beforeAll(() => {
@@ -16,6 +16,23 @@ beforeAll(() => {
 
 type CapturedHeaders = Record<string, string>;
 type CompletionChunk = Record<string, unknown>;
+
+it('keeps Responses options intact outside GPT-5.4 and preserves the input', () => {
+  const params = {
+    reasoning: { effort: 'low' },
+    prompt_cache_options: { ttl: '30m' },
+    temperature: 0.2,
+    top_p: 0.9,
+  };
+  expect(dropUnsupportedParams('openai/gpt-5.4', params, { api: 'responses' })).toEqual({
+    reasoning: { effort: 'low' },
+  });
+  expect(params).toHaveProperty('prompt_cache_options');
+  expect(params.temperature).toBe(0.2);
+  expect(dropUnsupportedParams('openai/gpt-5.4-mini', params, { api: 'responses' })).toEqual(
+    params,
+  );
+});
 
 describe('inference.LLM prewarm', () => {
   it('refreshes the access token before listing models and forwards cancellation', async () => {

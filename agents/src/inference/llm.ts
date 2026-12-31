@@ -10,6 +10,7 @@ import {
   ThinkingTokenFilter,
   stripThinkingTokens,
 } from '../llm/utils.js';
+import { log } from '../log.js';
 import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
@@ -158,16 +159,32 @@ const MODEL_THINK_TAGS = new Map<string, [string, string]>([
   ['google/gemma-4-31b-it', ['<|channel>thought', '<channel|>']],
 ]);
 
-function dropUnsupportedParams(
+/** Filter OpenAI request options after applying model defaults, without mutating the caller's options. */
+export function dropUnsupportedParams(
   model: string,
   params: Record<string, unknown>,
-  tools?: unknown[],
+  request: { api: 'chat'; tools?: unknown[] } | { api: 'responses' },
 ): Record<string, unknown> {
   const modelName = model.includes('/') ? model.split('/').pop()! : model;
   let result = { ...params };
+  const isGPT54 = model === 'gpt-5.4' || model === 'openai/gpt-5.4';
+  if (isGPT54 && result.prompt_cache_options !== undefined) {
+    log().warn('Ignoring prompt_cache_options because gpt-5.4 does not support them.');
+    delete result.prompt_cache_options;
+  }
+
+  // Responses uses nested reasoning and does not have Chat's tool restrictions.
+  if (request.api === 'responses') {
+    const reasoning = result.reasoning as { effort?: string } | null | undefined;
+    if (isGPT54 && reasoning?.effort && reasoning.effort !== 'none') {
+      delete result.temperature;
+      delete result.top_p;
+    }
+    return result;
+  }
+
   if (
-    tools &&
-    tools.length > 0 &&
+    request.tools?.length &&
     Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
   ) {
     delete result.reasoning_effort;
@@ -502,8 +519,8 @@ export class LLMStream extends llm.LLMStream {
 
       const requestOptions: Record<string, unknown> = dropUnsupportedParams(
         this.model,
-        { ...this.modelOptions },
-        tools,
+        this.modelOptions,
+        { api: 'chat', tools },
       );
       // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
