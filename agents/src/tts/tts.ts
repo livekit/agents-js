@@ -782,7 +782,12 @@ export abstract class SynthesizeStream
       }
     }
 
-    if (requestId) {
+    // The stream ended before the final audio of the pushed text.
+    if (this.#startedTime !== undefined && this.#metricsText) {
+      this.#metricsPendingTexts.push(this.#metricsText);
+      this.#metricsText = '';
+    }
+    if (this.#metricsPendingTexts.length && (this.#error === undefined || requestId)) {
       emit();
     }
 

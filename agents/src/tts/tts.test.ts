@@ -230,6 +230,96 @@ class TestTTS extends TTS {
   }
 }
 
+class MetricsSynthesizeStream extends SynthesizeStream {
+  label = 'test.MetricsSynthesizeStream';
+  started: Promise<void>;
+  #resolveStarted!: () => void;
+
+  constructor(
+    tts: TTS,
+    private readonly complete: boolean,
+  ) {
+    super(tts, RETRY_OPTIONS);
+    this.started = new Promise((resolve) => {
+      this.#resolveStarted = resolve;
+    });
+  }
+
+  protected async run(): Promise<void> {
+    for await (const item of this.input) {
+      if (typeof item !== 'string') continue;
+
+      this.markStarted();
+      this.#resolveStarted();
+      if (this.complete) {
+        this.queue.put({
+          requestId: 'request',
+          segmentId: 'segment',
+          frame: audioFrame(1),
+          final: true,
+        });
+      } else {
+        await new Promise<void>((resolve) => {
+          if (this.abortSignal.aborted) resolve();
+          else this.abortSignal.addEventListener('abort', () => resolve(), { once: true });
+        });
+      }
+    }
+  }
+}
+
+describe('SynthesizeStream cancellation metrics', () => {
+  it('emits cancelled metrics for text sent before final audio', async () => {
+    const tts = new TestTTS();
+    const metrics: TTSMetrics[] = [];
+    const metricsCollected = new Promise<void>((resolve) => {
+      tts.on('metrics_collected', (event) => {
+        metrics.push(event);
+        resolve();
+      });
+    });
+    const stream = new MetricsSynthesizeStream(tts, false);
+
+    stream.pushText('hello world');
+    stream.flush();
+    await stream.started;
+    stream.close();
+    await metricsCollected;
+
+    expect(metrics).toHaveLength(1);
+    expect(metrics[0]!.cancelled).toBe(true);
+    expect(metrics[0]!.charactersCount).toBe('hello world'.length);
+    expect(metrics[0]!.ttfbMs).toBe(-1);
+  });
+
+  it('emits completed stream metrics once', async () => {
+    const tts = new TestTTS();
+    const metrics: TTSMetrics[] = [];
+    tts.on('metrics_collected', (event) => metrics.push(event));
+    const stream = new MetricsSynthesizeStream(tts, true);
+
+    stream.pushText('hello world');
+    stream.endInput();
+    await consume(stream);
+
+    expect(metrics).toHaveLength(1);
+    expect(metrics[0]!.cancelled).toBe(false);
+    expect(metrics[0]!.charactersCount).toBe('hello world'.length);
+  });
+
+  it('emits no metrics for an empty stream', async () => {
+    const tts = new TestTTS();
+    const metrics: TTSMetrics[] = [];
+    tts.on('metrics_collected', (event) => metrics.push(event));
+    const stream = new MetricsSynthesizeStream(tts, true);
+
+    stream.close();
+    await consume(stream);
+
+    expect(metrics).toEqual([]);
+  });
+});
+
 class RetrySynthesizeStream extends SynthesizeStream {
   label = 'test.RetrySynthesizeStream';
   attempts: Array<Array<string | '<flush>'>> = [];
