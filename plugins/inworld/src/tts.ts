@@ -327,6 +327,11 @@ export class TTS extends tts.TTS {
   #authorization: string;
   label = 'inworld.TTS';
 
+  /** Sample rate of the audio frames in Hz, including changes made through `updateOptions`. */
+  override get sampleRate(): number {
+    return this.#opts.sampleRate;
+  }
+
   constructor(opts: Partial<TTSOptions> = {}) {
     const mergedOpts = { ...defaultTTSOptionsBase, ...opts };
     if (!mergedOpts.apiKey) {
