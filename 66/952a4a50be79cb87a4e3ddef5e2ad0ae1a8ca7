@@ -1,0 +1,39 @@
+.changeset/openai-default-gpt-5-4.md
+  s_5d619ca3c483de::t_911a53a7d3616c 1-6
+agents/etc/agents.api.md
+  s_5d619ca3c483de::t_385f5ca6784bf3 3412-3419,5737
+agents/src/inference/llm.test.ts
+  s_5d619ca3c483de::t_98a999c5262a87 10,20-92
+agents/src/inference/llm.ts
+  s_5d619ca3c483de::t_0f73b0d0d1dc9f 13,158-185,191-192,195,197-259,262-268,271-272,586-590
+plugins/openai/src/llm.test.ts
+  s_5d619ca3c483de::t_b0d3f93d169462 4,9,96-103,174-333
+plugins/openai/src/llm.ts
+  s_5d619ca3c483de::t_7ec7910e3f4d24 5,7,44,554-557,587-590,617
+plugins/openai/src/responses/llm.test.ts
+  s_5d619ca3c483de::t_e63f6794211bd4 54-94
+plugins/openai/src/responses/llm.ts
+  s_5d619ca3c483de::t_80eaa22a2def51 10,19,49,100,141,182-184
+plugins/openai/src/responses/options.ts
+  s_5d619ca3c483de::t_e592104a2fb0ae 1-19
+plugins/openai/src/ws/llm.test.ts
+  s_5d619ca3c483de::t_1377619562083c 175-178,195-269
+plugins/openai/src/ws/llm.ts
+  s_5d619ca3c483de::t_9ee8fd4dd339e6 11,19,281,351,423-425
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "66952a4a50be79cb87a4e3ddef5e2ad0ae1a8ca7",
+  "prompts": {},
+  "sessions": {
+    "s_5d619ca3c483de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c775-be9e-7391-b17b-e6f5b1550f9b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Chenghao Mou <chenghao.mou@livekit.io>"
+    }
+  }
+}
