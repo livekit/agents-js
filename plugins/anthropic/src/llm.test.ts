@@ -67,6 +67,22 @@ function textDeltaEvent(text: string): Anthropic.MessageStreamEvent {
   } as Anthropic.MessageStreamEvent;
 }
 
+type ClientOptions = NonNullable<ConstructorParameters<typeof Anthropic>[0]>;
+
+function sseResponse(events: { type: string; [key: string]: unknown }[]): Response {
+  const body = events
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join('');
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function errorResponse(status: number, type: string): Response {
+  return new Response(JSON.stringify({ type: 'error', error: { type, message: type } }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 const getWeather = llm.tool({
   description: 'Look up the weather.',
   parameters: z.object({ city: z.string() }),
@@ -388,6 +404,92 @@ describe('Anthropic LLM', () => {
       cacheCreationTokens: 0,
       totalTokens: 0,
     });
+  });
+
+  it.each([
+    {
+      failure: 'a failed connection',
+      firstResponse: async () => {
+        throw new TypeError('fetch failed');
+      },
+      reported: { name: 'APIConnectionError', recoverable: true },
+      requests: 2,
+    },
+    {
+      failure: 'a request timeout',
+      firstResponse: (signal: AbortSignal) =>
+        new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason));
+        }),
+      reported: { name: 'APITimeoutError', recoverable: true },
+      requests: 2,
+    },
+    {
+      failure: 'an overloaded_error event in the stream',
+      firstResponse: async () =>
+        sseResponse([
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+        ]),
+      reported: { name: 'APIConnectionError', recoverable: true },
+      requests: 2,
+    },
+    {
+      failure: 'an HTTP 529',
+      firstResponse: async () => errorResponse(529, 'overloaded_error'),
+      reported: { name: 'APIStatusError', recoverable: true },
+      requests: 2,
+    },
+    {
+      failure: 'an HTTP 400',
+      firstResponse: async () => errorResponse(400, 'invalid_request_error'),
+      reported: { name: 'APIStatusError', recoverable: false },
+      requests: 1,
+    },
+  ])('sends $requests request(s) after $failure', async ({ firstResponse, reported, requests }) => {
+    let calls = 0;
+    const fakeFetch = async (_url: unknown, init: { signal: AbortSignal }): Promise<Response> => {
+      calls += 1;
+      if (calls === 1) {
+        return firstResponse(init.signal);
+      }
+      return sseResponse([
+        { type: 'message_start', message: { id: 'msg_123', usage: { input_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hello' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ]);
+    };
+    const client = new Anthropic({
+      apiKey: 'dummy',
+      maxRetries: 0,
+      fetch: fakeFetch as unknown as ClientOptions['fetch'],
+    });
+    const anthropicLlm = new LLM({ client, model: 'claude-3-5-sonnet-20241022' });
+    const errors: { name: string; recoverable: boolean }[] = [];
+    anthropicLlm.on('error', ({ error, recoverable }) => {
+      errors.push({ name: error.name, recoverable });
+    });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'Hello, world!' });
+
+    const stream = anthropicLlm.chat({
+      chatCtx,
+      connOptions: { maxRetry: 1, retryIntervalMs: 0, timeoutMs: 50 },
+    });
+    let text = '';
+    try {
+      for await (const chunk of stream) {
+        text += chunk.delta?.content ?? '';
+      }
+    } catch {
+      // a failure that is not retried ends the stream
+    }
+
+    expect(errors).toEqual([reported]);
+    expect(calls).toBe(requests);
+    expect(text).toBe(requests === 2 ? 'hello' : '');
   });
 
   it('sends function tool schemas without application metadata', async () => {

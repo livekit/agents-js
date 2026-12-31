@@ -454,7 +454,15 @@ export class LLMStream extends llm.LLMStream {
         },
       });
     } catch (e: unknown) {
-      if (e instanceof Anthropic.APIError) {
+      if (e instanceof Anthropic.APIConnectionTimeoutError) {
+        throw new APITimeoutError({ message: e.message, options: { retryable } });
+      }
+      // A failed connection and an `error` event inside the stream reach us as an APIError
+      // without an HTTP status, so they fall through to the connection error below.
+      if (
+        e instanceof Anthropic.APIError &&
+        (e.status !== undefined || e instanceof Anthropic.APIUserAbortError)
+      ) {
         if (e.status === 408) {
           throw new APITimeoutError({
             message: e.message,
