@@ -37,6 +37,8 @@ vi.mock('node:https', () => {
       const request = new TestEmitter();
       let payload = new Uint8Array();
       return Object.assign(request, {
+        writableFinished: true,
+        destroy: () => {},
         write: (chunk: Uint8Array) => {
           payload = new Uint8Array(chunk);
         },
