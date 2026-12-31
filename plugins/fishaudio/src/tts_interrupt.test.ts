@@ -4,7 +4,13 @@
 import { decode, encode } from '@msgpack/msgpack';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { getEventListeners, once } from 'node:events';
-import { ClientRequest, type ServerResponse, createServer, globalAgent } from 'node:http';
+import {
+  ClientRequest,
+  type IncomingMessage,
+  type ServerResponse,
+  createServer,
+  globalAgent,
+} from 'node:http';
 import { type AddressInfo, type Socket, createServer as createTcpServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
@@ -120,6 +126,49 @@ describe('FishAudio interruption', () => {
       await disconnected;
       expect(errors).toEqual([]);
     } finally {
+      await fishAudio.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('ends a synthesize() stream aborted while an error body is arriving', async () => {
+    // Sends the status and never finishes the body.
+    let disconnected = false;
+    const server = createServer((_request, res) => {
+      res.on('close', () => (disconnected = true));
+      res.statusCode = 401;
+      res.write('partial');
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const fishAudio = new TTS({ apiKey: 'bad-key', baseURL: `https://127.0.0.1:${port}` });
+    const errors: unknown[] = [];
+    fishAudio.on('error', (event) => errors.push(event));
+    const controller = new AbortController();
+    let responses = 0;
+    // Abort only once the client is reading the error body.
+    const abort = (message: unknown) => {
+      const { request, response } = message as {
+        request: ClientRequest;
+        response: IncomingMessage;
+      };
+      if (request.getHeader('host') !== `127.0.0.1:${port}`) return;
+      responses++;
+      response.once('data', () => controller.abort());
+    };
+    subscribe('http.client.response.finish', abort);
+
+    try {
+      const aborted = fishAudio.synthesize('Never spoken.', undefined, controller.signal);
+      let result: IteratorResult<unknown> | undefined;
+      void aborted.next().then((next) => (result = next));
+      await vi.waitFor(() => expect(result?.done).toBe(true));
+      await vi.waitFor(() => expect(disconnected).toBe(true));
+      expect(responses).toBe(1);
+      expect(errors).toEqual([]);
+    } finally {
+      unsubscribe('http.client.response.finish', abort);
       await fishAudio.close();
       server.closeAllConnections();
       server.close();
