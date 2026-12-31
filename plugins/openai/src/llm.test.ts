@@ -98,6 +98,61 @@ describe.each(['chat', 'responses'])('%s prompt cache options', (api) => {
   });
 });
 
+describe.each(['chat', 'responses'])('%s per-call model', (api) => {
+  it.each([
+    { configured: 'gpt-5.4', target: 'gpt-4.1', effort: undefined },
+    { configured: 'gpt-5.4', target: 'gpt-4.1', effort: 'low' as const },
+    { configured: 'gpt-5.4', target: 'gpt-5.6-luna', effort: 'low' as const },
+    { configured: 'gpt-5.5', target: 'gpt-5.4', effort: 'low' as const },
+    { configured: 'gpt-4.1', target: 'gpt-5.6-luna', effort: undefined },
+  ])('uses $target rules instead of $configured', async ({ configured, target, effort }) => {
+    const bodies: Record<string, unknown>[] = [];
+    const client = new OpenAI({
+      apiKey: 'test-key',
+      fetch: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(api === 'chat' ? streamWithNullUsage : 'data: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    });
+    const opts = { client, model: configured, temperature: 0.2 };
+    const instance =
+      api === 'chat'
+        ? new LLM({ ...opts, reasoningEffort: effort })
+        : new ResponsesLLM({
+            ...opts,
+            useWebSocket: false,
+            reasoning: effort ? { effort } : undefined,
+          });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'ping' });
+    const toolCtx = { ping: llm.tool({ description: 'Ping.', execute: async () => 'pong' }) };
+    try {
+      for (const extraKwargs of [{ model: target, top_p: 0.9 }, {}]) {
+        for await (const _chunk of instance.chat({ chatCtx, toolCtx, extraKwargs })) {
+          // Drain both turns to check that the override is local to the first.
+        }
+      }
+    } finally {
+      await instance.aclose();
+    }
+    const body = bodies[0]!;
+    expect(body.model).toBe(target);
+    expect(bodies[1]?.model).toBe(configured);
+    if (api === 'chat') {
+      expect(body.reasoning_effort).toBe(target === 'gpt-5.6-luna' ? 'none' : undefined);
+    } else {
+      expect(body.reasoning).toEqual(
+        target === 'gpt-4.1' ? undefined : { effort: effort ?? 'none' },
+      );
+    }
+    const sampling = api === 'chat' || target === 'gpt-4.1' || !effort;
+    expect(body.temperature).toBe(sampling ? 0.2 : undefined);
+    expect(body.top_p).toBe(sampling ? 0.9 : undefined);
+  });
+});
+
 it.each([
   { withTools: true, keepSampling: true },
   { withTools: true, reasoningEffort: 'low' as const, keepSampling: true },

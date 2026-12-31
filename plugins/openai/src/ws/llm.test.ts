@@ -192,6 +192,40 @@ class StallingConnection {
   close(): void {}
 }
 
+it.each([
+  { model: 'gpt-5.4', target: 'gpt-4.1', effort: undefined },
+  { model: 'gpt-5.4', target: 'gpt-4.1', effort: 'low' as const },
+  { model: 'gpt-4.1', target: 'gpt-5.6-luna', effort: undefined },
+  { model: 'gpt-5.5', target: 'gpt-5.4', effort: 'low' as const },
+])('applies WebSocket per-call model $target', async ({ model, target, effort }) => {
+  const instance = new WSLLM({
+    model,
+    apiKey: 'test-key',
+    temperature: 0.2,
+    reasoning: effort ? { effort } : undefined,
+  });
+  instance.on('error', () => {});
+  const conn = new StallingConnection([RESPONSE_CREATED, TEXT_DELTA]);
+  const get = vi.spyOn(ConnectionPool.prototype, 'get').mockResolvedValue(conn);
+  const chatCtx = ChatContext.empty();
+  chatCtx.addMessage({ role: 'user', content: 'hi' });
+  const reply = instance.chat({ chatCtx, extraKwargs: { model: target, top_p: 0.9 } });
+  try {
+    await reply.next();
+    expect(conn.request?.model).toBe(target);
+    expect(conn.request?.reasoning).toEqual(
+      target === 'gpt-4.1' ? undefined : { effort: effort ?? 'none' },
+    );
+    const sampling = target === 'gpt-4.1' || !effort;
+    expect(conn.request?.temperature).toBe(sampling ? 0.2 : undefined);
+    expect(conn.request?.top_p).toBe(sampling ? 0.9 : undefined);
+  } finally {
+    get.mockRestore();
+    reply.close();
+    await instance.aclose();
+  }
+});
+
 it.each(['none', 'low'])('filters GPT-5.4 WebSocket options with effort %s', async (effort) => {
   const model = 'gpt-5.4';
   const wsLLM = new WSLLM({ model, apiKey: 'test-key' });

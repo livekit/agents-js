@@ -153,6 +153,18 @@ const UNSUPPORTED_PARAMS: Record<string, Set<string>> = {
   'grok-4.20-multi-agent': XAI_REASONING_UNSUPPORTED_PARAMS,
 };
 
+// These Chat models default to reasoning on and require explicit 'none' with function tools.
+const TOOL_MODELS_REQUIRING_NONE = new Set([
+  'gpt-5.5',
+  'gpt-5.6',
+  'gpt-5.6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-6-luna',
+  'gpt-6-sol',
+  'gpt-6.1-terra',
+]);
+
 const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
 
 function openAIModelVersion(model: string): [number, number] | undefined {
@@ -185,11 +197,19 @@ export function dropUnsupportedParams(
   // Only Chat Completions spreads extra_body over the top-level request options.
   const extraBody =
     request.api === 'chat' ? (params.extra_body as Record<string, unknown> | undefined) : undefined;
-  const override = extraBody?.model ?? params.model;
-  const effectiveModel = typeof override === 'string' ? override : model;
-  const modelName = model.includes('/') ? model.split('/').pop()! : model;
+  const requestModel = typeof params.model === 'string' ? params.model : model;
+  const effectiveModel = typeof extraBody?.model === 'string' ? extraBody.model : requestModel;
+  const modelName = requestModel.split('/').pop()!;
+  const openAIModel = requestModel.replace(/^openai\//, '');
+  const requiresNoneWithTools = TOOL_MODELS_REQUIRING_NONE.has(openAIModel);
   let result = { ...params };
-  const isGPT54 = model === 'gpt-5.4' || model === 'openai/gpt-5.4';
+  const isGPT54 = openAIModel === 'gpt-5.4';
+  const version = openAIModelVersion(requestModel);
+  if (version?.[0] === 4 && version[1] === 1) {
+    // A turn targeting GPT-4.1 cannot inherit reasoning from the configured model.
+    if (request.api === 'chat') delete result.reasoning_effort;
+    else delete result.reasoning;
+  }
   if (result.prompt_cache_options !== undefined && rejectsPromptCacheOptions(effectiveModel)) {
     log().warn(`Ignoring prompt_cache_options because ${effectiveModel} does not support them.`);
     delete result.prompt_cache_options;
@@ -198,23 +218,28 @@ export function dropUnsupportedParams(
   // Responses uses nested reasoning and does not have Chat's tool restrictions.
   if (request.api === 'responses') {
     const reasoning = result.reasoning as { effort?: string } | null | undefined;
-    if (isGPT54 && reasoning?.effort && reasoning.effort !== 'none') {
+    if ((isGPT54 || requiresNoneWithTools) && reasoning?.effort && reasoning.effort !== 'none') {
       delete result.temperature;
       delete result.top_p;
     }
     return result;
   }
 
-  if (
-    request.tools?.length &&
-    Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
-  ) {
-    delete result.reasoning_effort;
+  if (request.tools?.length) {
+    if (requiresNoneWithTools) {
+      result.reasoning_effort = 'none';
+    } else if (
+      Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
+    ) {
+      delete result.reasoning_effort;
+    }
   }
 
-  const effort = extraBody?.reasoning_effort ?? result.reasoning_effort ?? 'none';
+  const effort = extraBody?.reasoning_effort ?? result.reasoning_effort;
   const keepSampling =
-    (effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4') && effort === 'none';
+    effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4'
+      ? (effort ?? 'none') === 'none'
+      : requiresNoneWithTools && effectiveModel === requestModel && effort === 'none';
 
   for (const [prefix, unsupported] of Object.entries(UNSUPPORTED_PARAMS)) {
     if (modelName.startsWith(prefix)) {

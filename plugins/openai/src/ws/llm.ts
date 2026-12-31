@@ -16,7 +16,7 @@ import {
 import type OpenAI from 'openai';
 import { WebSocket } from 'ws';
 import type { ChatModels, Reasoning } from '../models.js';
-import { defaultReasoningEffort } from '../models.js';
+import { resolveResponsesOptions } from '../responses/options.js';
 import { toResponsesTools } from '../tool_utils.js';
 import type {
   WsOutputItemDoneEvent,
@@ -214,13 +214,6 @@ export class WSLLM extends llm.LLM {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
-    if (this.#opts.reasoning === undefined) {
-      const effort = defaultReasoningEffort(this.#opts.model);
-      if (effort !== undefined) {
-        this.#opts.reasoning = { effort };
-      }
-    }
-
     if (!this.#opts.apiKey) {
       throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
     }
@@ -285,7 +278,7 @@ export class WSLLM extends llm.LLM {
     extraKwargs?: Record<string, unknown>;
   }): WSLLMStream {
     const toolCtx = llm.toToolContext(toolCtxInput);
-    const modelOptions: Record<string, unknown> = { ...(extraKwargs ?? {}) };
+    const { model, modelOptions } = resolveResponsesOptions(this.#opts, extraKwargs);
 
     parallelToolCalls =
       parallelToolCalls !== undefined ? parallelToolCalls : this.#opts.parallelToolCalls;
@@ -323,10 +316,6 @@ export class WSLLM extends llm.LLM {
       modelOptions.max_output_tokens = this.#opts.maxOutputTokens;
     }
 
-    if (this.#opts.reasoning !== undefined) {
-      modelOptions.reasoning = this.#opts.reasoning;
-    }
-
     let inputChatCtx = chatCtx;
     let prevResponseId: string | undefined;
     const canUseStoredResponse = modelOptions.store !== false;
@@ -359,7 +348,7 @@ export class WSLLM extends llm.LLM {
 
     return new WSLLMStream(this, {
       pool: this.#pool,
-      model: this.#opts.model,
+      model,
       chatCtx: inputChatCtx,
       fullChatCtx: chatCtx,
       toolCtx,
