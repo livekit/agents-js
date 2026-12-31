@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { APIConnectOptions } from '@livekit/agents';
-import { DEFAULT_API_CONNECT_OPTIONS, inference, llm } from '@livekit/agents';
+import { APIError, DEFAULT_API_CONNECT_OPTIONS, inference, llm } from '@livekit/agents';
 import { AzureOpenAI, OpenAI } from 'openai';
+import { TOOLS_REQUIRE_RESPONSES_API_MODELS } from './model_policy.js';
 import type {
   CerebrasChatModels,
   ChatModels,
@@ -551,7 +552,9 @@ export class LLM extends llm.LLM {
   }): LLMStream {
     const toolCtx = llm.toToolContext(toolCtxInput);
     const { model: override, ...extras } = extraKwargs ?? {};
-    const model = typeof override === 'string' ? override : this.#opts.model;
+    const extraBody = extras.extra_body as Record<string, unknown> | undefined;
+    const requestedModel = typeof override === 'string' ? override : this.#opts.model;
+    const model = typeof extraBody?.model === 'string' ? extraBody.model : requestedModel;
 
     if (this.#opts.metadata) {
       extras.metadata = this.#opts.metadata;
@@ -625,4 +628,21 @@ export class LLM extends llm.LLM {
   }
 }
 
-export class LLMStream extends inference.LLMStream {}
+export class LLMStream extends inference.LLMStream {
+  protected override prepareRequest(body: {
+    model: string;
+    tools?: OpenAI.Chat.Completions.ChatCompletionTool[];
+    reasoning_effort?: string | null;
+  }): void {
+    if (!body.tools?.some((tool) => tool.type === 'function')) {
+      return;
+    }
+
+    if (TOOLS_REQUIRE_RESPONSES_API_MODELS.has(body.model)) {
+      throw new APIError(
+        `${body.model} does not support function tools on /v1/chat/completions; use openai.responses.LLM instead`,
+        { retryable: false },
+      );
+    }
+  }
+}

@@ -21,6 +21,132 @@ data: [DONE]
 
 `;
 
+describe('Chat Completions reasoning effort', () => {
+  const tools = [{ type: 'function', function: { name: 'echo' } }];
+  const toolCtx = { echo: llm.tool({ description: 'Echo a message', execute: async () => 'ok' }) };
+  const astra = 'gpt-6.3-astra';
+  const luna = 'gpt-6-luna';
+
+  async function chat(
+    model: string,
+    context?: llm.ToolContextLike,
+    extraKwargs?: Record<string, unknown>,
+    reasoningEffort?: 'high',
+  ) {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(streamWithNullUsage, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const client = new OpenAI({ apiKey: 'test-key', fetch });
+    const instance = new LLM({
+      model,
+      client,
+      reasoningEffort,
+    });
+    const onError = vi.fn();
+    instance.on('error', onError);
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+    const stream = instance.chat({ chatCtx, toolCtx: context, extraKwargs });
+    try {
+      for await (const chunk of stream) {
+        void chunk;
+      }
+      return { fetch, onError };
+    } finally {
+      stream.close();
+      await instance.aclose();
+    }
+  }
+
+  it.each([
+    { name: 'tool context', context: toolCtx, extras: {} },
+    { name: 'raw tools', context: undefined, extras: { tools } },
+    {
+      name: 'nested tools',
+      context: undefined,
+      extras: { tools: [], extra_body: { tools, reasoning_effort: 'high' } },
+    },
+  ])('rejects Astra function tools from $name before sending', async ({ context, extras }) => {
+    const { fetch, onError } = await chat(astra, context, extras);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        recoverable: false,
+        error: expect.objectContaining({
+          message: expect.stringContaining('openai.responses.LLM'),
+          retryable: false,
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    { model: astra, context: undefined, extras: {}, effort: 'low' },
+    { model: astra, context: undefined, extras: { reasoning_effort: 'high' }, effort: 'high' },
+    { model: astra, context: undefined, extras: { model: luna }, effort: 'none' },
+    { model: luna, context: undefined, extras: { extra_body: { model: astra } }, effort: 'low' },
+    { model: astra, context: undefined, extras: { model: 'gpt-4.1' }, effort: undefined },
+    { model: 'gpt-5.4', context: toolCtx, extras: {}, effort: undefined },
+    { model: 'gpt-4.1', context: toolCtx, extras: { model: 'gpt-5.4' }, effort: undefined },
+    {
+      model: 'gpt-4.1',
+      context: toolCtx,
+      extras: { extra_body: { model: 'gpt-5.2' } },
+      effort: 'none',
+    },
+    { model: 'gpt-5.2', explicit: true, context: toolCtx, extras: {}, effort: 'high' },
+    {
+      model: 'gpt-5.4',
+      context: undefined,
+      extras: { extra_body: { model: 'gpt-5.2', tools, reasoning_effort: 'low' } },
+      effort: 'low',
+    },
+    { model: 'gpt-5.4', context: undefined, extras: { tools }, effort: undefined },
+    { model: 'gpt-5.2', context: toolCtx, extras: { extra_body: { tools: [] } }, effort: 'none' },
+    { model: 'gpt-5.4', context: toolCtx, extras: { model: 'gpt-5.1' }, effort: 'none' },
+    {
+      model: luna,
+      context: undefined,
+      extras: { extra_body: { model: 'openai/gpt-5.4-mini', tools, reasoning_effort: 'high' } },
+      effort: undefined,
+    },
+    { model: astra, context: toolCtx, extras: { tools: [] }, effort: 'low' },
+    { model: astra, context: toolCtx, extras: { extra_body: { tools: [] } }, effort: 'low' },
+    { model: luna, explicit: true, context: undefined, extras: {}, effort: 'high' },
+    { model: luna, explicit: true, context: toolCtx, extras: {}, effort: 'none' },
+    { model: luna, explicit: true, context: undefined, extras: { tools }, effort: 'none' },
+    {
+      model: luna,
+      explicit: true,
+      context: toolCtx,
+      extras: { extra_body: { reasoning_effort: 'high' } },
+      effort: 'none',
+    },
+    {
+      model: astra,
+      context: undefined,
+      extras: { extra_body: { model: luna, tools } },
+      effort: 'none',
+    },
+    {
+      model: luna,
+      explicit: true,
+      context: toolCtx,
+      extras: { tools: [{ type: 'custom', name: 'echo' }] },
+      effort: 'high',
+    },
+  ])(
+    'sends $effort for $model with overrides $extras',
+    async ({ model, context, extras, effort, explicit }) => {
+      const { fetch, onError } = await chat(model, context, extras, explicit ? 'high' : undefined);
+      expect(onError).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body)).reasoning_effort).toBe(effort);
+    },
+  );
+});
+
 describe('OpenAI LLM prewarm', () => {
   it('lists models with the prewarm cancellation signal', async () => {
     let prewarmSignal: AbortSignal | undefined;
@@ -156,7 +282,7 @@ describe.each(['chat', 'responses'])('%s per-call model', (api) => {
 it.each([
   { withTools: true, keepSampling: true },
   { withTools: true, reasoningEffort: 'low' as const, keepSampling: true },
-  { withTools: true, extraBody: { reasoning_effort: 'low' }, keepSampling: false },
+  { withTools: true, extraBody: { reasoning_effort: 'low' }, keepSampling: true },
   { withTools: false, keepSampling: true },
   { withTools: false, reasoningEffort: 'low' as const, keepSampling: false },
   { withTools: false, extraBody: { reasoning_effort: 'low' }, keepSampling: false },
@@ -195,8 +321,10 @@ it.each([
     expect(body.temperature).toBe(keepSampling ? 0.2 : undefined);
     expect(body.top_p).toBe(keepSampling ? 0.9 : undefined);
     if (withTools) {
-      expect(body.reasoning_effort).toBe(extraBody?.reasoning_effort);
+      expect(body.reasoning_effort).toBeUndefined();
       expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
+    } else if (extraBody?.model === 'gpt-5') {
+      expect(body.reasoning_effort).toBe('minimal');
     } else {
       expect(body.reasoning_effort).toBe(extraBody?.reasoning_effort ?? reasoningEffort ?? 'none');
     }

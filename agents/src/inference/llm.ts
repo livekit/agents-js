@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import OpenAI from 'openai';
-import { APIConnectionError, APIStatusError, APITimeoutError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError, APITimeoutError } from '../_exceptions.js';
 import * as llm from '../llm/index.js';
 import {
   THINK_TAG_END,
@@ -167,8 +167,6 @@ const TOOL_MODELS_REQUIRING_NONE = new Set([
   'gpt-6.1-terra',
 ]);
 
-const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
-
 function openAIModelVersion(model: string): [number, number] | undefined {
   if (/^(?:openai\/)?gpt-4o(?:-|$)/i.test(model)) return [4, 0];
   const match = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/i.exec(model);
@@ -201,12 +199,12 @@ export function dropUnsupportedParams(
     request.api === 'chat' ? (params.extra_body as Record<string, unknown> | undefined) : undefined;
   const requestModel = typeof params.model === 'string' ? params.model : model;
   const effectiveModel = typeof extraBody?.model === 'string' ? extraBody.model : requestModel;
-  const modelName = requestModel.split('/').pop()!;
-  const openAIModel = requestModel.replace(/^openai\//, '');
+  const modelName = effectiveModel.split('/').pop()!;
+  const openAIModel = effectiveModel.replace(/^openai\//, '');
   const requiresNoneWithTools = TOOL_MODELS_REQUIRING_NONE.has(openAIModel);
   let result = { ...params };
   const isGPT54 = openAIModel === 'gpt-5.4';
-  const version = openAIModelVersion(requestModel);
+  const version = openAIModelVersion(effectiveModel);
   if (version?.[0] === 4 && version[1] === 1) {
     // A turn targeting GPT-4.1 cannot inherit reasoning from the configured model.
     if (request.api === 'chat') delete result.reasoning_effort;
@@ -227,21 +225,37 @@ export function dropUnsupportedParams(
     return result;
   }
 
-  if (request.tools?.length) {
+  const { tools } = { tools: request.tools, ...params, ...extraBody };
+  let effort = extraBody?.reasoning_effort ?? result.reasoning_effort;
+  const hasFunctionTools =
+    Array.isArray(tools) &&
+    tools.some(
+      (tool) =>
+        typeof tool === 'object' && tool !== null && 'type' in tool && tool.type === 'function',
+    );
+  if (hasFunctionTools && (requiresNoneWithTools || modelName.startsWith('gpt-5.4'))) {
+    // A nested override would otherwise restore the incompatible effort during request assembly.
+    if (extraBody && 'reasoning_effort' in extraBody) {
+      const { reasoning_effort: _, ...rest } = extraBody;
+      result.extra_body = rest;
+    }
     if (requiresNoneWithTools) {
+      if (effort !== undefined && effort !== 'none') {
+        log().warn(
+          { model: effectiveModel, reasoningEffort: effort },
+          "model only supports reasoning_effort='none' with function tools; overriding reasoning_effort",
+        );
+      }
       result.reasoning_effort = 'none';
-    } else if (
-      Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
-    ) {
+    } else {
       delete result.reasoning_effort;
     }
+    effort = result.reasoning_effort;
   }
 
-  const effort = extraBody?.reasoning_effort ?? result.reasoning_effort;
-  const keepSampling =
-    effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4'
-      ? (effort ?? 'none') === 'none'
-      : requiresNoneWithTools && effectiveModel === requestModel && effort === 'none';
+  const keepSampling = isGPT54
+    ? (effort ?? 'none') === 'none'
+    : requiresNoneWithTools && effort === 'none';
 
   for (const [prefix, unsupported] of Object.entries(UNSUPPORTED_PARAMS)) {
     if (modelName.startsWith(prefix)) {
@@ -519,6 +533,11 @@ export class LLMStream extends llm.LLMStream {
     this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
+  /** Apply provider rules after request overrides and before sending each attempt. */
+  protected prepareRequest(
+    _body: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+  ): void {}
+
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
@@ -611,6 +630,7 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
+      this.prepareRequest(requestBody);
       let client = this.client;
       const readTimeoutMs = this.streamReadTimeoutMs;
       if (readTimeoutMs !== undefined) {
@@ -683,6 +703,10 @@ export class LLMStream extends llm.LLMStream {
         return;
       }
       if (readError) throw readError;
+
+      if (error instanceof APIError) {
+        throw error;
+      }
 
       // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
       const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
