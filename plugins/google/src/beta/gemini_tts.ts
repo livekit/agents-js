@@ -355,12 +355,14 @@ export class ChunkedStream extends tts.ChunkedStream {
       const err = error as {
         code?: number;
         message?: string;
-        status?: string;
+        status?: number | string;
         type?: string;
       };
+      // ApiError from @google/genai carries the HTTP status in `status` and has no `code`.
+      const code = typeof err.status === 'number' ? err.status : err.code;
 
-      if (err.code && err.code >= 400 && err.code < 500) {
-        if (err.code === 429) {
+      if (code && code >= 400 && code < 500) {
+        if (code === 429) {
           throw new APIStatusError({
             message: `Gemini TTS: Rate limit error - ${err.message || 'Unknown error'}`,
             options: {
@@ -370,20 +372,21 @@ export class ChunkedStream extends tts.ChunkedStream {
           });
         } else {
           throw new APIStatusError({
-            message: `Gemini TTS: Client error (${err.code}) - ${err.message || 'Unknown error'}`,
+            message: `Gemini TTS: Client error (${code}) - ${err.message || 'Unknown error'}`,
             options: {
-              statusCode: err.code,
-              retryable: false,
+              statusCode: code,
+              // APIStatusError turns this off for 4xx codes other than 408, 429 and 499.
+              retryable: true,
             },
           });
         }
       }
 
-      if (err.code && err.code >= 500) {
+      if (code && code >= 500) {
         throw new APIStatusError({
-          message: `Gemini TTS: Server error (${err.code}) - ${err.message || 'Unknown error'}`,
+          message: `Gemini TTS: Server error (${code}) - ${err.message || 'Unknown error'}`,
           options: {
-            statusCode: err.code,
+            statusCode: code,
             retryable: true,
           },
         });
