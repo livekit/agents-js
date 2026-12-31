@@ -9,6 +9,7 @@ import {
   ConnectionPool,
   Future,
   log,
+  normalizeLanguage,
   shortuuid,
   tokenize,
   tts,
@@ -36,6 +37,12 @@ export interface TTSOptions {
    */
   model?: TTSModels | string;
   voiceId?: string;
+  /**
+   * Language of the input text, as a BCP-47 tag such as `en` or `es-MX`. Fish uses it when
+   * normalizing numbers, dates, and abbreviations; it does not change the voice or accent.
+   * Unset detects the language from the text.
+   */
+  language?: string;
   sampleRate?: number;
   baseURL?: string;
   latencyMode?: LatencyMode;
@@ -97,6 +104,7 @@ interface ResolvedTTSOptions {
   apiKey: string;
   model: TTSModels | string;
   voiceId?: string;
+  language?: string;
   sampleRate: number;
   baseURL: string;
   latencyMode: LatencyMode;
@@ -181,6 +189,7 @@ const buildTtsRequest = (opts: ResolvedTTSOptions, text: string = ''): Record<st
     // Fish Audio's wire field is `reference_id`; we expose it as `voiceId` on
     // the plugin for consistency with other TTS plugins.
     reference_id: opts.voiceId ?? null,
+    ...(opts.language !== undefined ? { language: opts.language } : {}),
     normalize: opts.normalize,
     latency: opts.latencyMode,
     prosody,
@@ -248,6 +257,7 @@ export class TTS extends tts.TTS {
       apiKey,
       model,
       voiceId: opts.voiceId ?? DEFAULT_OPTS.voiceId,
+      language: opts.language === undefined ? undefined : normalizeLanguage(opts.language),
       sampleRate,
       baseURL: opts.baseURL ?? DEFAULT_OPTS.baseURL,
       latencyMode: opts.latencyMode ?? DEFAULT_OPTS.latencyMode,
@@ -287,6 +297,7 @@ export class TTS extends tts.TTS {
   updateOptions(opts: {
     model?: TTSModels | string;
     voiceId?: string;
+    language?: string;
     latencyMode?: LatencyMode;
     chunkLength?: number;
     speed?: number;
@@ -313,6 +324,7 @@ export class TTS extends tts.TTS {
       }
     }
     if (opts.voiceId !== undefined) this.#opts.voiceId = opts.voiceId;
+    if (opts.language !== undefined) this.#opts.language = normalizeLanguage(opts.language);
     if (opts.latencyMode !== undefined) this.#opts.latencyMode = opts.latencyMode;
     if (opts.chunkLength !== undefined) {
       validateChunkLength(opts.chunkLength);
