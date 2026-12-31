@@ -48,6 +48,8 @@ export enum AMDReason {
   TIMEOUT = 'timeout',
   /** The call stayed silent and inactive for the current stage's idle interval. */
   IDLE_TIMEOUT = 'idle_timeout',
+  /** The call stayed silent and inactive after a wait prediction. */
+  WAIT_TIMEOUT = 'wait_timeout',
   /** The caller closed AMD or its session before detection completed. */
   CANCELLED = 'cancelled',
   /** The target participant or audio track was unavailable during listening setup. */

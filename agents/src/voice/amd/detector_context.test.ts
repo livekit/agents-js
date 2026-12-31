@@ -34,6 +34,7 @@ import {
   nextDeadline,
   pushAudio,
   running,
+  speechEnded,
   speechStarted,
   transcribe,
   waitFor,
@@ -1445,6 +1446,50 @@ describe('AMD detector context, inference, and wait', () => {
     expect(await hooks.shouldReply(new ChatContext())).toBe(true);
     expect(amd.idleDeadline).toBeDefined();
     expect((await waitFor(detector.execute(), 1_000)).reason).toBe(AMDReason.IDLE_TIMEOUT);
+  });
+
+  it('wait timeout restarts after speech with no transcript', async () => {
+    const { detector, session, classifier } = await running({
+      waitTimeout: 1_000,
+      idleTimeout: 100,
+    });
+    let hooks = (await commit(detector, session, classifier))!;
+    classifier.prediction(1, AMDCategory.MACHINE_SCREENING);
+    expect(await hooks.shouldReply(new ChatContext())).toBe(true);
+    hooks = (await commit(detector, session, classifier))!;
+    classifier.prediction(2, AMDCategory.WAIT);
+    expect(await hooks.shouldReply(new ChatContext())).toBe(false);
+    await sleep(600);
+    speechStarted(detector);
+    await sleep(1_100);
+    expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+    speechEnded(detector, 0);
+    hooks = commitTurn(detector, endOfTurn(''));
+    expect(await hooks.shouldReply(new ChatContext())).toBe(false);
+    await sleep(900);
+    expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+    const result = await waitFor(detector.execute(), 200);
+    expect(result.reason).toBe(AMDReason.WAIT_TIMEOUT);
+    expect(result.category).toBe(AMDCategory.MACHINE_SCREENING);
+    expect(result.isError).toBe(false);
+    expect(result.lastPrediction).not.toBeNull();
+    expect(result.lastPrediction!.category).toBe(AMDCategory.WAIT);
+  });
+
+  it('non-wait prediction restores normal idle timeout', async () => {
+    const { detector, session, classifier } = await running({
+      waitTimeout: 100,
+      idleTimeout: 1_000,
+    });
+    let hooks = (await commit(detector, session, classifier))!;
+    classifier.prediction(1, AMDCategory.WAIT);
+    expect(await hooks.shouldReply(new ChatContext())).toBe(false);
+    hooks = (await commit(detector, session, classifier))!;
+    classifier.prediction(2, AMDCategory.UNCERTAIN);
+    expect(await hooks.shouldReply(new ChatContext())).toBe(true);
+    await sleep(900);
+    expect(detector.lifecycle).toBe(AMDLifecycle.ACTIVE);
+    expect((await waitFor(detector.execute(), 200)).reason).toBe(AMDReason.IDLE_TIMEOUT);
   });
 
   it.each(['uncertain', 'timeout'])(

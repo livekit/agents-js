@@ -479,6 +479,7 @@ export interface AMDInternals {
       AMDOptions,
       | 'idleTimeout'
       | 'voicemailIdleTimeout'
+      | 'waitTimeout'
       | 'timeout'
       | 'inferenceTimeout'
       | 'machineSilenceThreshold'

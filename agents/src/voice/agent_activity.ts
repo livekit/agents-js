@@ -2740,6 +2740,21 @@ export class AgentActivity implements RecognitionHooks {
     return this.rtTurnDetectionEnabled;
   }
 
+  /** @internal */
+  get _isEndpointing(): boolean {
+    const task = this.audioRecognition?.endOfTurnTask;
+    return task !== undefined && !task.done;
+  }
+
+  /** @internal */
+  onEndpointingStarted(task: Task<void>): void {
+    const amd = this.agentSession.amd;
+    if (amd) {
+      amd._updateIdle();
+      task.addDoneCallback(() => amd._updateIdle());
+    }
+  }
+
   /**
    * Whether there is any work for turn handling, speech, playback, or interruption recovery.
    * @internal

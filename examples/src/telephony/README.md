@@ -405,6 +405,7 @@ All durations are in milliseconds.
 | `machineSilenceThreshold` | 1500    | Wait for continuous silence before authorizing a machine reply. Set to `0` to disable.                                                             |
 | `idleTimeout`             | 10000   | Complete after inactivity outside voicemail.                                                                                                       |
 | `voicemailIdleTimeout`    | 10000   | Allow a delayed post-message menu after playback.                                                                                                  |
+| `waitTimeout`             | `null`  | Complete after inactivity following a `wait` prediction. Overrides the stage idle interval; by default, AMD has no idle limit while waiting.       |
 | `timeout`                 | 60000   | Fixed overall limit from the start of listening. Lower it for simple person-or-machine detection, or raise it for screeners, IVR menus, and holds. |
 | `maxUncertainTurns`       | 3       | Complete with the current stage after this many consecutive uncertain predictions. Any other valid prediction, including `wait`, resets the count. |
 | `maxInferenceTimeouts`    | 3       | Complete after this many prediction timeouts. A valid prediction resets the count.                                                                 |
@@ -414,7 +415,11 @@ Results that arrive after the deadline are ignored. The next transcribed turn
 starts a new classification. Reaching `maxInferenceTimeouts` completes AMD
 after the current stage's silence requirement.
 Model errors and reused results use the same stage and silence rule.
-New speech cancels the idle timer. Stage changes do not extend the overall limit.
+New speech cancels the idle timer. `idleTimeout` applies only when the latest prediction
+is not `wait`. Set `waitTimeout` to zero to finish as soon as AMD is idle after `wait`.
+The timer stays reset during endpointing and while a committed turn waits up to 300 ms
+for a missing AMD transcript. If the turn reuses `wait`, the full interval starts then.
+Stage changes do not extend the overall limit.
 The overall limit can end AMD during a silence wait. Without speech-end timing,
 the silence wait starts at EOT.
 
