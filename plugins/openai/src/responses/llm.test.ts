@@ -51,6 +51,47 @@ const TEXT_DELTA: ResponsesEvent = {
   delta: 'hello',
 };
 
+it.each([undefined, 'low'] as const)(
+  'filters default model sampling with effort %s',
+  async (effort) => {
+    let body: Record<string, unknown> = {};
+    const client = {
+      responses: {
+        create: async (request: Record<string, unknown>) => {
+          body = request;
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield RESPONSE_CREATED;
+            },
+          };
+        },
+      },
+    };
+    const model = new LLM({
+      apiKey: 'test-key',
+      useWebSocket: false,
+      temperature: 0.2,
+      reasoning: effort ? { effort } : undefined,
+      client: client as unknown as OpenAI,
+    });
+    const chatCtx = ChatContext.empty();
+    chatCtx.addMessage({ role: 'user', content: 'hi' });
+
+    try {
+      for await (const _chunk of model.chat({ chatCtx, extraKwargs: { top_p: 0.9 } })) {
+        // Consume the reply so the request runs.
+      }
+    } finally {
+      await model.aclose();
+    }
+
+    expect(body.model).toBe('gpt-5.4');
+    expect(body.reasoning).toEqual({ effort: effort ?? 'none' });
+    expect(body.temperature).toBe(effort ? undefined : 0.2);
+    expect(body.top_p).toBe(effort ? undefined : 0.9);
+  },
+);
+
 /**
  * Replays the given events, then dies the way a provider going quiet does.
  * Returns how many times the request was attempted.

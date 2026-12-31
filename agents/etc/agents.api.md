@@ -3409,6 +3409,14 @@ function dropBracketCues(tokens: TimedString[], held: TimedString[], options?: {
     final?: boolean;
 }): TimedString[];
 
+// @public
+function dropUnsupportedParams(model: string, params: Record<string, unknown>, request: {
+    api: 'chat';
+    tools?: unknown[];
+} | {
+    api: 'responses';
+}): Record<string, unknown>;
+
 // Warning: (ae-forgotten-export) The symbol "DTMF_EVENTS" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -5726,6 +5734,7 @@ class LLM_2 extends llm_2.LLM {
 
 declare namespace llm_3 {
     export {
+        dropUnsupportedParams,
         llmFromModelString,
         OpenAIModels,
         GoogleModels,

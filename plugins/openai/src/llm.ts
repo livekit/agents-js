@@ -40,7 +40,7 @@ export interface LLMOptions {
 }
 
 const defaultLLMOptions: LLMOptions = {
-  model: 'gpt-4.1',
+  model: 'gpt-5.4',
   apiKey: process.env.OPENAI_API_KEY,
   parallelToolCalls: true,
   strictToolSchema: false,
@@ -71,7 +71,6 @@ export class LLM extends llm.LLM {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
-    this.#opts.reasoningEffort ??= defaultReasoningEffort(this.#opts.model);
     this.#providerFmt = providerFmt;
     if (this.#opts.apiKey === undefined && !this.#opts.client) {
       throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
@@ -551,7 +550,8 @@ export class LLM extends llm.LLM {
     extraKwargs?: Record<string, unknown>;
   }): LLMStream {
     const toolCtx = llm.toToolContext(toolCtxInput);
-    const extras: Record<string, unknown> = { ...extraKwargs };
+    const { model: override, ...extras } = extraKwargs ?? {};
+    const model = typeof override === 'string' ? override : this.#opts.model;
 
     if (this.#opts.metadata) {
       extras.metadata = this.#opts.metadata;
@@ -581,8 +581,10 @@ export class LLM extends llm.LLM {
       extras.store = this.#opts.store;
     }
 
-    if (this.#opts.reasoningEffort !== undefined) {
-      extras.reasoning_effort = this.#opts.reasoningEffort;
+    const effort =
+      this.#opts.reasoningEffort ?? extras.reasoning_effort ?? defaultReasoningEffort(model);
+    if (effort !== undefined) {
+      extras.reasoning_effort = effort;
     }
 
     if (this.#opts.safetyIdentifier !== undefined) {
@@ -609,7 +611,7 @@ export class LLM extends llm.LLM {
     }
 
     return new LLMStream(this as unknown as inference.LLM, {
-      model: this.#opts.model,
+      model,
       providerFmt: this.#providerFmt,
       client: this.#client as any,
       chatCtx,

@@ -5,6 +5,7 @@
 export type { RealtimeModels } from '@livekit/agents/llm/openai_realtime/api_proto';
 
 export type ChatModels =
+  | 'gpt-6-luna'
   | 'gpt-5.6-luna'
   | 'gpt-5.6-sol'
   | 'gpt-5.6-terra'
@@ -220,6 +221,7 @@ export type Reasoning = { effort?: ReasoningEffort | null; [key: string]: unknow
 
 export function supportsReasoningEffort(model: ChatModels | string): boolean {
   return [
+    'gpt-6-luna',
     'gpt-5.6-luna',
     'gpt-5.6-sol',
     'gpt-5.6-terra',
@@ -241,6 +243,7 @@ export function defaultReasoningEffort(model: ChatModels | string): ReasoningEff
 
   if (
     [
+      'gpt-6-luna',
       'gpt-5.1',
       'gpt-5.2',
       'gpt-5.4',
