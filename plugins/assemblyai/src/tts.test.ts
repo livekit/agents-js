@@ -26,7 +26,7 @@ import {
   _wordTexts,
 } from './tts.js';
 
-const AUDREY = '49c443a4-8a1d-5f7e-b70b-98bdbd9823c3';
+const MONTGOMERY = 'aai-montgomery';
 const DEFAULT_MODEL = 'assemblyai-tts-1-1';
 const SAMPLE_RATE = 24000;
 // 80 ms per Audio frame at 24 kHz pcm_s16le, as the service sends.
@@ -721,9 +721,9 @@ describe('AssemblyAI TTS configuration', () => {
     const engine = new TTS({ apiKey: 'k', voice: 'aai-anna' });
     engine.updateOptions({ language: 'fr' });
     expect([optionsOf(engine).voice, optionsOf(engine).language]).toEqual(['aai-anna', 'french']);
-    engine.updateOptions({ voice: 'aai-linda-3' });
+    engine.updateOptions({ voice: 'aai-montgomery' });
     expect([optionsOf(engine).voice, optionsOf(engine).language]).toEqual([
-      'aai-linda-3',
+      'aai-montgomery',
       'french',
     ]);
   });
@@ -1041,7 +1041,7 @@ describe('AssemblyAI TTS streaming', () => {
         engine.updateOptions({ voice: 'aai-paul', language: 'it' });
         await speak(engine, ['Ciao.']);
         expect(server.sessions.map(({ params }) => [params.voice_id, params.language])).toEqual([
-          [AUDREY, undefined],
+          [MONTGOMERY, undefined],
           ['aai-paul', 'italian'],
         ]);
       } finally {
@@ -1058,7 +1058,10 @@ describe('AssemblyAI TTS streaming', () => {
         await delay(50);
         engine.updateOptions({ voice: 'aai-paul' });
         await speak(engine, ['Hello.']);
-        expect(server.sessions.map(({ params }) => params.voice_id)).toEqual([AUDREY, 'aai-paul']);
+        expect(server.sessions.map(({ params }) => params.voice_id)).toEqual([
+          MONTGOMERY,
+          'aai-paul',
+        ]);
         expect(server.frames('Generate')).toHaveLength(1);
         expect(server.sessions[0]!.received).toEqual([]);
       } finally {
@@ -1164,7 +1167,7 @@ describe('AssemblyAI TTS streaming', () => {
     });
   });
 
-  it('uses Audrey only for English when no voice is set', async () => {
+  it('uses Montgomery only for English when no voice is set', async () => {
     await withServer({}, async (server) => {
       const engine = makeTts(server);
       try {
@@ -1176,10 +1179,10 @@ describe('AssemblyAI TTS streaming', () => {
         engine.updateOptions({ voice: null, language: null });
         await speak(engine, ['Hello again.']);
         expect(server.sessions.map(({ params }) => [params.voice_id, params.language])).toEqual([
-          [AUDREY, undefined],
+          [MONTGOMERY, undefined],
           [undefined, 'japanese'],
           ['aai-anna', 'japanese'],
-          [AUDREY, undefined],
+          [MONTGOMERY, undefined],
         ]);
       } finally {
         await engine.close();
