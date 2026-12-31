@@ -420,6 +420,9 @@ export interface InferenceTTSOptions<TModel extends TTSModels> {
   connOptions?: APIConnectOptions;
 }
 
+/** What a stream does when it settles; set by the TTS that created it. */
+const onStreamSettled = new WeakMap<object, () => void>();
+
 /**
  * Livekit Cloud Inference TTS
  */
@@ -619,10 +622,17 @@ export class TTS<TModel extends TTSModels> extends BaseTTS {
     throw new Error('ChunkedStream is not implemented');
   }
 
+  /** Synthesis is streamed only. @internal */
+  override get _supportsSynthesize(): boolean {
+    return false;
+  }
+
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream<TModel> {
     const { connOptions = this.opts.connOptions ?? DEFAULT_API_CONNECT_OPTIONS } = options || {};
     const stream = new SynthesizeStream(this, { ...this.opts }, connOptions);
     this.streams.add(stream);
+    // forget it once it settles, so a finished stream isn't kept until the TTS closes
+    onStreamSettled.set(stream, () => this.streams.delete(stream));
     return stream;
   }
 
@@ -766,6 +776,11 @@ export class SynthesizeStream<TModel extends TTSModels> extends BaseSynthesizeSt
     this.opts = opts;
     this.tts = tts;
     this.expressive = tts.expressive;
+  }
+
+  protected override onStreamDone(): void {
+    onStreamSettled.get(this)?.();
+    onStreamSettled.delete(this);
   }
 
   get label() {

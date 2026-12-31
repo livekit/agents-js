@@ -110,6 +110,11 @@ export type TTSMetrics = {
   speechId?: string;
   /** Metadata for model provider and name tracking. */
   metadata?: MetricsMetadata;
+  /**
+   * Set when the synthesis was a TTS `FallbackAdapter` recovery check (a short test synthesis
+   * sent to an unavailable TTS), not part of any speech.
+   */
+  recovery?: boolean;
 };
 
 export type VADMetrics = {

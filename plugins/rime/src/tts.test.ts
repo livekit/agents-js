@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIError, initializeLogger, log } from '@livekit/agents';
+import {
+  APIConnectionError,
+  type APIError,
+  tts as agentsTts,
+  initializeLogger,
+  log,
+} from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
 import { tts } from '@livekit/agents-plugins-test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -251,3 +257,42 @@ if (hasRimeConfig) {
     it.skip('requires RIME_API_KEY and OPENAI_API_KEY', () => {});
   });
 }
+
+describe('Rime TTS with a fallback adapter', () => {
+  it('keeps a recovery probe failure off its errors but reports a real request once', async () => {
+    // nothing listens on this loopback port, and the key is fake: every request fails to connect
+    const value = new TTS({ apiKey: 'test-key', baseURL: 'http://127.0.0.1:1' });
+    const errors: unknown[] = [];
+    value.on('error', (event) => errors.push(event));
+    const adapter = new agentsTts.FallbackAdapter({
+      ttsInstances: [value],
+      maxRetryPerTTS: 0,
+      recoveryDelayMs: 60_000,
+    });
+    try {
+      adapter.markUnAvailable(0);
+      await vi.waitFor(() => expect(adapter.status[0]!.recoveringTask).toBeNull());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(adapter.status[0]!.available).toBe(false); // the probe failed
+      expect(errors).toEqual([]);
+
+      const stream = value.synthesize('Hello.', {
+        maxRetry: 0,
+        timeoutMs: 1000,
+        retryIntervalMs: 0,
+      });
+      for await (const frame of stream) void frame;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(errors).toEqual([
+        expect.objectContaining({
+          type: 'tts_error',
+          label: value.label,
+          recoverable: false,
+          error: expect.any(APIConnectionError),
+        }),
+      ]);
+    } finally {
+      await adapter.close();
+    }
+  });
+});

@@ -324,12 +324,15 @@ describe('TTS fallback lifecycle', () => {
       const frame = await stream.next();
       expect(frame.done).toBe(false);
       expect(frame.value).not.toBe(SynthesizeStream.END_OF_STREAM);
+      // the user attempt only: a streamed request checks the instance it found unavailable
+      // when it ends
       expect(primary.streams).toHaveLength(1);
       expect(secondary.streams).toHaveLength(1);
       expect(adapter.status.map((status) => status.available)).toEqual([false, true]);
       expect(errors).toEqual([]);
       stream.endInput();
       await settled();
+      expect(primary.streams).toHaveLength(2);
       expect(getEventListeners(stream.abortSignal, 'abort')).toHaveLength(abortListeners);
     } finally {
       stream.close();
@@ -354,19 +357,17 @@ describe('TTS fallback lifecycle', () => {
     }
   });
 
-  it('suppresses the aggregate error when cancelled after providers fail but before input ends', async () => {
+  it('reports the aggregate error at once when providers fail before input ends', async () => {
     const { adapter, secondary, errors } = setup('error');
     secondary.mode = 'error';
     const stream = adapter.stream();
     const settled = waitForRun(stream);
     try {
       stream.pushText('Hello.');
-      await vi.waitFor(() =>
-        expect(adapter.status.every((status) => !status.available)).toBe(true),
-      );
-      stream.close();
+      // every provider failed: the error comes now, not once the input ends
       await settled();
-      expect(errors).toEqual([]);
+      expect(adapter.status.every((status) => !status.available)).toBe(true);
+      expect(errors.map((error) => error.recoverable)).toEqual([false]);
     } finally {
       stream.close();
       await settled();

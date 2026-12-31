@@ -13,7 +13,7 @@ import { ChunkedStream, SynthesizeStream, TTS } from '../tts/index.js';
 import type { APIConnectOptions } from '../types.js';
 import { Future, Task } from '../utils.js';
 import { VAD, VADStream } from '../vad.js';
-import { Agent, AgentTask, _setActivityTaskInfo } from './agent.js';
+import { Agent, AgentTask, _setActivityTaskInfo, speechHandleStorage } from './agent.js';
 import { AgentActivity, agentActivityStorage } from './agent_activity.js';
 import { AgentSession } from './agent_session.js';
 import { performTTSInference } from './generation.js';
@@ -1122,6 +1122,50 @@ describe('Agent', () => {
         },
       });
       expect(agent.turnHandling?.interruption?.mode).toBe('adaptive');
+    });
+
+    it('does not attribute a TTS recovery check to the speech that was playing', () => {
+      const session = {
+        options: {
+          turnHandling: {
+            endpointing: defaultEndpointingOptions,
+            interruption: defaultInterruptionOptions,
+          },
+        },
+        turnDetection: 'stt',
+        vad: undefined,
+        stt: undefined,
+        llm: undefined,
+        tts: undefined,
+        interruptionDetection: undefined,
+        _usageCollector: { collect: vi.fn() },
+        usage: {},
+        emit: vi.fn(),
+      } as any;
+      const activity = new AgentActivity(new Agent({ instructions: 'test' }) as any, session);
+      const metric = (recovery?: boolean) => ({
+        type: 'tts_metrics' as const,
+        label: 'tts',
+        requestId: 'req',
+        timestamp: 0,
+        ttfbMs: 1,
+        durationMs: 1,
+        audioDurationMs: 1,
+        cancelled: false,
+        charactersCount: 5,
+        streamed: true,
+        ...(recovery ? { recovery } : {}),
+      });
+      const real = metric();
+      const check = metric(true);
+      speechHandleStorage.run({ id: 'speech-1' } as any, () => {
+        (activity as any).onMetricsCollected(real);
+        (activity as any).onMetricsCollected(check);
+      });
+      expect(real.speechId).toBe('speech-1');
+      expect(check.speechId).toBeUndefined();
+      // both still count towards usage
+      expect(session._usageCollector.collect).toHaveBeenCalledTimes(2);
     });
 
     it('should let AgentActivity prefer agent-level overrides over session defaults', () => {

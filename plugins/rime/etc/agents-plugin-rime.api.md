@@ -75,6 +75,8 @@ export class TTS extends tts.TTS {
     stream(options?: {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
+    // @internal
+    get _supportsSynthesize(): boolean;
     // (undocumented)
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     // (undocumented)

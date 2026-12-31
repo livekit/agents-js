@@ -94,6 +94,11 @@ export class TTS extends tts.TTS {
     if (!this.isClosed) await this.replacePool();
   }
 
+  /** In websocket mode, synthesis is streamed only. @internal */
+  override get _supportsSynthesize(): boolean {
+    return !this.opts.useWebsocket;
+  }
+
   synthesize(
     text: string,
     connOptions?: APIConnectOptions,
@@ -128,9 +133,8 @@ export class ChunkedStream extends tts.ChunkedStream {
   label = 'rime-tts.ChunkedStream';
   private opts: TTSOptions;
   private requestOptions: APIConnectOptions;
-  private attempts = 0;
   constructor(
-    private parent: TTS,
+    parent: TTS,
     private text: string,
     opts: TTSOptions,
     connOptions?: APIConnectOptions,
@@ -143,29 +147,16 @@ export class ChunkedStream extends tts.ChunkedStream {
   }
 
   protected async run() {
-    this.attempts++;
     try {
       await this.runAttempt();
     } catch (error) {
       if (this.abortSignal.aborted) return;
-      if (
-        error instanceof APIError &&
-        error.retryable &&
-        this.attempts <= this.requestOptions.maxRetry
-      )
-        throw error;
-
-      // Let the base class retry temporary failures. Report the final failure here
-      // so its background task can finish and close output without rejecting.
-      this.parent.emit('error', {
-        type: 'tts_error',
-        timestamp: Date.now(),
-        label: this.parent.label,
-        error:
-          error instanceof APIError
-            ? error
-            : new APIConnectionError({ message: 'Rime HTTP request failed' }),
-        recoverable: false,
+      // The base class retries a retryable failure while attempts remain and reports the
+      // final one once, as an unrecoverable error on this TTS and on the stream.
+      if (error instanceof APIError) throw error;
+      throw new APIConnectionError({
+        message: 'Rime HTTP request failed',
+        options: { retryable: false },
       });
     }
   }
