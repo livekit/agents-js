@@ -20,6 +20,9 @@ export async function toChatCtx(
   const systemMessages: string[] = [];
   let currentRole: string | null = null;
   let parts: Record<string, unknown>[] = [];
+  // Some outputs carry no name (e.g. history converted from OpenAI Realtime), but Gemini
+  // requires one on every functionResponse, so use the name of the matching call.
+  const callNames = new Map<string, string>();
 
   // Flatten all grouped tool calls to get individual messages
   const itemGroups = groupToolCalls(chatCtx);
@@ -72,6 +75,7 @@ export async function toChatCtx(
         }
       }
     } else if (msg.type === 'function_call') {
+      callNames.set(msg.callId, msg.name);
       const functionCallPart: Record<string, unknown> = {
         functionCall: {
           id: msg.callId,
@@ -88,7 +92,7 @@ export async function toChatCtx(
       parts.push({
         functionResponse: {
           id: msg.callId,
-          name: msg.name,
+          name: msg.name || callNames.get(msg.callId) || '',
           response,
         },
       });
