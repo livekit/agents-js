@@ -2,12 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import type { APIConnectOptions } from '@livekit/agents';
-import { APIError, DEFAULT_API_CONNECT_OPTIONS, inference, llm, log } from '@livekit/agents';
+import { APIError, DEFAULT_API_CONNECT_OPTIONS, inference, llm } from '@livekit/agents';
 import { AzureOpenAI, OpenAI } from 'openai';
-import {
-  REASONING_EFFORT_TOOL_REQUIRES_NONE_MODELS,
-  TOOLS_REQUIRE_RESPONSES_API_MODELS,
-} from './model_policy.js';
+import { TOOLS_REQUIRE_RESPONSES_API_MODELS } from './model_policy.js';
 import type {
   CerebrasChatModels,
   ChatModels,
@@ -44,7 +41,7 @@ export interface LLMOptions {
 }
 
 const defaultLLMOptions: LLMOptions = {
-  model: 'gpt-4.1',
+  model: 'gpt-5.4',
   apiKey: process.env.OPENAI_API_KEY,
   parallelToolCalls: true,
   strictToolSchema: false,
@@ -554,7 +551,10 @@ export class LLM extends llm.LLM {
     extraKwargs?: Record<string, unknown>;
   }): LLMStream {
     const toolCtx = llm.toToolContext(toolCtxInput);
-    const extras: Record<string, unknown> = { ...extraKwargs };
+    const { model: override, ...extras } = extraKwargs ?? {};
+    const extraBody = extras.extra_body as Record<string, unknown> | undefined;
+    const requestedModel = typeof override === 'string' ? override : this.#opts.model;
+    const model = typeof extraBody?.model === 'string' ? extraBody.model : requestedModel;
 
     if (this.#opts.metadata) {
       extras.metadata = this.#opts.metadata;
@@ -584,15 +584,10 @@ export class LLM extends llm.LLM {
       extras.store = this.#opts.store;
     }
 
-    if (this.#opts.reasoningEffort !== undefined) {
-      extras.reasoning_effort = this.#opts.reasoningEffort;
-    } else if (extras.reasoning_effort === undefined) {
-      // Resolve the default before the inference adapter strips unsupported parameters.
-      const extraBody = extras.extra_body as Record<string, unknown> | undefined;
-      const model = extraBody?.model ?? extras.model ?? this.#opts.model;
-      if (typeof model === 'string') {
-        extras.reasoning_effort = defaultReasoningEffort(model);
-      }
+    const effort =
+      this.#opts.reasoningEffort ?? extras.reasoning_effort ?? defaultReasoningEffort(model);
+    if (effort !== undefined) {
+      extras.reasoning_effort = effort;
     }
 
     if (this.#opts.safetyIdentifier !== undefined) {
@@ -619,7 +614,7 @@ export class LLM extends llm.LLM {
     }
 
     return new LLMStream(this as unknown as inference.LLM, {
-      model: this.#opts.model,
+      model,
       providerFmt: this.#providerFmt,
       client: this.#client as any,
       chatCtx,
@@ -648,17 +643,6 @@ export class LLMStream extends inference.LLMStream {
         `${body.model} does not support function tools on /v1/chat/completions; use openai.responses.LLM instead`,
         { retryable: false },
       );
-    }
-
-    if (
-      REASONING_EFFORT_TOOL_REQUIRES_NONE_MODELS.has(body.model) &&
-      body.reasoning_effort !== 'none'
-    ) {
-      log().warn(
-        { model: body.model, reasoningEffort: body.reasoning_effort },
-        "model only supports reasoning_effort='none' with function tools; overriding reasoning_effort",
-      );
-      body.reasoning_effort = 'none';
     }
   }
 }
