@@ -478,6 +478,17 @@ export class SpeechStream extends stt.SpeechStream {
     if (Object.keys(msg).length > 1) this.#sendControl(msg);
   }
 
+  /** Finalize the audio pushed so far. */
+  override flush(): void {
+    // The resampler holds back the end of the audio until it is flushed.
+    if (this.resampler && !this.input.closed && !this.closed) {
+      for (const frame of this.resampler.flush()) this.input.put(frame);
+      this.resampler.close();
+      this.resampler = undefined;
+    }
+    super.flush();
+  }
+
   /** Mark the input as ended and finalize the audio pushed so far. */
   override endInput(): void {
     this.flush();
@@ -522,7 +533,8 @@ export class SpeechStream extends stt.SpeechStream {
       if (pingTimer) clearTimeout(pingTimer);
     };
     const failLiveness = () => {
-      if (!messages.closed) {
+      // once the server has closed the session, its close code says more
+      if (!messages.closed && ws.readyState === WebSocket.OPEN) {
         messages.put({
           type: 'error',
           error: new Error(
@@ -535,7 +547,11 @@ export class SpeechStream extends stt.SpeechStream {
     const armLiveness = () => {
       clearLiveness();
       pingTimer = setTimeout(() => {
-        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN) {
+          // the server closed the session, but the connection stayed open
+          ws.terminate();
+          return;
+        }
         try {
           ws.ping();
         } catch (error) {
@@ -636,11 +652,11 @@ export class SpeechStream extends stt.SpeechStream {
         const event = result.value;
         if (event.type === 'close') {
           if (this.abortSignal.aborted) return false;
-          // the server commits the open turn before it closes with one of these codes
-          if (closingWs && (event.code === 1000 || RECONNECT_CLOSE_CODES.has(event.code))) {
-            return false;
-          }
-          if (RECONNECT_CLOSE_CODES.has(event.code)) return true;
+          const reconnect = RECONNECT_CLOSE_CODES.has(event.code);
+          if (reconnect && !closingWs) return true;
+          // The server commits the open turn before it closes with one of these codes. A turn that
+          // is still open was not transcribed to its end.
+          if (closingWs && (event.code === 1000 || reconnect) && !this.#speaking) return false;
           // A transport that disappears before accepting the initial config is a connection
           // failure. Once the provider has made progress, preserve Fish's close status instead.
           if (!this.#madeProgress && event.code === 1006) {
@@ -674,7 +690,12 @@ export class SpeechStream extends stt.SpeechStream {
           const msg = decode(rawDataToUint8Array(event.data)) as WireMessage;
           this.#processMessage(msg);
           // the last message of a session after audio_done
-          if (closingWs && msg.type === 'session_done') return false;
+          if (closingWs && msg.type === 'session_done') {
+            if (!this.#speaking) return false;
+            throw new APIError('fish audio stt session ended with an open turn', {
+              retryable: this.#retryable,
+            });
+          }
         } catch (error) {
           if (error instanceof APIError) throw error;
           this.#logger.error({ error }, 'failed to process fish audio stt message');
@@ -884,12 +905,14 @@ export class SpeechStream extends stt.SpeechStream {
 
   #onCommitted(msg: WireMessage): void {
     if (this.#currentTurn(msg)) this.#turn = null;
+    // A late commit of an earlier turn must not end the turn the user is speaking in.
+    const inLaterTurn = this.#turn?.userTurn === true;
     if (msg.user_turn === false) {
       this.#logger.debug(
         { turnKind: msg.turn_kind, sessionId: this.#sessionId },
         "ignoring a turn that isn't the user's",
       );
-      this.#endSpeech([]);
+      if (!inLaterTurn) this.#endSpeech([]);
       return;
     }
     this.#startSpeech(numberValue(msg.audio_start_ms));
@@ -901,6 +924,7 @@ export class SpeechStream extends stt.SpeechStream {
       alternatives: [speechData],
     });
     if (text) appendCapped(this.#history, { role: 'user', text: lastCharacters(text) });
+    if (inLaterTurn) return;
     this.#endSpeech(speechData.words?.length && speechData.endTime > 0 ? [speechData] : []);
   }
 

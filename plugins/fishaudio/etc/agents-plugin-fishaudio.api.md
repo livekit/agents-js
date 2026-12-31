@@ -174,6 +174,7 @@ export class SpeechStream extends stt.SpeechStream {
     constructor(sttInstance: STT, connOptions?: APIConnectOptions);
     close(): void;
     endInput(): void;
+    flush(): void;
     label: string;
     // @internal (undocumented)
     protected run(): Promise<void>;

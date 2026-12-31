@@ -321,10 +321,25 @@ describe('Fish Audio STT turn events', () => {
     send(socket, { type: 'eager_end_of_turn', turn_index: 0, text: 'stale' });
     send(socket, committed({ turn_index: 0, user_turn: false, turn_kind: 'other' }));
     send(socket, { type: 'draft', turn_index: 1, text: 'still here' });
-    const events = await collector.waitFor(3);
-    expect(events.at(-1)?.type).toBe(stt.SpeechEventType.INTERIM_TRANSCRIPT);
-    expect(events.at(-1)?.alternatives?.[0].text).toBe('still here');
-    expect(events.some((event) => event.alternatives?.[0].text === 'stale')).toBe(false);
+    const events = await collector.waitFor(2);
+    expect(events.map((event) => [event.type, event.alternatives?.[0].text])).toEqual([
+      [stt.SpeechEventType.START_OF_SPEECH, undefined],
+      [stt.SpeechEventType.INTERIM_TRANSCRIPT, 'still here'],
+    ]);
+  });
+
+  it('keeps the open turn when an earlier user turn is committed late', async () => {
+    const { socket, collector } = await makeStream();
+    sendUserTurn(socket, 1);
+    send(socket, committed({ turn_index: 0, text: 'Earlier.' }));
+    send(socket, committed({ turn_index: 1, text: 'Later.' }));
+    const events = await collector.waitFor(4);
+    expect(events.map((event) => [event.type, event.alternatives?.[0].text])).toEqual([
+      [stt.SpeechEventType.START_OF_SPEECH, undefined],
+      [stt.SpeechEventType.FINAL_TRANSCRIPT, 'Earlier.'],
+      [stt.SpeechEventType.FINAL_TRANSCRIPT, 'Later.'],
+      [stt.SpeechEventType.END_OF_SPEECH, 'Later.'],
+    ]);
   });
 
   it('test_degraded_commit_uses_turn_bounds', async () => {
@@ -663,6 +678,58 @@ describe('Fish Audio STT wire protocol', () => {
   });
 
   it.each([
+    [24000, 10],
+    [48000, 30],
+    [48000, 1000],
+  ])('sends all audio resampled from %i Hz, %i ms before each flush', async (rate, durationMs) => {
+    const { stream, messages } = await makeStream();
+    const sentSamples = () =>
+      messages[0]!
+        .filter((message) => message.type === 'audio')
+        .reduce((sum, message) => sum + (message.data as Uint8Array).byteLength / 2, 0);
+    stream.pushFrame(silence(durationMs, rate));
+    stream.flush();
+    await waitUntil(() => messages[0]!.some((message) => message.type === 'finalize'));
+    expect(sentSamples()).toBe(durationMs * 16);
+    stream.pushFrame(silence(durationMs, rate));
+    stream.endInput();
+    await waitUntil(() => messages[0]!.some((message) => message.type === 'audio_done'));
+    expect(sentSamples()).toBe(2 * durationMs * 16);
+  });
+
+  it.each([
+    ['session_done', 0],
+    ['close code 1000', 1000],
+    ['close code 1012', 1012],
+    ['close code 4413', 4413],
+  ])('reports an open turn that is not committed before %s', async (last, code) => {
+    const { fish, stream, sockets, socket, collector, messages } = await makeStream();
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    sendUserTurn(socket);
+    send(socket, { type: 'draft', turn_index: 0, text: 'Book a table for' });
+    stream.pushFrame(silence(20));
+    stream.endInput();
+    await waitUntil(() => messages[0]!.some((message) => message.type === 'audio_done'));
+    // session_done is enough, without a close
+    if (last === 'session_done') send(socket, { type: 'session_done' });
+    else socket.close(code);
+    await collector.done;
+    expect(errors).toMatchObject([{ retryable: false }]);
+    expect(sockets).toHaveLength(1);
+    expect(
+      collector.events
+        .filter((event) => event.type !== stt.SpeechEventType.RECOGNITION_USAGE)
+        .map((event) => [event.type, event.alternatives?.[0].text]),
+    ).toEqual([
+      [stt.SpeechEventType.START_OF_SPEECH, undefined],
+      [stt.SpeechEventType.INTERIM_TRANSCRIPT, 'Book a table for'],
+      [stt.SpeechEventType.FINAL_TRANSCRIPT, 'Book a table for'],
+      [stt.SpeechEventType.END_OF_SPEECH, undefined],
+    ]);
+  });
+
+  it.each([
     ['close code 1011', (socket: WebSocket) => socket.close(1011), [{ statusCode: -1 }]],
     ['close code 4500', (socket: WebSocket) => socket.close(4500), [{ statusCode: 500 }]],
     ['a lost connection', (socket: WebSocket) => socket.terminate(), [{ retryable: false }]],
@@ -817,6 +884,29 @@ describe('Fish Audio STT wire protocol', () => {
     expect(sockets).toHaveLength(sessions);
   });
 
+  it.each([
+    ['at once', false],
+    ['after an unanswered ping', true],
+  ])('reports a close %s while no audio is sent and the connection stays open', async (...args) => {
+    const [, afterPing] = args;
+    const { fish, socket, sockets, collector } = await makeStream(
+      {},
+      { ...noRetry(), livenessTimeoutMs: 90 },
+    );
+    const errors: Error[] = [];
+    fish.on('error', ({ error }) => errors.push(error));
+    const raw = (socket as unknown as { _socket: { end: () => void } })._socket;
+    raw.end = () => {};
+    if (afterPing) {
+      socket.pong = () => {};
+      await once(socket, 'ping');
+    }
+    socket.close(4402);
+    await collector.done;
+    expect(errors).toMatchObject([{ statusCode: 402 }]);
+    expect(sockets).toHaveLength(1);
+  });
+
   it('reports why Fish Audio closed a session at once', async () => {
     const server = await createServer();
     server.wss.on('connection', (socket) => socket.close(4402));
@@ -853,12 +943,16 @@ describe('Fish Audio STT wire protocol', () => {
   });
 
   it('test_invalid_config_close_is_not_retried', async () => {
-    const { fish, socket, sockets } = await makeStream({}, noRetry());
+    const { fish, socket, sockets, collector } = await makeStream(
+      {},
+      { ...DEFAULT_API_CONNECT_OPTIONS, retryIntervalMs: 0 },
+    );
     const errorEvent = once(fish, 'error');
     socket.close(4400);
     const [{ error }] = (await errorEvent) as Parameters<stt.STTCallbacks['error']>;
     expect(error).toBeInstanceOf(APIStatusError);
     expect((error as APIStatusError).statusCode).toBe(400);
+    await collector.done;
     expect(sockets).toHaveLength(1);
   });
 
