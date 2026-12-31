@@ -17,17 +17,47 @@ beforeAll(() => {
 type CapturedHeaders = Record<string, string>;
 type CompletionChunk = Record<string, unknown>;
 
-it('keeps Responses options intact outside GPT-5.4 and preserves the input', () => {
+it.each([
+  'gpt-3.5-turbo',
+  'gpt-4o-mini',
+  'openai/gpt-4.1',
+  'gpt-5',
+  'gpt-5.2-chat-latest',
+  'openai/gpt-5.4-mini',
+  'gpt-5.5-2026-04-23',
+  'o3-pro',
+  'openai/gpt-oss-120b',
+])('omits unsupported cache options on %s', (model) => {
+  const params = { prompt_cache_options: { ttl: '30m' }, prompt_cache_key: 'test' };
+  for (const api of ['chat', 'responses'] as const) {
+    expect(dropUnsupportedParams(model, params, { api })).toEqual({ prompt_cache_key: 'test' });
+  }
+  expect(params).toHaveProperty('prompt_cache_options');
+});
+
+it.each([
+  'gpt-5.6',
+  'openai/gpt-5.6-luna',
+  'gpt-5.10',
+  'gpt-6-luna',
+  'other/gpt-5.4',
+  'chat-latest',
+  'custom',
+  'gpt-50',
+])('preserves cache options on %s', (model) => {
+  const params = { prompt_cache_options: { ttl: '30m' } };
+  expect(dropUnsupportedParams(model, params, { api: 'responses' })).toEqual(params);
+});
+
+it('only filters Responses sampling for GPT-5.4 and preserves the input', () => {
   const params = {
     reasoning: { effort: 'low' },
-    prompt_cache_options: { ttl: '30m' },
     temperature: 0.2,
     top_p: 0.9,
   };
   expect(dropUnsupportedParams('openai/gpt-5.4', params, { api: 'responses' })).toEqual({
     reasoning: { effort: 'low' },
   });
-  expect(params).toHaveProperty('prompt_cache_options');
   expect(params.temperature).toBe(0.2);
   expect(dropUnsupportedParams('openai/gpt-5.4-mini', params, { api: 'responses' })).toEqual(
     params,

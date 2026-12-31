@@ -155,6 +155,10 @@ const UNSUPPORTED_PARAMS: Record<string, Set<string>> = {
 
 const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
 
+// Match older OpenAI families without guessing the capabilities of unversioned aliases.
+const PRE_56_OPENAI_MODEL =
+  /^(?:openai\/)?(?:gpt-(?:3\.5|4o?|4\.[15]|5(?:\.[0-5])?|oss-(?:20|120)b)|o[134])(?:-|$)/;
+
 const MODEL_THINK_TAGS = new Map<string, [string, string]>([
   ['google/gemma-4-31b-it', ['<|channel>thought', '<channel|>']],
 ]);
@@ -168,8 +172,8 @@ export function dropUnsupportedParams(
   const modelName = model.includes('/') ? model.split('/').pop()! : model;
   let result = { ...params };
   const isGPT54 = model === 'gpt-5.4' || model === 'openai/gpt-5.4';
-  if (isGPT54 && result.prompt_cache_options !== undefined) {
-    log().warn('Ignoring prompt_cache_options because gpt-5.4 does not support them.');
+  if (result.prompt_cache_options !== undefined && PRE_56_OPENAI_MODEL.test(model)) {
+    log().warn(`Ignoring prompt_cache_options because ${model} does not support them.`);
     delete result.prompt_cache_options;
   }
 

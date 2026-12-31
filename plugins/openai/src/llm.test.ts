@@ -46,7 +46,8 @@ describe('OpenAI LLM prewarm', () => {
 });
 
 describe.each(['chat', 'responses'])('%s prompt cache options', (api) => {
-  it.each([undefined, 'gpt-5.4', 'gpt-5.6-luna'])('filters options for %s', async (model) => {
+  const models = [undefined, 'gpt-4.1', 'gpt-5.4', 'gpt-5.5', 'gpt-5.6-luna'];
+  it.each(models)('filters options for %s', async (model) => {
     let body: Record<string, unknown> = {};
     const client = new OpenAI({
       apiKey: 'test-key',
