@@ -587,6 +587,36 @@ describe('ElevenLabs STT', () => {
     },
   );
 
+  it('defaults multilang mode to false', async () => {
+    const url = await realtimeConnectionUrl({ model: 'scribe_v3_live' });
+    expect(url.searchParams.has('multilang_mode')).toBe(false);
+  });
+
+  it('can enable multilang mode for scribe_v3_live', async () => {
+    const url = await realtimeConnectionUrl({ model: 'scribe_v3_live', multilangMode: true });
+    expect(url.searchParams.get('multilang_mode')).toBe('true');
+  });
+
+  it.each(['scribe_v1', 'scribe_v2', 'scribe_v2_realtime', 'scribe_v3'])(
+    'rejects multilang mode for %s',
+    (model) => {
+      expect(() => new STT({ apiKey: 'test-key', model, multilangMode: true })).toThrow(
+        'multilangMode is only supported for scribe_v3_live',
+      );
+      expect(() => new STT({ apiKey: 'test-key', model, multilangMode: false })).not.toThrow();
+    },
+  );
+
+  it('includes multilang mode in the connection URL when enabled', async () => {
+    const url = await realtimeConnectionUrl({ model: 'scribe_v3_live', multilangMode: true });
+    expect(url.searchParams.get('multilang_mode')).toBe('true');
+  });
+
+  it('omits multilang mode from the connection URL by default', async () => {
+    const url = await realtimeConnectionUrl({ model: 'scribe_v3_live' });
+    expect(url.searchParams.has('multilang_mode')).toBe(false);
+  });
+
   it.each(['start', 'pushFrame', 'inference', 'endInput'] as const)(
     'continues transcription after local VAD %s failure',
     async (failurePoint) => {
