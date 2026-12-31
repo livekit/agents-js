@@ -94,6 +94,10 @@ export interface STTOptions {
   commitStrategy?: CommitStrategy;
   /** Optional local VAD that guards Scribe v3 Live forced commits and uncommitted partial turns. */
   vad?: VAD;
+  /**
+   * Request word timings for realtime transcripts. Defaults to true for `scribe_v3_live` with the
+   * `turn_prediction` commit strategy and false otherwise. Set to false to opt out.
+   */
   includeTimestamps?: boolean;
   httpSession?: STTHTTPSession;
   model?: ElevenLabsSTTModels | string;
@@ -344,7 +348,9 @@ export class STT extends stt.STT {
       includeLanguageDetection = undefined;
     }
 
-    const includeTimestamps = opts.includeTimestamps ?? false;
+    const includeTimestamps =
+      opts.includeTimestamps ??
+      (modelId === 'scribe_v3_live' && opts.commitStrategy === 'turn_prediction');
     const resolvedOptions: ResolvedSTTOptions = {
       apiKey: '',
       baseURL: opts.baseURL ?? API_BASE_URL_V1,
@@ -1159,8 +1165,8 @@ export class SpeechStream extends stt.SpeechStream {
       messageType === 'error'
     ) {
       this.#logger.error(
-        { [ATTR_LK_ERROR]: data.message, messageType },
-        'ElevenLabs STT rejected the stream',
+        { [ATTR_LK_ERROR]: data, messageType },
+        'ElevenLabs STT returned an error',
       );
       throw new APIConnectionError({
         message: `ElevenLabs STT error [${messageType}]`,
