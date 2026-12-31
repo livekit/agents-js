@@ -29,7 +29,15 @@ async function server(mode = 'normal') {
   const urls: string[] = [];
   server.on('connection', (socket, request) => {
     urls.push(request.url!);
+    let lastActivity = Date.now();
     socket.on('message', (data) => {
+      const now = Date.now();
+      const idle = now - lastActivity;
+      lastActivity = now;
+      if (mode === 'idle-close' && idle >= 30_000) {
+        socket.close();
+        return;
+      }
       const event = JSON.parse(data.toString());
       if (event.text) {
         if (mode === 'error') {
@@ -80,6 +88,39 @@ it('preserves WS3 timestamps and reuses its connection', async () => {
   expect(peer.urls).toHaveLength(1);
   expect(new URL(peer.urls[0]!, peer.url).pathname).toBe('/ws3');
 });
+
+it.each([
+  { idleMs: 5_000, socketsOpened: 1 },
+  { idleMs: 35_000, socketsOpened: 2 },
+  { idleMs: 120_000, socketsOpened: 2 },
+])(
+  'expires WS3 sockets before Rime closes them after $idleMs ms idle',
+  async ({ idleMs, socketsOpened }) => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const peer = await server('idle-close');
+    const value = new TTS({ apiKey: 'key', baseURL: peer.url });
+    clients.push(value);
+    const errors: APIError[] = [];
+    value.on('error', (event) => errors.push(event.error as APIError));
+
+    for (const text of ['Thanks for calling.', 'How can I help you today?']) {
+      const stream = value.stream({
+        connOptions: { maxRetry: 0, timeoutMs: 500, retryIntervalMs: 0 },
+      });
+      stream.pushText(text);
+      stream.endInput();
+      const frames = [];
+      for await (const frame of stream)
+        if (frame !== tts.SynthesizeStream.END_OF_STREAM) frames.push(frame);
+      expect(frames.length).toBeGreaterThan(0);
+      now += idleMs;
+    }
+
+    expect(errors).toEqual([]);
+    expect(peer.urls).toHaveLength(socketsOpened);
+  },
+);
 
 it('keeps existing WS3 streams bound to their original options', async () => {
   const peer = await server();
