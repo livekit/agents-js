@@ -154,37 +154,27 @@ const UNSUPPORTED_PARAMS: Record<string, Set<string>> = {
   'grok-4.20-multi-agent': XAI_REASONING_UNSUPPORTED_PARAMS,
 };
 
-const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
+const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = ['gpt-5.2', 'gpt-5.4'];
 
 const MODEL_THINK_TAGS = new Map<string, [string, string]>([
   ['google/gemma-4-31b-it', ['<|channel>thought', '<channel|>']],
 ]);
 
+function unqualifiedModelName(model: string): string {
+  return model.slice(model.lastIndexOf('/') + 1);
+}
+
 function dropUnsupportedParams(
   model: string,
   params: Record<string, unknown>,
-  tools?: unknown[],
 ): Record<string, unknown> {
-  const modelName = model.includes('/') ? model.split('/').pop()! : model;
-  let result = { ...params };
-
+  const modelName = unqualifiedModelName(model);
   for (const [prefix, unsupported] of Object.entries(UNSUPPORTED_PARAMS)) {
     if (modelName.startsWith(prefix)) {
-      result = Object.fromEntries(Object.entries(result).filter(([k]) => !unsupported.has(k)));
-      break;
+      return Object.fromEntries(Object.entries(params).filter(([k]) => !unsupported.has(k)));
     }
   }
-
-  if (
-    tools &&
-    tools.length > 0 &&
-    Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
-  ) {
-    const { reasoning_effort: _, ...rest } = result;
-    result = rest;
-  }
-
-  return result;
+  return { ...params };
 }
 
 /**
@@ -498,11 +488,7 @@ export class LLMStream extends llm.LLMStream {
           })
         : undefined;
 
-      const requestOptions: Record<string, unknown> = dropUnsupportedParams(
-        this.model,
-        { ...this.modelOptions },
-        tools,
-      );
+      const requestOptions = dropUnsupportedParams(this.model, this.modelOptions);
       // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
@@ -544,6 +530,13 @@ export class LLMStream extends llm.LLMStream {
       if (!requestBody.tools?.length) {
         delete requestBody.tools;
         delete requestBody.tool_choice;
+      } else {
+        const modelName = unqualifiedModelName(requestBody.model);
+        if (
+          REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES.some((prefix) => modelName.startsWith(prefix))
+        ) {
+          delete requestBody.reasoning_effort;
+        }
       }
       this.prepareRequest(requestBody);
       let client = this.client;
