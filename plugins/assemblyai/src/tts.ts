@@ -34,7 +34,8 @@ const SUPPORTED_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as cons
 const MAX_REQUEST_CODEPOINTS = 2000;
 const MAX_IN_FLIGHT_REQUESTS = 3;
 const EXPIRY_MARGIN_MS = 60_000;
-const WORD_BOUNDARIES_GRACE_MS = 500;
+const WORD_TIMESTAMPS_GRACE_MS = 500;
+const WORD_TIMESTAMPS_FRAMES = new Set(['WordTimestamps', 'WordBoundaries']);
 const NON_RETRYABLE_CODES = new Set([1008, 3006, 3010, 3011, 3012, 3014]);
 const FLUSH_FRAME = JSON.stringify({ type: 'Flush' });
 const CANCEL_FRAME = JSON.stringify({ type: 'Cancel' });
@@ -58,7 +59,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
 /** @internal */
 export const _MAX_REQUEST_CHARS = MAX_REQUEST_CODEPOINTS;
 /** @internal */
-export const _WORD_BOUNDARIES_GRACE = WORD_BOUNDARIES_GRACE_MS;
+export const _WORD_TIMESTAMPS_GRACE = WORD_TIMESTAMPS_GRACE_MS;
 
 /** Options for AssemblyAI Streaming TTS. */
 export interface TTSOptions {
@@ -363,7 +364,7 @@ export class TTS extends tts.TTS {
     if (voice !== undefined) url.searchParams.set('voice_id', voice);
     url.searchParams.set('sample_rate', String(opts.sampleRate));
     url.searchParams.set('encoding', 'pcm_s16le');
-    url.searchParams.set('word_boundaries', String(opts.wordTimestamps));
+    url.searchParams.set('word_timestamps', String(opts.wordTimestamps));
     if (opts.language !== undefined) url.searchParams.set('language', opts.language);
 
     const ws = new WebSocket(url, {
@@ -418,7 +419,7 @@ export class TTS extends tts.TTS {
         { sessionId: connection.sessionId, configuration: connection.configuration },
         'connected to AssemblyAI TTS',
       );
-      if (opts.wordTimestamps && !connection.wordBoundaries) {
+      if (opts.wordTimestamps && !connection.wordTimestamps) {
         log().warn(
           { sessionId: connection.sessionId },
           'AssemblyAI TTS cannot supply word timings; transcript timing will be per sentence',
@@ -687,7 +688,7 @@ class StreamRun {
     this.#opts = opts;
     this.#inputText = inputText;
     this.#bytesPerSecond = opts.sampleRate * 2;
-    this.#wordTimings = opts.wordTimestamps && connection.wordBoundaries;
+    this.#wordTimings = opts.wordTimestamps && connection.wordTimestamps;
     this.#byteStream = new AudioByteStream(opts.sampleRate, NUM_CHANNELS);
   }
 
@@ -794,13 +795,13 @@ class StreamRun {
             this.#pushUntimed(request);
             this.#emitPending(false);
           }
-        } else if (item.type === 'WordBoundaries') {
-          this.#pushWordBoundaries(request, item);
+        } else if (WORD_TIMESTAMPS_FRAMES.has(item.type ?? '')) {
+          this.#pushWordTimestamps(request, item);
         }
       }
 
       for (const frame of this.#byteStream.flush()) this.#bufferFrame(frame);
-      await this.#awaitWordBoundaries(controller.signal);
+      await this.#awaitWordTimestamps(controller.signal);
       if (this.#requests.length > 0) {
         this.#pushPendingSeparator();
         this.#emitPending(true);
@@ -853,9 +854,9 @@ class StreamRun {
     return this.#requests[index];
   }
 
-  async #awaitWordBoundaries(signal: AbortSignal): Promise<void> {
+  async #awaitWordTimestamps(signal: AbortSignal): Promise<void> {
     if (!this.#wordTimings) return;
-    const deadline = Date.now() + WORD_BOUNDARIES_GRACE_MS;
+    const deadline = Date.now() + WORD_TIMESTAMPS_GRACE_MS;
     while (this.#requests.some((request) => this.#awaitingWords(request))) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
@@ -865,19 +866,19 @@ class StreamRun {
           this.#listener,
           signal,
           remaining,
-          () => new APITimeoutError({ message: 'word boundaries grace period elapsed' }),
+          () => new APITimeoutError({ message: 'word timestamps grace period elapsed' }),
         );
       } catch (error) {
         if (error instanceof APITimeoutError) break;
         throw error;
       }
       if (item instanceof APIError) {
-        log().warn({ error: item }, 'AssemblyAI TTS failed while waiting for word boundaries');
+        log().warn({ error: item }, 'AssemblyAI TTS failed while waiting for word timestamps');
         break;
       }
-      if (item.type === 'WordBoundaries') {
+      if (WORD_TIMESTAMPS_FRAMES.has(item.type ?? '')) {
         const request = this.#requestFor(item);
-        if (request) this.#pushWordBoundaries(request, item);
+        if (request) this.#pushWordTimestamps(request, item);
       }
     }
     for (const request of this.#requests) this.#pushUntimed(request);
@@ -887,7 +888,7 @@ class StreamRun {
     return request.segmentOffsetMs !== undefined && !request.transcriptPushed;
   }
 
-  #pushWordBoundaries(request: RequestState, item: ServerFrame): void {
+  #pushWordTimestamps(request: RequestState, item: ServerFrame): void {
     if (request.transcriptPushed || request.segmentOffsetMs === undefined) return;
     const index = this.#requests.indexOf(request);
     for (const earlier of this.#requests.slice(0, index)) this.#pushUntimed(earlier);
@@ -1049,7 +1050,7 @@ class AssemblyAIConnection {
   readonly sessionId: string | null;
   readonly configuration: Record<string, unknown>;
   readonly expiresAt: number;
-  readonly wordBoundaries: boolean;
+  readonly wordTimestamps: boolean;
   readonly optionsGeneration: number;
   wasUsed = false;
   #ws: WebSocket;
@@ -1069,7 +1070,8 @@ class AssemblyAIConnection {
     this.configuration = begin.configuration ?? {};
     this.expiresAt =
       typeof begin.expires_at === 'number' ? begin.expires_at * 1000 : Date.now() + 3_600_000;
-    this.wordBoundaries = this.configuration.word_boundaries === true;
+    this.wordTimestamps =
+      (this.configuration.word_timestamps ?? this.configuration.word_boundaries) === true;
     this.#expiryMargin = Math.min(EXPIRY_MARGIN_MS, (this.expiresAt - Date.now()) / 2);
     this.#sendTask = this.#sendLoop();
     this.#receiveTask = this.#receiveLoop();
@@ -1219,11 +1221,16 @@ class AssemblyAIConnection {
       return;
     }
 
-    if (!['Audio', 'FlushDone', 'WordBoundaries'].includes(frame.type ?? '')) return;
+    if (
+      !['Audio', 'FlushDone'].includes(frame.type ?? '') &&
+      !WORD_TIMESTAMPS_FRAMES.has(frame.type ?? '')
+    ) {
+      return;
+    }
     const listener = this.#listener;
     if (typeof frame.flush_id !== 'number' || this.#cancelsPending > 0 || !listener) return;
     if (listener.baseFlushId === undefined) {
-      if (frame.type === 'WordBoundaries') return;
+      if (WORD_TIMESTAMPS_FRAMES.has(frame.type ?? '')) return;
       listener.baseFlushId = frame.flush_id;
     }
     listener.push(frame);
