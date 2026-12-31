@@ -44,38 +44,53 @@ describe('OpenAI LLM prewarm', () => {
   });
 });
 
-it.each([true, false])('uses the default model with tools=%s', async (withTools) => {
-  let body: Record<string, unknown> = {};
-  const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
-    body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    return new Response(streamWithNullUsage, {
-      headers: { 'content-type': 'text/event-stream' },
+it.each([
+  { withTools: true, keepSampling: true },
+  { withTools: false, keepSampling: true },
+  { withTools: false, reasoningEffort: 'low' as const, keepSampling: false },
+  { withTools: false, extraBody: { reasoning_effort: 'low' }, keepSampling: false },
+  { withTools: false, extraBody: { model: 'gpt-5' }, keepSampling: false },
+])(
+  'filters GPT-5.4 sampling for %j',
+  async ({ withTools, reasoningEffort, extraBody, keepSampling }) => {
+    let body: Record<string, unknown> = {};
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(streamWithNullUsage, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
     });
-  });
-  const client = new OpenAI({ apiKey: 'test-key', fetch });
-  const model = new LLM({ client });
-  const chatCtx = new llm.ChatContext();
-  chatCtx.addMessage({ role: 'user', content: 'ping' });
-  const toolCtx = {
-    ping: llm.tool({ description: 'Ping.', execute: async () => 'pong' }),
-  };
+    const client = new OpenAI({ apiKey: 'test-key', fetch });
+    const model = new LLM({ client, temperature: 0.2, topP: 0.9, reasoningEffort });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'ping' });
+    const toolCtx = {
+      ping: llm.tool({ description: 'Ping.', execute: async () => 'pong' }),
+    };
 
-  try {
-    for await (const _chunk of model.chat({ chatCtx, toolCtx: withTools ? toolCtx : undefined })) {
-      // Consume the reply so the request runs.
+    try {
+      for await (const _chunk of model.chat({
+        chatCtx,
+        toolCtx: withTools ? toolCtx : undefined,
+        extraKwargs: { extra_body: extraBody },
+      })) {
+        // Consume the reply so the request runs.
+      }
+    } finally {
+      await model.aclose();
     }
-  } finally {
-    await model.aclose();
-  }
 
-  expect(body.model).toBe('gpt-5.4');
-  if (withTools) {
-    expect(body.reasoning_effort).toBeUndefined();
-    expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
-  } else {
-    expect(body.reasoning_effort).toBe('none');
-  }
-});
+    expect(body.model).toBe(extraBody?.model ?? 'gpt-5.4');
+    expect(body.temperature).toBe(keepSampling ? 0.2 : undefined);
+    expect(body.top_p).toBe(keepSampling ? 0.9 : undefined);
+    if (withTools) {
+      expect(body.reasoning_effort).toBeUndefined();
+      expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
+    } else {
+      expect(body.reasoning_effort).toBe(extraBody?.reasoning_effort ?? reasoningEffort ?? 'none');
+    }
+  },
+);
 
 it('does not crash the stream when usage token counts are null', async () => {
   // Null fields inside a non-null usage object must not terminate the stream. Missing counts

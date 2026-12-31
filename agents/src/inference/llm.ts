@@ -165,10 +165,20 @@ function dropUnsupportedParams(
 ): Record<string, unknown> {
   const modelName = model.includes('/') ? model.split('/').pop()! : model;
   let result = { ...params };
+  const extraBody = params.extra_body as Record<string, unknown> | undefined;
+  const effort = extraBody?.reasoning_effort ?? params.reasoning_effort ?? 'none';
+  const effectiveModel = extraBody?.model ?? params.model ?? model;
+  const keepSampling =
+    (effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4') && effort === 'none';
 
   for (const [prefix, unsupported] of Object.entries(UNSUPPORTED_PARAMS)) {
     if (modelName.startsWith(prefix)) {
-      result = Object.fromEntries(Object.entries(result).filter(([k]) => !unsupported.has(k)));
+      result = Object.fromEntries(
+        Object.entries(result).filter(
+          ([key]) =>
+            !unsupported.has(key) || (keepSampling && (key === 'temperature' || key === 'top_p')),
+        ),
+      );
       break;
     }
   }
