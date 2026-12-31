@@ -42,6 +42,7 @@
     "@livekit/agents-plugins-test": "workspace:*",
     "@livekit/rtc-node": "catalog:",
     "@microsoft/api-extractor": "^7.58.12",
+    "@types/ws": "catalog:",
     "tsup": "^8.3.5",
     "typescript": "^5.0.0",
     "zod": "^3.25.76 || ^4.1.8"
@@ -52,7 +53,9 @@
     "@livekit/mutex": "^1.1.1",
     "@types/json-schema": "^7.0.15",
     "json-schema": "^0.4.0",
-    "openai": "^6.8.1"
+    "openai": "^6.8.1",
+    "sharp": "0.35.5",
+    "ws": "catalog:"
   },
   "peerDependencies": {
     "@livekit/agents": "workspace:*",

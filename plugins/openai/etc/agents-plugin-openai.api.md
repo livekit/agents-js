@@ -644,6 +644,8 @@ class GPTLiveSession extends llm_2.DuplexSession<{
     decision_event: (event: DecisionEventEnvelope) => void;
 }> {
     constructor(model: GPTLiveModel);
+    // @internal (undocumented)
+    _answerAbandonedCalls(outputs: llm_2.FunctionCallOutput[]): Promise<void>;
     appendCommentary(text: string, options?: {
         delegationId?: string | null;
     }): void;
@@ -655,6 +657,8 @@ class GPTLiveSession extends llm_2.DuplexSession<{
         delegationId?: string | null;
     }): void;
     get audioStream(): ReadableStream_2<llm_2.DuplexAudioFrame>;
+    // (undocumented)
+    get backgroundWorkRunning(): boolean;
     protected closeConnection(): Promise<void>;
     createDecision(): string;
     protected createWsUrlAndHeaders(): Promise<{

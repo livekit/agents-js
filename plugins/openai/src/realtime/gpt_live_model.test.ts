@@ -877,6 +877,47 @@ describe('GPTLiveModel', () => {
     expect(server.events()[3]?.type).toBe('session.thinking.append');
   });
 
+  it('goes on once an interrupted call is answered through the adapter', async () => {
+    const adapter = new llm.DuplexRealtimeAdapter(
+      new GPTLiveModel({ apiKey: 'sk-test', baseURL: server.url }),
+    );
+    const session = adapter.session();
+    const provider = (session as unknown as { duplexSession: GPTLiveSession }).duplexSession;
+    await session._updateSession('help', llm.ChatContext.empty(), tools);
+    await vi.waitFor(() => expect(provider.sessionId).toBeDefined());
+    expect(session.backgroundWorkRunning).toBe(false);
+    await server.response(provider, { type: 'response.created' });
+    await server.response(provider, callDone('c1'));
+    await server.response(provider, completed());
+    expect(session.backgroundWorkRunning).toBe(true);
+    await session._answerAbandonedCalls([output('c1')]);
+    await waitCount(3);
+    // a reconnect would replay it from the history
+    const { history } = provider as unknown as { history: llm.ChatContext };
+    expect(history.items.some((item) => item.type === 'function_call_output')).toBe(false);
+    expect(types()).toEqual(['response.item.create', 'response.create']);
+    // until the continuation starts and ends, or is refused
+    expect(session.backgroundWorkRunning).toBe(true);
+    await server.response(provider, { type: 'response.created' });
+    await server.response(provider, callDone('c2'));
+    await server.response(provider, completed());
+    expect(session.backgroundWorkRunning).toBe(true);
+    await session._answerAbandonedCalls([output('c2')]);
+    await waitCount(5);
+    session.on('error', () => {});
+    await server.send(provider, {
+      type: 'error',
+      error: { code: 'other', client_event_id: 'another' },
+    });
+    expect(session.backgroundWorkRunning).toBe(true);
+    await server.send(provider, {
+      type: 'error',
+      error: { code: 'refused', client_event_id: server.events()[4]!.event_id },
+    });
+    expect(session.backgroundWorkRunning).toBe(false);
+    await session.close();
+  });
+
   it('waits for every result in a parallel batch, including null delegation ids', async () => {
     const session = create();
     await ready(session);

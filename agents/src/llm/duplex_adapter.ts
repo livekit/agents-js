@@ -4,9 +4,15 @@
 import type { AudioFrame, VideoFrame } from '@livekit/rtc-node';
 import type { ReadableStreamDefaultReader } from 'node:stream/web';
 import { calculateAudioDurationSeconds } from '../audio.js';
+import { createStreamChannel } from '../stream/stream_channel.js';
 import { AsyncIterableQueue, Future, shortuuid, toStream } from '../utils.js';
 import { type TimedString, createTimedString } from '../voice/io.js';
-import { ChatContext, ChatMessage, type FunctionCall } from './chat_context.js';
+import {
+  ChatContext,
+  ChatMessage,
+  type FunctionCall,
+  type FunctionCallOutput,
+} from './chat_context.js';
 import type {
   DuplexAudioFrame,
   DuplexModel,
@@ -22,6 +28,7 @@ import {
   RealtimeModel,
   type RealtimeModelError,
   RealtimeSession,
+  abandonedCallOutput,
 } from './realtime.js';
 import type { ToolChoice, ToolContext } from './tool_context.js';
 import { computeChatCtxDiff } from './utils.js';
@@ -174,12 +181,14 @@ export class AdaptiveNoiseGate implements AudioGate {
 class Burst {
   readonly id = shortuuid('item_');
   readonly messages = new AsyncIterableQueue<MessageGeneration>();
-  readonly functions = new AsyncIterableQueue<FunctionCall>();
+  readonly functions = createStreamChannel<FunctionCall>();
   readonly text = new AsyncIterableQueue<string | TimedString>();
   readonly audio = new AsyncIterableQueue<AudioFrame>();
   readonly openedAt = Date.now();
   anchorMs?: number;
   transcript = '';
+  /** The framework stopped reading this burst, so a later call must not join it. */
+  abandoned = false;
   private lastAnnotationInS = 0;
 
   constructor(readonly audioStartMs: number) {}
@@ -204,7 +213,7 @@ class Burst {
   close(): void {
     this.text.close();
     this.audio.close();
-    this.functions.close();
+    void this.functions.close();
     this.messages.close();
   }
 }
@@ -391,10 +400,12 @@ export class DuplexRealtimeSession extends RealtimeSession {
   }
 
   private openBurst(message = true): Burst {
-    const burst = (this.burst = new Burst(this.audioMs));
+    const burst = new Burst(this.audioMs);
+    // a tool call on its own doesn't end the speech in flight
+    if (message || !this.burst) this.burst = burst;
     const ev: GenerationCreatedEvent = {
       messageStream: toStream(burst.messages),
-      functionStream: toStream(burst.functions),
+      functionStream: burst.functions.stream(),
       userInitiated: false,
       responseId: burst.id,
     };
@@ -449,14 +460,27 @@ export class DuplexRealtimeSession extends RealtimeSession {
     this.emit('input_audio_transcription_completed', ev);
   }
 
+  private deliverCall(burst: Burst, call: FunctionCall): void {
+    // an interrupted burst stopped reading its calls, so nothing would answer this one
+    burst.functions.write(call).catch(async () => {
+      try {
+        await this._answerAbandonedCalls([abandonedCallOutput(call)]);
+      } catch (error) {
+        this.logger.warn({ error }, 'failed to answer an interrupted tool call');
+      }
+    });
+  }
+
   private onFunctionCall(call: FunctionCall): void {
     this._chatCtx.insert(call);
-    if (this.burst) {
-      this.burst.functions.put(call);
+    if (this.burst && !this.burst.abandoned) {
+      this.deliverCall(this.burst, call);
       return;
     }
-    this.openBurst(false).functions.put(call);
-    this.closeBurst();
+    const burst = this.openBurst(false);
+    this.deliverCall(burst, call);
+    if (this.burst === burst) this.closeBurst();
+    else burst.close();
   }
 
   get chatCtx(): ChatContext {
@@ -465,6 +489,14 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   get tools(): ToolContext {
     return this.duplexSession.tools;
+  }
+
+  get backgroundWorkRunning(): boolean {
+    return this.duplexSession.backgroundWorkRunning;
+  }
+
+  override async _answerAbandonedCalls(outputs: FunctionCallOutput[]): Promise<void> {
+    await this.duplexSession._answerAbandonedCalls(outputs);
   }
 
   async _updateSession(
@@ -558,7 +590,10 @@ export class DuplexRealtimeSession extends RealtimeSession {
 
   async commitAudio(): Promise<void> {}
   async clearAudio(): Promise<void> {}
-  async interrupt(): Promise<void> {}
+  async interrupt(): Promise<void> {
+    // the model can't be cancelled, but the framework stops reading the burst in flight
+    if (this.burst) this.burst.abandoned = true;
+  }
   async truncate(): Promise<void> {}
 
   private failPendingReply(reason: string): void {

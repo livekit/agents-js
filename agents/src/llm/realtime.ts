@@ -8,7 +8,7 @@ import { log } from '../log.js';
 import { MultiInputStream } from '../stream/multi_input_stream.js';
 import { Task } from '../utils.js';
 import type { TimedString } from '../voice/io.js';
-import type { ChatContext, FunctionCall } from './chat_context.js';
+import { type ChatContext, type FunctionCall, FunctionCallOutput } from './chat_context.js';
 import type { ToolChoice, ToolContext } from './tool_context.js';
 
 export type InputSpeechStartedEvent = object;
@@ -157,6 +157,19 @@ export abstract class RealtimeModel {
   abstract close(): Promise<void>;
 }
 
+/** @internal The answer for a tool call that will never have a result. */
+export function abandonedCallOutput(call: FunctionCall, toolsDisabled = false): FunctionCallOutput {
+  return FunctionCallOutput.create({
+    callId: call.callId,
+    name: call.name,
+    output: toolsDisabled
+      ? 'tools are turned off for this reply, answer without them'
+      : 'the tool call was interrupted',
+    isError: true,
+    replyRequired: false,
+  });
+}
+
 export abstract class RealtimeSession extends EventEmitter {
   protected _realtimeModel: RealtimeModel;
   protected logger = log();
@@ -177,6 +190,19 @@ export abstract class RealtimeSession extends EventEmitter {
   abstract get chatCtx(): ChatContext;
 
   abstract get tools(): ToolContext;
+
+  /** Whether the model is working on something it will speak about when done. */
+  get backgroundWorkRunning(): boolean {
+    return false;
+  }
+
+  /**
+   * Answer tool calls the framework stopped waiting for, so the model doesn't wait for their
+   * results. These answers aren't part of the conversation history.
+   *
+   * @internal
+   */
+  async _answerAbandonedCalls(_outputs: FunctionCallOutput[]): Promise<void> {}
 
   abstract updateInstructions(instructions: string): Promise<void>;
 
