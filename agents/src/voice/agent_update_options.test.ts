@@ -101,6 +101,19 @@ class ContextSTT extends FakeSTT {
   }
 }
 
+class KeytermRecordingSTT extends FakeSTT {
+  keytermUpdates: string[][] = [];
+
+  constructor() {
+    super();
+    this.updateCapabilities({ keyterms: true });
+  }
+
+  override _updateSessionKeyterms(keyterms: string[]): void {
+    this.keytermUpdates.push([...keyterms]);
+  }
+}
+
 class FakeRealtimeSession extends RealtimeSession {
   get chatCtx(): ChatContext {
     return ChatContext.empty();
@@ -373,6 +386,57 @@ describe('Agent.updateOptions', () => {
       expect(replacementStt.keytermUpdates).toContainEqual(['LiveKit']);
       expect(oldStt.listenerCount('error')).toBe(0);
       expect(replacementStt.listenerCount('error')).toBeGreaterThan(0);
+    });
+
+    it('reconciles keyterm detection when swapping stt', async () => {
+      const oldStt = new FakeSTT();
+      const { agent, session } = await start(
+        { stt: oldStt },
+        {
+          keytermsOptions: {
+            keyterms: ['Acme'],
+            keytermDetection: { enabled: true, llm: new FakeLLM() },
+          },
+        },
+      );
+      const detector = session._keytermDetector as unknown as { session?: AgentSession };
+      expect(detector.session).toBeUndefined();
+
+      const keytermStt = new KeytermRecordingSTT();
+      await agent.updateOptions({ stt: keytermStt });
+      expect(detector.session).toBe(session);
+      expect(keytermStt.keytermUpdates).toEqual([['Acme']]);
+
+      await agent.updateOptions({ stt: new FakeSTT() });
+      expect(detector.session).toBeUndefined();
+    });
+
+    it('paused agent keeps keyterm detection running', async () => {
+      const keytermStt = new KeytermRecordingSTT();
+      const { agent, session, activity } = await start(
+        { stt: keytermStt },
+        {
+          keytermsOptions: {
+            keyterms: ['Acme'],
+            keytermDetection: { enabled: true, llm: new FakeLLM() },
+          },
+        },
+      );
+      const detector = session._keytermDetector as unknown as {
+        session?: AgentSession;
+        stt?: FakeSTT;
+      };
+      expect(detector.session).toBe(session);
+
+      const internals = activity as unknown as { _schedulingPaused: boolean };
+      internals._schedulingPaused = true;
+      await agent.updateOptions({ stt: new FakeSTT() });
+      expect(detector.session).toBe(session);
+      expect(detector.stt).toBe(keytermStt);
+
+      internals._schedulingPaused = false;
+      await agent.updateOptions({ stt: new FakeSTT() });
+      expect(detector.session).toBeUndefined();
     });
 
     it('treats a VAD replacement as user-provided after inheriting the session default', async () => {

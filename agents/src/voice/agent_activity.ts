@@ -1654,7 +1654,7 @@ export class AgentActivity implements RecognitionHooks {
               },
             );
           }
-          this.agentSession._keytermDetector.swapStt(resolvedStt);
+          this.agentSession._keytermDetector.swapStt(resolvedStt, this.agentSession);
 
           if (resolvedStt instanceof STT) {
             resolvedStt.on('metrics_collected', this.onMetricsCollected);
@@ -1757,7 +1757,7 @@ export class AgentActivity implements RecognitionHooks {
             rollbackErrors.push(rollbackError);
           }
           try {
-            this.agentSession._keytermDetector.swapStt(previous.resolvedStt);
+            this.agentSession._keytermDetector.swapStt(previous.resolvedStt, this.agentSession);
           } catch (rollbackError) {
             rollbackErrors.push(rollbackError);
           }

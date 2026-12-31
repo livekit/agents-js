@@ -5474,12 +5474,13 @@ export class KeytermDetector extends KeytermDetector_base {
     runOnce(chatCtx: ChatContext, abortSignal?: AbortSignal, parent?: Context): Promise<void>;
     // (undocumented)
     setStaticKeyterms(terms: string[]): void;
-    // Warning: (ae-forgotten-export) The symbol "KeytermDetectorSession" needs to be exported by the entry point index.d.ts
     start(session: KeytermDetectorSession, stt: STT): void;
     // (undocumented)
     get staticKeyterms(): string[];
+    // Warning: (ae-forgotten-export) The symbol "KeytermDetectorSession" needs to be exported by the entry point index.d.ts
+    //
     // (undocumented)
-    swapStt(stt: STT | undefined): void;
+    swapStt(stt: STT | undefined, session?: KeytermDetectorSession): void;
 }
 
 // @public
@@ -5838,6 +5839,8 @@ export abstract class LLMStream implements AsyncIterableIterator<ChatChunk> {
     get connOptions(): APIConnectOptions;
     // (undocumented)
     protected _connOptions: APIConnectOptions;
+    // @internal
+    get error(): Error | undefined;
     protected get genAIOperationName(): string | undefined;
     // (undocumented)
     protected get llmRequestSpan(): Span | undefined;
