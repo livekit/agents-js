@@ -44,7 +44,7 @@ describe('OpenAI LLM prewarm', () => {
   });
 });
 
-it('uses the default model with function tools', async () => {
+it.each([true, false])('uses the default model with tools=%s', async (withTools) => {
   let body: Record<string, unknown> = {};
   const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
     body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -61,16 +61,20 @@ it('uses the default model with function tools', async () => {
   };
 
   try {
-    for await (const _chunk of model.chat({ chatCtx, toolCtx })) {
+    for await (const _chunk of model.chat({ chatCtx, toolCtx: withTools ? toolCtx : undefined })) {
       // Consume the reply so the request runs.
     }
   } finally {
     await model.aclose();
   }
 
-  expect(body.model).toBe('gpt-6-luna');
-  expect(body.reasoning_effort).toBe('none');
-  expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
+  expect(body.model).toBe('gpt-5.4');
+  if (withTools) {
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.tools).toMatchObject([{ function: { name: 'ping' } }]);
+  } else {
+    expect(body.reasoning_effort).toBe('none');
+  }
 });
 
 it('does not crash the stream when usage token counts are null', async () => {

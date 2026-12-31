@@ -40,7 +40,7 @@ export interface LLMOptions {
 }
 
 const defaultLLMOptions: LLMOptions = {
-  model: 'gpt-6-luna',
+  model: 'gpt-5.4',
   apiKey: process.env.OPENAI_API_KEY,
   parallelToolCalls: true,
   strictToolSchema: false,

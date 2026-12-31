@@ -81,7 +81,7 @@ it('uses the default model and reasoning effort', async () => {
     await model.aclose();
   }
 
-  expect(body.model).toBe('gpt-6-luna');
+  expect(body.model).toBe('gpt-5.4');
   expect(body.reasoning).toEqual({ effort: 'none' });
 });
 
