@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-elevenlabs
 
+## 1.12.2
+
+### Patch Changes
+
+- Use Warren as the default ElevenLabs voice. On the Free plan, set `voiceId` to a voice your account can use via the API. - [#3138](https://github.com/livekit/agents-js/pull/3138) ([@dsnegiii](https://github.com/dsnegiii))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
