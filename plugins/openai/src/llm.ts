@@ -75,7 +75,6 @@ export class LLM extends llm.LLM {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
-    this.#opts.reasoningEffort ??= defaultReasoningEffort(this.#opts.model);
     this.#providerFmt = providerFmt;
     if (this.#opts.apiKey === undefined && !this.#opts.client) {
       throw new Error('OpenAI API key is required, whether as an argument or as $OPENAI_API_KEY');
@@ -587,6 +586,13 @@ export class LLM extends llm.LLM {
 
     if (this.#opts.reasoningEffort !== undefined) {
       extras.reasoning_effort = this.#opts.reasoningEffort;
+    } else if (extras.reasoning_effort === undefined) {
+      // Resolve the default before the inference adapter strips unsupported parameters.
+      const extraBody = extras.extra_body as Record<string, unknown> | undefined;
+      const model = extraBody?.model ?? extras.model ?? this.#opts.model;
+      if (typeof model === 'string') {
+        extras.reasoning_effort = defaultReasoningEffort(model);
+      }
     }
 
     if (this.#opts.safetyIdentifier !== undefined) {

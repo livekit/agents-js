@@ -20,7 +20,7 @@ data: [DONE]
 
 `;
 
-describe('Chat Completions function tools', () => {
+describe('Chat Completions reasoning effort', () => {
   const tools = [{ type: 'function', function: { name: 'echo' } }];
   const toolCtx = { echo: llm.tool({ description: 'Echo a message', execute: async () => 'ok' }) };
   const astra = 'gpt-6.3-astra';
@@ -30,6 +30,7 @@ describe('Chat Completions function tools', () => {
     model: string,
     context?: llm.ToolContextLike,
     extraKwargs?: Record<string, unknown>,
+    reasoningEffort?: 'high',
   ) {
     const fetch = vi.fn<typeof globalThis.fetch>(
       async () =>
@@ -39,7 +40,7 @@ describe('Chat Completions function tools', () => {
     const instance = new LLM({
       model,
       client,
-      reasoningEffort: model === luna ? 'high' : undefined,
+      reasoningEffort,
     });
     const onError = vi.fn();
     instance.on('error', onError);
@@ -81,13 +82,19 @@ describe('Chat Completions function tools', () => {
 
   it.each([
     { model: astra, context: undefined, extras: {}, effort: 'low' },
+    { model: astra, context: undefined, extras: { reasoning_effort: 'high' }, effort: 'high' },
+    { model: astra, context: undefined, extras: { model: luna }, effort: 'none' },
+    { model: luna, context: undefined, extras: { extra_body: { model: astra } }, effort: 'low' },
+    { model: astra, context: undefined, extras: { model: 'gpt-4.1' }, effort: undefined },
+    { model: 'gpt-5.4', context: toolCtx, extras: {}, effort: undefined },
     { model: astra, context: toolCtx, extras: { tools: [] }, effort: 'low' },
     { model: astra, context: toolCtx, extras: { extra_body: { tools: [] } }, effort: 'low' },
-    { model: luna, context: undefined, extras: {}, effort: 'high' },
-    { model: luna, context: toolCtx, extras: {}, effort: 'none' },
-    { model: luna, context: undefined, extras: { tools }, effort: 'none' },
+    { model: luna, explicit: true, context: undefined, extras: {}, effort: 'high' },
+    { model: luna, explicit: true, context: toolCtx, extras: {}, effort: 'none' },
+    { model: luna, explicit: true, context: undefined, extras: { tools }, effort: 'none' },
     {
       model: luna,
+      explicit: true,
       context: toolCtx,
       extras: { extra_body: { reasoning_effort: 'high' } },
       effort: 'none',
@@ -100,14 +107,15 @@ describe('Chat Completions function tools', () => {
     },
     {
       model: luna,
+      explicit: true,
       context: toolCtx,
       extras: { tools: [{ type: 'custom', name: 'echo' }] },
       effort: 'high',
     },
   ])(
     'sends $effort for $model with overrides $extras',
-    async ({ model, context, extras, effort }) => {
-      const { fetch, onError } = await chat(model, context, extras);
+    async ({ model, context, extras, effort, explicit }) => {
+      const { fetch, onError } = await chat(model, context, extras, explicit ? 'high' : undefined);
       expect(onError).not.toHaveBeenCalled();
       expect(fetch).toHaveBeenCalledOnce();
       expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body)).reasoning_effort).toBe(effort);
