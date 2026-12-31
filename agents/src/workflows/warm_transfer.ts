@@ -423,6 +423,13 @@ export function createWarmTransferTask({
     setResult(error);
   };
 
+  const onSessionClose = (): void => {
+    if (task.done) return;
+
+    cancellationFut.resolve();
+    setResult(new ToolError(`AgentTask ${task.id} is cancelled`));
+  };
+
   // Pre-merge watch: cancels the transfer if the caller leaves while the human
   // agent's phone is still ringing or they're being briefed. Without it the
   // dial keeps going and the human agent gets merged into an empty room.
@@ -696,6 +703,7 @@ export function createWarmTransferTask({
     allowInterruptions,
     onExit: async () => {
       abortSignal?.removeEventListener('abort', onAbort);
+      task.session._closingSignal.removeEventListener('abort', onSessionClose);
       if (hangupNotifyPromise) {
         await hangupNotifyPromise;
       }
@@ -706,6 +714,12 @@ export function createWarmTransferTask({
     onEnter: async () => {
       jobCtx = getJobContext();
       callerRoom = jobCtx.room;
+
+      task.session._closingSignal.addEventListener('abort', onSessionClose, { once: true });
+      if (task.session._closingSignal.aborted) {
+        onSessionClose();
+        return;
+      }
 
       abortSignal?.addEventListener('abort', onAbort, { once: true });
       if (abortSignal?.aborted) {
