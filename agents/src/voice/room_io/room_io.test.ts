@@ -16,6 +16,7 @@ import { DEFAULT_API_CONNECT_OPTIONS } from '../../types.js';
 import { AgentSessionEventTypes, CloseReason, createCloseEvent } from '../events.js';
 import { AudioInput, AudioOutput, TextOutput } from '../io.js';
 import type { TimedString } from '../io.js';
+import { ParticipantTranscriptionOutput } from './_output.js';
 import { RoomIO } from './room_io.js';
 
 type RoomIOArgs = ConstructorParameters<typeof RoomIO>[0];
@@ -296,6 +297,53 @@ describe('RoomIO external transcription output', () => {
     expect(Reflect.get(roomIO, 'agentTranscriptOutput')).toBeUndefined();
     expect(Reflect.get(roomIO, 'transcriptionSynchronizer')).toBeUndefined();
 
+    await roomIO.close();
+  });
+});
+
+describe('RoomIO participant transcription output', () => {
+  it('holds text until it has a participant', async () => {
+    const room = createFakeRoom();
+    const session = createFakeSession();
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: false },
+    });
+    roomIO.start();
+
+    const output = Reflect.get(roomIO, 'agentTranscriptOutput');
+    let participant: string | null = null;
+    const captured: string[] = [];
+    const sink = Object.create(
+      ParticipantTranscriptionOutput.prototype,
+    ) as ParticipantTranscriptionOutput;
+    sink.setParticipant = (value) => {
+      participant = typeof value === 'string' ? value : value?.identity ?? null;
+    };
+    sink.captureText = async (text) => {
+      if (participant !== null) captured.push(typeof text === 'string' ? text : text.text);
+    };
+    output._sinks = [sink];
+
+    const capture = output.captureText('hello');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    let settled = false;
+    void capture.then(() => {
+      settled = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+
+    output.setParticipant('local');
+    await capture;
+    expect(captured).toEqual(['hello']);
+
+    // The gate is one-shot: clearing the participant later drops text instead of blocking again.
+    output.setParticipant(null);
+    await output.captureText('dropped');
+    expect(captured).toEqual(['hello']);
     await roomIO.close();
   });
 });
