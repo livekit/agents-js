@@ -9,7 +9,6 @@ import { AgentSession as AgentSession_2 } from '@livekit/protocol';
 import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
 import { Context } from '@opentelemetry/api';
-import { default as default_2 } from 'ws';
 import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
@@ -214,7 +213,7 @@ export class TTS extends tts_2.TTS {
     // (undocumented)
     synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): tts_2.ChunkedStream;
     // (undocumented)
-    updateOptions(opts: Omit<Partial<TTSOptions>, 'apiKey' | 'tokenizer'>): void;
+    updateOptions(opts: Omit<Partial<TTSOptions>, 'apiKey' | 'tokenizer' | 'wordTimestamps'>): void;
 }
 
 // Warning: (ae-missing-release-tag) "TTSLanguages" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -242,6 +241,7 @@ export interface TTSOptions {
     tokenizer?: tokenize.WordTokenizer;
     // (undocumented)
     voice?: GrokVoices | string;
+    wordTimestamps?: boolean;
 }
 
 // Warnings were encountered during analysis:
