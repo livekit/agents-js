@@ -6829,10 +6829,6 @@ export class AgentActivity implements RecognitionHooks {
       this.realtimeSession.off('generation_created', this.onRealtimeGenerationCreated);
       this.realtimeSession.off('input_speech_started', this.onRealtimeInputSpeechStarted);
       this.realtimeSession.off('input_speech_stopped', this.onRealtimeInputSpeechStopped);
-      this.realtimeSession.off(
-        'input_audio_transcription_completed',
-        this.onRealtimeInputAudioTranscriptionCompleted,
-      );
       if (this.realtimeSession instanceof RealtimeFallbackSession) {
         this.realtimeSession._agentSession = undefined;
       }
@@ -6870,6 +6866,10 @@ export class AgentActivity implements RecognitionHooks {
     } finally {
       // Providers can report final usage while closing the connection.
       this.realtimeSession?.off('metrics_collected', this.onMetricsCollected);
+      this.realtimeSession?.off(
+        'input_audio_transcription_completed',
+        this.onRealtimeInputAudioTranscriptionCompleted,
+      );
       this.realtimeSession?.off('error', this.onModelError);
       this.realtimeSpans?.clear();
     }
