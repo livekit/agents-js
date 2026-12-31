@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { type APIConnectOptions, AudioByteStream, shortuuid, tts } from '@livekit/agents';
 import type { AudioFrame } from '@livekit/rtc-node';
-import { OpenAI } from 'openai';
+import { APIUserAbortError, OpenAI } from 'openai';
 import type { TTSModels, TTSVoices } from './models.js';
 
 const OPENAI_TTS_CHANNELS = 1;
@@ -162,7 +162,13 @@ export class ChunkedStream extends tts.ChunkedStream {
 
       this.queue.close();
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      // OpenAI's APIUserAbortError keeps name === 'Error', and a caller-supplied
+      // client may come from a separate copy of the openai package.
+      if (
+        error instanceof APIUserAbortError ||
+        (error instanceof Error &&
+          (error.name === 'AbortError' || error.constructor.name === 'APIUserAbortError'))
+      ) {
         return;
       }
       throw error;
