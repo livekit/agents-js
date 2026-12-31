@@ -46,8 +46,16 @@ describe('OpenAI LLM prewarm', () => {
 });
 
 describe.each(['chat', 'responses'])('%s prompt cache options', (api) => {
-  const models = [undefined, 'gpt-4.1', 'gpt-5.4', 'gpt-5.5', 'gpt-5.6-luna'];
-  it.each(models)('filters options for %s', async (model) => {
+  const cases = [
+    { model: undefined },
+    { model: 'gpt-4.1' },
+    { model: 'gpt-5.4' },
+    { model: 'gpt-5.5' },
+    { model: 'gpt-5.6-luna' },
+    { model: 'gpt-5.5', override: 'gpt-5.6-luna' },
+    { model: 'gpt-5.6-luna', override: 'gpt-5.5' },
+  ];
+  it.each(cases)('filters options for %j', async ({ model, override }) => {
     let body: Record<string, unknown> = {};
     const client = new OpenAI({
       apiKey: 'test-key',
@@ -63,15 +71,18 @@ describe.each(['chat', 'responses'])('%s prompt cache options', (api) => {
       api === 'chat' ? new LLM(opts) : new ResponsesLLM({ ...opts, useWebSocket: false });
     const chatCtx = new llm.ChatContext();
     chatCtx.addMessage({ role: 'user', content: 'ping' });
-    const extraKwargs = { prompt_cache_options: { ttl: '30m' } };
+    const extraKwargs = {
+      prompt_cache_options: { ttl: '30m' },
+      ...(override ? { model: override } : {}),
+    };
     const warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
     try {
       for await (const _chunk of instance.chat({ chatCtx, extraKwargs })) {
         // Consume the reply so the request runs.
       }
-      expect(body.model).toBe(model ?? 'gpt-5.4');
+      expect(body.model).toBe(override ?? model ?? 'gpt-5.4');
       expect(extraKwargs.prompt_cache_options).toEqual({ ttl: '30m' });
-      if (model === 'gpt-5.6-luna') {
+      if ((override ?? model) === 'gpt-5.6-luna') {
         expect(body.prompt_cache_options).toEqual(extraKwargs.prompt_cache_options);
         expect(warn).not.toHaveBeenCalledWith(
           expect.stringContaining('Ignoring prompt_cache_options'),

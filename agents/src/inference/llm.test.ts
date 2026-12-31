@@ -20,6 +20,7 @@ type CompletionChunk = Record<string, unknown>;
 it.each([
   'gpt-3.5-turbo',
   'gpt-4o-mini',
+  'OpenAI/GPT-5.5-Pro',
   'openai/gpt-4.1',
   'gpt-5',
   'gpt-5.2-chat-latest',
@@ -44,9 +45,34 @@ it.each([
   'chat-latest',
   'custom',
   'gpt-50',
+  'gpt-5custom',
+  'azure/gpt-4.1',
 ])('preserves cache options on %s', (model) => {
   const params = { prompt_cache_options: { ttl: '30m' } };
   expect(dropUnsupportedParams(model, params, { api: 'responses' })).toEqual(params);
+});
+
+it('uses extra_body.model only for Chat Completions cache validation', () => {
+  const params = {
+    model: 'gpt-5.5',
+    extra_body: { model: 'gpt-5.6-luna' },
+    prompt_cache_options: { ttl: '30m' },
+  };
+  expect(dropUnsupportedParams('gpt-5.5', params, { api: 'chat' })).toEqual(params);
+  expect(dropUnsupportedParams('gpt-5.6-luna', params, { api: 'responses' })).not.toHaveProperty(
+    'prompt_cache_options',
+  );
+  expect(
+    dropUnsupportedParams(
+      'gpt-5.6-luna',
+      {
+        ...params,
+        model: 'gpt-5.6-luna',
+        extra_body: { model: 'gpt-5.5' },
+      },
+      { api: 'chat' },
+    ),
+  ).not.toHaveProperty('prompt_cache_options');
 });
 
 it('only filters Responses sampling for GPT-5.4 and preserves the input', () => {

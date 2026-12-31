@@ -155,9 +155,22 @@ const UNSUPPORTED_PARAMS: Record<string, Set<string>> = {
 
 const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
 
-// Match older OpenAI families without guessing the capabilities of unversioned aliases.
-const PRE_56_OPENAI_MODEL =
-  /^(?:openai\/)?(?:gpt-(?:3\.5|4o?|4\.[15]|5(?:\.[0-5])?|oss-(?:20|120)b)|o[134])(?:-|$)/;
+function openAIModelVersion(model: string): [number, number] | undefined {
+  if (/^(?:openai\/)?gpt-4o(?:-|$)/i.test(model)) return [4, 0];
+  const match = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/i.exec(model);
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2] ?? 0)];
+}
+
+function rejectsPromptCacheOptions(model: string): boolean {
+  const version = openAIModelVersion(model);
+  if (version) {
+    const [major, minor] = version;
+    return major < 5 || (major === 5 && minor < 6);
+  }
+  // Unversioned aliases and other providers pass through.
+  return /^(?:openai\/)?(?:gpt-oss-(?:20|120)b|o[134])(?:-|$)/i.test(model);
+}
 
 const MODEL_THINK_TAGS = new Map<string, [string, string]>([
   ['google/gemma-4-31b-it', ['<|channel>thought', '<channel|>']],
@@ -169,11 +182,16 @@ export function dropUnsupportedParams(
   params: Record<string, unknown>,
   request: { api: 'chat'; tools?: unknown[] } | { api: 'responses' },
 ): Record<string, unknown> {
+  // Only Chat Completions spreads extra_body over the top-level request options.
+  const extraBody =
+    request.api === 'chat' ? (params.extra_body as Record<string, unknown> | undefined) : undefined;
+  const override = extraBody?.model ?? params.model;
+  const effectiveModel = typeof override === 'string' ? override : model;
   const modelName = model.includes('/') ? model.split('/').pop()! : model;
   let result = { ...params };
   const isGPT54 = model === 'gpt-5.4' || model === 'openai/gpt-5.4';
-  if (result.prompt_cache_options !== undefined && PRE_56_OPENAI_MODEL.test(model)) {
-    log().warn(`Ignoring prompt_cache_options because ${model} does not support them.`);
+  if (result.prompt_cache_options !== undefined && rejectsPromptCacheOptions(effectiveModel)) {
+    log().warn(`Ignoring prompt_cache_options because ${effectiveModel} does not support them.`);
     delete result.prompt_cache_options;
   }
 
@@ -194,9 +212,7 @@ export function dropUnsupportedParams(
     delete result.reasoning_effort;
   }
 
-  const extraBody = params.extra_body as Record<string, unknown> | undefined;
   const effort = extraBody?.reasoning_effort ?? result.reasoning_effort ?? 'none';
-  const effectiveModel = extraBody?.model ?? params.model ?? model;
   const keepSampling =
     (effectiveModel === 'gpt-5.4' || effectiveModel === 'openai/gpt-5.4') && effort === 'none';
 
