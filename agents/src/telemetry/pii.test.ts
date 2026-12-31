@@ -12,7 +12,13 @@ import { describe, expect, it } from 'vitest';
 import { ATTRIBUTE_REDACTION_ENABLED, ATTRIBUTE_SIMULATION_ENABLED } from '../types.js';
 import { PIIFilteringLogProcessor } from './logging.js';
 import { PIIFilteringSpanProcessor } from './pii.js';
-import { REDACTED_EXCEPTION_MESSAGE, isPIIAttribute, restorePii } from './redaction.js';
+import {
+  REDACTED_EXCEPTION_MESSAGE,
+  containsPii,
+  filterAttributes,
+  isPIIAttribute,
+  restorePii,
+} from './redaction.js';
 import * as traceTypes from './trace_types.js';
 
 // Pins the SDK-side guarantee: PII never reaches an exporter that is not LiveKit Cloud's,
@@ -192,6 +198,29 @@ describe('PIIFilteringSpanProcessor', () => {
 });
 
 describe('PIIFilteringLogProcessor', () => {
+  it('strips PII from nested mappings and sequences', () => {
+    const filtered = filterAttributes({
+      safe: 'ok',
+      'lk.pii.top': 'drop',
+      nested: {
+        'lk.pii.keyterms': ['secret'],
+        keep: 42,
+        items: [{ 'lk.pii.token': 'tok', id: '1' }, 'plain'],
+      },
+    });
+
+    expect(filtered).toEqual({
+      safe: 'ok',
+      nested: {
+        keep: 42,
+        items: [{ id: '1' }, 'plain'],
+      },
+    });
+    expect(containsPii({ nested: { 'lk.pii.keyterms': ['secret'] } })).toBe(true);
+    expect(containsPii({ nested: { items: [{ 'lk.pii.token': 'tok' }] } })).toBe(true);
+    expect(containsPii({ nested: { keep: 42, items: ['plain'] } })).toBe(false);
+  });
+
   it('filters PII and exception details once the project mandates redaction', () => {
     const attributes: Record<string, unknown> = {
       [ATTRIBUTE_REDACTION_ENABLED]: true,

@@ -23,12 +23,11 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import type { ReadableSpan, Span as SdkSpan, SpanProcessor } from '@opentelemetry/sdk-trace-node';
 import {
   PII_EVENT_NAMES,
-  REDACTED_EXCEPTION_ATTRIBUTES,
   REDACTED_EXCEPTION_MESSAGE,
-  isPIIAttribute,
+  containsPii,
+  filterAttributes,
   stashPii,
 } from './redaction.js';
-import * as traceTypes from './trace_types.js';
 import { redactionEnabled } from './utils.js';
 
 /**
@@ -54,16 +53,9 @@ export class PIIFilteringSpanProcessor implements SpanProcessor {
 
     const attributes = span.attributes as Record<string, unknown>;
     const events = span.events;
-    const piiKeys = Object.keys(attributes).filter(
-      (key) => isPIIAttribute(key) || REDACTED_EXCEPTION_ATTRIBUTES.has(key),
-    );
     const kept = events.filter((event) => !PII_EVENT_NAMES.has(event.name));
-    const eventCarriesPii = kept.some((event) =>
-      Object.keys(event.attributes ?? {}).some(
-        (key) => isPIIAttribute(key) || REDACTED_EXCEPTION_ATTRIBUTES.has(key),
-      ),
-    );
-    if (!piiKeys.length && kept.length === events.length && !eventCarriesPii) {
+    const eventCarriesPii = kept.some((event) => containsPii(event.attributes));
+    if (!containsPii(attributes) && kept.length === events.length && !eventCarriesPii) {
       if (span.status.code !== SpanStatusCode.ERROR || !span.status.message) return;
     }
 
@@ -72,23 +64,16 @@ export class PIIFilteringSpanProcessor implements SpanProcessor {
       stashPii(span);
     }
 
-    for (const key of piiKeys) {
-      if (key === traceTypes.ATTR_EXCEPTION_MESSAGE) {
-        attributes[key] = REDACTED_EXCEPTION_MESSAGE;
-      } else {
-        delete attributes[key];
-      }
-    }
+    const filteredAttributes = filterAttributes(attributes);
+    for (const key of Object.keys(attributes)) delete attributes[key];
+    Object.assign(attributes, filteredAttributes);
 
     for (const event of kept) {
       const attrs = event.attributes as Record<string, unknown> | undefined;
-      for (const key of Object.keys(attrs ?? {})) {
-        if (key === traceTypes.ATTR_EXCEPTION_MESSAGE) {
-          attrs![key] = REDACTED_EXCEPTION_MESSAGE;
-        } else if (isPIIAttribute(key) || REDACTED_EXCEPTION_ATTRIBUTES.has(key)) {
-          delete attrs![key];
-        }
-      }
+      if (!attrs) continue;
+      const filtered = filterAttributes(attrs);
+      for (const key of Object.keys(attrs)) delete attrs[key];
+      Object.assign(attrs, filtered);
     }
     if (kept.length !== events.length) {
       events.length = 0;

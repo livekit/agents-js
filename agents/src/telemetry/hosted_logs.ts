@@ -13,7 +13,7 @@ import {
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { version } from '../version.js';
-import { isPIIAttribute, redactSerializedException } from './redaction.js';
+import { filterAttributes, redactSerializedException } from './redaction.js';
 
 export const HOSTED_LOGS_ENV = 'LIVEKIT_HOSTED_LOGS';
 export const HOSTED_LOGS_ENABLED = 'true';
@@ -87,11 +87,13 @@ function decision(logs: boolean): LogsDecision {
 
 /** The record without PII fields or exception details, marked as redacted. */
 export function redactRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const redacted: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (isPIIAttribute(key)) continue;
-    redacted[key] = key === 'err' || key === 'error' ? redactSerializedException(value) : value;
-  }
+  const withRedactedExceptions = Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [
+      key,
+      key === 'err' || key === 'error' ? redactSerializedException(value) : value,
+    ]),
+  );
+  const redacted = filterAttributes(withRedactedExceptions);
   redacted[REDACTION_ATTRIBUTE] = true;
   return redacted;
 }

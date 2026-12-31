@@ -63,7 +63,7 @@ import { type SimpleLogRecord, SimpleOTLPHttpLogExporter } from './otel_http_exp
 import { PIIFilteringSpanProcessor } from './pii.js';
 import { flushPinoLogs, initPinoCloudExporter } from './pino_otel_transport.js';
 import { uploadRecording } from './recording_upload.js';
-import { allowPiiFromEnv, redactionEnabledFromAttributes } from './redaction.js';
+import { allowPiiFromEnv, filterAttributes, redactionEnabledFromAttributes } from './redaction.js';
 import { JobSpanGateExporter } from './span_gate.js';
 import {
   ATTR_AGENT_NAME,
@@ -1117,18 +1117,21 @@ export async function uploadSessionReport(
   const tags = tagger ? [...tagger.tags].sort(compareUnicodeCodePoints) : [];
   const reason = tagger?.outcomeReason;
 
+  const sessionReportAttributes = {
+    ...commonAttrs,
+    'session.options': serializeSessionOptions(report.options),
+    'session.report_timestamp': report.timestamp,
+    ...(tags.length > 0 ? { 'session.tags': tags } : {}),
+    agent_name: agentName,
+    sdk_version: version,
+    usage,
+  };
   logRecords.push({
     body: 'session report',
     timestampMs: report.startedAt || report.timestamp || 0,
-    attributes: {
-      ...commonAttrs,
-      'session.options': serializeSessionOptions(report.options),
-      'session.report_timestamp': report.timestamp,
-      ...(tags.length > 0 ? { 'session.tags': tags } : {}),
-      agent_name: agentName,
-      sdk_version: version,
-      usage,
-    },
+    attributes: redactionEnabledFromAttributes(sessionReportAttributes)
+      ? filterAttributes(sessionReportAttributes)
+      : sessionReportAttributes,
   });
 
   // Track last timestamp to ensure monotonic ordering when items have identical timestamps
