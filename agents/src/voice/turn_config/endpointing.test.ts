@@ -22,6 +22,27 @@ describe('DynamicEndpointing', () => {
     expect(endpointing.minDelay).toBeCloseTo(350);
   });
 
+  it('ignores pauses between utterances exceeding maxDelay', () => {
+    const endpointing = new DynamicEndpointing({ minDelay: 300, maxDelay: 1000, alpha: 0.5 });
+
+    endpointing.onEndOfSpeech(100_000);
+    endpointing.onStartOfSpeech(115_000);
+    endpointing.onEndOfSpeech(116_000);
+
+    expect(endpointing.minDelay).toBeCloseTo(300);
+  });
+
+  it('ignores interruptions whose combined pause exceeds maxDelay', () => {
+    const endpointing = new DynamicEndpointing({ minDelay: 300, maxDelay: 1000, alpha: 0.5 });
+
+    endpointing.onEndOfSpeech(100_000);
+    endpointing.onStartOfAgentSpeech(100_900);
+    endpointing.onStartOfSpeech(101_100, true);
+    endpointing.onEndOfSpeech(101_500);
+
+    expect(endpointing.minDelay).toBeCloseTo(300);
+  });
+
   it('does not change fixed maxDelay from pauses before a new turn', () => {
     const endpointing = new DynamicEndpointing({ minDelay: 300, maxDelay: 1000, alpha: 0.5 });
 
