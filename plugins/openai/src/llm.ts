@@ -18,6 +18,7 @@ import type {
   XAIChatModels,
 } from './models.js';
 import { defaultReasoningEffort } from './models.js';
+import { filterCacheOptions } from './prompt_cache.js';
 
 export interface LLMOptions {
   model: string | ChatModels;
@@ -616,7 +617,7 @@ export class LLM extends llm.LLM {
       toolCtx,
       connOptions,
       streamReadTimeoutMs: this._streamReadTimeoutEnabled ? connOptions.timeoutMs : undefined,
-      modelOptions: extras,
+      modelOptions: filterCacheOptions(this.model, extras),
       strictToolSchema: this.#opts.strictToolSchema || false,
       gatewayOptions: undefined, // OpenAI plugin doesn't use gateway authentication
     });

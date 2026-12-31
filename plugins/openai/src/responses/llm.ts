@@ -14,6 +14,7 @@ import {
 import OpenAI from 'openai';
 import type { ChatModels, Reasoning } from '../models.js';
 import { defaultReasoningEffort } from '../models.js';
+import { filterCacheOptions } from '../prompt_cache.js';
 import { toResponsesTools } from '../tool_utils.js';
 import { WSLLM } from '../ws/llm.js';
 
@@ -461,7 +462,7 @@ export class LLM extends llm.LLM {
       connOptions,
       parallelToolCalls,
       toolChoice,
-      extraKwargs,
+      extraKwargs: filterCacheOptions(this.model, extraKwargs),
     });
   }
 }

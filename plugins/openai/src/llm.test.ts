@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type JobContext, llm, runWithJobContextAsync } from '@livekit/agents';
+import { type JobContext, llm, log, runWithJobContextAsync } from '@livekit/agents';
 import { llmStrict, llm as testLLM } from '@livekit/agents-plugins-test';
 import OpenAI from 'openai';
 import { describe, expect, it, vi } from 'vitest';
 import { LLM } from './llm.js';
+import { LLM as ResponsesLLM } from './responses/llm.js';
 
 // Some OpenAI-compatible proxies send a final chunk whose usage object is present but has null
 // numeric fields. The SDK builds its usage model leniently, so those nulls reach our usage
@@ -41,6 +42,47 @@ describe('OpenAI LLM prewarm', () => {
 
     await llm.aclose();
     expect(prewarmSignal?.aborted).toBe(true);
+  });
+});
+
+describe.each(['chat', 'responses'])('%s prompt cache options', (api) => {
+  it.each([undefined, 'gpt-5.4', 'gpt-5.6-luna'])('filters options for %s', async (model) => {
+    let body: Record<string, unknown> = {};
+    const client = new OpenAI({
+      apiKey: 'test-key',
+      fetch: async (_input, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(api === 'chat' ? streamWithNullUsage : 'data: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    });
+    const opts = { client, ...(model ? { model } : {}) };
+    const instance =
+      api === 'chat' ? new LLM(opts) : new ResponsesLLM({ ...opts, useWebSocket: false });
+    const chatCtx = new llm.ChatContext();
+    chatCtx.addMessage({ role: 'user', content: 'ping' });
+    const extraKwargs = { prompt_cache_options: { ttl: '30m' } };
+    const warn = vi.spyOn(log(), 'warn').mockImplementation(() => {});
+    try {
+      for await (const _chunk of instance.chat({ chatCtx, extraKwargs })) {
+        // Consume the reply so the request runs.
+      }
+      expect(body.model).toBe(model ?? 'gpt-5.4');
+      expect(extraKwargs.prompt_cache_options).toEqual({ ttl: '30m' });
+      if (model === 'gpt-5.6-luna') {
+        expect(body.prompt_cache_options).toEqual(extraKwargs.prompt_cache_options);
+        expect(warn).not.toHaveBeenCalledWith(
+          expect.stringContaining('Ignoring prompt_cache_options'),
+        );
+      } else {
+        expect(body).not.toHaveProperty('prompt_cache_options');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring prompt_cache_options'));
+      }
+    } finally {
+      warn.mockRestore();
+      await instance.aclose();
+    }
   });
 });
 
