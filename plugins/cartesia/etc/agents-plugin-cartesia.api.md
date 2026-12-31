@@ -152,6 +152,8 @@ export interface TTSOptions {
     //
     // (undocumented)
     speed?: TTSVoiceSpeed | number;
+    // Warning: (ae-forgotten-export) The symbol "tokenize" needs to be exported by the entry point index.d.ts
+    tokenizer?: tokenize.SentenceTokenizer;
     useNormalizedTimestamps: boolean;
     // (undocumented)
     voice: string | number[];

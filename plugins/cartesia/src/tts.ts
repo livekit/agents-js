@@ -103,6 +103,12 @@ export interface TTSOptions {
   useNormalizedTimestamps: boolean;
 
   pronunciationDictId?: string;
+
+  /**
+   * Groups streaming text into sentences before sending it to Cartesia.
+   * Defaults to Blingfire with a minimum sentence length of 8 characters.
+   */
+  tokenizer?: tokenize.SentenceTokenizer;
 }
 
 const defaultTTSOptions: TTSOptions = {
@@ -436,9 +442,10 @@ export class SynthesizeStream extends tts.SynthesizeStream {
 
   protected async run() {
     const requestId = shortuuid();
-    const tokenizer = new tokenize.blingfire.SentenceTokenizer({
-      minSentenceLength: BUFFERED_WORDS_COUNT,
-    }).stream();
+    const tokenizer = (
+      this.#opts.tokenizer ??
+      new tokenize.blingfire.SentenceTokenizer({ minSentenceLength: BUFFERED_WORDS_COUNT })
+    ).stream();
     // Only finish the generation once both: 1) Cartesia returns done, AND 2) all sentences have been sent
     let sentenceStreamClosed = false;
 
@@ -475,7 +482,6 @@ export class SynthesizeStream extends tts.SynthesizeStream {
         tokenizer.pushText(data);
       }
       tokenizer.endInput();
-      tokenizer.close();
     };
 
     // Use event channel and set up listeners ONCE to avoid missing messages during listener re-registration
@@ -744,7 +750,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       if (e instanceof APIError) throw e;
       throw toRetryableConnectionError(e);
     } finally {
-      tokenizer.close();
+      if (!tokenizer.closed) tokenizer.close();
     }
   }
 }
