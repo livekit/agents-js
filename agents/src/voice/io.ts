@@ -200,7 +200,6 @@ export abstract class AudioOutput extends EventEmitter {
 
     while (this.playbackFinishedCount < target) {
       await this.playbackFinishedFuture.await;
-      this.playbackFinishedFuture = new Future();
     }
 
     return this.lastPlaybackEvent;
@@ -254,7 +253,11 @@ export abstract class AudioOutput extends EventEmitter {
 
     this.lastPlaybackEvent = options;
     this.playbackFinishedCount++;
-    this.playbackFinishedFuture.resolve();
+    // Replace the future before resolving it, so that every waiter still waiting for a later
+    // segment awaits the same new one.
+    const finished = this.playbackFinishedFuture;
+    this.playbackFinishedFuture = new Future();
+    finished.resolve();
     this.emit(AudioOutput.EVENT_PLAYBACK_FINISHED, options);
   }
 
