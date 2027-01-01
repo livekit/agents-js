@@ -1,5 +1,14 @@
 # @livekit/agents-plugin-fishaudio
 
+## 1.12.2
+
+### Patch Changes
+
+- Stop Fish Audio TTS from ending the process when a stream is closed while its audio is still arriving, for example when the user interrupts the agent. - [#3308](https://github.com/livekit/agents-js/pull/3308) ([@lumpinif](https://github.com/lumpinif))
+- Deprecate the Fish Audio `s1` TTS model, which Fish Audio retires on December 31, 2026. After that date Fish Audio serves requests for `s1` with `s3-pro`. The plugin still accepts `s1` and now logs a warning; use `s3-pro` instead. `normalizeLoudness` is now sent for `s1` too, and an `updateOptions()` call that fails validation no longer applies part of the update. - [#3340](https://github.com/livekit/agents-js/pull/3340) ([@lumpinif](https://github.com/lumpinif))
+- Identify the Fish Audio plugin and its version in the User-Agent of text-to-speech and Realtime API requests. - [#3307](https://github.com/livekit/agents-js/pull/3307) ([@lumpinif](https://github.com/lumpinif))
+- Updated dependencies: @livekit/agents@1.12.2, @livekit/agents-plugin-openai@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes

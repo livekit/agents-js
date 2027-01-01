@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, tts } from '@livekit/agents';
+import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, log, tts } from '@livekit/agents';
 import { STT } from '@livekit/agents-plugin-openai';
 import { tts as testTts } from '@livekit/agents-plugins-test';
 import { decode, encode } from '@msgpack/msgpack';
@@ -11,7 +11,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS } from './tts.js';
 
-const httpsBoundary = vi.hoisted<{ payloads: Uint8Array[] }>(() => ({ payloads: [] }));
+const httpsBoundary = vi.hoisted<{
+  payloads: Uint8Array[];
+  userAgents: unknown[];
+  models: unknown[];
+}>(() => ({
+  payloads: [],
+  userAgents: [],
+  models: [],
+}));
 
 vi.mock('node:https', () => {
   class TestEmitter {
@@ -31,7 +39,7 @@ vi.mock('node:https', () => {
 
   return {
     request: (
-      _options: unknown,
+      options: { headers: Record<string, unknown> },
       callback: (response: TestEmitter & { statusCode: number }) => void,
     ) => {
       const request = new TestEmitter();
@@ -42,6 +50,8 @@ vi.mock('node:https', () => {
         },
         end: () => {
           httpsBoundary.payloads.push(payload);
+          httpsBoundary.userAgents.push(options.headers['User-Agent']);
+          httpsBoundary.models.push(options.headers.model);
           const response = Object.assign(new TestEmitter(), { statusCode: 200 });
           callback(response);
           queueMicrotask(() => response.emit('close'));
@@ -244,6 +254,32 @@ describe('FishAudio streaming', () => {
     });
   });
 
+  it('names the plugin in the User-Agent of the websocket', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const connection = once(wss, 'connection');
+    const fishAudio = new TTS({ apiKey: 'test-key', baseURL });
+    try {
+      fishAudio.prewarm();
+      const [, request] = await waitFor(connection);
+      expect(request.headers['user-agent']).toMatch(/^livekit-agents-plugin-fishaudio\/\S+$/);
+    } finally {
+      await fishAudio.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
+  it('names the plugin in the User-Agent of the HTTP request', async () => {
+    httpsBoundary.userAgents.length = 0;
+    const fishAudio = new TTS({ apiKey: 'test-key' });
+    for await (const _ of fishAudio.synthesize('hello')) {
+      // The mocked response carries no audio.
+    }
+    expect(httpsBoundary.userAgents).toEqual([
+      expect.stringMatching(/^livekit-agents-plugin-fishaudio\/\S+$/),
+    ]);
+    await fishAudio.close();
+  });
+
   it('always enables quality guard', async () => {
     const request = await captureStartRequest();
     expect(request.features).toEqual(['quality-guard']);
@@ -443,26 +479,95 @@ describe('FishAudio streaming', () => {
     }
   });
 
-  it('drops normalizeLoudness on the s1 constructor', async () => {
-    const request = await captureStartRequest({ model: 's1', normalizeLoudness: true });
-    expect(request.prosody).toBeNull();
+  it('warns once about the deprecated s1 model', async () => {
+    const warn = vi.spyOn(log(), 'warn');
+    const warning = [
+      { model: 's1', replacementModel: 's3-pro' },
+      expect.stringMatching(/s1 .*s3-pro/),
+    ];
+    const created = new TTS({ apiKey: 'test-key', model: 's1' });
+    const switched = new TTS({ apiKey: 'test-key' });
+    try {
+      expect(warn.mock.calls).toEqual([warning]);
+      created.updateOptions({ model: 's1', normalizeLoudness: false });
+      expect(warn.mock.calls).toEqual([warning]);
+      switched.updateOptions({ model: 's1' });
+      expect(warn.mock.calls).toEqual([warning, warning]);
+    } finally {
+      warn.mockRestore();
+      await created.close();
+      await switched.close();
+    }
   });
 
-  it('drops normalizeLoudness on s1 updateOptions', async () => {
-    const request = await captureStartRequest({ model: 's1' }, (fishAudio) => {
-      fishAudio.updateOptions({ normalizeLoudness: true });
+  it('accepts the deprecated s1 model before the logger is initialized', async () => {
+    const globals = globalThis as Record<symbol, unknown>;
+    const keys = [
+      Symbol.for('@livekit/agents:logger'),
+      Symbol.for('@livekit/agents:loggerOptions'),
+    ];
+    const saved = keys.map((key) => globals[key]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warning = [
+      expect.stringMatching(/s1 .*s3-pro/),
+      { model: 's1', replacementModel: 's3-pro' },
+    ];
+    try {
+      for (const key of keys) delete globals[key];
+      const created = new TTS({ apiKey: 'test-key', model: 's1' });
+      const switched = new TTS({ apiKey: 'test-key' });
+      switched.updateOptions({ model: 's1' });
+      expect([created.model, switched.model]).toEqual(['s1', 's1']);
+      expect(warn.mock.calls).toEqual([warning, warning]);
+      await created.close();
+      await switched.close();
+    } finally {
+      keys.forEach((key, i) => (globals[key] = saved[i]));
+      warn.mockRestore();
+    }
+  });
+
+  it('sends the deprecated s1 model and normalizeLoudness as given', async () => {
+    httpsBoundary.payloads.length = 0;
+    httpsBoundary.models.length = 0;
+    const created = new TTS({ apiKey: 'test-key', model: 's1', normalizeLoudness: false });
+    const switched = new TTS({ apiKey: 'test-key', normalizeLoudness: false });
+    switched.updateOptions({ model: 's1' });
+    for (const fishAudio of [created, switched]) {
+      for await (const _ of fishAudio.synthesize('hello')) {
+        // The mocked response carries no audio.
+      }
+      await fishAudio.close();
+    }
+    expect(httpsBoundary.models).toEqual(['s1', 's1']);
+    for (const payload of httpsBoundary.payloads) {
+      expect(decode(payload)).toMatchObject({ prosody: { normalize_loudness: false } });
+    }
+
+    const { wss, baseURL } = await startWebSocketServer();
+    const connection = once(wss, 'connection');
+    const streaming = new TTS({ apiKey: 'test-key', baseURL, model: 's1' });
+    try {
+      streaming.prewarm();
+      const [, request] = await waitFor(connection);
+      expect(request.headers.model).toBe('s1');
+    } finally {
+      await streaming.close();
+      await closeWebSocketServer(wss);
+    }
+    const start = await captureStartRequest({ model: 's1', normalizeLoudness: false });
+    expect(start.prosody).toEqual({ normalize_loudness: false });
+  });
+
+  it('changes nothing when an update is rejected', async () => {
+    const request = await captureStartRequest({}, (fishAudio) => {
+      expect(() =>
+        fishAudio.updateOptions({ model: 's1', voiceId: 'other', speed: 2, temperature: 1.5 }),
+      ).toThrow('temperature must be between 0 and 1');
+      expect(fishAudio.model).toBe('s3-pro');
     });
-    expect(request.prosody).toBeNull();
-  });
-
-  it('drops normalizeLoudness when switching to s1', async () => {
-    const request = await captureStartRequest(
-      { model: 's2-pro', normalizeLoudness: true },
-      (fishAudio) => {
-        fishAudio.updateOptions({ model: 's1' });
-      },
-    );
-    expect(request.prosody).toBeNull();
+    expect(request).toMatchObject({ prosody: null, temperature: 0.7 });
+    expect(request.reference_id).not.toBe('other');
   });
 
   it('keeps normalizeLoudness on the s2 pro family', async () => {

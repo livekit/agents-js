@@ -1,5 +1,13 @@
 # @livekit/agents-plugin-soniox
 
+## 1.12.2
+
+### Patch Changes
+
+- Default to `stt-rt-v6` and `tts-rt-v2`. Split agent text over Soniox's 1000-byte message limit instead of ending the session, end the audio with the empty text frame Soniox expects, and end speech when every token of an utterance was retracted. - [#3124](https://github.com/livekit/agents-js/pull/3124) ([@mihafabcic-soniox](https://github.com/mihafabcic-soniox))
+- Soniox STT no longer keeps every sent audio frame in memory until the stream closes - [#3285](https://github.com/livekit/agents-js/pull/3285) ([@anzemur](https://github.com/anzemur))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes

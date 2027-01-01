@@ -270,12 +270,14 @@ async function sendToolResult(
 
 async function requestDetails(
   options: ConstructorParameters<typeof RealtimeModel>[0] = {},
-): Promise<{ url?: string; authorization?: string; error: unknown }> {
+): Promise<{ url?: string; authorization?: string; userAgent?: string; error: unknown }> {
   let url: string | undefined;
   let authorization: string | undefined;
+  let userAgent: string | undefined;
   const server = createServer((request, response) => {
     url = request.url;
     authorization = request.headers.authorization;
+    userAgent = request.headers['user-agent'];
     response.writeHead(403, { 'x-fish-error-code': 'feature_required' });
     response.end();
   });
@@ -292,7 +294,7 @@ async function requestDetails(
       server.close((closeError) => (closeError ? reject(closeError) : resolve())),
     );
   }
-  return { url, authorization, error };
+  return { url, authorization, userAgent, error };
 }
 
 describe('Fish Audio realtime', () => {
@@ -323,6 +325,11 @@ describe('Fish Audio realtime', () => {
     delete process.env.FISH_API_KEY;
     expect(() => new RealtimeModel()).toThrow(/FISH_API_KEY/);
     process.env.FISH_API_KEY = old;
+  });
+
+  it('names the plugin in the User-Agent', async () => {
+    const { userAgent } = await requestDetails({ apiKey: 'fake' });
+    expect(userAgent).toMatch(/^livekit-agents-plugin-fishaudio\/\S+$/);
   });
 
   it('empty api key is refused', () => {

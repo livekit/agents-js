@@ -1,5 +1,12 @@
 # @livekit/agents-plugin-deepgram
 
+## 1.12.2
+
+### Patch Changes
+
+- Use the external LiveKit Inference Gateway name in doc comments and drop an internal flag name from the STT language hint docs. - [#3050](https://github.com/livekit/agents-js/pull/3050) ([@russellmartin-livekit](https://github.com/russellmartin-livekit))
+- Updated dependencies: @livekit/agents@1.12.2
+
 ## 1.12.1
 
 ### Patch Changes
