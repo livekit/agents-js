@@ -69,7 +69,7 @@ importers:
         version: 8.10.0(eslint@8.57.0)
       eslint-config-standard:
         specifier: ^17.1.0
-        version: 17.1.0(eslint-plugin-import@2.29.1)(eslint-plugin-n@16.6.2(eslint@8.57.0))(eslint-plugin-promise@6.1.1(eslint@8.57.0))(eslint@8.57.0)
+        version: 17.1.0(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint-plugin-n@16.6.2(eslint@8.57.0))(eslint-plugin-promise@6.1.1(eslint@8.57.0))(eslint@8.57.0)
       eslint-config-turbo:
         specifier: ^2.9.14
         version: 2.10.1(eslint@8.57.0)(turbo@2.9.14)
@@ -126,7 +126,7 @@ importers:
         version: 10.0.0
       '@livekit/blingfire':
         specifier: ^1.2.0
-        version: 1.2.0
+        version: 1.2.1
       '@livekit/local-inference':
         specifier: ^0.3.1
         version: 0.3.1
@@ -2384,47 +2384,47 @@ packages:
     resolution: {integrity: sha512-i39au9JY9qqZ9b0yKa5+2E3BQD9JtbGlCxqDbSvFjxprdHTdP96NgsLHOViwLk84J+eCLIyNzcGw5G3zIK2ZhQ==}
     engines: {node: '>=18.0.0'}
 
-  '@livekit/blingfire-darwin-arm64@1.2.0':
-    resolution: {integrity: sha512-T5VutjrRGhDjYlPGMpfTbu1FQ+fX+kne/Q6iXp+wjwlcslauxzc5fhjdhO4jfjC240vZy/51psWxxHW9YD1hyQ==}
+  '@livekit/blingfire-darwin-arm64@1.2.1':
+    resolution: {integrity: sha512-DX0MT5EMV5Kcf+RkYN8OpmWgIApRiQjwot9x+7XR0jGPDypwna7bDKiG0taCCynL4itnYZEIaO1bSvuTDMyhlg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@livekit/blingfire-darwin-x64@1.2.0':
-    resolution: {integrity: sha512-85gLmr16ZF/7fKWzx3t2x+BSfWp6KebMH9k70pUFqzmfPxaw95ykiHME4Xh5tgbbBqe7RLF4gFIOGcfUZi9hGQ==}
+  '@livekit/blingfire-darwin-x64@1.2.1':
+    resolution: {integrity: sha512-dpy5ZuA5bxAjcqmFRClcGmQ/rfUjEUf5VDsQvI3YYqL1w/xB63oTeaesX691uuNmDXhPMUSP4WhWG20JqhI1dA==}
     cpu: [x64]
     os: [darwin]
 
-  '@livekit/blingfire-linux-arm64-gnu@1.2.0':
-    resolution: {integrity: sha512-ByYgnLPKE6PFFNwLKMmTaNPVo3daGl006nNCyIIP7PFTVQ7GUnP2nC6a42GlquSj1bKtaXI9JA/rUWbcVRT1JQ==}
+  '@livekit/blingfire-linux-arm64-gnu@1.2.1':
+    resolution: {integrity: sha512-43bnGTCbe3ASJ/PiNUqIC73vRY3rdQcb6L5KRqZxJCE80ZRIlWnCzLR4g6dIGAltaFG2IfG+C2LxO+hN8KyuTQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@livekit/blingfire-linux-arm64-musl@1.2.0':
-    resolution: {integrity: sha512-i52nJN3DxrJA0H7F0vIs7gsDKpxwuNqvc3/w/6SxpPJuV9X0UfvtZ5GcYKmcKUfLIZBk1pxW2ukRW3KagBcPaQ==}
+  '@livekit/blingfire-linux-arm64-musl@1.2.1':
+    resolution: {integrity: sha512-Z17WkomDMxwGvjASArtL5j2AeOcekXMJA48kXiQYHlw9z46R3kKEpb+86yF1H6uwNe66fpk6v/QKJr8mnfuTEw==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@livekit/blingfire-linux-x64-gnu@1.2.0':
-    resolution: {integrity: sha512-9GA+RaNikYlLhQd4i3aJQGAICd3kSFKN3xr8JZhi3YirhbU4GsPLC6FIdTC44QgOtciR/4tUGS1fCM/SkIJowg==}
+  '@livekit/blingfire-linux-x64-gnu@1.2.1':
+    resolution: {integrity: sha512-AglNwyT895cRnjtytw+S/d+B4DCKFyS/6moM62k/GTPzUm+0n5PMpW27jaFVC6eR2zFfAJaQtvBcTH7jhDdwJg==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@livekit/blingfire-linux-x64-musl@1.2.0':
-    resolution: {integrity: sha512-/Phblzva6LsWYgFrk3niZq4sBIDY9/3fFMCJo8lF65B2Rkz1BWNoxSCEjmyFeYdfjmgsDClRtR1lymGZrjT5hA==}
+  '@livekit/blingfire-linux-x64-musl@1.2.1':
+    resolution: {integrity: sha512-KXHrr9D7LayqO/AvSEaB5hQQEMkhqj4qCkEyAcwR3mqdBhkZ/cjO2/rRwU7b0kdA3jKEed9x7vdmAU4Wtll5VA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@livekit/blingfire-win32-x64-msvc@1.2.0':
-    resolution: {integrity: sha512-VAz0sr5ogT11CsviPSdbaGV0A7onGH9oW+vtN8XP1hwP5Mm1Dgz7rfG2ZYVi1pRuNqJfF2zmEVm9/Qmb6EYvDA==}
+  '@livekit/blingfire-win32-x64-msvc@1.2.1':
+    resolution: {integrity: sha512-uMHQJT9yf/Pj3I/yc0K4gU7uKyPhav9tRl7XyR/sUmfIl34A4VrYlQ+CVpMOrg3j4MWqsHIXNxFvHFz1Gfyn2w==}
     cpu: [x64]
     os: [win32]
 
-  '@livekit/blingfire@1.2.0':
-    resolution: {integrity: sha512-NBkAm31MpXyatfstI5YlaPlU2TCcvwoyghgODeieZU63TjhGM9tTHDsh10P8FP5nJ67nJLN+ZqbH3L1Pkdvpjg==}
+  '@livekit/blingfire@1.2.1':
+    resolution: {integrity: sha512-zNf1PQiady4h84yMCtEYG2bjFQ4rAHm0odDXBoIocw5j1I340J0a+gdlMe7r8Xf6gJnaOqVRb6yUx1AF28+0tw==}
     engines: {node: '>=18.0.0'}
 
   '@livekit/local-inference-darwin-arm64@0.3.1':
@@ -6447,38 +6447,38 @@ snapshots:
       '@livekit/av-linux-x64': 10.0.0
       '@livekit/av-win32-x64': 10.0.0
 
-  '@livekit/blingfire-darwin-arm64@1.2.0':
+  '@livekit/blingfire-darwin-arm64@1.2.1':
     optional: true
 
-  '@livekit/blingfire-darwin-x64@1.2.0':
+  '@livekit/blingfire-darwin-x64@1.2.1':
     optional: true
 
-  '@livekit/blingfire-linux-arm64-gnu@1.2.0':
+  '@livekit/blingfire-linux-arm64-gnu@1.2.1':
     optional: true
 
-  '@livekit/blingfire-linux-arm64-musl@1.2.0':
+  '@livekit/blingfire-linux-arm64-musl@1.2.1':
     optional: true
 
-  '@livekit/blingfire-linux-x64-gnu@1.2.0':
+  '@livekit/blingfire-linux-x64-gnu@1.2.1':
     optional: true
 
-  '@livekit/blingfire-linux-x64-musl@1.2.0':
+  '@livekit/blingfire-linux-x64-musl@1.2.1':
     optional: true
 
-  '@livekit/blingfire-win32-x64-msvc@1.2.0':
+  '@livekit/blingfire-win32-x64-msvc@1.2.1':
     optional: true
 
-  '@livekit/blingfire@1.2.0':
+  '@livekit/blingfire@1.2.1':
     dependencies:
       node-gyp-build: 4.8.4
     optionalDependencies:
-      '@livekit/blingfire-darwin-arm64': 1.2.0
-      '@livekit/blingfire-darwin-x64': 1.2.0
-      '@livekit/blingfire-linux-arm64-gnu': 1.2.0
-      '@livekit/blingfire-linux-arm64-musl': 1.2.0
-      '@livekit/blingfire-linux-x64-gnu': 1.2.0
-      '@livekit/blingfire-linux-x64-musl': 1.2.0
-      '@livekit/blingfire-win32-x64-msvc': 1.2.0
+      '@livekit/blingfire-darwin-arm64': 1.2.1
+      '@livekit/blingfire-darwin-x64': 1.2.1
+      '@livekit/blingfire-linux-arm64-gnu': 1.2.1
+      '@livekit/blingfire-linux-arm64-musl': 1.2.1
+      '@livekit/blingfire-linux-x64-gnu': 1.2.1
+      '@livekit/blingfire-linux-x64-musl': 1.2.1
+      '@livekit/blingfire-win32-x64-msvc': 1.2.1
 
   '@livekit/local-inference-darwin-arm64@0.3.1':
     optional: true
@@ -8120,7 +8120,7 @@ snapshots:
       '@typescript-eslint/parser': 6.21.0(eslint@8.57.0)(typescript@5.9.3)
       eslint: 8.57.0
       eslint-import-resolver-node: 0.3.9
-      eslint-import-resolver-typescript: 3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1)(eslint@8.57.0)
+      eslint-import-resolver-typescript: 3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0)
       eslint-plugin-import: 2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0)
       eslint-plugin-jsx-a11y: 6.8.0(eslint@8.57.0)
       eslint-plugin-react: 7.34.1(eslint@8.57.0)
@@ -8135,7 +8135,7 @@ snapshots:
     dependencies:
       eslint: 8.57.0
 
-  eslint-config-standard@17.1.0(eslint-plugin-import@2.29.1)(eslint-plugin-n@16.6.2(eslint@8.57.0))(eslint-plugin-promise@6.1.1(eslint@8.57.0))(eslint@8.57.0):
+  eslint-config-standard@17.1.0(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint-plugin-n@16.6.2(eslint@8.57.0))(eslint-plugin-promise@6.1.1(eslint@8.57.0))(eslint@8.57.0):
     dependencies:
       eslint: 8.57.0
       eslint-plugin-import: 2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0)
@@ -8156,12 +8156,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  eslint-import-resolver-typescript@3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1)(eslint@8.57.0):
+  eslint-import-resolver-typescript@3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0):
     dependencies:
       debug: 4.4.3
       enhanced-resolve: 5.16.1
       eslint: 8.57.0
-      eslint-module-utils: 2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0)
+      eslint-module-utils: 2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0))(eslint@8.57.0)
       eslint-plugin-import: 2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0)
       fast-glob: 3.3.2
       get-tsconfig: 4.7.5
@@ -8173,14 +8173,14 @@ snapshots:
       - eslint-import-resolver-webpack
       - supports-color
 
-  eslint-module-utils@2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0):
+  eslint-module-utils@2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0))(eslint@8.57.0):
     dependencies:
       debug: 3.2.7
     optionalDependencies:
       '@typescript-eslint/parser': 6.21.0(eslint@8.57.0)(typescript@5.9.3)
       eslint: 8.57.0
       eslint-import-resolver-node: 0.3.9
-      eslint-import-resolver-typescript: 3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1)(eslint@8.57.0)
+      eslint-import-resolver-typescript: 3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -8201,7 +8201,7 @@ snapshots:
       doctrine: 2.1.0
       eslint: 8.57.0
       eslint-import-resolver-node: 0.3.9
-      eslint-module-utils: 2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1)(eslint@8.57.0)
+      eslint-module-utils: 2.8.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-import-resolver-typescript@3.6.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint-import-resolver-node@0.3.9)(eslint-plugin-import@2.29.1(@typescript-eslint/parser@6.21.0(eslint@8.57.0)(typescript@5.9.3))(eslint@8.57.0))(eslint@8.57.0))(eslint@8.57.0)
       hasown: 2.0.4
       is-core-module: 2.13.1
       is-glob: 4.0.3
