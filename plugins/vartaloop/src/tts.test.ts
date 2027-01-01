@@ -14,7 +14,7 @@ import { tts as testTts } from '@livekit/agents-plugins-test';
 import { once } from 'node:events';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import { type AddressInfo, type Socket, createServer as createTcpServer } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { TTS, type TTSOptions, _hasSpeech, _toVartaloopBody } from './tts.js';
 
@@ -1045,6 +1045,32 @@ describe('Vartaloop short flushed segment', () => {
   });
 });
 
+describe('Vartaloop Hindi sentences', () => {
+  it('speaks a sentence once its danda is there, and keeps hesitation dots inside it', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveVartaloop(wss);
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    const stream = vartaloop.stream();
+    try {
+      // the reply as an LLM writes it, and it is still writing
+      for (const word of 'मुझे लगता है... कि parcel कल पहुँच जाएगा। और delivery'.split(' ')) {
+        stream.pushText(`${word} `);
+      }
+      await vi.waitFor(() => expect(server.utterances).toHaveLength(1), { timeout: 1000 });
+      expect(server.utterances[0]!.text).toBe('मुझे लगता है... कि parcel कल पहुँच जाएगा।');
+
+      stream.pushText('free है।');
+      stream.endInput();
+      await vi.waitFor(() => expect(server.utterances).toHaveLength(2), { timeout: 1000 });
+      expect(server.utterances[1]!.text).toBe('और delivery free है।');
+    } finally {
+      stream.close();
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+});
+
 describe('Vartaloop segment finality', () => {
   it('closes a segment whose last utterance delivered no audio with a silent final marker', async () => {
     const { wss, baseURL } = await startWebSocketServer();
@@ -1197,6 +1223,41 @@ describe('Vartaloop options while a segment waits', () => {
       expect(server.utterances[0]).toMatchObject({ voice: 'saanvi' });
       expect(server.utterances[0]).not.toHaveProperty('style');
       expect(server.utterances[1]).toMatchObject({ voice: 'sahil', style: 'sad' });
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+});
+
+describe('Vartaloop interruption', () => {
+  it('stops the server and has the next connection ready', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const closed: number[] = [];
+    const server = serveVartaloop(wss, {
+      onConnection: (ws, connectionNumber) => ws.on('close', () => closed.push(connectionNumber)),
+      onUtterance: (ws, utterance, connectionNumber) => {
+        if (connectionNumber > 1) return true;
+        // an utterance that never ends
+        ws.send(JSON.stringify({ type: 'start', request_id: utterance.request_id }));
+        for (let i = 0; i < 5; i++) ws.send(Buffer.alloc(FRAME_BYTES, 1), { binary: true });
+        return false;
+      },
+    });
+
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    try {
+      const stream = vartaloop.stream();
+      stream.pushText('A long answer that is cut short. ');
+      stream.flush();
+      await waitFor(stream.next());
+      stream.close();
+
+      await vi.waitFor(() => expect(server.connectionCount()).toBe(2), { timeout: 1000 });
+      expect(closed).toEqual([1]);
+
+      expect(await synthesizeTurn(vartaloop, ['The next answer.'])).not.toHaveLength(0);
+      expect(server.connectionCount()).toBe(2); // it did not have to connect
     } finally {
       await vartaloop.close();
       await closeWebSocketServer(wss);

@@ -39,7 +39,7 @@ const NUM_CHANNELS = 1;
 // PCM (text that normalises to nothing), this many samples of silence carry the final marker.
 const FINAL_MARKER_SAMPLES = 240; // 10 ms at 24 kHz
 const USER_AGENT = `agents-plugin-vartaloop/${__PACKAGE_VERSION__}`;
-// A pooled socket is reopened after this long so one call cannot pin a connection forever.
+// A pooled socket that was not used for this long is reopened.
 const MAX_SESSION_DURATION_MS = 300_000;
 // Wall-time ceiling for one REST request (the server's own per-request limit is 120 s).
 const HTTP_TOTAL_TIMEOUT_MS = 120_000;
@@ -663,7 +663,9 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             tokenizer.flush();
             continue;
           }
-          tokenizer.pushText(data);
+          // The tokenizer does not know the danda that ends a Hindi sentence, and would hold the
+          // whole reply back until the LLM is done with it. It does know a line break.
+          tokenizer.pushText(data.replace(/[।॥]/g, '$&\n'));
         }
       } finally {
         tokenizer.endInput();
@@ -980,6 +982,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       if (utteranceError) throw utteranceError;
     } catch (e) {
       if (this.abortSignal.aborted) {
+        // the pool has closed the socket; open the next one before the next reply needs it
+        this.#pool.prewarm();
         return;
       }
       const error = e instanceof APIError ? e : toRetryableConnectionError(e);
