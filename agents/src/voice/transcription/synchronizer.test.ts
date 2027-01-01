@@ -483,6 +483,131 @@ describe('TranscriptionSynchronizer playback-counter drift on a dropped frame', 
   });
 });
 
+describe('TranscriptionSynchronizer pause, clear and resume', () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // starts a paused segment with 5 s of audio, so pacing alone would keep releasing words
+  async function startPausedSegment() {
+    const downstreamAudio = new MockAudioOutput();
+    const downstreamText = new MockTextOutput();
+    const synchronizer = new TranscriptionSynchronizer(downstreamAudio, downstreamText);
+
+    await synchronizer.textOutput.captureText(
+      'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen',
+    );
+    synchronizer.textOutput.flush();
+    for (let i = 0; i < 50; i++) {
+      await synchronizer.audioOutput.captureFrame(
+        new AudioFrame(new Int16Array(800), 8000, 1, 800),
+      );
+    }
+    synchronizer.audioOutput.flush();
+
+    await sleep(600); // a few words go out while the segment plays
+    synchronizer.audioOutput.pause();
+    await sleep(600);
+    return { synchronizer, downstreamAudio, downstreamText };
+  }
+
+  it.each([
+    ['clear, then resume', ['clearBuffer', 'resume'] as const],
+    ['resume, then clear', ['resume', 'clearBuffer'] as const],
+  ])(
+    'does not release more words of a paused segment whose audio is cleared (%s)',
+    async (_name, calls) => {
+      const { synchronizer, downstreamAudio, downstreamText } = await startPausedSegment();
+      const beforeCut = downstreamText.captured.join('');
+      expect(beforeCut).not.toBe('');
+
+      // the paused speech is interrupted: its audio is cleared and the output resumes
+      // for the next speech, before the cut segment's playback_finished arrives
+      for (const call of calls) {
+        synchronizer.audioOutput[call]();
+      }
+      await sleep(300);
+      expect(downstreamText.captured.join('')).toBe(beforeCut);
+
+      const playout = synchronizer.audioOutput.waitForPlayout();
+      downstreamAudio.onPlaybackFinished({ playbackPosition: 0.6, interrupted: true });
+      expect((await playout).synchronizedTranscript).toBe(beforeCut);
+      await synchronizer.close();
+      expect(downstreamText.captured.join('')).toBe(beforeCut);
+    },
+  );
+
+  it('holds a due word when the clear lands after the resume', async () => {
+    const { synchronizer, downstreamAudio, downstreamText } = await startPausedSegment();
+
+    // AgentActivity order: the resume runs first, and the clear lands while the main task
+    // sleeps before its next word
+    synchronizer.audioOutput.resume();
+    await sleep(50);
+    const beforeClear = downstreamText.captured.join('');
+    synchronizer.audioOutput.clearBuffer();
+    await sleep(300);
+    expect(downstreamText.captured.join('')).toBe(beforeClear);
+
+    downstreamAudio.onPlaybackFinished({ playbackPosition: 0.6, interrupted: true });
+    await synchronizer.close();
+    expect(downstreamText.captured.join('')).toBe(beforeClear);
+  });
+
+  it('holds a word that waits for audio when a late frame follows the clear', async () => {
+    const downstreamAudio = new MockAudioOutput();
+    const downstreamText = new MockTextOutput();
+    const synchronizer = new TranscriptionSynchronizer(downstreamAudio, downstreamText);
+    const frame = () => new AudioFrame(new Int16Array(3200), 8000, 1, 3200);
+
+    await synchronizer.audioOutput.captureFrame(frame());
+    await synchronizer.textOutput.captureText('one two three four five six seven eight nine ten');
+    await sleep(1000); // the 0.4 s of audio runs dry, so the next word waits for a frame
+    const beforeClear = downstreamText.captured.join('');
+    expect(beforeClear).not.toBe('');
+
+    synchronizer.audioOutput.clearBuffer();
+    await synchronizer.audioOutput.captureFrame(frame());
+    await sleep(300);
+    expect(downstreamText.captured.join('')).toBe(beforeClear);
+    await synchronizer.close();
+  });
+
+  it('holds the words when the pause discarded all the audio before the clear', async () => {
+    const { synchronizer, downstreamAudio, downstreamText } = await startPausedSegment();
+    vi.spyOn(downstreamAudio, '_pauseDiscardedMs', 'get').mockReturnValue(5000);
+    const beforeClear = downstreamText.captured.join('');
+
+    synchronizer.audioOutput.resume();
+    synchronizer.audioOutput.clearBuffer();
+    await sleep(600);
+    expect(downstreamText.captured.join('')).toBe(beforeClear);
+    await synchronizer.close();
+  });
+
+  it('releases the remaining words when a paused segment resumes without a clear', async () => {
+    const { synchronizer, downstreamText } = await startPausedSegment();
+    const beforeResume = downstreamText.captured.join('');
+
+    synchronizer.audioOutput.resume();
+    await vi.waitFor(
+      () => expect(downstreamText.captured.join('').length).toBeGreaterThan(beforeResume.length),
+      { timeout: 2000 },
+    );
+    await synchronizer.close();
+  });
+
+  it('closes a segment cleared while paused', async () => {
+    const { synchronizer } = await startPausedSegment();
+    synchronizer.audioOutput.clearBuffer();
+    synchronizer.audioOutput.resume();
+
+    const result = await Promise.race([
+      synchronizer.close().then(() => 'closed' as const),
+      sleep(1000).then(() => 'timeout' as const),
+    ]);
+    expect(result).toBe('closed');
+  });
+});
+
 describe('TranscriptionSynchronizer captions follow the audio', () => {
   const SAMPLE_RATE = 8000;
 
