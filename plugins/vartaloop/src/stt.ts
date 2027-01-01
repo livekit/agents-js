@@ -77,8 +77,8 @@ export interface STTOptions {
   /**
    * The pause, in milliseconds, after which the server ends an utterance and sends its final
    * transcript. At 160 the text is there early and the session's turn detection still decides when
-   * to answer. Use a longer pause with `turnDetection: 'stt'`. 0 leaves it to the session, which
-   * flushes the stream at the end of a turn.
+   * to answer. Use a longer pause with `turnDetection: 'stt'`, and 0 with
+   * `turnDetection: 'manual'`: the session then flushes the stream at the end of a turn.
    * @defaultValue 160
    */
   endpointingMs: number;
@@ -149,6 +149,13 @@ const resolveOptions = (current: STTOptions, changes: Partial<STTOptions>): STTO
   }
   return opts;
 };
+
+/**
+ * Whether the session should flush the stream at the end of a turn. Its flush comes after the turn
+ * detector, when the user may be speaking again, and would cut that word in two: only if nothing
+ * else ends an utterance.
+ */
+const needsFlush = (opts: STTOptions): boolean => opts.endpointingMs === 0;
 
 /** Whether a connection opened with `a` serves `b`: `expect` has a message of its own. */
 const sameConnection = (a: STTOptions, b: STTOptions): boolean =>
@@ -221,7 +228,7 @@ export class STT extends stt.STT {
       streaming: true,
       interimResults: resolved.interimResults,
       alignedTranscript: 'word',
-      manualFlush: true,
+      manualFlush: needsFlush(resolved),
     });
     this.#opts = resolved;
   }
@@ -235,7 +242,10 @@ export class STT extends stt.STT {
    */
   updateOptions(opts: Partial<STTOptions>) {
     this.#opts = resolveOptions(this.#opts, opts);
-    this.updateCapabilities({ interimResults: this.#opts.interimResults });
+    this.updateCapabilities({
+      interimResults: this.#opts.interimResults,
+      manualFlush: needsFlush(this.#opts),
+    });
     for (const ref of this.#streams) {
       const stream = ref.deref();
       if (stream) {

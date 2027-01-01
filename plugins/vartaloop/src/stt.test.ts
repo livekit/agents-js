@@ -270,6 +270,17 @@ describe('Vartaloop STT: what comes back', () => {
     expect(server.sent('finalize')).toEqual([]);
   });
 
+  it('lets the session flush only if the server ends no utterance', () => {
+    // its flush follows the turn detector and may cut in two what the user says next
+    const instance = new STT({ apiKey: 'key' });
+    expect(instance.capabilities.manualFlush).toBe(false);
+    instance.updateOptions({ endpointingMs: 0 });
+    expect(instance.capabilities.manualFlush).toBe(true);
+    instance.updateOptions({ language: 'en' });
+    expect(instance.capabilities.manualFlush).toBe(true);
+    expect(new STT({ apiKey: 'key', endpointingMs: 0 }).capabilities.manualFlush).toBe(true);
+  });
+
   it('answers a flush even if nothing is left to say', async () => {
     const client = open();
     const server = await peer();
