@@ -706,6 +706,12 @@ export class RoomIO {
     await this.audioInput?.close();
     await this.participantAudioOutput?.close();
     await this.transcriptionSynchronizer?.close();
+    try {
+      await Promise.all([this.userTranscriptOutput?.close(), this.agentTranscriptOutput?.close()]);
+    } catch (error) {
+      // A text stream whose write already failed rejects on close; keep closing the rest.
+      this.logger.debug({ error }, 'failed to close transcription output');
+    }
 
     if (this.deleteRoomTask) {
       try {
