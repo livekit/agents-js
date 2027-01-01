@@ -4639,25 +4639,24 @@ export class AgentActivity implements RecognitionHooks {
             // A reported playback position is proof of partial playback even when
             // the playback-started notification hasn't arrived yet (remote avatar
             // outputs deliver it via RPC, which can race with the interruption).
-            // It only counts as evidence when THIS segment bumped the output's
-            // segment count — the same condition under which waitForPlayout waits
-            // for this segment's playback event instead of returning a stale one
-            // from a previous segment (see _AudioOut.capturedSegmentsBefore).
-            const playedOwnFrame =
+            // Neither signal counts unless THIS segment bumped the output's segment
+            // count: another segment's start event can land while our first frame is
+            // still held back, and waitForPlayout then returns that segment's event
+            // (see _AudioOut.capturedSegmentsBefore).
+            const capturedOwnFrame =
               output.audioOut != null &&
               audioOutput.capturedPlayoutSegments > output.audioOut.capturedSegmentsBefore;
+            const playbackStarted =
+              output.audioOut?.firstFrameFut.done && !output.audioOut.firstFrameFut.rejected;
             if (
+              capturedOwnFrame &&
               interruptedPlaybackEv &&
-              ((output.audioOut?.firstFrameFut.done && !output.audioOut.firstFrameFut.rejected) ||
-                (playedOwnFrame && interruptedPlaybackEv.playbackPosition > 0))
+              (playbackStarted || interruptedPlaybackEv.playbackPosition > 0)
             ) {
               output.played = 'partial';
               output.playbackPositionInS = interruptedPlaybackEv.playbackPosition;
               output.synchronizedTranscript = interruptedPlaybackEv.synchronizedTranscript;
-            } else if (
-              output.audioOut?.firstFrameFut.done &&
-              !output.audioOut.firstFrameFut.rejected
-            ) {
+            } else if (capturedOwnFrame && playbackStarted) {
               // Playback started but the output went away before reporting a
               // final position — the visitor heard part of this turn.
               output.played = 'partial';
@@ -5329,17 +5328,16 @@ export class AgentActivity implements RecognitionHooks {
             // A reported playback position is proof of partial playback even when
             // the playback-started notification hasn't arrived yet (remote avatar
             // outputs deliver it via RPC, which can race with the interruption).
-            // It only counts as evidence when THIS message bumped the output's
-            // segment count — the same condition under which waitForPlayout waits
-            // for this message's playback event instead of returning a stale one
-            // from a previous message (see _AudioOut.capturedSegmentsBefore).
-            const playedOwnFrame =
+            // Neither signal counts unless THIS message bumped the output's segment
+            // count: another message's start event can land while our first frame is
+            // still held back, and waitForPlayout then returns that message's event
+            // (see _AudioOut.capturedSegmentsBefore).
+            const capturedOwnFrame =
               output.audioOut != null &&
               audioOutput.capturedPlayoutSegments > output.audioOut.capturedSegmentsBefore;
-            if (
-              (output.audioOut?.firstFrameFut.done && !output.audioOut.firstFrameFut.rejected) ||
-              (playedOwnFrame && playbackEv.playbackPosition > 0)
-            ) {
+            const playbackStarted =
+              output.audioOut?.firstFrameFut.done && !output.audioOut.firstFrameFut.rejected;
+            if (capturedOwnFrame && (playbackStarted || playbackEv.playbackPosition > 0)) {
               output.played = 'partial';
               output.playbackPositionInS = playbackEv.playbackPosition;
               output.synchronizedTranscript = playbackEv.synchronizedTranscript;
