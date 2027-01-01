@@ -4,11 +4,16 @@
 
 ```ts
 
-import type { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame } from '@livekit/rtc-node';
 import { AudioResampler } from '@livekit/rtc-node';
+import { Logger } from 'pino';
 import type { ReadableStream as ReadableStream_2 } from 'node:stream/web';
+import type { ReadableStreamDefaultReader as ReadableStreamDefaultReader_2 } from 'node:stream/web';
 import type { Span } from '@opentelemetry/api';
+import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
+import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 
 // Warning: (ae-forgotten-export) The symbol "tts" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "ChunkedStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -22,6 +27,76 @@ export class ChunkedStream extends tts.ChunkedStream {
     // (undocumented)
     protected run(): Promise<void>;
 }
+
+// @internal
+export const _hasSpeech: (text: string) => boolean;
+
+// Warning: (ae-forgotten-export) The symbol "stt" needs to be exported by the entry point index.d.ts
+// Warning: (ae-missing-release-tag) "SpeechStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export class SpeechStream extends stt.SpeechStream {
+    constructor(stt: STT, opts: STTOptions, connOptions?: APIConnectOptions);
+    // (undocumented)
+    label: string;
+    // (undocumented)
+    protected run(): Promise<void>;
+    // @internal (undocumented)
+    _updateOptions(opts: STTOptions): void;
+}
+
+// Warning: (ae-missing-release-tag) "STT" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export class STT extends stt.STT {
+    constructor(opts?: Partial<STTOptions>);
+    // (undocumented)
+    close(): Promise<void>;
+    // (undocumented)
+    label: string;
+    // (undocumented)
+    get model(): string;
+    // (undocumented)
+    get provider(): string;
+    // Warning: (ae-forgotten-export) The symbol "AudioBuffer_2" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    _recognize(buffer: AudioBuffer_2, abortSignal?: AbortSignal): Promise<stt.SpeechEvent>;
+    // (undocumented)
+    stream(options?: {
+        connOptions?: APIConnectOptions;
+    }): SpeechStream;
+    updateOptions(opts: Partial<STTOptions>): void;
+}
+
+// Warning: (ae-missing-release-tag) "STTExpect" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type STTExpect = 'free' | 'digits' | 'amount' | 'date' | 'time';
+
+// Warning: (ae-missing-release-tag) "STTLanguages" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type STTLanguages = 'hi' | 'en' | 'auto';
+
+// Warning: (ae-missing-release-tag) "STTOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export interface STTOptions {
+    apiKey?: string;
+    baseUrl: string;
+    endpointingMs: number;
+    expect: STTExpect | string;
+    interimResults: boolean;
+    language: STTLanguages | string;
+    script: STTScripts | string;
+    verbatim: boolean;
+}
+
+// Warning: (ae-missing-release-tag) "STTScripts" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type STTScripts = 'native' | 'roman' | 'deva';
 
 // Warning: (ae-missing-release-tag) "SynthesizeStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
@@ -74,11 +149,6 @@ export type TTSDigits = 'auto' | 'hi' | 'mixed' | 'en';
 // @public
 export type TTSExpressions = 'neutral' | 'excited' | 'sad' | 'whisper';
 
-// Warning: (ae-missing-release-tag) "TTSModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
-//
-// @public
-export type TTSModels = 'narad';
-
 // Warning: (ae-missing-release-tag) "TTSOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
@@ -88,10 +158,10 @@ export interface TTSOptions {
     chunkTimeout: number;
     digits: TTSDigits | string;
     expression: TTSExpressions | string;
-    model: TTSModels | string;
     postfx?: boolean;
     profile?: TTSProfiles | string;
     raw: boolean;
+    romanHindi?: TTSRomanHindi | string;
     sampleRate: number;
     seed?: number;
     speed?: number;
@@ -104,10 +174,15 @@ export interface TTSOptions {
 // @public
 export type TTSProfiles = 'default' | 'telephony';
 
+// Warning: (ae-missing-release-tag) "TTSRomanHindi" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
+//
+// @public
+export type TTSRomanHindi = 'auto' | 'off';
+
 // Warning: (ae-missing-release-tag) "TTSVoices" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public
-export type TTSVoices = 'saanvi' | 'sahil' | 'meera' | 'mahesh' | 'ananya' | 'arjun' | 'kiara' | 'kevin';
+export type TTSVoices = 'saanvi' | 'sahil' | 'meera' | 'mahesh' | 'ananya' | 'arjun' | 'kiara' | 'kevin' | 'hx6_bela' | 'hx6_sahil';
 
 // (No @packageDocumentation comment for this package)
 

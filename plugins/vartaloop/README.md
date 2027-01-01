@@ -10,8 +10,8 @@ The Agents Framework is designed for building realtime, programmable
 participants that run on servers. Use it to create conversational, multi-modal
 voice agents that can see, hear, and understand.
 
-This package contains the [Vartaloop](https://api.vartaloop.ai) plugin, which provides
-Hinglish and Indian-language text-to-speech. Refer to the
+This package contains the [Vartaloop](https://vartaloop.ai) plugin, which provides
+Hinglish and Indian-language speech-to-text and text-to-speech. Refer to the
 [documentation](https://docs.livekit.io/agents/overview/) for information on how to use the
 framework, or browse the [API reference](https://docs.livekit.io/agents-js/modules/plugins_agents_plugin_vartaloop.html).
 See the [repository](https://github.com/livekit/agents-js) for more information about the
@@ -26,16 +26,44 @@ pnpm add @livekit/agents-plugin-vartaloop
 ## Usage
 
 ```typescript
+import { voice } from '@livekit/agents';
 import * as vartaloop from '@livekit/agents-plugin-vartaloop';
 
-const tts = new vartaloop.TTS({
-  voice: 'saanvi',
-  expression: 'neutral',
-  digits: 'auto',
+const session = new voice.AgentSession({
+  stt: new vartaloop.STT({ language: 'hi' }),
+  tts: new vartaloop.TTS({ voice: 'saanvi' }),
+  // llm, vad, turn handling ...
 });
 ```
 
-Set the `VARTALOOP_API_KEY` environment variable or pass `apiKey` directly.
+Set the `VARTALOOP_API_KEY` environment variable or pass `apiKey` directly. Speech-to-text is in
+alpha and has keys of its own: if you use both, set that one as `VARTALOOP_STT_API_KEY`.
+
+## Speech-to-text
+
+`stream()` keeps one WebSocket per conversation: interim transcripts come back while the user
+speaks and a final one at every pause. `recognize()` sends one recording of up to 2 minutes.
+
+Audio is sent at the rate it comes in and is resampled on the server, so nothing waits in a
+resampler. If the connection breaks, the words that no final transcript has covered yet are sent
+again on the next one.
+
+`stt.updateOptions({ expect: 'digits' })` applies at once, for the moment the agent asks for a phone
+number. A change of `language`, `script`, `endpointingMs` or `verbatim` opens a new connection, which
+takes over the utterance in progress.
+
+| Option           | Default                                          | Description                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `language`       | `'hi'`                                           | `hi` for Hindi and Hinglish, `en` for English, `auto` for callers who may speak either.                                                                                                                       |
+| `script`         | `'native'`                                       | `native` writes Hindi in Devanagari and English in Latin letters, `roman` and `deva` write everything in one of them.                                                                                         |
+| `endpointingMs`  | `160`                                            | The pause after which a final transcript is sent. At 160 ms it is there before the session's turn detection decides to answer. With `turnDetection: 'stt'` the same pause ends the turn, so use a longer one. |
+| `expect`         | `'free'`                                         | `digits`, `amount`, `date` or `time` when that is what the agent has asked for; it decides how numbers are written.                                                                                           |
+| `verbatim`       | `false`                                          | Keep numbers as words.                                                                                                                                                                                        |
+| `interimResults` | `true`                                           | Emit interim transcripts.                                                                                                                                                                                     |
+| `apiKey`         | `$VARTALOOP_STT_API_KEY` or `$VARTALOOP_API_KEY` | The API key.                                                                                                                                                                                                  |
+| `baseUrl`        | `'https://api.vartaloop.ai'`                     | The API base URL.                                                                                                                                                                                             |
+
+## Text-to-speech
 
 `stream()` cuts the text into sentences as the LLM produces it and sends each one as its own
 utterance over a pooled WebSocket; the server queues them in order, so the next sentence is
@@ -44,8 +72,6 @@ is forwarded as it arrives. Both produce 16-bit PCM mono at 24 kHz, or at 16 or 
 
 Every option travels with each utterance, so `tts.updateOptions({ voice: 'sahil' })` applies from
 the next sentence on without reconnecting.
-
-## Options
 
 | Option         | Default                      | Description                                                                                                                 |
 | -------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |

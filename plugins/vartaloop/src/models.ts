@@ -2,6 +2,18 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+/** Language of the speech: `hi` Hindi and Hinglish, `en` English, `auto` whichever is spoken. */
+export type STTLanguages = 'hi' | 'en' | 'auto';
+
+/**
+ * How a transcript is written: `native` Hindi in Devanagari and English in Latin letters, `roman`
+ * everything in Latin letters, `deva` everything in Devanagari.
+ */
+export type STTScripts = 'native' | 'roman' | 'deva';
+
+/** What the user is asked for, which decides how numbers are written. */
+export type STTExpect = 'free' | 'digits' | 'amount' | 'date' | 'time';
+
 /**
  * A few of the voice ids. `GET /v1/voices` on the API lists every voice of the key with its
  * language, gender and the expressions it carries; any id from that list is accepted.
