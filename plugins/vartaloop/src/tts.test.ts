@@ -452,7 +452,7 @@ describe('Vartaloop options', () => {
   });
 
   it('never sends style to an expressive voice, which refuses it', () => {
-    for (const voice of ['hx_bela', 'x_becca']) {
+    for (const voice of ['hx6_bela', 'hx_bela', 'x_becca']) {
       const body = _toVartaloopBody(
         { ...TEST_TTS_OPTIONS, voice, expression: 'whisper' },
         'a.',

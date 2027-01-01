@@ -14,7 +14,9 @@ export type TTSVoices =
   | 'ananya'
   | 'arjun'
   | 'kiara'
-  | 'kevin';
+  | 'kevin'
+  | 'hx6_bela'
+  | 'hx6_sahil';
 
 /**
  * Expression of the delivery (the API's `style` field). `neutral` sends nothing and plays the

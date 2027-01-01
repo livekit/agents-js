@@ -135,7 +135,7 @@ const EXPRESSIONS: readonly string[] = ['neutral', 'excited', 'sad', 'whisper'];
 const ROMAN_HINDI: readonly string[] = ['auto', 'off'];
 const SAMPLE_RATES: readonly number[] = [8000, 16000, 24000];
 // Voice ids of the expressive models: they take direction as tags in the text and refuse `style`.
-const EXPRESSIVE_PREFIXES = ['hx_', 'x_'];
+const EXPRESSIVE_PREFIXES = ['hx6_', 'hx_', 'x_'];
 const isExpressiveVoice = (voice: string) => EXPRESSIVE_PREFIXES.some((p) => voice.startsWith(p));
 
 /**
@@ -167,7 +167,9 @@ const checkOptions = (opts: TTSOptions) => {
     throw new Error(`expression must be one of ${EXPRESSIONS.join(', ')}`);
   }
   if (opts.expression !== 'neutral' && isExpressiveVoice(opts.voice)) {
-    log().warn('expression is not supported on expressive voices (hx_, x_), it will play neutral');
+    log().warn(
+      'expression is not supported on expressive voices (hx6_, hx_, x_), it will play neutral',
+    );
   }
 };
 
