@@ -18,8 +18,8 @@ pnpm add @livekit/agents-plugin-sarvam
 import * as sarvam from '@livekit/agents-plugin-sarvam';
 
 const tts = new sarvam.TTS({
-  speaker: 'anushka',
-  model: 'bulbul:v2',
+  speaker: 'shubh',
+  model: 'bulbul:v3',
   targetLanguageCode: 'en-IN',
 });
 ```
@@ -30,7 +30,7 @@ const tts = new sarvam.TTS({
 import * as sarvam from '@livekit/agents-plugin-sarvam';
 
 const tts = new sarvam.TTS({
-  model: 'bulbul:v2',
+  model: 'bulbul:v3',
   streaming: false,
 });
 ```

@@ -68,9 +68,11 @@ interface TTSBaseOptions {
   sentenceTokenizer?: tokenize.SentenceTokenizer;
 }
 
-/** Options specific to bulbul:v2 */
+/**
+ * Options specific to bulbul:v2, which Sarvam has deprecated — use bulbul:v3 (the default) instead.
+ */
 export interface TTSV2Options extends TTSBaseOptions {
-  model?: 'bulbul:v2';
+  model: 'bulbul:v2';
   /** Speaker voice (v2 voices). Default: 'anushka' */
   speaker?: TTSV2Speakers | string;
   /** Pitch adjustment, -0.75 to 0.75 (v2 only) */
@@ -81,9 +83,9 @@ export interface TTSV2Options extends TTSBaseOptions {
   enablePreprocessing?: boolean;
 }
 
-/** Options specific to bulbul:v3 */
+/** Options specific to bulbul:v3, the default model */
 export interface TTSV3Options extends TTSBaseOptions {
-  model: 'bulbul:v3';
+  model?: 'bulbul:v3';
   /** Speaker voice (v3 voices). Default: 'shubh' */
   speaker?: TTSV3Speakers | string;
   /** Temperature for voice variation, 0.01 to 2.0 (v3 only, default 0.6) */
@@ -92,7 +94,7 @@ export interface TTSV3Options extends TTSBaseOptions {
   dictId?: string;
 }
 
-/** Combined options — discriminated by `model` field */
+/** Combined options — `model: 'bulbul:v2'` selects the deprecated v2 model, otherwise bulbul:v3 */
 export type TTSOptions = TTSV2Options | TTSV3Options;
 
 // ---------------------------------------------------------------------------
@@ -147,7 +149,7 @@ function resolveOptions(opts: Partial<TTSOptions>): ResolvedTTSOptions {
     throw new Error('Sarvam API key is required, whether as an argument or as $SARVAM_API_KEY');
   }
 
-  const model: TTSModels = opts.model ?? 'bulbul:v2';
+  const model: TTSModels = opts.model ?? 'bulbul:v3';
   const isV3 = model === 'bulbul:v3';
 
   const base: ResolvedTTSOptions = {

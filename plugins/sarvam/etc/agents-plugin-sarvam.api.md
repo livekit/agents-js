@@ -200,7 +200,7 @@ export interface TTSV2Options extends TTSBaseOptions {
     enablePreprocessing?: boolean;
     loudness?: number;
     // (undocumented)
-    model?: 'bulbul:v2';
+    model: 'bulbul:v2';
     pitch?: number;
     speaker?: TTSV2Speakers | string;
 }
@@ -216,7 +216,7 @@ export type TTSV2Speakers = 'anushka' | 'manisha' | 'vidya' | 'arya' | 'abhilash
 export interface TTSV3Options extends TTSBaseOptions {
     dictId?: string;
     // (undocumented)
-    model: 'bulbul:v3';
+    model?: 'bulbul:v3';
     speaker?: TTSV3Speakers | string;
     temperature?: number;
 }

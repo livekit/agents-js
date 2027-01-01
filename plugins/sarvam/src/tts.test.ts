@@ -231,3 +231,30 @@ describe('Sarvam SynthesizeStream socket close', () => {
     },
   );
 });
+
+describe('Sarvam TTS default model', () => {
+  it('sends bulbul:v3 with the shubh speaker when no model is given', async () => {
+    const configs: Record<string, unknown>[] = [];
+    const server = await startServer((socket, message) => {
+      if (message.type === 'config' && message.data) configs.push(message.data);
+      if (message.type === 'flush') {
+        socket.send(AUDIO);
+        socket.send(FINAL);
+      }
+    });
+    const stream = server.provider.stream();
+    try {
+      stream.pushText(TEXT);
+      stream.endInput();
+
+      const { frames } = await collect(stream);
+
+      expect(configs).toEqual([expect.objectContaining({ model: 'bulbul:v3', speaker: 'shubh' })]);
+      expect(frames.length).toBeGreaterThan(0);
+      expect(server.errors).toEqual([]);
+    } finally {
+      stream.close();
+      await server.close();
+    }
+  });
+});
