@@ -1,13 +1,20 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { AudioFrame } from '@livekit/rtc-node';
 import { describe, expect, it, vi } from 'vitest';
-import { AgentInput, AudioInput } from './io.js';
+import { initializeLogger } from '../log.js';
+import { delay, isPending } from '../utils.js';
+import { AgentInput, AudioInput, AudioOutput } from './io.js';
 
 class TestAudioInput extends AudioInput {
   override setAttached = vi.fn();
   override onAttached = vi.fn();
   override onDetached = vi.fn();
+}
+
+class TestAudioOutput extends AudioOutput {
+  clearBuffer(): void {}
 }
 
 describe('AgentInput', () => {
@@ -57,5 +64,27 @@ describe('AgentInput', () => {
     agentInput.setAudioEnabled(false);
 
     expect(order).toEqual(['setAttached:true', 'onAttached', 'setAttached:false', 'onDetached']);
+  });
+});
+
+describe('AudioOutput', () => {
+  it('resolves every waitForPlayout caller when several segments are pending', async () => {
+    initializeLogger({ pretty: false, level: 'silent' });
+    const output = new TestAudioOutput(16000);
+    for (let i = 0; i < 2; i++) {
+      await output.captureFrame(new AudioFrame(new Int16Array(160), 16000, 1, 160));
+      output.flush();
+    }
+
+    const waits = [output.waitForPlayout(), output.waitForPlayout()];
+    output.onPlaybackFinished({ playbackPosition: 0.01, interrupted: false });
+    await delay(0);
+    expect(await Promise.all(waits.map(isPending))).toEqual([true, true]);
+
+    const last = { playbackPosition: 0.02, interrupted: false };
+    output.onPlaybackFinished(last);
+    await delay(0);
+    expect(await Promise.all(waits.map(isPending))).toEqual([false, false]);
+    expect(await Promise.all(waits)).toEqual([last, last]);
   });
 });
