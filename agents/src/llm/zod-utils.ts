@@ -92,6 +92,39 @@ export function isZodObjectSchema(schema: ZodSchema): boolean {
 }
 
 /**
+ * Input mode leaves objects open and defaulted fields optional. Close objects, as output mode does,
+ * and require defaulted fields in strict mode, where every field has to be required.
+ */
+function closeObjects(node: unknown, strict: boolean): void {
+  if (Array.isArray(node)) {
+    node.forEach((item) => closeObjects(item, strict));
+    return;
+  }
+  if (!isPlainObject(node)) return;
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'default' || key === 'const' || key === 'enum' || key === 'examples') continue;
+    if (['properties', '$defs', 'definitions'].includes(key) && isPlainObject(value)) {
+      Object.values(value).forEach((item) => closeObjects(item, strict));
+    } else {
+      closeObjects(value, strict);
+    }
+  }
+
+  const { properties } = node;
+  if (node.type !== 'object' || !isPlainObject(properties)) return;
+  node.additionalProperties ??= false;
+  if (!strict) return;
+
+  const required = Array.isArray(node.required) ? node.required : [];
+  const fields = Object.keys(properties).filter((key) => {
+    const field = properties[key];
+    return required.includes(key) || (isPlainObject(field) && 'default' in field);
+  });
+  if (fields.length > 0) node.required = fields;
+}
+
+/**
  * Converts a Zod schema to JSON Schema format.
  * Handles both Zod v3 and v4 schemas automatically.
  *
@@ -113,11 +146,18 @@ export function zodSchemaToJsonSchema(
     // Zod v4 has native toJSONSchema support
     // Configuration adapted from Vercel AI SDK to support OpenAPI conversion for Google
     // Source: https://github.com/vercel/ai/blob/main/packages/provider-utils/src/schema.ts#L255-L258
-    result = z4.toJSONSchema(schema, {
+    const options = {
       target: 'draft-7',
-      io: 'output',
       reused: 'inline', // Don't use references by default (to support openapi conversion for google)
-    }) as JSONSchema7;
+    } as const;
+    try {
+      result = z4.toJSONSchema(schema, { ...options, io: 'output' }) as JSONSchema7;
+    } catch {
+      // The output of `.transform()` has no JSON Schema. Describe its input instead, which is what
+      // the LLM has to produce.
+      result = z4.toJSONSchema(schema, { ...options, io: 'input' }) as JSONSchema7;
+      closeObjects(result, strict);
+    }
   } else {
     // Zod v3 requires the zod-to-json-schema library
     // Configuration adapted from Vercel AI SDK
