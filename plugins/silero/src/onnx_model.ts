@@ -79,7 +79,7 @@ export class OnnxModel {
       })
       .then((result) => {
         this.#rnnState.set(result.stateN!.data as Float32Array);
-        this.#context = this.#inputBuffer.slice(-this.#contextSize);
+        this.#context.set(this.#inputBuffer.subarray(-this.#contextSize));
         return (result.output!.data as Float32Array).at(0)!;
       });
   }

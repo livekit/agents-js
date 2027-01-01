@@ -143,7 +143,7 @@ export class VADStream extends baseStream {
 
     let resampler: AudioResampler | null = null;
     const runInference = async () => {
-      let inferenceData = new Float32Array(this.#model.windowSizeSamples);
+      const inferenceData = new Float32Array(this.#model.windowSizeSamples);
 
       // "pub" means public, these values are exposed to the users through events
       let pubSpeaking = false;
@@ -241,9 +241,10 @@ export class VADStream extends baseStream {
 
         while (!this.closed) {
           const startTime = process.hrtime.bigint();
-          const availableInferenceSamples = inferenceFrames
-            .map((x) => x.samplesPerChannel)
-            .reduce((acc, x) => acc + x, 0);
+          let availableInferenceSamples = 0;
+          for (const inferenceChunk of inferenceFrames) {
+            availableInferenceSamples += inferenceChunk.samplesPerChannel;
+          }
 
           if (availableInferenceSamples < this.#model.windowSizeSamples) {
             break; // not enough samples to run inference
@@ -252,11 +253,12 @@ export class VADStream extends baseStream {
           const inputFrame = mergeFrames(inputFrames);
           const inferenceFrame = mergeFrames(inferenceFrames);
 
-          // convert data to f32
-          inferenceData = Float32Array.from(
-            inferenceFrame.data.subarray(0, this.#model.windowSizeSamples),
-            (x) => x / 32767,
-          );
+          // convert data to f32 in place to avoid allocating on every tick
+          const windowSize = this.#model.windowSizeSamples;
+          const inferenceSamples = inferenceFrame.data;
+          for (let i = 0; i < windowSize; i++) {
+            inferenceData[i] = inferenceSamples[i]! / 32767;
+          }
 
           const p = await this.#model
             .run(inferenceData)
