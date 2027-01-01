@@ -29,8 +29,8 @@ import {
   isToolResult,
   sortedToolNames,
 } from '../llm/tool_context.js';
-import { parseFunctionArguments } from '../llm/utils.js';
-import { isZodSchema, parseZodSchema } from '../llm/zod-utils.js';
+import { parseFunctionArguments, parseToolArguments } from '../llm/utils.js';
+import { isZodSchema } from '../llm/zod-utils.js';
 import { log } from '../log.js';
 import { exceptionLogFields } from '../log_core.js';
 import { IdentityTransform } from '../stream/identity_transform.js';
@@ -1622,7 +1622,7 @@ export function performToolExecutions({
         argumentsParsed = true;
 
         if (isZodSchema(tool.parameters)) {
-          const result = await parseZodSchema<object>(tool.parameters, jsonArgs);
+          const result = await parseToolArguments(tool.parameters, jsonArgs);
           if (result.success) {
             parsedArgs = result.data;
           } else {

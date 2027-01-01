@@ -5,6 +5,7 @@ import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import * as z4 from 'zod/v4';
 import { log } from '../log.js';
 import {
   AgentHandoffItem,
@@ -22,6 +23,7 @@ import {
   executeToolCall,
   formatChatHistory,
   parseFunctionArguments,
+  parseToolArguments,
   serializeImage,
   stripThinkingTokens,
   validateChatContextStructure,
@@ -445,6 +447,210 @@ describe('executeToolCall', () => {
     expect(result.isError).toBe(false);
     expect(JSON.parse(result.output)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
     expect(JSON.parse(toolCall.args)).toEqual({ arg1: 'hello', optArg2: '<|safe|>' });
+  });
+
+  describe('parseToolArguments', () => {
+    it.each([
+      ['a default that fails validation', z4.object({ v: z4.email().default('') }), { v: '' }],
+      [
+        'a default on a pipe',
+        z4.object({ v: z4.string().pipe(z4.coerce.number()).default(5) }),
+        { v: 5 },
+      ],
+      [
+        'a default in a union',
+        z4.object({ v: z4.union([z4.string().default('x'), z4.array(z4.string())]) }),
+        { v: 'x' },
+      ],
+      ['a zod v3 default', z.object({ v: z.string().min(3).default('abc') }), { v: 'abc' }],
+    ])('should treat null as omitted for %s', async (_, parameters, data) => {
+      expect(await parseToolArguments(parameters, { v: null })).toMatchObject({
+        success: true,
+        data,
+      });
+    });
+
+    describe.each([
+      ['v3', z],
+      ['v4', z4 as unknown as typeof z],
+    ])('with zod %s', (_, zod) => {
+      const target = zod.object({
+        target: zod.union([
+          zod.object({ name: zod.string().default('auto'), area: zod.string() }),
+          zod.object({ name: zod.null(), area: zod.string().min(3) }),
+        ]),
+      });
+
+      it.each([
+        ['keep null for a variant that accepts it', 'USA', null],
+        ['use the default when that variant fails validation', 'US', 'auto'],
+      ])('should %s', async (_, area, name) => {
+        expect(await parseToolArguments(target, { target: { name: null, area } })).toEqual({
+          success: true,
+          data: { target: { name, area } },
+        });
+      });
+
+      it.each([
+        ['coerces another field', zod.object({ name: zod.null(), area: zod.coerce.number() }), 12],
+        ['strips an unknown key', zod.object({ name: zod.null() }), undefined],
+        [
+          'also has a default',
+          zod.object({
+            name: zod.string().nullable(),
+            area: zod.coerce.number(),
+            size: zod.string().default('M'),
+          }),
+          12,
+          'M',
+        ],
+      ])('should keep null for a variant that %s', async (_, variant, area, size) => {
+        const parameters = zod.object({
+          unit: zod.string().default('C'),
+          target: zod.union([
+            zod.object({ name: zod.string().default('auto'), area: zod.string().min(3) }),
+            variant,
+          ]),
+        });
+
+        expect(
+          await parseToolArguments(parameters, {
+            unit: null,
+            target: { name: null, area: '12', ...(size && { size: null }) },
+          }),
+        ).toEqual({ success: true, data: { unit: 'C', target: { name: null, area, size } } });
+      });
+
+      it('should keep null for a variant that accepts it inside an array', async () => {
+        const parameters = zod.object({
+          notes: zod.union([
+            zod.array(zod.object({ text: zod.string().default('auto') })),
+            zod.array(zod.object({ text: zod.string().nullable() })),
+          ]),
+        });
+
+        expect(await parseToolArguments(parameters, { notes: [{ text: null }] })).toEqual({
+          success: true,
+          data: { notes: [{ text: null }] },
+        });
+      });
+
+      it('should validate invalid arguments once', async () => {
+        const check = vi.fn(async () => false);
+        const parameters = zod.object({
+          pin: zod.string().refine(check),
+          unit: zod.string().default('C'),
+        });
+
+        expect(await parseToolArguments(parameters, { pin: '0000' })).toMatchObject({
+          success: false,
+        });
+        expect(check).toHaveBeenCalledTimes(1);
+      });
+
+      it('should try the arguments as they are when the default reading throws', async () => {
+        const parameters = zod.object({
+          name: zod.preprocess(
+            (value) => (value === null ? 'auto' : (value as string).trim()),
+            zod.string().default('none'),
+          ),
+        });
+
+        expect(await parseToolArguments(parameters, { name: null })).toEqual({
+          success: true,
+          data: { name: 'auto' },
+        });
+      });
+
+      it('should not coerce null when the default is rejected', async () => {
+        const parameters = zod
+          .object({ offset: zod.coerce.number().default(5), limit: zod.number() })
+          .refine(({ offset, limit }) => offset <= limit);
+
+        expect(await parseToolArguments(parameters, { offset: null, limit: 3 })).toMatchObject({
+          success: false,
+        });
+      });
+
+      it.each([
+        ['has no such field', zod.object({ cursor: zod.string() })],
+        ['needs another field', zod.object({ offset: zod.null(), cursor: zod.string() })],
+        ['rejects another field', zod.object({ offset: zod.null(), limit: zod.string() })],
+        [
+          'rejects another field and has a default',
+          zod.object({
+            offset: zod.null(),
+            limit: zod.string(),
+            sort: zod.string().default('asc'),
+          }),
+        ],
+      ])('should not coerce null when another variant %s', async (_, variant) => {
+        const page = zod
+          .object({ offset: zod.coerce.number().default(5), limit: zod.number() })
+          .refine(({ offset, limit }) => offset <= limit);
+        const parameters = zod.object({ page: zod.union([page, variant]) });
+
+        expect(
+          await parseToolArguments(parameters, { page: { offset: null, limit: 3 } }),
+        ).toMatchObject({ success: false });
+        expect(
+          await parseToolArguments(parameters, { page: { offset: null, limit: 3, sort: null } }),
+        ).toMatchObject({ success: false });
+      });
+
+      it('should use the default instead of a coerced null', async () => {
+        const parameters = zod.object({
+          page: zod.union([
+            zod.object({ offset: zod.coerce.number().default(5), limit: zod.number() }),
+            zod.object({ offset: zod.null(), limit: zod.number() }),
+          ]),
+        });
+
+        expect(await parseToolArguments(parameters, { page: { offset: null, limit: 9 } })).toEqual({
+          success: true,
+          data: { page: { offset: 5, limit: 9 } },
+        });
+      });
+
+      it('should not preprocess a default', async () => {
+        const parameters = zod.object({
+          timeout: zod.preprocess(
+            (value) => (typeof value === 'number' ? value * 60 : value),
+            zod.number().default(300),
+          ),
+        });
+
+        expect(await parseToolArguments(parameters, { timeout: null })).toEqual({
+          success: true,
+          data: { timeout: 300 },
+        });
+      });
+    });
+
+    it('should accept recursive schemas', async () => {
+      const node = z4.object({
+        name: z4.string().default('none'),
+        get children() {
+          return z4.array(node);
+        },
+      });
+
+      expect(
+        await parseToolArguments(node, { name: 'a', children: [{ name: null, children: [] }] }),
+      ).toMatchObject({
+        success: true,
+        data: { name: 'a', children: [{ name: 'none', children: [] }] },
+      });
+    });
+
+    it('should validate schemas that have no JSON Schema', async () => {
+      const parameters = z4.object({ date: z4.coerce.date() });
+
+      expect(await parseToolArguments(parameters, { date: '2024-01-01' })).toMatchObject({
+        success: true,
+        data: { date: new Date('2024-01-01') },
+      });
+    });
   });
 
   it('should use defaults for null non-nullable arguments', async () => {

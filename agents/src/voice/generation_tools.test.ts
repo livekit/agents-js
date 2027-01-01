@@ -4,6 +4,7 @@
 import { ReadableStream as NodeReadableStream } from 'stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import * as z4 from 'zod/v4';
 import { FunctionCall, ToolContext, ToolError, ToolResult, handoff, tool } from '../llm/index.js';
 import { initializeLogger } from '../log.js';
 import type { Task } from '../utils.js';
@@ -554,6 +555,31 @@ describe('Generation + Tool Execution', () => {
       callId: 'call_unknown',
       isError: true,
     });
+  });
+
+  it.each([
+    { version: 'v3', parameters: z.object({ city: z.string(), unit: z.string().default('C') }) },
+    { version: 'v4', parameters: z4.object({ city: z4.string(), unit: z4.string().default('C') }) },
+  ])('uses the default when the LLM sends null (zod $version)', async ({ parameters }) => {
+    const execute = vi.fn(async () => 'ok');
+    const weather = tool({ name: 'weather', description: 'weather', parameters, execute });
+    const fc = FunctionCall.create({
+      callId: 'call_null_default',
+      name: 'weather',
+      args: '{"city":"Paris","unit":null}',
+    });
+
+    const [execTask, toolOutput] = performToolExecutions({
+      session: {} as any,
+      speechHandle: { id: 'speech_null_default', _itemAdded: () => {} } as any,
+      toolCtx: new ToolContext([weather]),
+      toolCallStream: createFunctionCallStream(fc),
+      controller: new AbortController(),
+    });
+    await execTask.result;
+
+    expect(execute).toHaveBeenCalledWith({ city: 'Paris', unit: 'C' }, expect.anything());
+    expect(toolOutput.output[0]?.toolCallOutput?.isError).toBe(false);
   });
 
   it('should surface zod validation errors to the LLM with field-level detail', async () => {

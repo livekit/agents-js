@@ -4,6 +4,7 @@
 import { VideoBufferType, VideoFrame } from '@livekit/rtc-node';
 import type { JSONSchema7 } from 'json-schema';
 import { jsonrepair } from 'jsonrepair';
+import { isDeepStrictEqual } from 'node:util';
 import sharp from 'sharp';
 import { log, tryLog } from '../log_core.js';
 import type { UnknownUserData } from '../voice/run_context.js';
@@ -23,6 +24,8 @@ import {
   sortedToolNames,
 } from './tool_context.js';
 import {
+  type ZodParseResult,
+  type ZodSchema,
   isZodSchema,
   jsonSchemaAllowsNull,
   parseZodSchema,
@@ -369,6 +372,7 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 }
 
 function resolveJsonSchemaRef(root: Record<string, unknown>, ref: string): unknown {
+  if (ref === '#') return root;
   if (!ref.startsWith('#/')) {
     throw new Error(`Unexpected $ref format ${ref}; does not start with #/`);
   }
@@ -410,6 +414,7 @@ function jsonSchemaMatches(
   value: unknown,
   schema: Record<string, unknown>,
   root: Record<string, unknown>,
+  allowNullSentinel: boolean = true,
 ): boolean {
   const ref = schema.$ref;
   if (typeof ref === 'string') {
@@ -420,7 +425,7 @@ function jsonSchemaMatches(
   }
 
   if (value === null && 'default' in schema && !jsonSchemaAllowsNull(schema, root)) {
-    return true;
+    return allowNullSentinel;
   }
 
   if ('const' in schema && value !== schema.const) {
@@ -460,10 +465,34 @@ function jsonSchemaMatches(
 
       for (const [key, item] of Object.entries(value)) {
         const propertySchema = properties[key];
-        if (isJsonObject(propertySchema) && !jsonSchemaMatches(item, propertySchema, root)) {
+        if (
+          isJsonObject(propertySchema) &&
+          !jsonSchemaMatches(item, propertySchema, root, allowNullSentinel)
+        ) {
           return false;
         }
       }
+    }
+  }
+
+  // Look for null sentinels inside arrays and records as well.
+  if (!allowNullSentinel) {
+    const matchesAll = (items: unknown[], itemSchema: unknown) =>
+      !isJsonObject(itemSchema) ||
+      items.every((item) => jsonSchemaMatches(item, itemSchema, root, false));
+    if (Array.isArray(value)) {
+      const tuple = [schema.prefixItems, schema.items].find(Array.isArray);
+      return tuple
+        ? value.every((item, index) => matchesAll([item], tuple[index]))
+        : matchesAll(value, schema.items);
+    }
+    if (isJsonObject(value)) {
+      const properties = isJsonObject(schema.properties) ? schema.properties : {};
+      const extra = Object.keys(value).filter((key) => !(key in properties));
+      return matchesAll(
+        extra.map((key) => value[key]),
+        schema.additionalProperties,
+      );
     }
   }
 
@@ -474,6 +503,7 @@ function injectSchemaDefaults(
   value: unknown,
   schema: Record<string, unknown>,
   root: Record<string, unknown>,
+  keepNull: boolean,
 ): unknown {
   const ref = schema.$ref;
   if (typeof ref === 'string') {
@@ -484,8 +514,11 @@ function injectSchemaDefaults(
   }
 
   if (value === null) {
-    if ('default' in schema && !jsonSchemaAllowsNull(schema, root)) {
-      return structuredClone(schema.default);
+    const variants = [schema.anyOf, schema.oneOf].flatMap((v) => (Array.isArray(v) ? v : []));
+    const hasDefault = [schema, ...variants].some((v) => isJsonObject(v) && 'default' in v);
+    if (hasDefault && !jsonSchemaAllowsNull(schema, root)) {
+      // Zod applies its own default to undefined, at the point where the schema declares it.
+      return undefined;
     }
     return null;
   }
@@ -494,7 +527,7 @@ function injectSchemaDefaults(
   if (Array.isArray(allOf)) {
     for (const variant of allOf) {
       if (isJsonObject(variant)) {
-        value = injectSchemaDefaults(value, variant, root);
+        value = injectSchemaDefaults(value, variant, root, keepNull);
       }
     }
   }
@@ -502,11 +535,12 @@ function injectSchemaDefaults(
   for (const unionKey of ['anyOf', 'oneOf'] as const) {
     const variants = schema[unionKey];
     if (Array.isArray(variants)) {
-      for (const variant of variants) {
-        if (isJsonObject(variant) && jsonSchemaMatches(value, variant, root)) {
-          return injectSchemaDefaults(value, variant, root);
-        }
-      }
+      const matches = (allowNullSentinel: boolean) =>
+        variants.find(
+          (v) => isJsonObject(v) && jsonSchemaMatches(value, v, root, allowNullSentinel),
+        );
+      const variant = (keepNull && matches(false)) || matches(true);
+      if (variant) return injectSchemaDefaults(value, variant, root, keepNull);
     }
   }
 
@@ -518,10 +552,10 @@ function injectSchemaDefaults(
         Object.entries(value).map(([key, item]) => {
           const prop = isJsonObject(properties) ? properties[key] : undefined;
           if (isJsonObject(prop)) {
-            return [key, injectSchemaDefaults(item, prop, root)];
+            return [key, injectSchemaDefaults(item, prop, root, keepNull)];
           }
           if (isJsonObject(additional)) {
-            return [key, injectSchemaDefaults(item, additional, root)];
+            return [key, injectSchemaDefaults(item, additional, root, keepNull)];
           }
           return [key, item];
         }),
@@ -536,14 +570,14 @@ function injectSchemaDefaults(
       return value.map((item, index) => {
         const prefixItem = Array.isArray(prefixItems) ? prefixItems[index] : undefined;
         if (isJsonObject(prefixItem)) {
-          return injectSchemaDefaults(item, prefixItem, root);
+          return injectSchemaDefaults(item, prefixItem, root, keepNull);
         }
         const tupleItem = Array.isArray(items) ? items[index] : undefined;
         if (isJsonObject(tupleItem)) {
-          return injectSchemaDefaults(item, tupleItem, root);
+          return injectSchemaDefaults(item, tupleItem, root, keepNull);
         }
         if (isJsonObject(items)) {
-          return injectSchemaDefaults(item, items, root);
+          return injectSchemaDefaults(item, items, root, keepNull);
         }
         return item;
       });
@@ -551,6 +585,142 @@ function injectSchemaDefaults(
   }
 
   return value;
+}
+
+/** The schema itself and every schema nested in its unions and intersections. */
+function expandSchema(schema: unknown, root: Record<string, unknown>): Record<string, unknown>[] {
+  if (!isJsonObject(schema)) return [];
+  if (typeof schema.$ref === 'string') {
+    const { $ref, ...rest } = schema;
+    const resolved = resolveJsonSchemaRef(root, $ref as string);
+    return expandSchema({ ...(isJsonObject(resolved) ? resolved : {}), ...rest }, root);
+  }
+  const nested = [schema.anyOf, schema.oneOf, schema.allOf].flatMap((v) =>
+    Array.isArray(v) ? v : [],
+  );
+  return [schema, ...nested.flatMap((v) => expandSchema(v, root))];
+}
+
+/**
+ * Omit each null that stands for a default, unless a union variant accepts null in that place. Unlike
+ * `injectSchemaDefaults`, this does not pick a variant by the types of the other values, which
+ * coercion and preprocessing can change. The path of each null that can stand for a default is
+ * added to `defaulted`.
+ */
+function omitDefaultedNulls(
+  value: unknown,
+  schemas: unknown[],
+  root: Record<string, unknown>,
+  defaulted: string[][],
+  path: string[] = [],
+): unknown {
+  const variants = schemas.flatMap((schema) => expandSchema(schema, root));
+
+  if (value === null) {
+    if (!variants.some((v) => 'default' in v)) return null;
+    defaulted.push(path);
+    return variants.some((v) => jsonSchemaAllowsNull(v, root)) ? null : undefined;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item, index) => {
+      const itemSchemas = variants.map((v) => {
+        const tuple = [v.prefixItems, v.items].find(Array.isArray);
+        return tuple ? tuple[index] : v.items;
+      });
+      return omitDefaultedNulls(item, itemSchemas, root, defaulted, [...path, String(index)]);
+    });
+  }
+
+  if (isJsonObject(value)) {
+    const propertiesOf = (v: Record<string, unknown>) =>
+      isJsonObject(v.properties) ? v.properties : {};
+    // Skip variants that the value cannot be, because a tag differs or a required field is missing.
+    const possible = variants.filter((v) =>
+      Object.entries(propertiesOf(v)).every(([key, property]) => {
+        if (!isJsonObject(property)) return true;
+        if (key in value) return !('const' in property) || property.const === value[key];
+        return 'default' in property || !Array.isArray(v.required) || !v.required.includes(key);
+      }),
+    );
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => {
+        const itemSchemas = possible.map((v) => propertiesOf(v)[key] ?? v.additionalProperties);
+        return [key, omitDefaultedNulls(item, itemSchemas, root, defaulted, [...path, key])];
+      }),
+    );
+  }
+
+  return value;
+}
+
+/** Whether `z.coerce` turned the null at this path into a value, instead of a variant accepting it. */
+function isCoercedNull(args: unknown, data: unknown, path: string[]): boolean {
+  const valueAt = (root: unknown) =>
+    path.reduce<unknown>((value, key) => (value as Record<string, unknown> | null)?.[key], root);
+  return valueAt(args) === null && [0, false, 'null'].includes(valueAt(data) as string);
+}
+
+function containsNull(value: unknown): boolean {
+  if (value === null) return true;
+  return typeof value === 'object' && Object.values(value as object).some(containsNull);
+}
+
+/**
+ * Validate LLM-provided arguments against a tool's Zod schema. Strict tool schemas let the LLM send
+ * null for a field with a default, so null is treated as an omitted field there.
+ *
+ * In a union, null can be a value for one variant and an omitted field for another. The JSON Schema
+ * match ignores constraints such as `minLength`, so each distinct reading of the whole arguments is
+ * tried in turn. The arguments as they are come last, and only if no reading could be validated.
+ *
+ * @internal
+ */
+export async function parseToolArguments(
+  parameters: ZodSchema,
+  args: object,
+): Promise<ZodParseResult<object>> {
+  if (!containsNull(args)) return parseZodSchema<object>(parameters, args);
+
+  const candidates: unknown[] = [];
+  const defaulted: string[][] = [];
+  try {
+    const schema = zodSchemaToJsonSchema(parameters, false) as Record<string, unknown>;
+    candidates.push(
+      injectSchemaDefaults(args, schema, schema, true),
+      injectSchemaDefaults(args, schema, schema, false),
+      omitDefaultedNulls(args, [schema], schema, defaulted),
+    );
+  } catch {
+    // Not every Zod schema has a JSON Schema. Zod can still validate the arguments as they are.
+  }
+  candidates.push(args);
+
+  // Refinements can have side effects, so never validate the same arguments twice.
+  const distinct = candidates.filter(
+    (candidate, index) =>
+      candidates.findIndex((other) => isDeepStrictEqual(other, candidate)) === index,
+  );
+
+  let failure: ZodParseResult<object> | undefined;
+  let thrown: ZodParseResult<object> | undefined;
+  for (const candidate of distinct) {
+    // A rejected default must not turn into a literal null, which `z.coerce` would accept.
+    if (candidate === args && failure) break;
+    try {
+      const result = await parseZodSchema<object>(parameters, candidate);
+      if (!result.success) {
+        failure ??= result;
+      } else if (defaulted.some((path) => isCoercedNull(candidate, result.data, path))) {
+        failure ??= { success: false, error: new Error('null was coerced to another value') };
+      } else {
+        return result;
+      }
+    } catch (error) {
+      thrown ??= { success: false, error };
+    }
+  }
+  return (failure ?? thrown)!;
 }
 
 export async function executeToolCall(
@@ -590,9 +760,7 @@ export async function executeToolCall(
   // Ensure valid arguments schema
   try {
     if (isZodSchema(tool.parameters)) {
-      const schema = zodSchemaToJsonSchema(tool.parameters, false) as Record<string, unknown>;
-      const argsWithDefaults = injectSchemaDefaults(args, schema, schema);
-      const result = await parseZodSchema<object>(tool.parameters, argsWithDefaults);
+      const result = await parseToolArguments(tool.parameters, args);
       if (result.success) {
         params = result.data;
       } else {

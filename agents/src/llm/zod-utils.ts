@@ -248,6 +248,7 @@ function addNullSentinel(jsonSchema: Record<string, unknown>): void {
 }
 
 function resolveRef(root: Record<string, unknown>, ref: string): unknown {
+  if (ref === '#') return root;
   if (!ref.startsWith('#/')) {
     throw new Error(`Unexpected $ref format ${ref}; does not start with #/`);
   }
