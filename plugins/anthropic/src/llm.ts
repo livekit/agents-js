@@ -19,6 +19,75 @@ const NO_FORCED_TOOL_CHOICE_PATTERNS = [
   'claude-fable-5-1',
   'claude-mythos-5-1',
 ];
+type RequestParams = Anthropic.MessageCreateParamsStreaming;
+type ReplayBlock =
+  | { type: 'tool_use'; id: string }
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; thinking: string; signature?: string }
+  | { type: 'redacted_thinking'; data: string };
+
+// Voice generation assigns `<speech message id>/fnc_<index>` to each tool call.
+// A standalone SDK call carries its own item ID and does not require a saved transcript.
+function indexMiniMaxReplay(chatCtx: llm.ChatContext, key: string) {
+  const calls = new Map<string, llm.FunctionCall>();
+  const transcripts = new Map<string, llm.ChatMessage>();
+  const skipTranscripts = new Set<llm.ChatMessage>();
+  const turns = new Map<
+    string,
+    { blocks: ReplayBlock[]; wireText: string; useWireText?: boolean }
+  >();
+  for (const item of chatCtx.items) {
+    if (item.type === 'function_call') calls.set(item.callId, item);
+    if (item.type === 'message' && item.role === 'assistant') transcripts.set(item.id, item);
+  }
+  for (const call of calls.values()) {
+    const recorded = call.extra[key];
+    const blocks: ReplayBlock[] = Array.isArray(recorded) ? recorded : [];
+    if (!blocks.some((block) => block.type === 'tool_use' && block.id === call.callId)) continue;
+    const wireText = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    const speechId = /^(.*)\/fnc_\d+$/.exec(call.id)?.[1];
+    const transcript = speechId ? transcripts.get(speechId) : undefined;
+    const useWireText = speechId
+      ? Boolean(transcript && transcript.rawTextContent?.trim() === wireText.trim())
+      : undefined;
+    if (transcript && useWireText) skipTranscripts.add(transcript);
+    const turn = { blocks, wireText, useWireText };
+    // Calls can share timestamps and be inserted in completion order; index all members
+    // before rendering so the first encountered member emits the group exactly once.
+    for (const block of blocks) if (block.type === 'tool_use') turns.set(block.id, turn);
+  }
+  return { calls, turns, skipTranscripts };
+}
+
+async function userContentWithImages(chatCtx: llm.ChatContext) {
+  const byMessage = new Map<llm.ChatMessage, Anthropic.ContentBlockParam[]>();
+  for (const item of chatCtx.items) {
+    if (
+      item.type !== 'message' ||
+      item.role !== 'user' ||
+      !item.content.some((c) => typeof c !== 'string' && c.type === 'image_content')
+    )
+      continue;
+    const blocks: Anthropic.ContentBlockParam[] = [];
+    for (const part of item.content) {
+      if (typeof part === 'string' || part.type === 'instructions') {
+        const text = typeof part === 'string' ? part : part.value;
+        if (text) blocks.push({ type: 'text', text });
+      } else if (part.type === 'image_content') {
+        const image = await llm.serializeImage(part);
+        // This SDK's types predate URL sources, supported by the Messages wire API.
+        const source = image.externalUrl
+          ? { type: 'url', url: image.externalUrl }
+          : { type: 'base64', media_type: image.mimeType, data: image.base64Data };
+        if (image.inferenceDetail && image.inferenceDetail !== 'auto')
+          Object.assign(source, { detail: image.inferenceDetail });
+        blocks.push({ type: 'image', source } as Anthropic.ImageBlockParam);
+      }
+    }
+    byMessage.set(item, blocks);
+  }
+  return byMessage;
+}
 
 /** Configuration options for the Anthropic LLM plugin. */
 export interface LLMOptions {
@@ -61,11 +130,16 @@ export class LLM extends llm.LLM {
   #opts: LLMOptions;
   #client: Anthropic;
   #forcedToolChoiceWarned = false;
+  #format: 'anthropic' | 'minimax';
 
-  constructor(opts: Partial<LLMOptions> = defaultLLMOptions) {
+  constructor(
+    opts: Partial<LLMOptions> = defaultLLMOptions,
+    format: 'anthropic' | 'minimax' = 'anthropic',
+  ) {
     super();
 
     this.#opts = { ...defaultLLMOptions, ...opts };
+    this.#format = format;
     if (!this.#opts.apiKey && !this.#opts.client) {
       throw new Error(
         'Anthropic API key is required, whether as an argument or as $ANTHROPIC_API_KEY',
@@ -120,37 +194,73 @@ export class LLM extends llm.LLM {
    * - A dummy user message is appended if the conversation ends with an
    *   assistant turn, since Claude 4.6+ does not support prefilling.
    */
-  protected _buildAnthropicContext(chatCtx: llm.ChatContext): {
+  protected _buildAnthropicContext(
+    chatCtx: llm.ChatContext,
+    userContent?: ReadonlyMap<llm.ChatMessage, Anthropic.ContentBlockParam[]>,
+  ): {
     system: Anthropic.TextBlockParam[];
     messages: Anthropic.MessageParam[];
   } {
     const system: Anthropic.TextBlockParam[] = [];
     const rawMessages: Anthropic.MessageParam[] = [];
+    const replay =
+      this.#format === 'minimax'
+        ? indexMiniMaxReplay(chatCtx, this.label() + ':' + this.model)
+        : undefined;
+    const replayedCalls = new Set<string>();
+    const toolBlock = (call: llm.FunctionCall): Anthropic.ToolUseBlockParam => ({
+      type: 'tool_use',
+      id: call.callId,
+      name: call.name,
+      input: JSON.parse(call.args || '{}'),
+    });
 
     for (const msg of chatCtx.items) {
       if (msg.type === 'message') {
+        if (replay?.skipTranscripts.has(msg)) continue;
         const textContent = msg.rawTextContent || '';
         if (msg.role === 'system' || msg.role === 'developer') {
           system.push({ type: 'text', text: textContent });
         } else if (msg.role === 'user' || msg.role === 'assistant') {
           rawMessages.push({
             role: msg.role,
-            content: textContent,
+            content: userContent?.get(msg) ?? textContent,
           });
         }
       } else if (msg.type === 'function_call') {
-        // Map to Anthropic's tool_use content block (assistant role)
-        rawMessages.push({
-          role: 'assistant',
-          content: [
-            {
-              type: 'tool_use',
-              id: msg.callId,
-              name: msg.name,
-              input: JSON.parse(msg.args || '{}'),
-            },
-          ],
-        });
+        if (replayedCalls.has(msg.callId)) continue;
+        const turn = replay?.turns.get(msg.callId);
+        if (!turn) {
+          rawMessages.push({ role: 'assistant', content: [toolBlock(msg)] });
+          continue;
+        }
+
+        // The voice pipeline stores spoken text separately from tool calls. Replace only
+        // the matching transcript; an interrupted or manually edited transcript takes priority.
+        const previous = rawMessages.at(-1);
+        let useWireText = turn.useWireText ?? true;
+        if (
+          turn.useWireText === undefined &&
+          previous?.role === 'assistant' &&
+          typeof previous.content === 'string'
+        ) {
+          useWireText = previous.content.trim() === turn.wireText.trim();
+          if (useWireText) rawMessages.pop();
+        }
+        const content: Anthropic.ContentBlockParam[] = [];
+        for (const block of turn.blocks) {
+          if (block.type === 'tool_use') {
+            const call = replay?.calls.get(block.id);
+            if (call) {
+              content.push(toolBlock(call));
+              replayedCalls.add(call.callId);
+            }
+          } else if (block.type !== 'text' || useWireText) {
+            // The installed SDK predates thinking blocks.
+            content.push(block as Anthropic.ContentBlockParam);
+          }
+        }
+        rawMessages.push({ role: 'assistant', content });
       } else if (msg.type === 'function_call_output') {
         // Map to Anthropic's tool_result content block (user role)
         rawMessages.push({
@@ -226,8 +336,6 @@ export class LLM extends llm.LLM {
 
     if (this.#opts.temperature !== undefined) extras.temperature = this.#opts.temperature;
 
-    const { system, messages } = this._buildAnthropicContext(chatCtx);
-
     // Build Anthropic tool schemas
     const toolCtx = llm.toToolContext(toolCtxInput);
     const anthropicTools: Anthropic.Tool[] = [];
@@ -291,17 +399,34 @@ export class LLM extends llm.LLM {
       }
     }
 
-    const requestParams: Anthropic.MessageCreateParamsStreaming = {
-      model: this.#opts.model,
-      messages: messages,
-      system: system.length > 0 ? system : undefined,
-      tools: anthropicTools.length > 0 ? anthropicTools : undefined,
-      stream: true,
-      max_tokens: this.#opts.maxTokens || 4096,
-      ...extras,
+    const buildParams = (
+      content?: ReadonlyMap<llm.ChatMessage, Anthropic.ContentBlockParam[]>,
+    ): RequestParams => {
+      const { system, messages } = this._buildAnthropicContext(chatCtx, content);
+      return {
+        model: this.#opts.model,
+        messages,
+        system: system.length > 0 ? system : undefined,
+        tools: anthropicTools.length > 0 ? anthropicTools : undefined,
+        stream: true,
+        max_tokens: this.#opts.maxTokens || 4096,
+        ...extras,
+      };
     };
+    const requestParams =
+      this.#format === 'minimax'
+        ? async () => buildParams(await userContentWithImages(chatCtx))
+        : buildParams();
 
-    return new LLMStream(this, this.#client, requestParams, chatCtx, toolCtx, connOptions);
+    return new LLMStream(
+      this,
+      this.#client,
+      requestParams,
+      chatCtx,
+      toolCtx,
+      connOptions,
+      this.#format === 'minimax' ? this.label() + ':' + this.model : undefined,
+    );
   }
 }
 
@@ -316,7 +441,8 @@ export class LLM extends llm.LLM {
  */
 export class LLMStream extends llm.LLMStream {
   #client: Anthropic;
-  #requestParams: Anthropic.MessageCreateParamsStreaming;
+  #requestParams: RequestParams | (() => Promise<RequestParams>);
+  #thinkingKey?: string;
   #toolCallId?: string;
   #fncName?: string;
   #fncRawArgs?: string;
@@ -331,14 +457,16 @@ export class LLMStream extends llm.LLMStream {
   constructor(
     llmInst: LLM,
     client: Anthropic,
-    requestParams: Anthropic.MessageCreateParamsStreaming,
+    requestParams: RequestParams | (() => Promise<RequestParams>),
     chatCtx: llm.ChatContext,
     toolCtx: llm.ToolContext | undefined,
     connOptions: APIConnectOptions,
+    thinkingKey?: string,
   ) {
     super(llmInst, { chatCtx, toolCtx, connOptions });
     this.#client = client;
     this.#requestParams = requestParams;
+    this.#thinkingKey = thinkingKey;
     this.#toolCtx = toolCtx;
   }
 
@@ -355,10 +483,49 @@ export class LLMStream extends llm.LLMStream {
     this.#cacheReadTokens = 0;
 
     try {
-      const stream = await this.#client.messages.create(this.#requestParams, {
+      // Keep one ordered list on the first tool call. Later stream events fill in the
+      // remaining blocks before the caller constructs the next turn.
+      const replayBlocks: ReplayBlock[] = [];
+      let replayAttached = false;
+      const activeBlocks = new Map<number, ReplayBlock>();
+      const params =
+        typeof this.#requestParams === 'function'
+          ? await this.#requestParams()
+          : this.#requestParams;
+      const stream = await this.#client.messages.create(params, {
         timeout: this.connOptions.timeoutMs,
       });
       for await (const event of stream) {
+        if (this.#thinkingKey) {
+          // The installed SDK predates thinking and signature events. Preserve the wire fields.
+          if (event.type === 'content_block_start') {
+            const source = event.content_block as typeof event.content_block | ReplayBlock;
+            if (
+              source.type === 'text' ||
+              source.type === 'thinking' ||
+              source.type === 'redacted_thinking'
+            ) {
+              const block = { ...source };
+              replayBlocks.push(block);
+              activeBlocks.set(event.index, block);
+            } else if (source.type === 'tool_use') {
+              replayBlocks.push({ type: 'tool_use', id: source.id });
+            }
+          } else if (event.type === 'content_block_stop') {
+            activeBlocks.delete(event.index);
+          } else if (event.type === 'content_block_delta') {
+            const block = activeBlocks.get(event.index);
+            const delta = event.delta as
+              | typeof event.delta
+              | { type: 'thinking_delta'; thinking: string }
+              | { type: 'signature_delta'; signature: string };
+            if (block?.type === 'thinking' && delta.type === 'thinking_delta')
+              block.thinking += delta.thinking;
+            if (block?.type === 'thinking' && delta.type === 'signature_delta')
+              block.signature = (block.signature ?? '') + delta.signature;
+            if (block?.type === 'text' && delta.type === 'text_delta') block.text += delta.text;
+          }
+        }
         if (event.type === 'message_start') {
           this.#requestId = event.message.id;
           this.#inputTokens = event.message.usage.input_tokens;
@@ -429,10 +596,15 @@ export class LLMStream extends llm.LLMStream {
                   callId: this.#toolCallId,
                   name: this.#fncName || '',
                   args: this.#fncRawArgs || '',
+                  extra:
+                    this.#thinkingKey && !replayAttached
+                      ? { [this.#thinkingKey]: replayBlocks }
+                      : undefined,
                 }),
               ],
             },
           });
+          replayAttached = true;
           this.#toolCallId = undefined;
           this.#fncName = undefined;
           this.#fncRawArgs = undefined;

@@ -9,7 +9,7 @@ import {
   toResponsesChatCtx as toResponsesChatCtxOpenai,
 } from './openai.js';
 
-export type ProviderFormat = 'openai' | 'openai.responses' | 'google' | 'mistralai';
+export type ProviderFormat = 'openai' | 'minimax' | 'openai.responses' | 'google' | 'mistralai';
 
 export async function toChatCtx(
   format: ProviderFormat,
@@ -17,6 +17,8 @@ export async function toChatCtx(
   injectDummyUserMessage: boolean = true,
 ) {
   switch (format) {
+    case 'minimax':
+      return toChatCtxOpenai(chatCtx, injectDummyUserMessage, true);
     case 'openai':
       return await toChatCtxOpenai(chatCtx, injectDummyUserMessage);
     case 'openai.responses':
