@@ -854,8 +854,8 @@ export class SynthesizeStream extends tts.SynthesizeStream {
           let event: ServerEvent;
           try {
             event = JSON.parse(toBuffer(raw.data).toString('utf8')) as ServerEvent;
-          } catch (parseErr) {
-            this.#logger.warn({ parseErr }, 'Failed to parse Vartaloop message');
+          } catch (error) {
+            this.#logger.warn({ error }, 'Failed to parse Vartaloop message');
             continue;
           }
 
