@@ -176,6 +176,8 @@ interface FakeServerOptions {
   holdLateWordBoundaries?: boolean;
   errorAfterFlushDones?: [number, Json];
   beginDelay?: number;
+  autoPong?: boolean;
+  dropFirstSession?: boolean;
   flushIdModel?: FlushIdModel;
   sessionSeconds?: number;
   wordBoundariesAfterCancelled?: boolean;
@@ -212,6 +214,8 @@ class FakeServer {
   readonly #holdLateWordBoundaries: boolean;
   readonly #errorAfterFlushDones?: [number, Json];
   readonly #beginDelay: number;
+  readonly #autoPong: boolean;
+  readonly #dropFirstSession: boolean;
   readonly #flushIdModel: FlushIdModel;
   readonly #sessionSeconds: number;
   readonly #silentTexts: Set<string>;
@@ -232,6 +236,8 @@ class FakeServer {
     this.#holdLateWordBoundaries = options.holdLateWordBoundaries ?? false;
     this.#errorAfterFlushDones = options.errorAfterFlushDones;
     this.#beginDelay = options.beginDelay ?? 0;
+    this.#autoPong = options.autoPong ?? true;
+    this.#dropFirstSession = options.dropFirstSession ?? false;
     this.#flushIdModel = options.flushIdModel ?? 'live';
     this.#sessionSeconds = options.sessionSeconds ?? 3600;
     this.#silentTexts = options.silentTexts ?? new Set();
@@ -239,7 +245,14 @@ class FakeServer {
   }
 
   async start(): Promise<this> {
-    this.#wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/v1/ws' });
+    this.#wss = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      path: '/v1/ws',
+      autoPong: this.#autoPong,
+      // The client's `ws` emits `close` in the same tick as a compressed last message.
+      perMessageDeflate: this.#dropFirstSession && { threshold: 0 },
+    });
     this.#wss.on('connection', (ws, request) => void this.#handle(ws, request));
     await once(this.#wss, 'listening');
     const address = this.#wss.address() as AddressInfo;
@@ -298,6 +311,9 @@ class FakeServer {
           voice_clone_preprocess: false,
         },
       }),
+      () => {
+        if (this.#dropFirstSession && this.sessions.length === 1) ws.terminate();
+      },
     );
 
     if (this.#errorAfterBegin) {
@@ -1385,6 +1401,42 @@ describe('AssemblyAI TTS streaming', () => {
         server.sessions[0]!.ws.close(3008);
         await delay(50);
         const { audio } = await speak(engine, ['Still here.']);
+        expect(server.sessions).toHaveLength(2);
+        expect(audio.length).toBeGreaterThan(0);
+      } finally {
+        await engine.close();
+      }
+    });
+  });
+
+  it('replaces a socket that stopped answering while idle', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await withServer({ autoPong: false }, async (server) => {
+        const engine = makeTts(server);
+        try {
+          await speak(engine, ['Hello.']);
+          const closed = once(server.sessions[0]!.ws, 'close');
+          vi.advanceTimersByTime(8000);
+          await closed;
+          const { audio } = await speak(engine, ['Still here.']);
+          expect(server.sessions).toHaveLength(2);
+          expect(audio.length).toBeGreaterThan(0);
+        } finally {
+          await engine.close();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replaces a socket that closed right after Begin', async () => {
+    await withServer({ dropFirstSession: true }, async (server) => {
+      const engine = makeTts(server);
+      try {
+        const { audio } = await speak(engine, ['Hello.'], 1);
         expect(server.sessions).toHaveLength(2);
         expect(audio.length).toBeGreaterThan(0);
       } finally {

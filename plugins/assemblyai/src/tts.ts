@@ -25,6 +25,7 @@ import {
 } from '@livekit/agents';
 import { AudioFrame } from '@livekit/rtc-node';
 import { type RawData, WebSocket } from 'ws';
+import { startWebSocketHeartbeat } from './_utils.js';
 
 const DEFAULT_BASE_URL = 'wss://tts.us.assemblyai.com';
 const DEFAULT_MODEL = 'assemblyai-tts-1-1';
@@ -402,6 +403,13 @@ export class TTS extends tts.TTS {
         throw new APIConnectionError({
           message: 'AssemblyAI TTS is closed',
           options: { retryable: false },
+        });
+      }
+
+      // AssemblyAIConnection waits for `close`, which `ws` can emit before the await above returns.
+      if (ws.readyState !== WebSocket.OPEN) {
+        throw new APIConnectionError({
+          message: 'AssemblyAI TTS connection closed right after Begin',
         });
       }
 
@@ -1064,6 +1072,7 @@ class AssemblyAIConnection {
 
   constructor(ws: WebSocket, begin: ServerFrame, optionsGeneration: number) {
     this.#ws = ws;
+    startWebSocketHeartbeat(ws);
     this.optionsGeneration = optionsGeneration;
     this.sessionId = typeof begin.id === 'string' ? begin.id : null;
     this.configuration = begin.configuration ?? {};
