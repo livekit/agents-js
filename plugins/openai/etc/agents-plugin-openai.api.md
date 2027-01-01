@@ -120,7 +120,7 @@ export type CerebrasChatModels = 'gpt-oss-120b' | 'qwen-3.8-27b' | 'zai-glm-4.7'
 // Warning: (ae-missing-release-tag) "ChatModels" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
-export type ChatModels = 'gpt-5.6-luna' | 'gpt-5.6-sol' | 'gpt-5.6-terra' | 'gpt-5.5' | 'gpt-5.4' | 'gpt-5.4-mini' | 'gpt-5.3-chat-latest' | 'gpt-5.2' | 'gpt-5.2-chat-latest' | 'gpt-5.1' | 'gpt-5.1-chat-latest' | 'gpt-5' | 'gpt-5-mini' | 'gpt-5-nano' | 'gpt-4.1' | 'gpt-4.1-mini' | 'gpt-4.1-nano' | 'gpt-4o' | 'gpt-4o-2024-05-13' | 'gpt-4o-mini' | 'gpt-4o-mini-2024-07-18' | 'gpt-4-turbo' | 'gpt-4-turbo-2024-04-09' | 'gpt-4-turbo-preview' | 'gpt-4-0125-preview' | 'gpt-4-1106-preview' | 'gpt-4-vision-preview' | 'gpt-4-1106-vision-preview' | 'gpt-4' | 'gpt-4-0314' | 'gpt-4-0613' | 'gpt-4-32k' | 'gpt-4-32k-0314' | 'gpt-4-32k-0613' | 'gpt-3.5-turbo' | 'gpt-3.5-turbo-16k' | 'gpt-3.5-turbo-0301' | 'gpt-3.5-turbo-0613' | 'gpt-3.5-turbo-1106' | 'gpt-3.5-turbo-16k-0613';
+export type ChatModels = 'gpt-6.3-astra' | 'gpt-6.2-astra' | 'gpt-6.2-sol' | 'gpt-6.1-sol' | 'gpt-6.1-terra' | 'gpt-6-astra' | 'gpt-6-luna' | 'gpt-6-sol' | 'gpt-5.6' | 'gpt-5.6-luna' | 'gpt-5.6-sol' | 'gpt-5.6-terra' | 'gpt-5.5' | 'gpt-5.4' | 'gpt-5.4-mini' | 'gpt-5.4-nano' | 'gpt-5.3-chat-latest' | 'gpt-5.2' | 'gpt-5.2-chat-latest' | 'gpt-5.1' | 'gpt-5.1-chat-latest' | 'gpt-5' | 'gpt-5-mini' | 'gpt-5-nano' | 'gpt-4.1' | 'gpt-4.1-mini' | 'gpt-4.1-nano' | 'gpt-4o' | 'gpt-4o-2024-05-13' | 'gpt-4o-mini' | 'gpt-4o-mini-2024-07-18' | 'gpt-4-turbo' | 'gpt-4-turbo-2024-04-09' | 'gpt-4-turbo-preview' | 'gpt-4-0125-preview' | 'gpt-4-1106-preview' | 'gpt-4-vision-preview' | 'gpt-4-1106-vision-preview' | 'gpt-4' | 'gpt-4-0314' | 'gpt-4-0613' | 'gpt-4-32k' | 'gpt-4-32k-0314' | 'gpt-4-32k-0613' | 'gpt-3.5-turbo' | 'gpt-3.5-turbo-16k' | 'gpt-3.5-turbo-0301' | 'gpt-3.5-turbo-0613' | 'gpt-3.5-turbo-1106' | 'gpt-3.5-turbo-16k-0613';
 
 // Warning: (ae-forgotten-export) The symbol "tts_2" needs to be exported by the entry point index.d.ts
 // Warning: (ae-missing-release-tag) "ChunkedStream" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -1087,6 +1087,12 @@ interface LLMOptions_2 {
 //
 // @public (undocumented)
 export class LLMStream extends inference.LLMStream {
+    // (undocumented)
+    protected prepareRequest(body: {
+        model: string;
+        tools?: OpenAI.Chat.Completions.ChatCompletionTool[];
+        reasoning_effort?: string | null;
+    }): void;
 }
 
 // @internal (undocumented)
@@ -1486,6 +1492,11 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected currentGeneration?: ResponseGeneration | DiscardedGeneration;
     // (undocumented)
+    protected emitError(input: {
+        error: Error;
+        recoverable: boolean;
+    }): void;
+    // (undocumented)
     generateReply(instructions?: string, options?: {
         signal?: AbortSignal;
         toolChoice?: llm_2.ToolChoice;
@@ -1494,21 +1505,51 @@ class RealtimeSession_2 extends llm_2.RealtimeSession {
     // (undocumented)
     protected handleConversationItemCreated(event: api_proto.ConversationItemCreatedEvent): void;
     // (undocumented)
+    protected handleConversationItemDeleted(event: api_proto.ConversationItemDeletedEvent): void;
+    // (undocumented)
     protected handleConversationItemInputAudioTranscriptionCompleted(event: api_proto.ConversationItemInputAudioTranscriptionCompletedEvent): void;
     // (undocumented)
     protected handleInputAudioBufferSpeechStarted(_event: api_proto.InputAudioBufferSpeechStartedEvent): void;
     // (undocumented)
     protected handleResponseAudioDelta(event: api_proto.ResponseAudioDeltaEvent): void;
     // (undocumented)
+    protected handleResponseAudioDone(_event: api_proto.ResponseAudioDoneEvent): void;
+    // (undocumented)
+    protected handleResponseAudioTranscriptDelta(event: api_proto.ResponseAudioTranscriptDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseAudioTranscriptDone(_event: api_proto.ResponseAudioTranscriptDoneEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartAdded(event: api_proto.ResponseContentPartAddedEvent): void;
+    // (undocumented)
+    protected handleResponseContentPartDone(event: api_proto.ResponseContentPartDoneEvent): void;
+    // (undocumented)
     protected handleResponseCreated(event: api_proto.ResponseCreatedEvent): void;
     // (undocumented)
+    protected handleResponseDone(_event: api_proto.ResponseDoneEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemAdded(event: api_proto.ResponseOutputItemAddedEvent): void;
+    // (undocumented)
+    protected handleResponseOutputItemDone(event: api_proto.ResponseOutputItemDoneEvent): void;
+    // (undocumented)
     protected handleResponseTextDelta(event: api_proto.ResponseTextDeltaEvent): void;
+    // (undocumented)
+    protected handleResponseTextDone(_event: api_proto.ResponseTextDoneEvent): void;
+    // (undocumented)
+    protected hasInflightResponse(): boolean;
+    // (undocumented)
+    protected instructions?: string;
     // (undocumented)
     interrupt(): Promise<void>;
     // (undocumented)
     protected isFatalError(error: unknown): boolean;
+    // @internal (undocumented)
+    protected isResponseCreatePending(eventId: string | undefined): boolean;
     // (undocumented)
     pushAudio(frame: AudioFrame): void;
+    // @internal (undocumented)
+    protected get realtimeOptions(): Readonly<RealtimeOptions>;
+    // @internal (undocumented)
+    protected rejectPendingResponse(eventId: string | undefined, error: Error): void;
     // (undocumented)
     protected remoteChatCtx: llm_2.RemoteChatContext;
     // (undocumented)

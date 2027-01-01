@@ -26,14 +26,27 @@ export type { DecisionsOptions, DecisionsTrigger } from '../llm/openai_realtime/
 
 export type OpenAIDuplexModels = 'openai/gpt-live-1';
 
-/** Full-duplex voice models served through LiveKit Inference. */
-export type DuplexModels = OpenAIDuplexModels;
+export type GoogleDuplexModels = 'google/gemini-live-duplex-1';
 
-const DUPLEX_MODELS: ReadonlySet<string> = new Set<DuplexModels>(['openai/gpt-live-1']);
+/** Full-duplex voice models served through LiveKit Inference. */
+export type DuplexModels = OpenAIDuplexModels | GoogleDuplexModels;
+
+const DUPLEX_MODELS: ReadonlySet<string> = new Set<DuplexModels>([
+  'openai/gpt-live-1',
+  'google/gemini-live-duplex-1',
+]);
+const GOOGLE_DUPLEX_MODELS: ReadonlySet<string> = new Set<GoogleDuplexModels>([
+  'google/gemini-live-duplex-1',
+]);
 
 /** Whether a LiveKit Inference model string names a full-duplex voice model. */
 export function isDuplexModel(model: string): model is DuplexModels {
   return DUPLEX_MODELS.has(model);
+}
+
+/** Whether a duplex model uses Google's Live Interactions protocol. */
+export function isGoogleDuplexModel(model: string): model is GoogleDuplexModels {
+  return GOOGLE_DUPLEX_MODELS.has(model);
 }
 
 // the gateway refuses a session.start it cannot run; reconnecting resends the same one
@@ -115,6 +128,11 @@ export class DuplexModel<
     const { model } = options;
     if (!model.includes('/')) {
       throw new Error("model must be provider-prefixed, for example 'openai/gpt-live-1'");
+    }
+    if (isGoogleDuplexModel(model)) {
+      throw new Error(
+        `${model} is a Gemini Live Duplex model; use inference.GeminiLiveDuplexModel`,
+      );
     }
     const modelOptions = (options.modelOptions ?? {}) as OpenAIDuplexOptions;
     const unknown = Object.keys(modelOptions)

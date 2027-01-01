@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import OpenAI from 'openai';
-import { APIConnectionError, APIStatusError, APITimeoutError } from '../_exceptions.js';
+import { APIConnectionError, APIError, APIStatusError, APITimeoutError } from '../_exceptions.js';
 import * as llm from '../llm/index.js';
 import {
   THINK_TAG_END,
@@ -10,10 +10,12 @@ import {
   ThinkingTokenFilter,
   stripThinkingTokens,
 } from '../llm/utils.js';
+import { log } from '../log.js';
 import type { APIConnectOptions } from '../types.js';
 import { DEFAULT_API_CONNECT_OPTIONS } from '../types.js';
 import { type Expand, toError } from '../utils.js';
-import { DuplexModel, isDuplexModel } from './duplex.js';
+import { DuplexModel, isDuplexModel, isGoogleDuplexModel } from './duplex.js';
+import { GeminiLiveDuplexModel } from './gemini_live_duplex.js';
 import { RealtimeModel, isRealtimeModel } from './realtime.js';
 import {
   type AnyString,
@@ -55,6 +57,7 @@ export type GoogleModels =
   | 'google/gemini-4-argon'
   | 'google/gemini-4-hydrogen'
   | 'google/gemini-4-neon'
+  | 'google/gemini-helium'
   | 'google/gemini-3.1-pro'
   | 'google/gemini-3-flash'
   | 'google/gemini-3.1-flash-lite'
@@ -152,34 +155,118 @@ const UNSUPPORTED_PARAMS: Record<string, Set<string>> = {
   'grok-4.20-multi-agent': XAI_REASONING_UNSUPPORTED_PARAMS,
 };
 
-const REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES = new Set(['gpt-5.2', 'gpt-5.4']);
+// These Chat models default to reasoning on and require explicit 'none' with function tools.
+const TOOL_MODELS_REQUIRING_NONE = new Set([
+  'gpt-5.5',
+  'gpt-5.6',
+  'gpt-5.6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-6-luna',
+  'gpt-6-sol',
+  'gpt-6.1-terra',
+]);
+
+function openAIModelVersion(model: string): [number, number] | undefined {
+  if (/^(?:openai\/)?gpt-4o(?:-|$)/i.test(model)) return [4, 0];
+  const match = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/i.exec(model);
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2] ?? 0)];
+}
+
+function rejectsPromptCacheOptions(model: string): boolean {
+  const version = openAIModelVersion(model);
+  if (version) {
+    const [major, minor] = version;
+    return major < 5 || (major === 5 && minor < 6);
+  }
+  // Unversioned aliases and other providers pass through.
+  return /^(?:openai\/)?(?:gpt-oss-(?:20|120)b|o[134])(?:-|$)/i.test(model);
+}
 
 const MODEL_THINK_TAGS = new Map<string, [string, string]>([
   ['google/gemma-4-31b-it', ['<|channel>thought', '<channel|>']],
 ]);
 
-function dropUnsupportedParams(
+/** Filter OpenAI request options after applying model defaults, without mutating the caller's options. */
+export function dropUnsupportedParams(
   model: string,
   params: Record<string, unknown>,
-  tools?: unknown[],
+  request: { api: 'chat'; tools?: unknown[] } | { api: 'responses' },
 ): Record<string, unknown> {
-  const modelName = model.includes('/') ? model.split('/').pop()! : model;
+  // Only Chat Completions spreads extra_body over the top-level request options.
+  const extraBody =
+    request.api === 'chat' ? (params.extra_body as Record<string, unknown> | undefined) : undefined;
+  const requestModel = typeof params.model === 'string' ? params.model : model;
+  const effectiveModel = typeof extraBody?.model === 'string' ? extraBody.model : requestModel;
+  const modelName = effectiveModel.split('/').pop()!;
+  const openAIModel = effectiveModel.replace(/^openai\//, '');
+  const requiresNoneWithTools = TOOL_MODELS_REQUIRING_NONE.has(openAIModel);
   let result = { ...params };
+  const isGPT54 = openAIModel === 'gpt-5.4';
+  const version = openAIModelVersion(effectiveModel);
+  if (version?.[0] === 4 && version[1] === 1) {
+    // A turn targeting GPT-4.1 cannot inherit reasoning from the configured model.
+    if (request.api === 'chat') delete result.reasoning_effort;
+    else delete result.reasoning;
+  }
+  if (result.prompt_cache_options !== undefined && rejectsPromptCacheOptions(effectiveModel)) {
+    log().warn(`Ignoring prompt_cache_options because ${effectiveModel} does not support them.`);
+    delete result.prompt_cache_options;
+  }
+
+  // Responses uses nested reasoning and does not have Chat's tool restrictions.
+  if (request.api === 'responses') {
+    const reasoning = result.reasoning as { effort?: string } | null | undefined;
+    if ((isGPT54 || requiresNoneWithTools) && reasoning?.effort && reasoning.effort !== 'none') {
+      delete result.temperature;
+      delete result.top_p;
+    }
+    return result;
+  }
+
+  const { tools } = { tools: request.tools, ...params, ...extraBody };
+  let effort = extraBody?.reasoning_effort ?? result.reasoning_effort;
+  const hasFunctionTools =
+    Array.isArray(tools) &&
+    tools.some(
+      (tool) =>
+        typeof tool === 'object' && tool !== null && 'type' in tool && tool.type === 'function',
+    );
+  if (hasFunctionTools && (requiresNoneWithTools || modelName.startsWith('gpt-5.4'))) {
+    // A nested override would otherwise restore the incompatible effort during request assembly.
+    if (extraBody && 'reasoning_effort' in extraBody) {
+      const { reasoning_effort: _, ...rest } = extraBody;
+      result.extra_body = rest;
+    }
+    if (requiresNoneWithTools) {
+      if (effort !== undefined && effort !== 'none') {
+        log().warn(
+          { model: effectiveModel, reasoningEffort: effort },
+          "model only supports reasoning_effort='none' with function tools; overriding reasoning_effort",
+        );
+      }
+      result.reasoning_effort = 'none';
+    } else {
+      delete result.reasoning_effort;
+    }
+    effort = result.reasoning_effort;
+  }
+
+  const keepSampling = isGPT54
+    ? (effort ?? 'none') === 'none'
+    : requiresNoneWithTools && effort === 'none';
 
   for (const [prefix, unsupported] of Object.entries(UNSUPPORTED_PARAMS)) {
     if (modelName.startsWith(prefix)) {
-      result = Object.fromEntries(Object.entries(result).filter(([k]) => !unsupported.has(k)));
+      result = Object.fromEntries(
+        Object.entries(result).filter(
+          ([key]) =>
+            !unsupported.has(key) || (keepSampling && (key === 'temperature' || key === 'top_p')),
+        ),
+      );
       break;
     }
-  }
-
-  if (
-    tools &&
-    tools.length > 0 &&
-    Array.from(REASONING_EFFORT_TOOL_INCOMPATIBLE_PREFIXES).some((p) => modelName.startsWith(p))
-  ) {
-    const { reasoning_effort: _, ...rest } = result;
-    result = rest;
   }
 
   return result;
@@ -446,6 +533,11 @@ export class LLMStream extends llm.LLMStream {
     this.streamReadTimeoutMs = streamReadTimeoutMs;
   }
 
+  /** Apply provider rules after request overrides and before sending each attempt. */
+  protected prepareRequest(
+    _body: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+  ): void {}
+
   protected async run(): Promise<void> {
     // current function call that we're waiting for full completion (args are streamed)
     // (defined inside the run method to make sure the state is reset for each run/attempt)
@@ -493,10 +585,10 @@ export class LLMStream extends llm.LLMStream {
 
       const requestOptions: Record<string, unknown> = dropUnsupportedParams(
         this.model,
-        { ...this.modelOptions },
-        tools,
+        this.modelOptions,
+        { api: 'chat', tools },
       );
-      // Dynamically set the access token for the LiveKit Agent Gateway API
+      // Dynamically set the access token for the LiveKit Inference Gateway API
       if (this.gatewayOptions) {
         this.client.apiKey = await createAccessToken(
           this.gatewayOptions.apiKey,
@@ -538,6 +630,7 @@ export class LLMStream extends llm.LLMStream {
         delete requestBody.tools;
         delete requestBody.tool_choice;
       }
+      this.prepareRequest(requestBody);
       let client = this.client;
       const readTimeoutMs = this.streamReadTimeoutMs;
       if (readTimeoutMs !== undefined) {
@@ -610,6 +703,10 @@ export class LLMStream extends llm.LLMStream {
         return;
       }
       if (readError) throw readError;
+
+      if (error instanceof APIError) {
+        throw error;
+      }
 
       // Clients supplied by plugins can resolve a different copy of the OpenAI SDK.
       const sdkError = toError(error) as Partial<InstanceType<typeof OpenAI.APIError>> & Error;
@@ -789,10 +886,14 @@ export class LLMStream extends llm.LLMStream {
 }
 
 /**
- * Create the inference model an `llm` string names: a {@link DuplexModel} for duplex
- * models, a {@link RealtimeModel} for realtime models, or an {@link LLM} for everything else.
+ * Create the inference model an `llm` string names: a {@link GeminiLiveDuplexModel} for Gemini
+ * duplex models, a {@link DuplexModel} for other duplex models, a {@link RealtimeModel} for
+ * realtime models, or an {@link LLM} for everything else.
  */
-export function llmFromModelString(model: string): LLM | RealtimeModel | DuplexModel {
+export function llmFromModelString(
+  model: string,
+): LLM | RealtimeModel | DuplexModel | GeminiLiveDuplexModel {
+  if (isGoogleDuplexModel(model)) return GeminiLiveDuplexModel.fromModelString(model);
   if (isDuplexModel(model)) return DuplexModel.fromModelString(model);
   if (isRealtimeModel(model)) return RealtimeModel.fromModelString(model);
   return LLM.fromModelString(model);

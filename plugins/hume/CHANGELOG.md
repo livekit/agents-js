@@ -1,5 +1,19 @@
 # @livekit/agents-plugin-hume
 
+## 1.12.2
+
+### Patch Changes
+
+- Identify the Hume plugin and LiveKit Agents versions in the Decisions API User-Agent. - [#3288](https://github.com/livekit/agents-js/pull/3288) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.2
+
+## 1.12.1
+
+### Patch Changes
+
+- Support audio input in decision models and add Hume Audio Decisions. Remove the Hume `TTS` export because Hume sunset its TTS API. - [#3114](https://github.com/livekit/agents-js/pull/3114) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.1
+
 ## 1.12.0
 
 ### Minor Changes

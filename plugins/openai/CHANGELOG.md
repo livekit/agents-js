@@ -1,5 +1,23 @@
 # @livekit/agents-plugin-openai
 
+## 1.12.2
+
+### Patch Changes
+
+- Default OpenAI Chat Completions and Responses LLMs to `gpt-5.4`. Preserve temperature and top-p when GPT-5.4 reasoning is off. Warn and omit unsupported `prompt_cache_options` on known OpenAI models before GPT-5.6. - [#3329](https://github.com/livekit/agents-js/pull/3329) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Check OpenAI function tool restrictions after applying request overrides. Add GPT-6.3 Astra support. - [#3170](https://github.com/livekit/agents-js/pull/3170) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.2
+
+## 1.12.1
+
+### Patch Changes
+
+- Add the VLM Run plugin with OpenAI-compatible vision-language chat models and System One decisions. - [#3200](https://github.com/livekit/agents-js/pull/3200) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+  Support stream read timeouts for OpenAI-compatible plugins that opt in.
+- Add Fish Audio's speech-to-speech Realtime API model. - [#3210](https://github.com/livekit/agents-js/pull/3210) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Add an OpenAI DecisionModel for batched probability, choice, and score decisions. - [#3198](https://github.com/livekit/agents-js/pull/3198) ([@rosetta-livekit-bot[bot]](https://github.com/rosetta-livekit-bot[bot]))
+- Updated dependencies: @livekit/agents@1.12.1
+
 ## 1.12.0
 
 ### Minor Changes

@@ -63,7 +63,10 @@ export interface AgentHooks<
   onEnter?: (ctx: ContextT) => Promise<void> | void;
   /** Called when the agent is leaving the active session. */
   onExit?: (ctx: ContextT) => Promise<void> | void;
-  /** Called after the user's turn has been committed to the chat context. */
+  /**
+   * Called when the user's turn ends. In a pipeline session, throw `StopResponse` to discard
+   * the turn. See {@link Agent.onUserTurnCompleted} for details.
+   */
   onUserTurnCompleted?: (
     ctx: ContextT,
     chatCtx: ChatContext,

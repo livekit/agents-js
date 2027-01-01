@@ -366,6 +366,13 @@ export class Agent<UserData = any> {
     return Agent.default.transcriptionNode(this, text, modelSettings);
   }
 
+  /**
+   * Called when the user's turn ends. Preemptive inference may already have started.
+   *
+   * In a pipeline session, throw {@link StopResponse} to discard the turn and cancel its
+   * pending reply. The session skips the automatic reply and omits the user message from
+   * conversation history. It can still emit `AgentSessionEventTypes.UserInputTranscribed`.
+   */
   async onUserTurnCompleted(_chatCtx: ChatContext, _newMessage: ChatMessage): Promise<void> {}
 
   async onUserTurnExceeded(ev: UserTurnExceededEvent): Promise<void> {
