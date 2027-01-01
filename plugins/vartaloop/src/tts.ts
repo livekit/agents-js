@@ -35,6 +35,10 @@ const DEFAULT_VOICE: TTSVoices = 'saanvi';
 const API_KEY_ENV = 'VARTALOOP_API_KEY';
 const SAMPLE_RATE = 24000;
 const NUM_CHANNELS = 1;
+// Audio is passed on in frames of 20 ms. The server sends 80 ms at a time, and a stream holds one
+// frame back to mark the last of a segment: with the byte stream's own 100 ms frames the first
+// sound would wait for the third message.
+const FRAMES_PER_SECOND = 50;
 // A segment that had audio always ends on a final frame. When its last utterance delivered no
 // PCM (text that normalises to nothing), this many samples of silence carry the final marker.
 const FINAL_MARKER_SAMPLES = 240; // 10 ms at 24 kHz
@@ -356,7 +360,11 @@ export class ChunkedStream extends tts.ChunkedStream {
 
   protected async run() {
     const requestId = shortuuid();
-    const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
+    const bstream = new AudioByteStream(
+      this.#opts.sampleRate,
+      NUM_CHANNELS,
+      this.#opts.sampleRate / FRAMES_PER_SECOND,
+    );
     const body = _toVartaloopBody(this.#opts, this.#text, requestId);
     body.stream = true;
     const payload = JSON.stringify(body);
@@ -742,7 +750,11 @@ export class SynthesizeStream extends tts.SynthesizeStream {
     };
 
     const recvTask = async (ws: WebSocket) => {
-      const bstream = new AudioByteStream(this.#opts.sampleRate, NUM_CHANNELS);
+      const bstream = new AudioByteStream(
+        this.#opts.sampleRate,
+        NUM_CHANNELS,
+        this.#opts.sampleRate / FRAMES_PER_SECOND,
+      );
       let lastFrame: AudioFrame | undefined;
       let lastSegmentId: string | undefined;
       // The utterance whose audio is arriving (the head of `pending` once its `start` came).
