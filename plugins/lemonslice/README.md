@@ -82,7 +82,7 @@ lk dispatch create \
 | `apiKey` | `string` | The LemonSlice API key. Defaults to `LEMONSLICE_API_KEY` env var. |
 | `avatarParticipantIdentity` | `string` | The identity of the avatar participant in the room. Defaults to `'lemonslice-avatar-agent'`. |
 | `avatarParticipantName` | `string` | The name of the avatar participant in the room. Defaults to `'lemonslice-avatar-agent'`. |
-| `connOptions` | `APIConnectOptions` | Connection options for API requests (retry count, timeout, etc.). |
+| `connOptions` | `APIConnectOptions` | Connection options for API requests (retry count, timeout, etc.). The timeout defaults to 45 seconds for creating a session and 10 seconds for other requests. |
 
 Use `extraPayload` for LemonSlice API fields that are not yet modeled directly by the SDK.
 
