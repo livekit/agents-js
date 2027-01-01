@@ -829,6 +829,37 @@ describe('Vartaloop partial audio', () => {
     }
   });
 
+  it('goes on with the next sentence when the server breaks one off in the middle', async () => {
+    const { wss, baseURL } = await startWebSocketServer();
+    const server = serveVartaloop(wss, {
+      onUtterance: (ws, { request_id }) => {
+        if (server.utterances.length > 1) return true;
+        ws.send(JSON.stringify({ type: 'start', request_id }));
+        ws.send(Buffer.alloc(FRAME_BYTES, 1), { binary: true });
+        ws.send(JSON.stringify({ type: 'error', request_id, status: 500, error: 'frame cap' }));
+        return false;
+      },
+    });
+    const vartaloop = new TTS({ apiKey: 'test-key', baseUrl: baseURL });
+    try {
+      const events = await synthesizeTurn(
+        vartaloop,
+        ['Your number is 9876543210. ', 'Is that right, or shall I change it?'],
+        { ...DEFAULT_API_CONNECT_OPTIONS, maxRetry: 0 },
+      );
+      // what there is of the first sentence, then the second in full
+      expect(
+        audioOf(events).equals(
+          Buffer.concat([Buffer.alloc(FRAME_BYTES, 1), Buffer.alloc(2 * FRAME_BYTES, 2)]),
+        ),
+      ).toBe(true);
+      expect(server.connectionCount()).toBe(1);
+    } finally {
+      await vartaloop.close();
+      await closeWebSocketServer(wss);
+    }
+  });
+
   it('closes each segment with a final frame under its own segment id', async () => {
     const { wss, baseURL } = await startWebSocketServer();
     serveVartaloop(wss);

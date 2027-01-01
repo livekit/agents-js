@@ -755,6 +755,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
       // The utterance whose audio is arriving (the head of `pending` once its `start` came).
       let currentUtterance: string | undefined;
       let currentSegment: string | undefined;
+      let heard = false; // whether audio of the current utterance has been passed on
       // Segments that have had a frame emitted, and those already closed by a final frame.
       const segmentsWithAudio = new Set<string>();
       const closedSegments = new Set<string>();
@@ -857,6 +858,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             // Audio of an utterance we did not start (a stale pooled socket) is dropped.
             if (currentUtterance === undefined || currentSegment === undefined) continue;
             pushFrames(bstream.write(toBuffer(raw.data)), currentSegment);
+            heard = true;
             continue;
           }
 
@@ -880,10 +882,16 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             });
             // Untagged: the session itself failed, so the socket is dropped.
             if (!event.request_id) throw error;
-            // The server ends only the failed utterance and keeps the session; `run` decides
-            // below whether the socket can go back to the pool.
-            utteranceError = error;
-            throw new UtteranceError();
+            // The server ends only the failed utterance and keeps the session.
+            if (!heard) {
+              // `run` decides below whether the socket can go back to the pool.
+              utteranceError = error;
+              throw new UtteranceError();
+            }
+            // Broken off in the middle: a retry would say it twice, and failing here would take
+            // the sentences behind it along.
+            this.#logger.warn({ error }, 'Vartaloop broke off a sentence');
+            event.type = 'end';
           }
 
           if (!head || event.request_id !== head.utteranceId) {
@@ -909,6 +917,7 @@ export class SynthesizeStream extends tts.SynthesizeStream {
             const segmentId = currentSegment ?? head.segmentId;
             pushFrames(bstream.flush(), segmentId);
             currentUtterance = undefined;
+            heard = false;
             const next = pending[0];
             if (next && next.segmentId !== segmentId) {
               // The sentence closed its segment: its last frame is the segment's final one.
