@@ -65,7 +65,7 @@ export class AudioByteStream {
           new Int16Array(frameData.buffer),
           this.#sampleRate,
           this.#numChannels,
-          frameData.length / 2,
+          frameData.length / (2 * this.#numChannels),
         ),
       );
     }
@@ -88,7 +88,7 @@ export class AudioByteStream {
         new Int16Array(this.#buf.buffer),
         this.#sampleRate,
         this.#numChannels,
-        this.#buf.length / 2,
+        this.#buf.length / (2 * this.#numChannels),
       ),
     ];
 
