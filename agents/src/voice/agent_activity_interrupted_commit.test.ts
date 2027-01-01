@@ -703,6 +703,46 @@ describe('AgentActivity interrupted-speech commit', () => {
     }
   }, 15_000);
 
+  it("does not commit another segment's transcript when its start event lands first", async () => {
+    const session = new AgentSession({
+      llm: new FakeLLM([{ input: 'hello', content: 'Hi, how can I help you today?' }]),
+    });
+    const audioOut = new PausedGateOutput();
+    session.output.audio = audioOut;
+
+    // The previous segment is captured, but its start and finish are still in flight.
+    await audioOut.captureFrame(frame());
+    audioOut.flush();
+
+    // The reply's first frame blocks at the gate, so it is never counted as captured.
+    audioOut.pause();
+    audioOut.onGateBlocked = () => {
+      audioOut.onPlaybackStarted(Date.now());
+      audioOut.onPlaybackFinished({
+        playbackPosition: 0.5,
+        interrupted: true,
+        synchronizedTranscript: 'Previous speech.',
+      });
+      session.interrupt({ force: true });
+    };
+
+    const assistantMessages: (string | undefined)[] = [];
+    session.on(AgentSessionEventTypes.ConversationItemAdded, (ev: ConversationItemAddedEvent) => {
+      if (ev.item.type === 'message' && ev.item.role === 'assistant') {
+        assistantMessages.push(ev.item.textContent);
+      }
+    });
+
+    await session.start({ agent: new FrameAgent() });
+    try {
+      await session.generateReply({ userInput: 'hello' }).waitForPlayout();
+      await session.close();
+      expect(assistantMessages).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  }, 15_000);
+
   it('finishes interrupted generation cleanup before authorizing the next reply', async () => {
     const session = new AgentSession({
       llm: new FakeLLM([
