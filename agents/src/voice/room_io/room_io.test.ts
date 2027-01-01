@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { AudioFrame } from '@livekit/rtc-node';
+import { AudioFrame, RoomEvent } from '@livekit/rtc-node';
 import { ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -71,6 +71,7 @@ function createFakeRoom() {
     }),
     registerTextStreamHandler: vi.fn(),
     unregisterTextStreamHandler: vi.fn(),
+    listenerCount: (event: string | symbol) => emitter.listenerCount(event),
   };
 }
 
@@ -297,6 +298,76 @@ describe('RoomIO external transcription output', () => {
     expect(Reflect.get(roomIO, 'transcriptionSynchronizer')).toBeUndefined();
 
     await roomIO.close();
+  });
+});
+
+describe('RoomIO transcription output cleanup', () => {
+  async function startWithOpenTranscript(writer: {
+    write: () => Promise<void>;
+    close: () => Promise<void>;
+  }) {
+    const user = { identity: 'user', attributes: {}, info: {}, trackPublications: new Map() };
+    const streamText = vi.fn(async () => writer);
+    const room = {
+      ...createFakeRoom(),
+      isConnected: true,
+      remoteParticipants: new Map([['user', user]]),
+      localParticipant: { identity: 'agent', trackPublications: new Map(), streamText },
+    };
+    const session = { ...createFakeSession(), _onRoomIOParticipantLinked: vi.fn() };
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: false },
+    });
+
+    roomIO.start();
+    await Reflect.get(roomIO, 'initTask').result;
+    await roomIO.transcriptionOutput!.captureText('hello');
+    expect(streamText).toHaveBeenCalledOnce();
+    return { room, roomIO };
+  }
+
+  it('removes the track listeners from the room', async () => {
+    const room = createFakeRoom();
+    const session = createFakeSession();
+    const roomIO = new RoomIO({
+      agentSession: session as unknown as RoomIOArgs['agentSession'],
+      room: room as unknown as RoomIOArgs['room'],
+      inputOptions: { audioEnabled: false, textEnabled: false },
+      outputOptions: { audioEnabled: false },
+    });
+
+    roomIO.start();
+    expect(room.listenerCount(RoomEvent.TrackPublished)).toBeGreaterThan(0);
+    expect(room.listenerCount(RoomEvent.LocalTrackPublished)).toBeGreaterThan(0);
+
+    await roomIO.close();
+    expect(room.listenerCount(RoomEvent.TrackPublished)).toBe(0);
+    expect(room.listenerCount(RoomEvent.LocalTrackPublished)).toBe(0);
+  });
+
+  it('closes a text stream that is still open', async () => {
+    const writer = { write: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+    const { roomIO } = await startWithOpenTranscript(writer);
+    expect(writer.close).not.toHaveBeenCalled();
+
+    await roomIO.close();
+    expect(writer.close).toHaveBeenCalledOnce();
+  });
+
+  it('finishes closing when the open text stream has already failed', async () => {
+    const failure = new Error('stream failed');
+    const writer = {
+      write: vi.fn().mockRejectedValue(failure),
+      close: vi.fn().mockRejectedValue(failure),
+    };
+    const { room, roomIO } = await startWithOpenTranscript(writer);
+
+    await expect(roomIO.close()).resolves.toBeUndefined();
+    expect(writer.close).toHaveBeenCalledOnce();
+    expect(room.listenerCount(RoomEvent.TrackPublished)).toBe(0);
   });
 });
 
