@@ -22,7 +22,8 @@ import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } fro
 // @public (undocumented)
 export class ChunkedStream extends tts.ChunkedStream {
     // Warning: (ae-forgotten-export) The symbol "ResolvedTTSOptions" needs to be exported by the entry point index.d.ts
-    constructor(tts: TTS, text: string, opts: ResolvedTTSOptions);
+    // Warning: (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
+    constructor(tts: TTS, text: string, opts: ResolvedTTSOptions, connOptions?: APIConnectOptions, abortSignal?: AbortSignal);
     // (undocumented)
     label: string;
     // (undocumented)
@@ -60,7 +61,6 @@ export interface PronunciationDictionaryLocator {
 // @public (undocumented)
 export class SpeechStream extends stt.SpeechStream {
     // Warning: (ae-forgotten-export) The symbol "ResolvedSTTOptions" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "APIConnectOptions" needs to be exported by the entry point index.d.ts
     constructor(sttInstance: STT, opts: ResolvedSTTOptions, connOptions: APIConnectOptions, language: string | undefined, httpSession: STTHTTPSession);
     // (undocumented)
     label: string;
@@ -233,7 +233,7 @@ export class TTS extends tts.TTS {
         connOptions?: APIConnectOptions;
     }): SynthesizeStream;
     // (undocumented)
-    synthesize(text: string): ChunkedStream;
+    synthesize(text: string, connOptions?: APIConnectOptions, abortSignal?: AbortSignal): ChunkedStream;
     // (undocumented)
     updateOptions(opts: {
         voiceId?: string;

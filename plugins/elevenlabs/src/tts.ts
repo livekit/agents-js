@@ -1092,8 +1092,12 @@ export class TTS extends tts.TTS {
     }
   }
 
-  synthesize(text: string): ChunkedStream {
-    return new ChunkedStream(this, text, { ...this.#opts });
+  synthesize(
+    text: string,
+    connOptions?: APIConnectOptions,
+    abortSignal?: AbortSignal,
+  ): ChunkedStream {
+    return new ChunkedStream(this, text, { ...this.#opts }, connOptions, abortSignal);
   }
 
   stream(options?: { connOptions?: APIConnectOptions }): SynthesizeStream {
@@ -1122,10 +1126,17 @@ export class ChunkedStream extends tts.ChunkedStream {
 
   label = 'elevenlabs.ChunkedStream';
 
-  constructor(tts: TTS, text: string, opts: ResolvedTTSOptions) {
-    super(text, tts);
+  constructor(
+    tts: TTS,
+    text: string,
+    opts: ResolvedTTSOptions,
+    connOptions?: APIConnectOptions,
+    abortSignal?: AbortSignal,
+  ) {
+    super(text, tts, connOptions, abortSignal);
     this.#tts = tts;
     this.#opts = opts;
+    if (abortSignal?.aborted) this.close();
   }
 
   protected async run(): Promise<void> {
