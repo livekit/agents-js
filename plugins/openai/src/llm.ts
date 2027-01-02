@@ -382,7 +382,7 @@ export class LLM extends llm.LLM {
     }
 
     return new LLM({
-      model: 'DeepSeek-R1-0528',
+      model: 'gpt-oss-120b',
       baseURL: 'https://api.sambanova.ai/v1',
       strictToolSchema: false,
       ...opts,
@@ -428,7 +428,7 @@ export class LLM extends llm.LLM {
     }
 
     return new LLM({
-      model: 'meta-llama/Meta-Llama-3.1-70B-Instruct',
+      model: 'openai/gpt-oss-120b',
       baseURL: 'https://api.studio.nebius.com/v1/',
       toolChoice: 'auto',
       ...opts,

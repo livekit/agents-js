@@ -506,12 +506,12 @@ if (hasOpenAIApiKey) {
 
 describe('OpenAI-compatible provider helpers (Python parity)', () => {
   it.each([
-    ['withSambaNova', 'api.sambanova.ai', 'DeepSeek-R1-0528', 'SAMBANOVA_API_KEY'],
+    ['withSambaNova', 'api.sambanova.ai', 'gpt-oss-120b', 'SAMBANOVA_API_KEY'],
     ['withCometAPI', 'api.cometapi.com', 'gpt-5-chat-latest', 'COMETAPI_API_KEY'],
     [
       'withNebius',
       'api.studio.nebius.com',
-      'meta-llama/Meta-Llama-3.1-70B-Instruct',
+      'openai/gpt-oss-120b',
       'NEBIUS_API_KEY',
     ],
   ] as const)(
