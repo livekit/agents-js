@@ -50,7 +50,8 @@ export type GeminiVoices =
   | 'Sadaltager'
   | 'Sulafat';
 
-const DEFAULT_MODEL: GeminiTTSModels = 'gemini-3.1-flash-tts-preview';
+const DEFAULT_DEVELOPER_API_MODEL: GeminiTTSModels = 'gemini-3.8-flash-tts';
+const DEFAULT_VERTEX_MODEL: GeminiTTSModels = 'gemini-3.1-flash-tts-preview';
 const DEFAULT_VOICE: GeminiVoices = 'Kore';
 const DEFAULT_SAMPLE_RATE = 24000; // not configurable
 const NUM_CHANNELS = 1;
@@ -123,7 +124,7 @@ export class TTS extends tts.TTS {
    * @param opts - Configuration options for Gemini TTS
    */
   constructor({
-    model = DEFAULT_MODEL,
+    model: requestedModel,
     voiceName = DEFAULT_VOICE,
     apiKey,
     vertexai,
@@ -140,6 +141,8 @@ export class TTS extends tts.TTS {
     const gcpLocation: string | undefined =
       location || process.env.GOOGLE_CLOUD_LOCATION || 'us-central1';
     const useVertexai = vertexai ?? process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
+    const model =
+      requestedModel ?? (useVertexai ? DEFAULT_VERTEX_MODEL : DEFAULT_DEVELOPER_API_MODEL);
     const geminiApiKey = apiKey || process.env.GOOGLE_API_KEY;
 
     let finalProject: string | undefined = gcpProject;
