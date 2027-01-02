@@ -381,6 +381,61 @@ describe('TranscriptionSynchronizer attachment warnings', () => {
   });
 });
 
+describe('TranscriptionSynchronizer reply interrupted before its first audio frame', () => {
+  it('reports a later interrupted reply with its own transcript, not the previous one', async () => {
+    const downstream = new MockAudioOutput();
+    const synchronizer = new TranscriptionSynchronizer(downstream, new MockTextOutput(), {
+      ...defaultTextSyncOptions,
+      // pace fast enough that every word is forwarded within the short waits below
+      speed: 100,
+    });
+    const frame = new AudioFrame(new Int16Array(160), 8000, 1, 160);
+    const paced = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+    const playFully = async (text: string) => {
+      await synchronizer.textOutput.captureText(text);
+      await synchronizer.textOutput.flush();
+      await synchronizer.audioOutput.captureFrame(frame);
+      synchronizer.audioOutput.flush();
+      await paced();
+      downstream.onPlaybackFinished({ playbackPosition: 0.02, interrupted: false });
+      await synchronizer.audioOutput.waitForPlayout();
+    };
+
+    try {
+      // reply 1: plays out completely, so the downstream output has accepted a segment
+      await playFully('first reply');
+
+      // reply 2: its text is captured and flushed, then it is interrupted before the TTS
+      // produced any audio frame, so no playback-finished event will ever arrive for it
+      await synchronizer.textOutput.captureText('second reply');
+      await synchronizer.textOutput.flush();
+      synchronizer.audioOutput.flush();
+      synchronizer.audioOutput.clearBuffer();
+      await synchronizer.audioOutput.waitForPlayout();
+
+      // reply 3: plays out completely
+      await playFully('third reply');
+
+      // reply 4: interrupted mid-playout
+      await synchronizer.textOutput.captureText('fourth reply');
+      await synchronizer.textOutput.flush();
+      await synchronizer.audioOutput.captureFrame(frame);
+      synchronizer.audioOutput.flush();
+      await paced();
+      synchronizer.audioOutput.clearBuffer();
+      downstream.onPlaybackFinished({ playbackPosition: 0.01, interrupted: true });
+
+      await expect(synchronizer.audioOutput.waitForPlayout()).resolves.toMatchObject({
+        interrupted: true,
+        synchronizedTranscript: 'fourth reply',
+      });
+    } finally {
+      await synchronizer.close();
+    }
+  });
+});
+
 class DroppingAudioOutput extends AudioOutput {
   constructor() {
     super(8000);
