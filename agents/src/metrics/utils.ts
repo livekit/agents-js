@@ -50,13 +50,14 @@ export const logMetrics = (metrics: AgentMetrics) => {
       })
       .info('EOU metrics');
   } else if (metrics.type === 'vad_metrics') {
+    // VAD reports about once a second, so keep it out of the info log
     logger
       .child({
         idleTimeMs: Math.round(metrics.idleTimeMs),
         inferenceDurationTotalMs: Math.round(metrics.inferenceDurationTotalMs),
         inferenceCount: metrics.inferenceCount,
       })
-      .info('VAD metrics');
+      .debug('VAD metrics');
   } else if (metrics.type === 'stt_metrics') {
     logger
       .child({
