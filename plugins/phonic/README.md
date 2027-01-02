@@ -90,6 +90,8 @@ Set the `PHONIC_API_KEY` environment variable, or pass `apiKey` directly to `Rea
 | `additionalLanguages`                | `string[]`                                 | Further ISO 639-1 codes (must not repeat `defaultLanguage`)                                                                                                                                                                                                 |
 | `multilingualMode`                   | `'auto'` \| `'request'`                    | Per-utterance language detection vs. change on user request (recommended: `request`)                                                                                                                                                                        |
 | `audioSpeed`                         | `number`                                   | Audio playback speed                                                                                                                                                                                                                                        |
+| `inputFormat`                        | `string`                                   | Format of the audio sent to Phonic: `pcm_44100`, `pcm_24000` (default), `pcm_16000`, `pcm_8000` or `mulaw_8000`. Fixed for the conversation                                                                                                                 |
+| `outputFormat`                       | `string`                                   | Format of the audio received from Phonic. Same values and default as `inputFormat`. Fixed for the conversation                                                                                                                                              |
 | `phonicTools`                        | `string[]`                                 | Names of Phonic-side tools available to the assistant: [Webhook tools](https://docs.phonic.ai/docs/using-tools/tools_overview#webhook-tools) and [built-in tools](#built-in-tools) (`choose_not_to_respond`, `keypad_input`, `natural_conversation_ending`) |
 | `boostedKeywords`                    | `string[]`                                 | Keywords to boost in speech recognition                                                                                                                                                                                                                     |
 | `minWordsToInterrupt`                | `number`                                   | Minimum number of user words required to interrupt the assistant                                                                                                                                                                                            |
@@ -119,6 +121,24 @@ Set the `PHONIC_API_KEY` environment variable, or pass `apiKey` directly to `Rea
 | `externalStoragePolicy`              | `string \| null`                           | Name of an external storage policy that receives the transcript and audio. Requires zero data retention (see [Data retention and external storage](#data-retention-and-external-storage))                                                                   |
 | `configsForTools`                    | `PhonicToolConfig[]`                       | Per-tool behavior overrides (see [Per-tool configuration](#per-tool-configuration))                                                                                                                                                                         |
 | `onConversationCreated`              | `(conversationId: string) => void`         | Callback invoked with the Phonic conversation ID when the conversation is created                                                                                                                                                                           |
+
+### Audio formats
+
+`inputFormat` and `outputFormat` set the audio exchanged with Phonic. They are independent of the room's audio settings: the plugin resamples input to `inputFormat`, and the session resamples output to the room's sample rate, so any combination works. Set the room's sample rates to match the Phonic formats to skip that resampling. For example, with G.711 mu-law at 8 kHz:
+
+```typescript
+const session = new voice.AgentSession({
+  llm: new phonic.realtime.RealtimeModel({ inputFormat: 'mulaw_8000', outputFormat: 'mulaw_8000' }),
+});
+await session.start({
+  agent,
+  room: ctx.room,
+  inputOptions: { audioSampleRate: 8000 },
+  outputOptions: { audioSampleRate: 8000 },
+});
+```
+
+Calls through LiveKit SIP are already converted to the carrier's codec, so phone callers don't need a matching format.
 
 ### Data retention and external storage
 

@@ -2,20 +2,25 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { llm } from '@livekit/agents';
+import { AudioFrame } from '@livekit/rtc-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { decodeMuLaw, encodeMuLaw } from './mulaw.js';
 import { RealtimeModel, type RealtimeSession } from './realtime_model.js';
 
 type SentConfig = { system_prompt?: string; tools?: Array<{ tool_schema?: { name?: string } }> };
 
 const sentConfigs = vi.hoisted(() => [] as unknown[]);
+const sentAudio = vi.hoisted(() => [] as Array<{ audio: string }>);
+const handlers = vi.hoisted(() => new Map<string, (event: unknown) => void>());
 
 vi.mock('phonic', () => ({
   PhonicClient: class {
     conversations = {
       connect: async () => ({
-        on: () => {},
+        on: (event: string, handler: (event: unknown) => void) => handlers.set(event, handler),
         waitForOpen: async () => {},
         sendConfig: (config: unknown) => sentConfigs.push(config),
+        sendAudioChunk: (payload: { audio: string }) => sentAudio.push(payload),
         close: () => {},
       }),
     };
@@ -96,5 +101,82 @@ describe('Phonic initial session options', () => {
 
     await session._updateSession('be brief', llm.ChatContext.empty(), llm.ToolContext.empty());
     await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+  });
+});
+
+describe('Phonic audio formats', () => {
+  const tone = (sampleRate: number) =>
+    Int16Array.from({ length: sampleRate }, (_, i) =>
+      Math.round(10000 * Math.sin((2 * Math.PI * 440 * i) / sampleRate)),
+    );
+
+  afterEach(() => {
+    sentConfigs.length = 0;
+    sentAudio.length = 0;
+    handlers.clear();
+  });
+
+  it.each([
+    { options: {}, input: ['pcm_24000', 960], output: ['pcm_24000', 24000] },
+    {
+      options: { inputFormat: 'pcm_16000', outputFormat: 'mulaw_8000' },
+      input: ['pcm_16000', 640],
+      output: ['mulaw_8000', 8000],
+    },
+    {
+      options: { inputFormat: 'mulaw_8000', outputFormat: 'pcm_44100' },
+      input: ['mulaw_8000', 160],
+      output: ['pcm_44100', 44100],
+    },
+  ] as const)('converts audio for $options', async ({ options, input, output }) => {
+    const [inputFormat, inputChunkBytes] = input;
+    const [outputFormat, outputSampleRate] = output;
+    const session = new RealtimeModel({ apiKey: 'test-key', ...options }).session({
+      instructions: 'be brief',
+    });
+    try {
+      await vi.waitFor(() => expect(sentConfigs).toHaveLength(1));
+      expect(sentConfigs[0]).toMatchObject({
+        input_format: inputFormat,
+        output_format: outputFormat,
+      });
+
+      session.pushAudio(new AudioFrame(tone(48000), 48000, 1, 48000));
+      const chunks = sentAudio.map(({ audio }) => Buffer.from(audio, 'base64'));
+      expect(new Set(chunks.map((chunk) => chunk.length))).toEqual(new Set([inputChunkBytes]));
+      // 1s of audio in 20ms chunks, less what the resampler still holds
+      expect(chunks.length).toBeGreaterThanOrEqual(45);
+      expect(chunks.length).toBeLessThanOrEqual(50);
+
+      const generation = new Promise<llm.GenerationCreatedEvent>((resolve) =>
+        session.once('generation_created', resolve),
+      );
+      const pcm = tone(outputSampleRate);
+      const audio = outputFormat === 'mulaw_8000' ? encodeMuLaw(pcm) : Buffer.from(pcm.buffer);
+      handlers.get('message')!({
+        type: 'audio_chunk',
+        text: 'hello',
+        audio: audio.toString('base64'),
+      });
+      const { value: message } = await (await generation).messageStream.getReader().read();
+      const { value: frame } = await message!.audioStream.getReader().read();
+      const { value: text } = await message!.textStream.getReader().read();
+      expect(frame!.sampleRate).toBe(outputSampleRate);
+      expect(frame!.samplesPerChannel).toBe(outputSampleRate);
+      expect(text).toMatchObject({ startTime: 0, endTime: 1 });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('encodes and decodes G.711 mu-law', () => {
+    const samples = Int16Array.of(0, 1000, -1000, 32767, -32768, -3, -4, -5);
+    const encoded = [0xff, 0xce, 0x4e, 0x80, 0x00, 0x7f, 0x7f, 0x7e];
+    expect([...encodeMuLaw(samples)]).toEqual(encoded);
+
+    const decoded = decodeMuLaw(Uint8Array.from(encoded));
+    expect(encoded.map((_, i) => decoded.readInt16LE(i * 2))).toEqual([
+      0, 988, -988, 32124, -32124, 0, 0, -8,
+    ]);
   });
 });
