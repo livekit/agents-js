@@ -1730,8 +1730,12 @@ export class AgentSession<
             await cleanupReusableResources(reusableResources, this.logger);
             reusableResources = undefined;
           }
+          const pendingNext = this.nextActivity;
           this.nextActivity = undefined;
           this.activity = undefined;
+          if (pendingNext && pendingNext !== prevActivityObj) {
+            await pendingNext.close();
+          }
           return;
         }
 
