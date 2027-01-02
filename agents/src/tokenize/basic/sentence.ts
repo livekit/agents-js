@@ -37,9 +37,9 @@ export const splitSentences = (
   );
   text = text.replaceAll(
     new RegExp(` ${suffixes.source}[.] ${starters.source}`, 'g'),
-    '$1<stop> $2',
+    ' $1<prd><stop> $2',
   );
-  text = text.replaceAll(new RegExp(` ${suffixes.source}[.]`, 'g'), '$1<prd>');
+  text = text.replaceAll(new RegExp(` ${suffixes.source}[.]`, 'g'), ' $1<prd>');
   text = text.replaceAll(new RegExp(`(^|\\s)${alphabets.source}[.]`, 'g'), '$1$2<prd>');
   text = text.replaceAll('.”', '”.');
   text = text.replaceAll('."', '".');
