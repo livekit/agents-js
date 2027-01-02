@@ -13,6 +13,7 @@ import { EventEmitter } from 'events';
 import { EventEmitter as EventEmitter_2 } from 'node:events';
 import type { EventMap } from '@livekit/typed-emitter';
 import { FrameProcessor } from '@livekit/rtc-node';
+import type { IncomingMessage } from 'node:http';
 import { JsonObject } from '@bufbuild/protobuf';
 import type { JSONSchema7 } from 'json-schema';
 import { Logger } from 'pino';
@@ -32,7 +33,7 @@ import { ThrowsPromise } from '@livekit/throws-transformer/throws';
 import { TrackPublishOptions } from '@livekit/rtc-node';
 import { TransformStream as TransformStream_2 } from 'node:stream/web';
 import type { TypedEventEmitter } from '@livekit/typed-emitter';
-import type { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
+import { VideoFrame as VideoFrame_2 } from '@livekit/rtc-node';
 import { WebSocket as WebSocket_2 } from 'ws';
 import type { WritableStreamDefaultWriter as WritableStreamDefaultWriter_2 } from 'node:stream/web';
 import { z } from 'zod';
@@ -899,6 +900,7 @@ export class LLM extends llm.LLM {
         temperature?: number;
         client: OpenAI;
     }>): LLM;
+    static withCometAPI(opts?: Partial<LLMOptions>): LLM;
     static withDeepSeek(opts?: Partial<{
         model: string | DeepSeekChatModels;
         apiKey?: string;
@@ -938,6 +940,7 @@ export class LLM extends llm.LLM {
         promptCacheKey?: string;
         topP?: number;
     }): LLM;
+    static withNebius(opts?: Partial<LLMOptions>): LLM;
     static withOcto(opts?: Partial<{
         model: string | OctoChatModels;
         apiKey?: string;
@@ -961,6 +964,7 @@ export class LLM extends llm.LLM {
         temperature?: number;
         client: OpenAI;
     }>): LLM;
+    static withSambaNova(opts?: Partial<LLMOptions>): LLM;
     static withTelnyx(opts?: Partial<{
         model: string | TelnyxChatModels;
         apiKey?: string;

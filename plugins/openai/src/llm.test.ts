@@ -503,3 +503,48 @@ if (hasOpenAIApiKey) {
     it.skip('requires OPENAI_API_KEY', () => {});
   });
 }
+
+describe('OpenAI-compatible provider helpers (Python parity)', () => {
+  it.each([
+    ['withSambaNova', 'api.sambanova.ai', 'gpt-oss-120b', 'SAMBANOVA_API_KEY'],
+    ['withCometAPI', 'api.cometapi.com', 'gpt-5-chat-latest', 'COMETAPI_API_KEY'],
+    [
+      'withNebius',
+      'api.studio.nebius.com',
+      'openai/gpt-oss-120b',
+      'NEBIUS_API_KEY',
+    ],
+  ] as const)(
+    '%s resolves the provider host and default model',
+    async (helper, host, model, env) => {
+      vi.stubEnv(env, 'test-key');
+      try {
+        const instance = LLM[helper]({});
+        try {
+          expect(instance.provider).toBe(host);
+          expect(instance.model).toBe(model);
+        } finally {
+          await instance.aclose();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    ['withSambaNova', 'SAMBANOVA_API_KEY'],
+    ['withCometAPI', 'COMETAPI_API_KEY'],
+    ['withNebius', 'NEBIUS_API_KEY'],
+  ] as const)('%s throws without an API key', (helper, env) => {
+    const saved = process.env[env];
+    delete process.env[env];
+    try {
+      expect(() => LLM[helper]({})).toThrow(/API key is required/);
+    } finally {
+      if (saved !== undefined) {
+        process.env[env] = saved;
+      }
+    }
+  });
+});
