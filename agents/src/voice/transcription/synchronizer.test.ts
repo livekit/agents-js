@@ -307,6 +307,61 @@ describe('TranscriptionSynchronizer enabled behavior', () => {
     },
   );
 
+  it('keeps the boundaries of buffered unspaced timed spans', async () => {
+    const downstream = new MockTextOutput();
+    const synchronizer = new TranscriptionSynchronizer(new MockAudioOutput(), downstream);
+    await synchronizer.barrier();
+    const impl = synchronizer._impl;
+    const spans: [string, number, number][] = [
+      ['我', 0, 0.1],
+      ['用', 0.1, 0.2],
+      ['iPhone15', 0.2, 0.4],
+      ['拍', 0.4, 0.5],
+      ['照。', 0.5, 0.6],
+    ];
+    try {
+      impl.pushAudio(new AudioFrame(new Int16Array(9600), 16_000, 1, 9600));
+      impl.endAudioInput();
+      impl.onPlaybackStarted(Date.now());
+      for (const [text, startTime, endTime] of spans) {
+        impl.pushText(createTimedString({ text, startTime, endTime }));
+      }
+      await vi.waitFor(() => expect(downstream.captured.join('')).toBe('我用iPhone15拍照。'), {
+        timeout: 3000,
+      });
+      // each span is paced on its own instead of riding along with an earlier one
+      expect(downstream.captured).toEqual(spans.map(([text]) => text));
+    } finally {
+      await synchronizer.close();
+    }
+  });
+
+  it('does not report unplayed unspaced timed spans as synchronized', async () => {
+    const synchronizer = new TranscriptionSynchronizer(new MockAudioOutput(), new MockTextOutput());
+    await synchronizer.barrier();
+    const impl = synchronizer._impl;
+    try {
+      impl.pushAudio(new AudioFrame(new Int16Array(32_000), 16_000, 1, 32_000));
+      impl.endAudioInput();
+      impl.onPlaybackStarted(Date.now());
+      for (const [text, startTime, endTime] of [
+        ['我', 0, 0.25],
+        ['用', 0.25, 0.5],
+        ['iPhone15', 0.5, 1.3],
+        ['拍', 1.3, 1.55],
+        ['照。', 1.55, 1.9],
+      ] as const) {
+        impl.pushText(createTimedString({ text, startTime, endTime }));
+      }
+      // an interruption here, while `iPhone15` plays, must not save `拍照。` as spoken
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      expect(impl.synchronizedTranscript.startsWith('我')).toBe(true);
+      expect(impl.synchronizedTranscript).not.toContain('拍');
+    } finally {
+      await synchronizer.close();
+    }
+  });
+
   it('directly forwards text when synchronization is disabled', async () => {
     const downstream = new MockTextOutput();
     const synchronizer = new TranscriptionSynchronizer(new MockAudioOutput(), downstream, {
