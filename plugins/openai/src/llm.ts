@@ -367,6 +367,75 @@ export class LLM extends llm.LLM {
   }
 
   /**
+   * Create a new instance of SambaNova LLM (OpenAI-compatible).
+   *
+   * @remarks
+   * `apiKey` must be set to your SambaNova API key, either using the argument or by setting the
+   * `SAMBANOVA_API_KEY` environment variable.
+   */
+  static withSambaNova(opts: Partial<LLMOptions> = {}): LLM {
+    opts.apiKey = opts.apiKey || process.env.SAMBANOVA_API_KEY;
+    if (opts.apiKey === undefined) {
+      throw new Error(
+        'SambaNova API key is required, whether as an argument or as $SAMBANOVA_API_KEY',
+      );
+    }
+
+    return new LLM({
+      model: 'DeepSeek-R1-0528',
+      baseURL: 'https://api.sambanova.ai/v1',
+      strictToolSchema: false,
+      ...opts,
+    });
+  }
+
+  /**
+   * Create a new instance of CometAPI LLM.
+   *
+   * @remarks
+   * `apiKey` must be set to your CometAPI API key, either using the argument or by setting the
+   * `COMETAPI_API_KEY` environment variable.
+   *
+   * CometAPI provides access to 500+ AI models from multiple providers through a unified API.
+   */
+  static withCometAPI(opts: Partial<LLMOptions> = {}): LLM {
+    opts.apiKey = opts.apiKey || process.env.COMETAPI_API_KEY;
+    if (opts.apiKey === undefined) {
+      throw new Error(
+        'CometAPI API key is required, whether as an argument or as $COMETAPI_API_KEY',
+      );
+    }
+
+    return new LLM({
+      model: 'gpt-5-chat-latest',
+      baseURL: 'https://api.cometapi.com/v1/',
+      toolChoice: 'auto',
+      ...opts,
+    });
+  }
+
+  /**
+   * Create a new instance of Nebius LLM.
+   *
+   * @remarks
+   * `apiKey` must be set to your Nebius API key, either using the argument or by setting the
+   * `NEBIUS_API_KEY` environment variable.
+   */
+  static withNebius(opts: Partial<LLMOptions> = {}): LLM {
+    opts.apiKey = opts.apiKey || process.env.NEBIUS_API_KEY;
+    if (opts.apiKey === undefined) {
+      throw new Error('Nebius API key is required, whether as an argument or as $NEBIUS_API_KEY');
+    }
+
+    return new LLM({
+      model: 'meta-llama/Meta-Llama-3.1-70B-Instruct',
+      baseURL: 'https://api.studio.nebius.com/v1/',
+      toolChoice: 'auto',
+      ...opts,
+    });
+  }
+
+  /**
    * Create a new instance of TogetherAI LLM.
    *
    * @remarks
