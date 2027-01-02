@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: 2024 LiveKit, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { VAD as BaseVAD, VADEventType, type VADStream, log } from '@livekit/agents';
+import {
+  VAD as BaseVAD,
+  VADEventType,
+  type VADStream,
+  stt as agentsStt,
+  log,
+} from '@livekit/agents';
 import { VAD } from '@livekit/agents-plugin-silero';
 import { stt } from '@livekit/agents-plugins-test';
 import { AudioFrame } from '@livekit/rtc-node';
@@ -537,6 +543,43 @@ describe('OpenAI realtime STT context', () => {
       text: 'bonjour, hello',
       language: 'fr',
     });
+    stream.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('reports the audio duration billed by the provider without server VAD timings', async () => {
+    const server = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const address = server.address();
+    if (typeof address === 'string' || address === null) throw new Error('missing server address');
+    server.on('connection', (socket) => {
+      socket.once('message', () => {
+        socket.send(
+          JSON.stringify({
+            type: 'conversation.item.input_audio_transcription.completed',
+            item_id: 'item_1',
+            transcript: 'hello',
+            usage: { type: 'duration', seconds: 2.5 },
+          }),
+        );
+      });
+    });
+    const openai = new STT({
+      apiKey: 'test-key',
+      baseURL: `http://127.0.0.1:${address.port}/v1`,
+      model: 'gpt-live-transcribe',
+      vad: null,
+    });
+    const stream = openai.stream();
+
+    let usage: agentsStt.RecognitionUsage | undefined;
+    for await (const event of stream) {
+      if (event.type !== agentsStt.SpeechEventType.RECOGNITION_USAGE) continue;
+      usage = event.recognitionUsage;
+      break;
+    }
+
+    expect(usage?.audioDuration).toBe(2.5);
     stream.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
