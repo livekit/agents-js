@@ -2872,10 +2872,15 @@ export class AgentActivity implements RecognitionHooks {
     if (this.schedulingPaused || this.newTurnsBlocked) {
       this.cancelPreemptiveGeneration();
       this.cancelGuardrailEvaluations(this.agentSession._guardrail?._takeTurn());
-      this.logger.warn(
-        { 'lk.pii.user_input': info.newTranscript },
-        'skipping user input, speech scheduling is paused',
-      );
+      if (info.newTranscript === '' && this.agentSession?._closing) {
+        // the close-time commit of a session with no pending transcript drops nothing
+        this.logger.debug('skipping empty user turn on close');
+      } else {
+        this.logger.warn(
+          { 'lk.pii.user_input': info.newTranscript },
+          'skipping user input, speech scheduling is paused',
+        );
+      }
       if (this.agentSession?._closing) {
         this.commitSkippedUserTurn(info);
       }
