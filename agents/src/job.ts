@@ -323,9 +323,12 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
         rpcTracing.install(this.#room.localParticipant, this as JobContext<unknown> as JobContext);
       }
     });
+    // The job process logger already binds job_id (see job_proc_lazy_main);
+    // re-binding it here would emit the key twice in every record. Only add
+    // it when the root logger has none, as in console mode.
     this.#logger = log().child({
-      jobId: this.#info.job.id,
-      roomName: this.#info.job.room?.name,
+      ...(log().bindings().job_id === undefined ? { job_id: this.#info.job.id } : {}),
+      room_name: this.#info.job.room?.name,
     });
     this.#inferenceExecutor = inferenceExecutor;
     this._redactionEnabled = Boolean(info.job.enableRedaction && !this.simulationContext());
