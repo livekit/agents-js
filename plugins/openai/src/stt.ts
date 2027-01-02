@@ -497,7 +497,10 @@ export class STT extends stt.STT {
     header.writeUInt16LE(16, 34);
     header.write('data', 36);
     header.writeUInt32LE(frame.data.byteLength, 40);
-    return Buffer.concat([header, Buffer.from(frame.data.buffer)]);
+    return Buffer.concat([
+      header,
+      Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength),
+    ]);
   }
 
   async _recognize(buffer: AudioBuffer, abortSignal?: AbortSignal): Promise<stt.SpeechEvent> {
@@ -886,7 +889,7 @@ export class SpeechStream extends stt.SpeechStream {
         }
 
         vadStream?.pushFrame(item);
-        for (const frame of audioStream.write(item.data.buffer as ArrayBuffer)) {
+        for (const frame of audioStream.write(item.data)) {
           this.#sendAudioFrame(ws, frame);
         }
       }

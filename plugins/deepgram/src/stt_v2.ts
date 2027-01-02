@@ -496,7 +496,7 @@ class SpeechStreamv2 extends stt.SpeechStream {
           frames.push(...audioBstream.flush());
           hasEnded = true;
         } else {
-          frames.push(...audioBstream.write((data as AudioFrame).data.buffer as ArrayBuffer));
+          frames.push(...audioBstream.write((data as AudioFrame).data));
         }
 
         for (const frame of frames) {

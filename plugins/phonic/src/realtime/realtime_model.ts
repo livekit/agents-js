@@ -881,7 +881,7 @@ export class RealtimeSession extends llm.RealtimeSession {
     }
 
     for (const resampledFrame of this.resampleAudio(frame)) {
-      for (const chunk of this.bstream.write(resampledFrame.data.buffer as ArrayBuffer)) {
+      for (const chunk of this.bstream.write(resampledFrame.data)) {
         const bytes = Buffer.from(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength);
         const payload: Phonic.AudioChunkPayload = {
           type: 'audio_chunk',
