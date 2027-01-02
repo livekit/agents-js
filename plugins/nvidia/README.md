@@ -16,7 +16,8 @@ pnpm add @livekit/agents-plugin-nvidia
 
 ## Prerequisites
 
-Use an NVIDIA API key through `NVIDIA_API_KEY`, or connect to a self-hosted
+Use an NVIDIA API key through `NVIDIA_API_KEY`, supply `metadataCallback` for custom
+authentication, or connect to a self-hosted
 [NIM](https://developer.nvidia.com/nim) server with `useSsl: false`.
 
 ## Usage
@@ -51,7 +52,65 @@ Sortformer-based model, such as the default model, to label final transcripts wi
 speaker ID (`S<tag>`). Each word also carries its own speaker ID, so mixed-speaker
 transcripts keep word-level attribution. `maxSpeakerCount` limits the number of speakers.
 
-Authentication metadata is sent only over TLS, matching the Python Riva client.
+Built-in `apiKey` and `functionId` metadata is sent only over TLS, matching the Python
+Riva client.
+
+## Custom gRPC metadata
+
+Both STT and TTS accept an async `metadataCallback` for endpoints with custom
+authentication or routing headers. It returns the metadata as an object of header
+names and string values. For example, SAP AI Core uses `authorization`,
+`deployment-id`, and `ai-resource-group` metadata.
+
+The application resolves the deployment endpoints and IDs and supplies `getToken()`,
+an async function that returns a valid cached OAuth access token and renews it when
+needed. Replace the example hosts, deployment IDs, and resource group with your
+deployment settings. Pass `server` as `host:port` from the deployment URL, omitting
+the HTTPS scheme and path, and enable TLS with `useSsl: true`.
+
+```typescript
+import * as nvidia from '@livekit/agents-plugin-nvidia';
+
+// getToken() is supplied by your application's OAuth token cache.
+function metadataFor(deploymentId: string) {
+  return async (signal: AbortSignal) => ({
+    authorization: `Bearer ${await getToken(signal)}`,
+    'deployment-id': deploymentId,
+    'ai-resource-group': 'default',
+  });
+}
+
+const stt = new nvidia.STT({
+  server: 'your-stt-grpc-host:443',
+  useSsl: true,
+  model: '',
+  metadataCallback: metadataFor('your-stt-deployment-id'),
+});
+
+const tts = new nvidia.TTS({
+  server: 'your-tts-grpc-host:443',
+  useSsl: true,
+  metadataCallback: metadataFor('your-tts-deployment-id'),
+});
+```
+
+The callback supplies the complete outgoing metadata. When it is configured, an
+NVIDIA API key is not required and the plugin does not add its default
+`authorization` or `function-id` headers. The callback runs with TLS and with
+`useSsl: false`.
+
+The plugin calls the callback before every new gRPC call: each STT connection
+attempt, each TTS sentence request, and model and voice discovery. Metadata is
+sent when a streaming call starts; it does not change for audio within that call.
+Token caching and renewal remain with the application.
+
+Each wait for the callback has a deadline: `connOptions.timeoutMs` for STT and TTS
+streams, and the SDK default timeout for discovery. The `signal` aborts when the
+deadline passes or the stream is closed. The plugin then stops waiting, even if the
+callback ignores the signal. A failed or timed-out callback is a retryable
+connection error. To control retries, throw an `APIError` from `@livekit/agents`
+with `retryable` set. For TTS, a callback failure skips only that sentence, like
+any other failed sentence.
 
 ## Protocol definitions
 
