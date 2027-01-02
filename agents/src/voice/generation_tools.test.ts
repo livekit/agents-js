@@ -5,7 +5,7 @@ import { ReadableStream as NodeReadableStream } from 'stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { FunctionCall, ToolContext, ToolError, ToolResult, handoff, tool } from '../llm/index.js';
-import { initializeLogger } from '../log.js';
+import { initializeLogger, log } from '../log.js';
 import type { Task } from '../utils.js';
 import { cancelAndWait, delay } from '../utils.js';
 import { Agent, AgentTask, StopResponse } from './agent.js';
@@ -717,6 +717,73 @@ describe('Generation + Tool Execution', () => {
     expect(out?.toolCallOutput?.output).toBe(
       'qty must be positive — try again with a value greater than 0',
     );
+  });
+
+  it.each([
+    {
+      kind: 'StopResponse',
+      makeError: () => new StopResponse(),
+      errorLogs: 0,
+      warnLogs: 0,
+    },
+    {
+      kind: 'ToolError',
+      makeError: () => new ToolError('the order id is unknown'),
+      errorLogs: 0,
+      warnLogs: 1,
+    },
+    {
+      kind: 'unexpected Error',
+      makeError: () => new Error('boom'),
+      errorLogs: 1,
+      warnLogs: 0,
+    },
+  ])('logs a $kind thrown by a tool at the matching level', async (testCase) => {
+    const { makeError, errorLogs, warnLogs } = testCase;
+    const logger = log();
+    const errorSpy = vi.spyOn(logger, 'error');
+    const warnSpy = vi.spyOn(logger, 'warn');
+    try {
+      const throwing = tool({
+        name: 'throwing',
+        description: 'throwing',
+        parameters: z.object({}),
+        execute: async () => {
+          throw makeError();
+        },
+      });
+
+      const [execTask, toolOutput] = performToolExecutions({
+        session: {} as any,
+        speechHandle: { id: 'speech_log_level', _itemAdded: () => {} } as any,
+        toolCtx: new ToolContext([throwing]) as any,
+        toolCallStream: createFunctionCallStream(
+          FunctionCall.create({ callId: 'call_log_level', name: 'throwing', args: '{}' }),
+        ),
+        controller: new AbortController(),
+      });
+
+      await execTask.result;
+      expect(toolOutput.output.length).toBe(1);
+
+      const toolErrorLogs = errorSpy.mock.calls.filter(
+        ([, msg]) => msg === 'exception occurred while executing tool',
+      );
+      const toolWarnLogs = warnSpy.mock.calls.filter(
+        ([, msg]) => msg === 'ToolError while executing tool',
+      );
+      expect(toolErrorLogs).toHaveLength(errorLogs);
+      expect(toolWarnLogs).toHaveLength(warnLogs);
+      if (warnLogs > 0) {
+        expect(toolWarnLogs[0]?.[0]).toMatchObject({
+          function: 'throwing',
+          'lk.pii.error': 'the order id is unknown',
+        });
+      }
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 
   it('should handle multiple tool calls within a single stream', async () => {

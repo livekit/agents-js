@@ -1706,14 +1706,28 @@ export function performToolExecutions({
           // is bound by what the report asked for
           toolOutput.replyToolChoice = runCtx._replyToolChoice;
         } catch (rawError) {
-          logger.error(
-            {
-              function: toolCall.name,
-              speech_id: speechHandle.id,
-              error: toError(rawError),
-            },
-            'exception occurred while executing tool',
-          );
+          if (isToolError(rawError)) {
+            // An expected, model-facing failure, not an agent error. Keep the detail out of
+            // the message body so redaction can drop it, as the Python SDK does.
+            logger.warn(
+              {
+                function: toolCall.name,
+                speech_id: speechHandle.id,
+                ...exceptionLogFields(rawError),
+              },
+              'ToolError while executing tool',
+            );
+          } else if (!isStopResponse(rawError)) {
+            // StopResponse is how a tool ends the turn without a reply, so it is not logged.
+            logger.error(
+              {
+                function: toolCall.name,
+                speech_id: speechHandle.id,
+                error: toError(rawError),
+              },
+              'exception occurred while executing tool',
+            );
+          }
           toolOutput = createToolOutput({
             toolCall,
             exception: toError(rawError),
