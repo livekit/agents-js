@@ -3,13 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { AudioFrame } from '@livekit/rtc-node';
 import { ThrowsPromise } from '@livekit/throws-transformer/throws';
+import { APIConnectionError, APITimeoutError, isAPIError } from '../_exceptions.js';
 import { log } from '../log.js';
 import type { STTMetrics } from '../metrics/base.js';
-import type { APIConnectOptions } from '../types.js';
-import { isStreamClosedError } from '../utils.js';
+import { type APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, intervalForRetry } from '../types.js';
+import { type AudioBuffer, delay, isStreamClosedError, waitUntilAborted } from '../utils.js';
 import type { VAD, VADStream } from '../vad.js';
 import { VADEventType } from '../vad.js';
 import type { ConversationItemAddedEvent } from '../voice/events.js';
+import { errorFields } from './error_fields.js';
 import type { STTError, SpeechEvent } from './stt.js';
 import { STT, SpeechEventType, SpeechStream } from './stt.js';
 
@@ -62,27 +64,120 @@ export class StreamAdapter extends STT {
   stream(options?: { connOptions?: APIConnectOptions }): StreamAdapterWrapper {
     return new StreamAdapterWrapper(this.#stt, this.#vad, options?.connOptions);
   }
+
+  /**
+   * Like `stream()`, but the stream fails once the wrapped STT can't transcribe a turn, so
+   * that a FallbackAdapter can switch to another instance.
+   *
+   * @internal
+   */
+  _streamWithFailover(options: { connOptions: APIConnectOptions }): StreamAdapterWrapper {
+    const stream = this.stream(options);
+    stream._failOnRecognizeError = true;
+    return stream;
+  }
 }
 
 export class StreamAdapterWrapper extends SpeechStream {
   #stt: STT;
   #vadStream: VADStream;
+  #connOptions: APIConnectOptions;
   label: string;
 
-  constructor(stt: STT, vad: VAD, connOptions?: APIConnectOptions) {
+  /**
+   * Whether a failed recognition ends the stream. By default only that turn is lost: an
+   * AgentSession may close on a failed stream, which is too much for one failed request.
+   *
+   * @internal
+   */
+  _failOnRecognizeError = false;
+
+  constructor(stt: STT, vad: VAD, connOptions: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS) {
     super(stt, undefined, connOptions);
+    this.#connOptions = connOptions;
     this.#stt = stt;
     this.#vadStream = vad.stream();
     this.label = `stt.StreamAdapterWrapper<${this.#stt.label}>`;
   }
 
   close() {
+    // FallbackAdapter can close a stream twice, which VADStream does not support
+    if (this.closed) return;
     super.close();
     this.#vadStream.close();
   }
 
   async monitorMetrics() {
-    return; // do nothing
+    // The wrapped STT emits the metrics. The queue closes once run() has settled: end the output
+    // then, or the consumer would wait forever for a stream that failed.
+    for await (const _ of this.queue);
+    if (!this.output.closed) this.output.close();
+  }
+
+  /** Send one request, bounded by the connection timeout. */
+  async #recognizeOnce(frames: AudioBuffer): Promise<SpeechEvent> {
+    const controller = new AbortController();
+    const abort = () => controller.abort(this.abortSignal.reason);
+    if (this.abortSignal.aborted) abort();
+    this.abortSignal.addEventListener('abort', abort, { once: true });
+    const { timeoutMs } = this.#connOptions;
+    const timer = setTimeout(() => {
+      controller.abort(
+        new APITimeoutError({ message: `speech recognition timed out after ${timeoutMs}ms` }),
+      );
+    }, timeoutMs);
+
+    try {
+      // Stop waiting even if the provider ignores the signal.
+      const outcome = await waitUntilAborted(
+        this.#stt.recognize(frames, controller.signal),
+        controller.signal,
+      );
+      if (outcome.isAborted) throw controller.signal.reason;
+      return outcome.result;
+    } catch (error) {
+      // A provider rejects with its own abort error; report the timeout behind it.
+      throw controller.signal.aborted ? controller.signal.reason : error;
+    } finally {
+      clearTimeout(timer);
+      this.abortSignal.removeEventListener('abort', abort);
+    }
+  }
+
+  /**
+   * Recognize one turn, retrying with the same audio.
+   *
+   * @throws {APIConnectionError} Not retryable, when the turn can't be transcribed
+   */
+  async #recognizeWithRetry(frames: AudioBuffer): Promise<SpeechEvent> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.#recognizeOnce(frames);
+      } catch (error) {
+        const retryable = !isAPIError(error) || error.retryable;
+        if (this.abortSignal.aborted || !retryable || attempt >= this.#connOptions.maxRetry) {
+          // Not retryable: run() must not restart, as the audio of this turn is already consumed.
+          const failure = new APIConnectionError({
+            message: `failed to recognize speech after ${attempt + 1} attempts`,
+            options: { retryable: false },
+          });
+          failure.cause = error;
+          throw failure;
+        }
+
+        const retryIntervalMs = intervalForRetry(this.#connOptions, attempt);
+        log().warn(
+          {
+            stt: this.#stt.label,
+            attempt: attempt + 1,
+            ...errorFields(error),
+            retryIntervalMs,
+          },
+          'failed to recognize speech; retrying',
+        );
+        await delay(retryIntervalMs, { signal: this.abortSignal });
+      }
+    }
   }
 
   protected async run() {
@@ -118,7 +213,9 @@ export class StreamAdapterWrapper extends SpeechStream {
             this.output.put({ type: SpeechEventType.END_OF_SPEECH, speechEndTime });
 
             try {
-              const event = await this.#stt.recognize(ev.frames, this.abortSignal);
+              const event = this._failOnRecognizeError
+                ? await this.#recognizeWithRetry(ev.frames)
+                : await this.#stt.recognize(ev.frames, this.abortSignal);
               if (!event.alternatives?.[0]?.text) {
                 continue;
               }
@@ -129,6 +226,7 @@ export class StreamAdapterWrapper extends SpeechStream {
               });
               break;
             } catch (error) {
+              if (this._failOnRecognizeError) throw error;
               let logger = log();
               if (error instanceof Error) {
                 logger = logger.child({ error: error });
