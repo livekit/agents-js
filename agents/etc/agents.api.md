@@ -7835,6 +7835,7 @@ export interface SessionReport {
     // (undocumented)
     roomId: string;
     startedAt: number;
+    tags?: string[];
     timestamp: number;
 }
 
@@ -7865,6 +7866,7 @@ export interface SessionReportOptions {
     // (undocumented)
     roomId: string;
     startedAt?: number;
+    tags?: string[];
     timestamp?: number;
 }
 

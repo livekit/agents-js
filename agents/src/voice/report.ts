@@ -42,6 +42,8 @@ export interface SessionReport {
   duration?: number;
   /** Usage summaries for the session, one per model/provider combination */
   modelUsage?: ModelUsage[];
+  /** Tags set on the job's Tagger, sorted */
+  tags?: string[];
 }
 
 export interface SessionReportOptions {
@@ -64,6 +66,8 @@ export interface SessionReportOptions {
   audioRecordingStartedAt?: number;
   /** Usage summaries for the session, one per model/provider combination */
   modelUsage?: ModelUsage[];
+  /** Tags set on the job's Tagger, sorted */
+  tags?: string[];
 }
 
 export function createSessionReport(opts: SessionReportOptions): SessionReport {
@@ -91,6 +95,7 @@ export function createSessionReport(opts: SessionReportOptions): SessionReport {
           ? timestamp - startedAt
           : undefined,
     modelUsage: opts.modelUsage,
+    tags: opts.tags,
   };
 }
 
@@ -385,6 +390,7 @@ export function sessionReportToJSON(
     usage: report.modelUsage ? report.modelUsage.map(modelUsageToJSON) : null,
     sdk_version: version,
     agent_name: report.agentName ?? null,
+    tags: [...(report.tags ?? [])],
     duration_ms: report.duration === undefined ? null : Math.round(report.duration),
     user_turns: userTurns,
     // Error and close events are counted even when `events` is omitted, so summaries keep them.

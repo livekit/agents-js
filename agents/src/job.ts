@@ -41,6 +41,7 @@ import {
 } from './telemetry/index.js';
 import * as rpcTracing from './telemetry/rpc.js';
 import { sessionSpan } from './telemetry/session_context.js';
+import { sortedTags } from './telemetry/traces.js';
 import {
   ATTRIBUTE_REDACTION_ENABLED,
   ATTRIBUTE_SIMULATION_ENABLED,
@@ -713,6 +714,7 @@ export class JobContext<ProcessUserData = Record<string, unknown>> {
       audioRecordingPath: recorderIO?.outputPath,
       audioRecordingStartedAt: recorderIO?.recordingStartedAt,
       modelUsage: targetSession._usageCollector.flatten(),
+      tags: sortedTags(this.#tagger),
     });
   }
 
